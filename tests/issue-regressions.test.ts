@@ -486,7 +486,50 @@ describe('#44 template move interrupted before the pointer is written', () => {
       expect(fs.existsSync(move.manifest)).toBe(false)
     } finally { w.cleanup() }
   })
-  it('#63 adopts published hard links while the source is offline and cleans only aliases on restart', async () => {
+  it.each(['missing final', 'unrelated final'])('#63 blocks offline selection after only the first template was published: %s', async scenario => {
+    const w = workspace()
+    try {
+      const source = path.join(w.root, 'source-templates'), target = path.join(w.root, 'destination'), offline = `${source}-offline`
+      fs.mkdirSync(source); fs.mkdirSync(target)
+      await w.manager.change('template', source)
+      seedTemplates(w)
+      const copyFile = fs.promises.copyFile
+      const copy = vi.spyOn(fs.promises, 'copyFile').mockImplementationOnce(copyFile)
+        .mockRejectedValueOnce(new Error('interrupted before the second copy'))
+      const remove = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw new Error('interrupted') })
+      try { await expect(w.manager.change('template', target)).rejects.toThrow('interrupted') }
+      finally { copy.mockRestore(); remove.mockRestore() }
+      const manifest = path.join(target, '.workpack-templates.migrating'), recorded = fs.readFileSync(manifest, 'utf8')
+      const entries = (JSON.parse(recorded) as { files: Array<{ path: string; staging: string }> }).files
+      const [published, pending] = entries.map(entry => ({ final: path.join(target, entry.path), staging: path.join(target, entry.staging) }))
+      expect(fs.readFileSync(published.final, 'utf8')).toBe('甲内容')
+      expect(fs.readFileSync(published.staging, 'utf8')).toBe('甲内容')
+      expect(fs.existsSync(pending.final)).toBe(false)
+      expect(fs.existsSync(pending.staging)).toBe(false)
+      if (scenario === 'unrelated final') fs.writeFileSync(pending.final, '用户文件')
+
+      w.manager.close(); fs.renameSync(source, offline)
+      w.manager = new StorageManager(w.system, w.projects)
+      const config = fs.readFileSync(w.manager.configPath, 'utf8')
+      await expect(w.manager.change('template', target)).rejects.toThrow('未完成的模板迁移')
+      expect(fs.readFileSync(w.manager.configPath, 'utf8')).toBe(config)
+      expect(w.manager.locations.template).toBe(source)
+      expect(w.manager.service.templateRoot).toBe(source)
+      reopen(w)
+      expect(fs.readFileSync(manifest, 'utf8')).toBe(recorded)
+      expect(fs.readFileSync(published.staging, 'utf8')).toBe('甲内容')
+      if (scenario === 'unrelated final') {
+        expect(fs.readFileSync(pending.final, 'utf8')).toBe('用户文件')
+        fs.rmSync(pending.final)
+      }
+      fs.renameSync(offline, source)
+      await w.manager.change('template', target)
+      expect(entries.map(entry => fs.readFileSync(path.join(target, entry.path), 'utf8'))).toEqual(['甲内容', '乙内容'])
+      expect(entries.some(entry => fs.existsSync(path.join(target, entry.staging)))).toBe(false)
+      expect(fs.existsSync(manifest)).toBe(false)
+    } finally { w.cleanup() }
+  })
+  it.each(['all aliases remain', 'one alias already removed'])('#63 adopts published templates offline and cleans only aliases on restart: %s', async scenario => {
     const w = workspace()
     try {
       const source = path.join(w.root, 'source-templates'), target = path.join(w.root, 'destination')
@@ -503,6 +546,8 @@ describe('#44 template move interrupted before the pointer is written', () => {
         expect(fs.statSync(staging, { bigint: true })).toMatchObject({ dev: identity.dev, ino: identity.ino })
         return { final, staging, identity, content: fs.readFileSync(final, 'utf8') }
       })
+      const oneAliasRemoved = scenario === 'one alias already removed'
+      if (oneAliasRemoved) fs.rmSync(copies[0].staging)
       w.manager.close(); fs.renameSync(source, `${source}-offline`)
       w.manager = new StorageManager(w.system, w.projects)
       expect(w.manager.unavailable()).toContain('template')
@@ -512,7 +557,7 @@ describe('#44 template move interrupted before the pointer is written', () => {
       expect(w.manager.service.templateRoot).toBe(fs.realpathSync(target))
       expect(JSON.parse(fs.readFileSync(w.manager.configPath, 'utf8')).template).toBe(fs.realpathSync(target))
       expect(fs.readFileSync(manifest, 'utf8')).toBe(recorded)
-      for (const copy of copies) expect(fs.existsSync(copy.staging)).toBe(true)
+      expect(copies.map(copy => fs.existsSync(copy.staging))).toEqual([!oneAliasRemoved, true])
       for (let n = 0; n < 2; n++) {
         reopen(w)
         for (const copy of copies) {

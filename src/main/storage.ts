@@ -271,11 +271,27 @@ export class StorageManager {
     const target = inside(directory, file.path, '模板')
     return { staging, published: path.relative(staging, target) !== '' && stat.isFile() && isFile(target) && this.sameFile(staging, target) }
   }
-  private hasUnfinishedTemplateMigration(directory: string) {
+  private async hasUnfinishedTemplateMigration(directory: string) {
     try {
       if (!fs.statSync(this.templateManifestPath(directory), { throwIfNoEntry: false })) return false
       const manifest = this.readTemplateManifest(directory)
-      return !manifest || manifest.files.some(file => this.templateStagingState(directory, file)?.published === false)
+      if (!manifest) return true
+
+      const withoutStaging: TemplateManifest['files'] = []
+      for (const file of manifest.files) {
+        const state = this.templateStagingState(directory, file)
+        if (state?.published === false) return true
+        if (!state) withoutStaging.push(file)
+      }
+      // A manifest with no staging files can be left behind by a rollback.
+      if (withoutStaging.length === manifest.files.length) return false
+
+      // A missing staging name can mean that the file was cleaned up or never copied.
+      for (const file of withoutStaging) {
+        const target = inside(directory, file.path, '模板')
+        if (!isFile(target) || await fileDigest(target) !== file.sha256) return true
+      }
+      return false
     } catch { return true /* Unreadable or unsafe paths cannot prove that the copies were published. */ }
   }
   private clearCommittedTemplateManifest(directory: string) {
@@ -326,7 +342,7 @@ export class StorageManager {
     const sourceRoot = this.locations.template
     if (!isDirectory(sourceRoot)) {
       // Do not reclassify an unfinished move as committed when its source cannot be read.
-      if (this.hasUnfinishedTemplateMigration(directory)) throw new Error('所选目录包含未完成的模板迁移，请先恢复原模板存储位置后重试')
+      if (await this.hasUnfinishedTemplateMigration(directory)) throw new Error('所选目录包含未完成的模板迁移，请先恢复原模板存储位置后重试')
       // Nothing can be copied from an unreachable folder; point at the folder the user chose instead.
       this.write(next)
       this.service.templateRoot = directory

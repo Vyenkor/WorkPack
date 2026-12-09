@@ -10,5 +10,5 @@
     "lib": ["ES2022", "DOM"],
     "types": ["node", "vite/client"]
   },
-  "include": ["src/**/*.ts", "src/**/*.vue", "electron.vite.config.ts", "tests/**/*.ts", "playwright.config.ts"]
+  "include": ["src/**/*.ts", "src/**/*.vue", "experiments/**/*.ts", "electron.vite.config.ts", "tests/**/*.ts", "playwright.config.ts"]
 }

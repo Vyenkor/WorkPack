@@ -3,8 +3,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import ActionMenu from './components/ActionMenu.vue'
 import ItemChecklist from './components/ItemChecklist.vue'
 import NavIcon from './components/NavIcon.vue'
+import OutputLibraryPanel from './components/OutputLibraryPanel.vue'
 import UiIcon from './components/UiIcon.vue'
 import workpackLogo from './assets/workpack-logo.png'
+import { defaultOutputLibraryFilters, type OutputLibraryRow } from './output-library'
 import {
   gaps,
   defaultPendingFilter,
@@ -67,8 +69,24 @@ const busy = ref(false)
 const errorMessage = ref('')
 const search = ref('')
 const globalSearchInput = ref<HTMLInputElement | null>(null)
+const libraryTabs = [{ id: 'templates', label: '模板文件' }, { id: 'outputs', label: '产出文件' }] as const
+const libraryTab = ref<(typeof libraryTabs)[number]['id']>('templates')
 const librarySearch = ref('')
 const libraryCategory = ref<string | null>(null)
+const outputLibraryRows: readonly OutputLibraryRow[] = []
+const outputLibraryFilters = ref(defaultOutputLibraryFilters())
+
+function navigateLibraryTabs(event: KeyboardEvent) {
+  const tablist = event.currentTarget as HTMLElement
+  if (!(event.target instanceof HTMLButtonElement) || event.target.role !== 'tab') return
+  if (event.key === 'Home') libraryTab.value = 'templates'
+  else if (event.key === 'End') libraryTab.value = 'outputs'
+  else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') libraryTab.value = libraryTab.value === 'templates' ? 'outputs' : 'templates'
+  else return
+  event.preventDefault()
+  tablist.querySelector<HTMLButtonElement>(`#library-tab-${libraryTab.value}`)?.focus()
+}
+
 const statusOptions: { value: CompletionFilter; label: string }[] = [{ value: 'all', label: '全部' }, { value: 'open', label: '未完成' }, { value: 'done', label: '已完成' }]
 const storageKinds: { key: keyof StorageLocations; label: string }[] = [{ key: 'project', label: '项目存储位置' }, { key: 'template', label: '模板存储位置' }, { key: 'workspace', label: '工作空间数据位置' }]
 const filteredLibrary = computed(() => snapshot.value.templates.filter(file =>
@@ -682,11 +700,24 @@ onBeforeUnmount(() => {
           </section>
 
           <section v-else-if="view === 'templates'" class="page-section library-page">
-            <div class="page-heading"><h1>文件库</h1><div class="heading-actions"><button class="button secondary" @click="openCategoryModal()">新建分类</button><button class="button primary" @click="openTemplateModal()"><UiIcon name="plus" />添加文件模板</button></div></div>
+            <div class="page-heading"><h1>文件库</h1><div v-if="libraryTab === 'templates'" class="heading-actions"><button class="button secondary" @click="openCategoryModal()">新建分类</button><button class="button primary" @click="openTemplateModal()"><UiIcon name="plus" />添加文件模板</button></div></div>
+            <div class="status-tabs" role="tablist" aria-label="文件库视图" @keydown="navigateLibraryTabs">
+              <button v-for="tab in libraryTabs" :id="`library-tab-${tab.id}`" :key="tab.id" type="button" role="tab"
+                :aria-controls="`library-panel-${tab.id}`" :aria-selected="libraryTab === tab.id"
+                :tabindex="libraryTab === tab.id ? 0 : -1" :class="{ active: libraryTab === tab.id }"
+                @click="libraryTab = tab.id">{{ tab.label }}</button>
+            </div>
+            <div v-show="libraryTab === 'templates'" id="library-panel-templates" role="tabpanel" aria-labelledby="library-tab-templates">
+            <template v-if="libraryTab === 'templates'">
             <div class="library-note"><UiIcon name="info" /><span>待办清单由各事项单独管理。</span></div>
             <div class="filter-bar library-filters"><label class="filter-search"><UiIcon name="search" /><input v-model="librarySearch" type="search" aria-label="搜索文件模板" placeholder="搜索文件模板"></label><div class="category-filters" role="group" aria-label="文件分类"><button :class="{ active: libraryCategory === null }" :aria-pressed="libraryCategory === null" @click="libraryCategory = null">全部 {{ snapshot.templates.length }}</button><button :class="{ active: libraryCategory === '' }" :aria-pressed="libraryCategory === ''" @click="libraryCategory = ''">未分类 {{ snapshot.templates.filter(file => !file.categoryId).length }}</button><button v-for="category in snapshot.categories" :key="category.id" :aria-pressed="libraryCategory === category.id" :class="{ active: libraryCategory === category.id }" @click="libraryCategory = category.id">{{ category.name }} {{ snapshot.templates.filter(file => file.categoryId === category.id).length }}</button></div><ActionMenu v-if="selectedCategory" label="分类操作"><button @click="openCategoryModal(selectedCategory)">重命名</button><button class="danger" @click="deleteCategory(selectedCategory!)">删除分类</button></ActionMenu></div>
             <div class="table-wrap"><table class="library-table"><thead><tr><th>模板名称</th><th>分类</th><th>模板文件</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="file in filteredLibrary" :key="file.id"><td><div class="library-name"><span class="file-tile"><UiIcon name="file" /></span><button class="title-button" :title="file.purpose || file.name" @click="openTemplateModal(file)">{{ file.name }}</button></div></td><td><span class="tag neutral">{{ categoryName(file.categoryId) }}</span></td><td><span v-for="asset in file.assets" :key="asset.id" class="library-asset" :title="asset.path"><UiIcon name="file" />{{ asset.name }}</span><span v-if="!file.assets.length" class="muted">未导入</span></td><td><span class="availability" :class="{ ok: templateStatus(file) === '可用', warning: templateStatus(file) === '失效' }"><i></i>{{ templateStatus(file) }}</span></td><td><div class="inline-actions"><button class="button secondary small" :disabled="busy || !file.assets.length || file.assets.some(asset => !asset.exists)" @click="exportTemplate(file)">导出</button><ActionMenu :label="`${file.name}操作`" :disabled="busy"><button @click="openTemplateModal(file)"><UiIcon name="edit" />编辑模板</button><button @click="importTemplateAssets(file)"><UiIcon name="upload" />导入模板</button><button v-for="asset in file.assets" :key="asset.id" @click="removeTemplateAsset(asset.id)"><UiIcon name="file" />{{ file.assets.length > 1 ? `移除 ${asset.name}` : '移除模板文件' }}</button><hr><button class="danger" @click="deleteTemplate(file)">删除模板</button></ActionMenu></div></td></tr></tbody></table></div>
             <div v-if="!filteredLibrary.length" class="empty"><UiIcon name="library" class="empty-icon" /><h3>{{ snapshot.templates.length ? '没有符合条件的模板' : '文件库还没有文件' }}</h3><button v-if="librarySearch || libraryCategory !== null" class="button secondary" @click="librarySearch = ''; libraryCategory = null">清除筛选</button></div><div class="list-footer">共 {{ filteredLibrary.length }} 个模板</div>
+            </template>
+            </div>
+            <div v-show="libraryTab === 'outputs'" id="library-panel-outputs" role="tabpanel" aria-labelledby="library-tab-outputs">
+              <OutputLibraryPanel v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" :rows="outputLibraryRows" :projects="snapshot.projects" />
+            </div>
           </section>
 
           <section v-else-if="view === 'settings'" class="page-section settings-page">

@@ -3,7 +3,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { WorkPackService } from '../src/main/service'
-import { gaps, progress } from '../src/shared/model'
+import { defaultOutputLibraryFilters, filterOutputLibrary, outputEventOptions, type OutputLibraryRow } from '../src/renderer/src/output-library'
+import { gaps, progress, type Project } from '../src/shared/model'
 
 describe('file library and event checklists', () => {
   it('starts empty without touching the previous database, copies selected files, and keeps each checklist independent', () => {
@@ -96,6 +97,45 @@ describe('file library and event checklists', () => {
       service.deleteLibraryFile(fileB.id)
       expect(service.snapshot().templates).toEqual([])
     } finally { service.close(); fs.rmSync(root, { recursive: true, force: true }) }
+  })
+})
+
+describe('output file library', () => {
+  const first: OutputLibraryRow = {
+    id: 'one', name: '签收单', projectId: 'alpha', projectName: '项目甲', customer: ' 客户甲 ',
+    eventId: 'alpha-delivery', eventName: '交付', currentVersion: 2
+  }
+  const outputs: OutputLibraryRow[] = [
+    first,
+    { ...first, id: 'two', eventId: 'alpha-archive', eventName: '归档' },
+    { ...first, id: 'three', projectId: 'beta', projectName: '项目乙', eventId: 'beta-delivery' },
+    { ...first, id: 'four', projectId: 'gamma', projectName: '项目丙', customer: '客户丙', eventId: 'gamma-delivery' }
+  ]
+
+  it('combines the project, customer and matter filters', () => {
+    const filters = defaultOutputLibraryFilters()
+    expect(filterOutputLibrary(outputs, filters)).toEqual(outputs)
+    expect(filterOutputLibrary(outputs, { ...filters, projectId: 'alpha' }).map(row => row.id)).toEqual(['one', 'two'])
+    expect(filterOutputLibrary(outputs, { ...filters, customer: '客户甲' }).map(row => row.id)).toEqual(['one', 'two', 'three'])
+    expect(filterOutputLibrary(outputs, { ...filters, eventId: 'alpha-delivery' })).toEqual([first])
+    const scope = { projectId: 'alpha', customer: '客户甲', eventId: 'alpha-delivery' }
+    expect(filterOutputLibrary(outputs, scope)).toEqual([first])
+    expect(filterOutputLibrary(outputs, { ...scope, customer: '客户丙' })).toEqual([])
+    expect(filterOutputLibrary([], scope)).toEqual([])
+  })
+
+  it('scopes identically named matters by project and customer', () => {
+    function project(id: string, name: string, customer: string): Project {
+      return { id, name, customer, contact: '', owner: '', note: '', folder: '', folderExists: true,
+        events: [{ id: `${id}-delivery`, name: '交付', projectId: id, templateId: '', templateIds: [], date: '', owner: '', items: [] }] }
+    }
+    const projects = [project('alpha', '项目甲', ' 客户甲 '), project('beta', '项目乙', '客户乙')]
+    expect(outputEventOptions(projects, { projectId: '', customer: '' })).toEqual([
+      { id: 'alpha-delivery', name: '项目甲 · 交付' }, { id: 'beta-delivery', name: '项目乙 · 交付' }
+    ])
+    expect(outputEventOptions(projects, { projectId: '', customer: '客户乙' })).toEqual([{ id: 'beta-delivery', name: '项目乙 · 交付' }])
+    expect(outputEventOptions(projects, { projectId: 'alpha', customer: '客户甲' })).toEqual([{ id: 'alpha-delivery', name: '交付' }])
+    expect(outputEventOptions(projects, { projectId: 'alpha', customer: '客户乙' })).toEqual([])
   })
 })
 

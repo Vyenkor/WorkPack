@@ -529,6 +529,49 @@ describe('#44 template move interrupted before the pointer is written', () => {
       expect(fs.existsSync(manifest)).toBe(false)
     } finally { w.cleanup() }
   })
+  it.each(['new template', 'replacement file'])('#63 rejects an offline recovery missing a template imported after interruption: %s', async scenario => {
+    const w = workspace()
+    try {
+      const source = path.join(w.root, 'source-templates'), target = path.join(w.root, 'destination'), offline = source + '-offline'
+      fs.mkdirSync(source); fs.mkdirSync(target)
+      await w.manager.change('template', source)
+      const templates = seedTemplates(w)
+      await interruptMove(w, target)
+      const manifest = path.join(target, '.workpack-templates.migrating'), recorded = fs.readFileSync(manifest, 'utf8')
+      const entries = (JSON.parse(recorded) as { files: Array<{ path: string; staging: string }> }).files
+      const service = w.manager.service
+      let templateId = templates[0].id
+      if (scenario === 'new template') {
+        service.saveLibraryFile({ name: '新增模板', purpose: '', categoryId: null })
+        templateId = service.snapshot().templates.find(t => t.name === '新增模板')!.id
+      } else service.removeTemplateAsset(templates[0].assets[0].id)
+      service.importLibraryFile(templateId, [file(w.root, '新增文件.docx', '新增内容')])
+      const asset = service.snapshot().templates.find(t => t.id === templateId)!.assets[0]
+      expect(fs.existsSync(path.join(target, asset.path))).toBe(false)
+
+      w.manager.close(); fs.renameSync(source, offline)
+      w.manager = new StorageManager(w.system, w.projects)
+      const config = fs.readFileSync(w.manager.configPath, 'utf8')
+      for (let n = 0; n < 2; n++) {
+        await expect(w.manager.change('template', target)).rejects.toThrow('未完成的模板迁移')
+        expect(fs.readFileSync(w.manager.configPath, 'utf8')).toBe(config)
+        expect(w.manager.locations.template).toBe(source)
+        expect(w.manager.service.templateRoot).toBe(source)
+        expect(fs.readFileSync(manifest, 'utf8')).toBe(recorded)
+        for (const entry of entries) {
+          expect(fs.readFileSync(path.join(target, entry.staging), 'utf8')).toBe(fs.readFileSync(path.join(target, entry.path), 'utf8'))
+        }
+        reopen(w)
+      }
+      fs.renameSync(offline, source)
+      await w.manager.change('template', target)
+      expect(w.manager.locations.template).toBe(fs.realpathSync(target))
+      expect(fs.readFileSync(path.join(target, asset.path), 'utf8')).toBe('新增内容')
+      expect(w.manager.service.snapshot().templates.flatMap(t => t.assets).every(a => a.exists)).toBe(true)
+      expect(entries.some(entry => fs.existsSync(path.join(target, entry.staging)))).toBe(false)
+      expect(fs.existsSync(manifest)).toBe(false)
+    } finally { w.cleanup() }
+  })
   it.each(['all aliases remain', 'one alias already removed'])('#63 adopts published templates offline and cleans only aliases on restart: %s', async scenario => {
     const w = workspace()
     try {

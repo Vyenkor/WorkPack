@@ -291,6 +291,10 @@ export class StorageManager {
         const target = inside(directory, file.path, '模板')
         if (!isFile(target) || await fileDigest(target) !== file.sha256) return true
       }
+      // Imports can change the template library after this migration was interrupted.
+      for (const asset of this.service.snapshot().templates.flatMap(template => template.assets)) {
+        if (!isFile(inside(directory, asset.path, '模板'))) return true
+      }
       return false
     } catch { return true /* Unreadable or unsafe paths cannot prove that the copies were published. */ }
   }

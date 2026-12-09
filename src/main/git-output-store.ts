@@ -96,6 +96,14 @@ async function ensureDirectory(directory: string) {
   if (!(await fs.lstat(directory)).isDirectory()) throw new Error('受管 Git 路径必须是普通目录')
 }
 
+async function statIfPresent(file: string) {
+  try { return await fs.lstat(file) }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
 async function readMarker(file: string) {
   const stat = await fs.lstat(file)
   if (!stat.isFile() || stat.size > metadataLimit) throw new Error('项目或 Git 仓库标记无效')
@@ -116,11 +124,11 @@ export class GitOutputStore {
     if (await readMarker(path.join(root, '.workpack-project.json')) !== id.parse(projectId)) throw new Error('项目目录与项目标识不匹配')
     const managed = path.join(root, '.workpack'), repository = path.join(managed, 'outputs-repo')
     if (create) await ensureDirectory(managed)
-    if (!(await fs.lstat(managed)).isDirectory()) throw new Error('受管 Git 路径必须是普通目录')
-    const current = await fs.lstat(repository).catch(error => {
-      if (error.code === 'ENOENT') return null
-      throw error
-    })
+    const parent = await statIfPresent(managed)
+    if (!parent) throw new Error('受管 Git 仓库缺失，请恢复原项目仓库')
+    if (!parent.isDirectory()) throw new Error('受管 Git 路径必须是普通目录')
+    const current = await statIfPresent(repository)
+    if (!current && !create) throw new Error('受管 Git 仓库缺失，请恢复原项目仓库')
     if (!current && create) {
       const temporary = await fs.mkdtemp(path.join(managed, 'init-'))
       try {

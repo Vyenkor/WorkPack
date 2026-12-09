@@ -50,6 +50,12 @@ export class OutputRecoveryProbe {
     return this.db.prepare('SELECT * FROM operations WHERE id = ?').get(id) as Operation | undefined
   }
 
+  private lastRegisteredCommit(projectId: string) {
+    const latest = this.db.prepare('SELECT commitId FROM versions WHERE projectId = ? ORDER BY rowid DESC LIMIT 1')
+      .get(projectId) as { commitId: string } | undefined
+    return latest?.commitId ?? null
+  }
+
   private staged(id: string) { return path.join(this.workspace, 'staging', `${id}.ready`) }
 
   private async cleanup(id: string) {
@@ -94,13 +100,16 @@ export class OutputRecoveryProbe {
       return JSON.parse(operation.receipt) as Version
     }
 
-    const store = await GitOutputStore.open(this.git, project.directory, project.id)
-    const head = await store.head()
+    const registered = this.lastRegisteredCommit(project.id)
     let prepared = operation.prepared ? JSON.parse(operation.prepared) as PreparedOutput : undefined
+    if (prepared && prepared.previous !== registered) throw new Error('受管 Git 引用已变化，请检查项目仓库')
+    // A missing repository is recoverable only before any version or prepared commit exists.
+    const store = await GitOutputStore.open(this.git, project.directory, project.id, registered === null && !prepared)
+    const head = await store.head()
     if (prepared && head === prepared.commit) {
       await store.verify(prepared)
     } else {
-      if (prepared && head !== prepared.previous) throw new Error('受管 Git 引用已变化，请检查项目仓库')
+      if (head !== registered) throw new Error('受管 Git 引用已变化，请检查项目仓库')
       const file = await this.stage(operation, source, prepared?.manifest.sha256)
       const sha256 = await sha256File(file)
       if (prepared && sha256 !== prepared.manifest.sha256) throw new Error('暂存文件校验失败，请检查项目仓库')

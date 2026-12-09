@@ -17,15 +17,26 @@ const events = computed(() => outputEventOptions(props.projects, filters.value))
 const visibleRows = computed(() => filterOutputLibrary(props.rows, filters.value))
 const filtersActive = computed(() => Object.values(filters.value).some(Boolean))
 
-watch(events, options => {
-  const { eventId } = filters.value
-  if (eventId && !options.some(event => event.id === eventId)) filters.value = { ...filters.value, eventId: '' }
+watch([() => props.projects, filters], ([projects, current]) => {
+  const projectId = projects.some(project => project.id === current.projectId) ? current.projectId : ''
+  const customer = customers.value.includes(current.customer) ? current.customer : ''
+  const options = outputEventOptions(projects, { projectId, customer })
+  const eventId = options.some(event => event.id === current.eventId) ? current.eventId : ''
+  if (projectId !== current.projectId || customer !== current.customer || eventId !== current.eventId) {
+    filters.value = { projectId, customer, eventId }
+  }
 }, { immediate: true })
 
-function updateFilter(key: keyof OutputLibraryFilters, event: Event) {
-  const value = (event.currentTarget as HTMLSelectElement).value
-  filters.value = { ...filters.value, [key]: value }
+function filterControl(key: keyof OutputLibraryFilters) {
+  return computed({
+    get: () => filters.value[key],
+    set: value => { filters.value = { ...filters.value, [key]: value } }
+  })
 }
+
+const selectedProject = filterControl('projectId')
+const selectedCustomer = filterControl('customer')
+const selectedEvent = filterControl('eventId')
 
 function clearFilters() {
   filters.value = defaultOutputLibraryFilters()
@@ -34,15 +45,15 @@ function clearFilters() {
 
 <template>
   <div class="filter-bar output-library-filters" role="group" aria-label="产出筛选">
-    <select :value="filters.projectId" aria-label="项目" @change="updateFilter('projectId', $event)">
+    <select v-model="selectedProject" aria-label="项目">
       <option value="">全部项目</option>
       <option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option>
     </select>
-    <select :value="filters.customer" aria-label="客户" @change="updateFilter('customer', $event)">
+    <select v-model="selectedCustomer" aria-label="客户">
       <option value="">全部客户</option>
       <option v-for="customer in customers" :key="customer" :value="customer">{{ customer }}</option>
     </select>
-    <select :value="filters.eventId" aria-label="事项" @change="updateFilter('eventId', $event)">
+    <select v-model="selectedEvent" aria-label="事项">
       <option value="">全部事项</option>
       <option v-for="event in events" :key="event.id" :value="event.id">{{ event.name }}</option>
     </select>

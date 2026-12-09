@@ -267,6 +267,30 @@ def test_versions_and_recovery(executable, root, system_git):
     repeated = pair([duplicate, duplicate])
     require(repeated[0] == repeated[1] and repeated[0]['version'] == 11, 'Concurrent retries did not return one version')
 
+    missing_repository = str(uuid.uuid4())
+    offline_repository = probe.repository.with_name('outputs-repo-offline')
+    probe.repository.rename(offline_repository)
+    try:
+        probe.save(second, missing_repository, fail='受管 Git 仓库缺失')
+        require(not probe.repository.exists(), 'A missing repository was silently recreated')
+        require(probe.pending(missing_repository) == (None, None), 'A version was prepared or recorded while the repository was missing')
+    finally:
+        offline_repository.rename(probe.repository)
+    restored = probe.save(second, missing_repository)['result']
+    require(restored['version'] == 12, 'Restoring the original repository did not preserve the next version')
+    historical, _ = probe.export(1, '恢复原仓库后导出 V1.docx')
+    require(digest(historical) == digest(first), 'The original history changed after repository recovery')
+
+    stale_reference = str(uuid.uuid4())
+    probe.git(git['executable'], 'update-ref', 'refs/heads/main', repeated[0]['commit'], restored['commit'])
+    try:
+        probe.save(second, stale_reference, fail='引用已变化')
+        require(probe.pending(stale_reference) == (None, None), 'A version was prepared or recorded on stale Git history')
+        require(probe.git(git['executable'], 'rev-parse', 'refs/heads/main') == repeated[0]['commit'], 'A blocked save published an unrelated history')
+    finally:
+        probe.git(git['executable'], 'update-ref', 'refs/heads/main', restored['commit'], repeated[0]['commit'])
+    require(probe.save(second, stale_reference)['result']['version'] == 13, 'Restoring the registered Git reference did not allow retry')
+
     coexist = test_isolation(probe, git, system_git)
     bundled_git = Path(git['executable'])
     temporary_name = bundled_git.with_suffix('.m0-withheld')
@@ -281,7 +305,8 @@ def test_versions_and_recovery(executable, root, system_git):
     return {'bundled': git, 'coexistence': coexist, 'isolatedPath': True,
             'checks': ['Chinese/spaced paths', 'DOCX to PDF history and SHA-256', 'exclusive export',
                        'before-publish, after-publish, and after-record interruption', 'reselection', 'reference divergence',
-                       'missing Git object', 'same-project serialization and concurrent retry', 'missing packaged Git']}
+                       'missing Git object', 'same-project serialization and concurrent retry',
+                       'missing original repository', 'stale registered Git reference', 'missing packaged Git']}
 
 
 def benchmark(executable, root, quick):

@@ -266,6 +266,19 @@ test('file library switches views and keeps independent filters for the session'
   for (const filter of [project, customer, matter]) await expect(filter).toHaveValue('')
   await templateTab.click()
   await expect(templateSearch).toHaveValue('签收')
+
+  await outputTab.click()
+  await project.selectOption({ label: '第二项目' })
+  await customer.selectOption({ label: '第二客户' })
+  await matter.selectOption({ label: '第二批交付' })
+  await nav('项目').click()
+  await page.getByRole('button', { name: '第二项目操作' }).click()
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByRole('button', { name: '删除项目', exact: true }).click()
+  await expect(page.getByRole('button', { name: '第二项目操作' })).toHaveCount(0)
+  await nav('文件库').click()
+  for (const filter of [project, customer, matter]) await expect(filter).toHaveJSProperty('selectedIndex', 0)
+  await expect(output.getByRole('button', { name: '清除筛选' })).toHaveCount(0)
 })
 
 test('all pages and dialogs fit supported window sizes with real content', async ({}, info) => {

@@ -15,7 +15,9 @@
     "test": "node scripts/test.cjs",
     "test:e2e": "npm run build && playwright test",
     "pack": "npm run build && electron-builder --win --dir --publish never",
-    "dist": "npm run build && electron-builder --win nsis --publish never"
+    "dist": "npm run build && electron-builder --win nsis --publish never",
+    "dist:m0-git": "npm run typecheck && node scripts/m0-git-build.cjs",
+    "test:m0-git": "python scripts/m0-git-verify.py"
   },
   "dependencies": {
     "better-sqlite3": "^12.0.0",

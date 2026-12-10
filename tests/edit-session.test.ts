@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { EditSessionManager, isEditorLockFileName } from '../src/main/edit-session'
+import { EditSessionManager, isEditorLockFileName, normalizeDraftFileName } from '../src/main/edit-session'
 import { EditorDetector } from '../src/main/editor-detector'
 import { WorkPackService } from '../src/main/service'
 import { fileDigest } from '../src/main/storage'
@@ -43,14 +43,21 @@ afterEach(() => {
 })
 
 describe('EditSessionManager', () => {
-  it('recognizes MS Word, WPS, and ONLYOFFICE lock filenames', () => {
+  it('recognizes MS Word, WPS, and ONLYOFFICE lock filenames and preserves source extensions on rename', () => {
     expect(isEditorLockFileName('~$合同模板.docx')).toBe(true)
     expect(isEditorLockFileName('.~合同模板.docx')).toBe(true)
     expect(isEditorLockFileName('.~lock.合同模板.docx#')).toBe(true)
     expect(isEditorLockFileName('合同模板.docx')).toBe(false)
+
+    expect(normalizeDraftFileName('项目A合同', '合同模板.docx')).toBe('项目A合同.docx')
+    expect(normalizeDraftFileName('项目A合同.DOCX', '合同模板.docx')).toBe('项目A合同.docx')
+    expect(normalizeDraftFileName('项目A合同 v1.2', '合同模板.docx')).toBe('项目A合同 v1.2.docx')
+    expect(() => normalizeDraftFileName('项目A合同.pdf', '合同模板.docx')).toThrow(/保留源格式（\.docx）/)
+    expect(() => normalizeDraftFileName('项目A合同.txt', '合同模板.docx')).toThrow(/保留源格式（\.docx）/)
+    expect(() => normalizeDraftFileName('.docx', '合同模板.docx')).toThrow(/文件名不能为空/)
   })
 
-  it('edits template via isolated project draft, saves output into project folder, and never mutates the template original', async () => {
+  it('edits template via isolated project draft, blocks locked/unsaved commits, saves searchable output, and preserves template original', async () => {
     const fixture = makeFixture()
     const originalTemplateHash = await fileDigest(fixture.templateAssetPath)
     const launchedFiles: string[] = []
@@ -64,34 +71,49 @@ describe('EditSessionManager', () => {
       expect(launchedFiles).toHaveLength(1)
       const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
       expect(launchedFiles[0]).toBe(draftFullPath)
-      // Must NEVER pass the template original path to the external editor.
+      expect(session.draftFullPath).toBe(draftFullPath)
       expect(launchedFiles[0]).not.toBe(fixture.templateAssetPath)
       expect(session.modified).toBe(false)
 
-      // Simulate Word/WPS atomic replace save (write temp file then rename over draft).
+      // 1. Attempting to commit before any external save (or after Save-As to another file) must fail cleanly.
+      const saveAsExtra = path.join(path.dirname(draftFullPath), '另存副本.docx')
+      fs.writeFileSync(saveAsExtra, Buffer.from('SAVED-ELSEWHERE'))
+      await expect(manager.commit({ sessionId: session.id, completePrepTask: true }))
+        .rejects.toThrow(new RegExp(path.basename(draftFullPath)))
+      fs.unlinkSync(saveAsExtra)
+      expect(service.listEditSessions()).toHaveLength(1)
+      expect(service.snapshot().projects[0].events[0].items[0].tasks[0].done).toBe(false)
+      expect(service.snapshot().outputs).toHaveLength(0)
+
+      // 2. Simulate Word/WPS atomic replace save while lock file is still held.
+      const lockFile = path.join(path.dirname(draftFullPath), '~$合同模板.docx')
+      fs.writeFileSync(lockFile, 'lock')
       const tempFile = path.join(path.dirname(draftFullPath), 'word-save.tmp')
       fs.writeFileSync(tempFile, Buffer.from('PROJECT-A-CUSTOMIZED-CONTRACT'))
       fs.renameSync(tempFile, draftFullPath)
 
-      const probed = await manager.probe(session.id)
-      expect(probed.modified).toBe(true)
-      expect(probed.currentSha256).not.toBe(probed.initialSha256)
+      const lockedProbe = await manager.probe(session.id)
+      expect(lockedProbe.locked).toBe(true)
+      expect(lockedProbe.modified).toBe(true)
 
-      // Simulate lock file detection while Word/WPS holds the document open.
-      const lockFile = path.join(path.dirname(draftFullPath), '~$合同模板.docx')
-      fs.writeFileSync(lockFile, 'lock')
-      expect((await manager.probe(session.id)).locked).toBe(true)
+      // Attempting to commit while document is locked MUST fail and keep draft/session/task intact.
+      await expect(manager.commit({ sessionId: session.id, completePrepTask: true }))
+        .rejects.toThrow(/打开或处于占用状态/)
+      expect(fs.existsSync(draftFullPath)).toBe(true)
+      expect(service.listEditSessions()).toHaveLength(1)
+      expect(service.snapshot().projects[0].events[0].items[0].tasks[0].done).toBe(false)
+      expect(service.snapshot().outputs).toHaveLength(0)
+
+      // 3. Release lock file and commit successfully.
       fs.unlinkSync(lockFile)
       expect((await manager.probe(session.id)).locked).toBe(false)
-
-      // Commit the edited draft into the project's event item folder.
       await manager.commit({ sessionId: session.id, completePrepTask: true })
 
       // Draft directory is cleaned up and DB session is removed.
       expect(fs.existsSync(path.dirname(draftFullPath))).toBe(false)
       expect(service.listEditSessions()).toHaveLength(0)
 
-      // New edited file is saved inside the project folder as a distinct attachment (does not overwrite earlier file).
+      // New edited file is saved inside project folder AND registered in snapshot.outputs.
       const after = service.snapshot()
       const item = after.projects[0].events[0].items[0]
       expect(item.attachments).toHaveLength(2)
@@ -100,6 +122,21 @@ describe('EditSessionManager', () => {
       expect(fs.readFileSync(savedFullPath, 'utf8')).toBe('PROJECT-A-CUSTOMIZED-CONTRACT')
       expect(item.tasks.find(task => task.position === 0)?.done).toBe(true)
 
+      expect(after.outputs).toHaveLength(1)
+      const output = after.outputs[0]
+      expect(output.projectId).toBe(fixture.projectId)
+      expect(output.eventId).toBe(fixture.eventId)
+      expect(output.itemId).toBe(fixture.itemId)
+      expect(output.attachmentId).toBe(savedAttachment.id)
+      expect(output.currentVersion).toBe(1)
+      expect(output.exists).toBe(true)
+      expect(service.outputPath(output.id)).toBe(savedFullPath)
+
+      // Updating event date keeps output path valid.
+      service.updateEvent({ id: fixture.eventId, projectId: fixture.projectId, name: '设备交付', date: '2026-12-10', owner: '张三' })
+      expect(service.snapshot().outputs[0].exists).toBe(true)
+      expect(fs.readFileSync(service.outputPath(output.id), 'utf8')).toBe('PROJECT-A-CUSTOMIZED-CONTRACT')
+
       // Template original remains byte-for-byte identical.
       expect(await fileDigest(fixture.templateAssetPath)).toBe(originalTemplateHash)
     } finally {
@@ -107,7 +144,7 @@ describe('EditSessionManager', () => {
     }
   })
 
-  it('starts a project edit from File Library by creating or reusing the event item and rolls back if editor launch fails', async () => {
+  it('rolls back newly created item and tasks when editor detection or rename validation fails from File Library', async () => {
     const fixture = makeFixture()
     const secondTemplateSource = path.join(root, '验收单.docx')
     fs.writeFileSync(secondTemplateSource, Buffer.from('ACCEPTANCE-TEMPLATE'))
@@ -115,19 +152,36 @@ describe('EditSessionManager', () => {
     const secondTemplateId = service.snapshot().templates.find(t => t.name === '现场验收单')!.id
     service.importLibraryFile(secondTemplateId, [secondTemplateSource])
 
-    const failingDetector = new EditorDetector({
-      openWithSystem: async () => { throw new Error('编辑器启动失败') }
+    // 1. Unavailable editor chosen from File Library must fail BEFORE leaving any item or task behind.
+    const unavailableDetector = new EditorDetector({
+      platform: 'win32',
+      env: {},
+      existsFile: () => false,
+      queryRegistry: async () => null
     })
-    const failingManager = new EditSessionManager(service, failingDetector)
-    await expect(failingManager.startTemplateEdit({ eventId: fixture.eventId, templateId: secondTemplateId })).rejects.toThrow('编辑器启动失败')
-    // Created item and draft session must both be rolled back cleanly.
+    const unavailableManager = new EditSessionManager(service, unavailableDetector)
+    await expect(unavailableManager.startTemplateEdit({
+      eventId: fixture.eventId,
+      templateId: secondTemplateId,
+      editorId: 'wps'
+    })).rejects.toThrow(/WPS Office 文字 当前不可用/)
     expect(service.snapshot().projects[0].events[0].items).toHaveLength(1)
     expect(service.listEditSessions()).toHaveLength(0)
-    failingManager.close()
+    unavailableManager.close()
 
+    // 2. Mismatched extension (.pdf for .docx) must also roll back any created item.
     const okDetector = new EditorDetector({ openWithSystem: async () => {} })
     const okManager = new EditSessionManager(service, okDetector)
     try {
+      await expect(okManager.startTemplateEdit({
+        eventId: fixture.eventId,
+        templateId: secondTemplateId,
+        fileName: '项目A验收单.pdf'
+      })).rejects.toThrow(/保留源格式（\.docx）/)
+      expect(service.snapshot().projects[0].events[0].items).toHaveLength(1)
+      expect(service.listEditSessions()).toHaveLength(0)
+
+      // 3. Valid name succeeds and creates the item + session.
       const session = await okManager.startTemplateEdit({ eventId: fixture.eventId, templateId: secondTemplateId, fileName: '项目A验收单' })
       expect(session.fileName).toBe('项目A验收单.docx')
       expect(service.snapshot().projects[0].events[0].items).toHaveLength(2)
@@ -135,6 +189,27 @@ describe('EditSessionManager', () => {
       expect(service.listEditSessions()).toHaveLength(0)
     } finally {
       okManager.close()
+    }
+  })
+
+  it('preserves draft files on disk when deleting an item that has an active edit session', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    try {
+      const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
+      fs.writeFileSync(draftFullPath, Buffer.from('UNSAVED-USER-DRAFT'))
+
+      service.deleteItem(fixture.itemId)
+      manager.pruneWatchers()
+
+      expect(service.listEditSessions()).toHaveLength(0)
+      // Draft file on disk MUST remain preserved rather than silently destroyed.
+      expect(fs.existsSync(draftFullPath)).toBe(true)
+      expect(fs.readFileSync(draftFullPath, 'utf8')).toBe('UNSAVED-USER-DRAFT')
+    } finally {
+      manager.close()
     }
   })
 
@@ -148,7 +223,6 @@ describe('EditSessionManager', () => {
     manager.close()
     service.close()
 
-    // Reopen service (simulating WorkPack restart).
     service = new WorkPackService(dataDir, undefined, { projectRoot })
     const reopenedManager = new EditSessionManager(service, detector)
     try {
@@ -157,7 +231,6 @@ describe('EditSessionManager', () => {
       expect(recovered[0].id).toBe(session.id)
       expect(recovered[0].modified).toBe(true)
 
-      // Queue a deferred cleanup and verify next launch cleans it.
       const strayDir = path.join(fixture.projectFolder, '.workpack', 'editing', 'stray-session')
       fs.mkdirSync(strayDir, { recursive: true })
       fs.writeFileSync(path.join(strayDir, 'leftover.docx'), 'tmp')
@@ -172,25 +245,33 @@ describe('EditSessionManager', () => {
     }
   })
 
-  it('supports editing an isolated copy of an existing attachment without mutating the original attachment', async () => {
+  it('bumps output version when editing an isolated copy of an existing output attachment', async () => {
     const fixture = makeFixture()
-    const attachment = service.snapshot().projects[0].events[0].items[0].attachments[0]
-    const attachmentFullPath = path.join(fixture.projectFolder, attachment.path)
-    const originalAttachmentHash = await fileDigest(attachmentFullPath)
-
     const onChanged = vi.fn()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
     const manager = new EditSessionManager(service, detector, onChanged)
     try {
-      const session = await manager.startAttachmentEdit({ attachmentId: attachment.id })
-      const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
-      fs.writeFileSync(draftFullPath, Buffer.from('REVISED-ATTACHMENT-COPY'))
-      await manager.probe(session.id)
-      await manager.commit({ sessionId: session.id })
+      // Create V1 from template
+      const v1Session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, v1Session.draftPath), Buffer.from('OUTPUT-V1'))
+      await manager.commit({ sessionId: v1Session.id })
+      const v1Output = service.snapshot().outputs[0]
+      expect(v1Output.currentVersion).toBe(1)
+
+      const v1AttachmentPath = path.join(fixture.projectFolder, v1Output.path)
+      const v1Hash = await fileDigest(v1AttachmentPath)
+
+      // Edit a copy of V1 attachment -> commit bumps output to V2 while V1 file remains untouched
+      const v2Session = await manager.startAttachmentEdit({ attachmentId: v1Output.attachmentId! })
+      fs.writeFileSync(path.join(fixture.projectFolder, v2Session.draftPath), Buffer.from('OUTPUT-V2'))
+      await manager.commit({ sessionId: v2Session.id })
 
       expect(onChanged).toHaveBeenCalled()
-      expect(await fileDigest(attachmentFullPath)).toBe(originalAttachmentHash)
-      expect(service.snapshot().projects[0].events[0].items[0].attachments).toHaveLength(2)
+      expect(await fileDigest(v1AttachmentPath)).toBe(v1Hash)
+      const after = service.snapshot()
+      expect(after.outputs).toHaveLength(1)
+      expect(after.outputs[0].currentVersion).toBe(2)
+      expect(fs.readFileSync(service.outputPath(after.outputs[0].id), 'utf8')).toBe('OUTPUT-V2')
     } finally {
       manager.close()
     }

@@ -32,17 +32,54 @@ function directoryHasLockFile(directory: string): boolean {
   }
 }
 
+function extraDraftFiles(directory: string, trackedName: string): string[] {
+  try {
+    return fs.readdirSync(directory).filter(entry =>
+      entry !== trackedName &&
+      !isEditorLockFileName(entry) &&
+      !/\.tmp$/i.test(entry)
+    )
+  } catch {
+    return []
+  }
+}
+
 function filePresent(filePath: string): boolean {
   try { return fs.statSync(filePath).isFile() } catch { return false }
 }
 
-function normalizeDraftFileName(requested: string | undefined, fallbackOriginal: string): string {
+/**
+ * Preserves the source file's extension during rename so raw DOCX/XLSX bytes
+ * are never written under a mismatched extension such as `.pdf`.
+ */
+export function normalizeDraftFileName(requested: string | undefined, fallbackOriginal: string): string {
   const base = safeFileName(path.basename(fallbackOriginal))
   if (!requested?.trim()) return base
-  const ext = path.extname(base)
+  const sourceExt = path.extname(base)
   const trimmed = requested.trim()
-  const withExt = ext && !path.extname(trimmed) ? `${trimmed}${ext}` : trimmed
-  return safeFileName(withExt)
+  if (!sourceExt) return safeFileName(trimmed)
+
+  if (trimmed.toLowerCase().endsWith(sourceExt.toLowerCase())) {
+    const stem = trimmed.slice(0, trimmed.length - sourceExt.length).trim()
+    if (!stem) throw new Error('文件名不能为空')
+    return safeFileName(`${stem}${sourceExt}`)
+  }
+
+  const extMatch = trimmed.match(/(\.[a-z][a-z0-9]{0,9})$/i)
+  if (extMatch) {
+    throw new Error(`重命名须保留源格式（${sourceExt}），不能直接修改为 ${extMatch[1]}；如需转换格式，请使用实际格式转换流程`)
+  }
+  return safeFileName(`${trimmed}${sourceExt}`)
+}
+
+async function isFileWriteLocked(filePath: string): Promise<boolean> {
+  try {
+    const handle = await fs.promises.open(filePath, 'r+')
+    await handle.close()
+    return false
+  } catch (error) {
+    return isBusyError(error)
+  }
 }
 
 async function digestWithRetry(filePath: string): Promise<{ sha256: string | null; busy: boolean }> {
@@ -70,12 +107,12 @@ async function stageReadableCopy(source: string, destination: string): Promise<s
       await fs.promises.rm(destination, { force: true }).catch(() => {})
       if (isBusyError(error)) {
         if (attempt + 1 < DIGEST_RETRY_COUNT) { await sleep(DIGEST_RETRY_DELAY_MS); continue }
-        throw new Error('文件仍在外部编辑器中打开，请先保存并关闭该文档后再保存到项目')
+        throw new Error('文档仍在外部编辑器中打开或处于占用状态，请先保存并关闭该文档后再保存到项目')
       }
       throw error
     }
   }
-  throw new Error('文件仍在外部编辑器中打开，请先保存并关闭该文档后再保存到项目')
+  throw new Error('文档仍在外部编辑器中打开或处于占用状态，请先保存并关闭该文档后再保存到项目')
 }
 
 interface WatchEntry {
@@ -106,6 +143,16 @@ export class EditSessionManager {
   restoreWatchers() {
     for (const session of this.service.listEditSessions()) {
       this.ensureWatcher(session)
+    }
+  }
+
+  pruneWatchers() {
+    const activeIds = new Set(this.service.listEditSessions().map(session => session.id))
+    for (const id of [...this.watchers.keys()]) {
+      if (!activeIds.has(id)) {
+        this.stopWatcher(id)
+        this.lockedState.delete(id)
+      }
     }
   }
 
@@ -164,20 +211,20 @@ export class EditSessionManager {
     editorId?: string
     cleanupItemOnFailure?: boolean
   }): Promise<EditSession> {
-    const projectRoot = this.service.projectPath(params.projectId)
     const sessionId = randomUUID()
-    const editingRoot = inside(projectRoot, path.join('.workpack', 'editing'))
-    const sessionDir = inside(projectRoot, path.join('.workpack', 'editing', sessionId))
-    const safeName = normalizeDraftFileName(params.fileName, path.basename(params.sourceFile))
-    const draftFile = inside(projectRoot, path.join('.workpack', 'editing', sessionId, safeName))
-    const draftRelativePath = path.relative(projectRoot, draftFile)
-
-    const preference = this.service.editorPreference()
-    const editor = await this.detector.resolve(params.editorId, preference)
-
+    let sessionDir: string | null = null
     let createdDir = false
     let insertedRecord = false
     try {
+      const preference = this.service.editorPreference()
+      const editor = await this.detector.resolve(params.editorId, preference)
+      const projectRoot = this.service.projectPath(params.projectId)
+      const editingRoot = inside(projectRoot, path.join('.workpack', 'editing'))
+      sessionDir = inside(projectRoot, path.join('.workpack', 'editing', sessionId))
+      const safeName = normalizeDraftFileName(params.fileName, path.basename(params.sourceFile))
+      const draftFile = inside(projectRoot, path.join('.workpack', 'editing', sessionId, safeName))
+      const draftRelativePath = path.relative(projectRoot, draftFile)
+
       await fs.promises.mkdir(editingRoot, { recursive: true })
       await fs.promises.mkdir(sessionDir, { recursive: false })
       createdDir = true
@@ -207,13 +254,15 @@ export class EditSessionManager {
       this.stopWatcher(sessionId)
       this.lockedState.delete(sessionId)
       if (insertedRecord) try { this.service.deleteEditSessionRecord(sessionId) } catch { /* ignore */ }
-      if (createdDir) await fs.promises.rm(sessionDir, { recursive: true, force: true }).catch(() => {})
+      if (createdDir && sessionDir) await fs.promises.rm(sessionDir, { recursive: true, force: true }).catch(() => {})
       if (params.cleanupItemOnFailure) try { this.service.deleteItem(params.itemId) } catch { /* ignore */ }
       throw error
     }
   }
 
   async startTemplateEdit(input: StartTemplateEditInput): Promise<EditSession> {
+    // Validate editor availability before creating any item record in SQLite.
+    await this.detector.resolve(input.editorId, this.service.editorPreference())
     const resolved = this.service.resolveTemplateEditTarget(input)
     return this.createAndLaunch({
       projectId: resolved.projectId,
@@ -229,6 +278,7 @@ export class EditSessionManager {
   }
 
   async startAttachmentEdit(input: StartAttachmentEditInput): Promise<EditSession> {
+    await this.detector.resolve(input.editorId, this.service.editorPreference())
     const resolved = this.service.resolveAttachmentEditTarget(input.attachmentId)
     return this.createAndLaunch({
       projectId: resolved.projectId,
@@ -265,6 +315,7 @@ export class EditSessionManager {
     }
     const exists = filePresent(resolved.draftFile)
     const hasLock = exists && directoryHasLockFile(resolved.sessionDir)
+    const writeLocked = exists && !hasLock ? await isFileWriteLocked(resolved.draftFile) : false
     let nextSha = previous.currentSha256
     let busy = false
     if (exists) {
@@ -272,7 +323,7 @@ export class EditSessionManager {
       if (digest.sha256) nextSha = digest.sha256
       busy = digest.busy
     }
-    const locked = hasLock || busy
+    const locked = hasLock || writeLocked || busy
     this.lockedState.set(sessionId, locked)
     let updated = previous
     if (exists && nextSha !== previous.currentSha256) {
@@ -280,7 +331,7 @@ export class EditSessionManager {
     } else {
       updated = { ...previous, fileExists: exists, modified: nextSha !== previous.initialSha256 }
     }
-    const enriched: EditSession = { ...updated, fileExists: exists, locked }
+    const enriched: EditSession = { ...updated, fileExists: exists, locked, draftFullPath: resolved.draftFile }
     if (
       enriched.currentSha256 !== previous.currentSha256 ||
       enriched.fileExists !== previous.fileExists ||
@@ -306,25 +357,37 @@ export class EditSessionManager {
   }
 
   async commit(input: CommitEditSessionInput): Promise<void> {
-    const session = this.service.getEditSession(input.sessionId)
-    const resolved = this.resolveDraftFile(session)
-    if (!resolved || !filePresent(resolved.draftFile)) throw new Error('草稿文件不存在，无法保存到项目')
+    const latest = await this.probe(input.sessionId)
+    const resolved = this.resolveDraftFile(latest)
+    if (!resolved || !latest.fileExists) throw new Error('草稿文件不存在，无法保存到项目')
+    if (latest.locked) {
+      throw new Error('文档仍在外部编辑器中打开或处于占用状态，请先保存并关闭该文档后再点击「保存到项目」')
+    }
+    if (!latest.modified) {
+      const extras = extraDraftFiles(resolved.sessionDir, latest.fileName)
+      const extraHint = extras.length ? `（检测到同目录下另存了 ${extras.join('、')}）` : ''
+      throw new Error(`未检测到外部修改已保存到当前追踪文件（${resolved.draftFile}）${extraHint}。请先在编辑器中直接保存（Ctrl+S）并关闭文档；若已使用「另存为」更改路径，请在事项中手动上传另存后的文件`)
+    }
 
     const stagingDir = inside(resolved.projectRoot, path.join('.workpack', 'editing', `.commit-${randomUUID()}`))
-    const targetName = normalizeDraftFileName(input.targetName, session.fileName)
+    const targetName = normalizeDraftFileName(input.targetName, latest.fileName)
     const stagedFile = path.join(stagingDir, targetName)
     await fs.promises.mkdir(stagingDir, { recursive: true })
     try {
-      await stageReadableCopy(resolved.draftFile, stagedFile)
-      this.service.commitEditSession(session.id, stagedFile, {
-        completePrepTask: input.completePrepTask ?? true
+      const stagedSha256 = await stageReadableCopy(resolved.draftFile, stagedFile)
+      if (stagedSha256 === latest.initialSha256) {
+        throw new Error(`当前追踪文件（${resolved.draftFile}）内容尚未更新，请确认已保存修改后重试`)
+      }
+      this.service.commitEditSession(latest.id, stagedFile, {
+        completePrepTask: input.completePrepTask ?? true,
+        sha256: stagedSha256
       })
     } finally {
       await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {})
     }
 
-    this.stopWatcher(session.id)
-    this.lockedState.delete(session.id)
+    this.stopWatcher(latest.id)
+    this.lockedState.delete(latest.id)
     try {
       await fs.promises.rm(resolved.sessionDir, { recursive: true, force: true })
     } catch {

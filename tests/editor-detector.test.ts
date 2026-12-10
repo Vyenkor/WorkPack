@@ -79,9 +79,11 @@ HKEY_CURRENT_USER\\Software\\Kingsoft\\Office\\6.0\\Common
     const detector = new EditorDetector({
       platform: 'win32',
       env: {},
-      existsFile: () => false,
+      existsFile: value => value === 'C:\\Scripts\\mock.cmd',
       queryRegistry: async () => null
     })
+    const editors = await detector.detect({ preferredEditorId: 'custom', customEditorPath: 'C:\\Scripts\\mock.cmd' })
+    expect(editors.find(item => item.id === 'custom')?.available).toBe(false)
     const fallback = await detector.resolve(undefined, { preferredEditorId: 'wps', customEditorPath: '' })
     expect(fallback.id).toBe('system')
     await expect(detector.resolve('wps', { preferredEditorId: 'system', customEditorPath: '' })).rejects.toThrow(/WPS Office 文字 当前不可用/)

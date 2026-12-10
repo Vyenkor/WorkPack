@@ -12,15 +12,20 @@ export interface EditorPreference { preferredEditorId: string; customEditorPath:
 export type EditSourceKind = 'template' | 'attachment'
 export interface EditSession {
   id: string; projectId: string; eventId: string; itemId: string
-  sourceKind: EditSourceKind; sourceId: string; fileName: string; draftPath: string; editorId: string
+  sourceKind: EditSourceKind; sourceId: string; fileName: string; draftPath: string; draftFullPath: string; editorId: string
   initialSha256: string; currentSha256: string; modified: boolean; locked: boolean; fileExists: boolean
+  createdAt: string; updatedAt: string
+}
+export interface ProjectOutput {
+  id: string; projectId: string; eventId: string; itemId: string; attachmentId: string | null
+  name: string; fileName: string; path: string; sha256: string; currentVersion: number; exists: boolean
   createdAt: string; updatedAt: string
 }
 export interface StartTemplateEditInput { itemId?: string; eventId?: string; templateId?: string; editorId?: string; fileName?: string }
 export interface StartAttachmentEditInput { attachmentId: string; editorId?: string }
 export interface ReopenEditSessionInput { sessionId: string; editorId?: string }
 export interface CommitEditSessionInput { sessionId: string; targetName?: string; completePrepTask?: boolean }
-export interface Snapshot { projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState; editSessions: EditSession[] }
+export interface Snapshot { projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState; editSessions: EditSession[]; outputs: ProjectOutput[] }
 export interface StorageLocations { project: string; template: string; workspace: string }
 export interface StorageChangeResult { locations: StorageLocations; unavailable: (keyof StorageLocations)[]; warning?: string }
 export interface ProjectInput { id?: string; name: string; customer: string; contact: string; owner: string; note: string }
@@ -45,6 +50,7 @@ export interface WorkPackAPI {
   deleteItem(id: string): Promise<void>
   importAttachments(id: string): Promise<boolean>
   openAttachment(id: string): Promise<void>
+  openOutput(id: string): Promise<void>
   relocateAttachment(id: string): Promise<boolean>
   removeAttachment(id: string): Promise<void>
   saveLibraryCategory(input: { id?: string; name: string }): Promise<void>

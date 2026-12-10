@@ -17,6 +17,7 @@ import {
   type Item,
   type PendingViewState,
   type Project,
+  type ProjectOutput,
   type Snapshot,
   type Template
 } from '../shared/model'
@@ -152,7 +153,26 @@ export class WorkPackService {
         updated_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS edit_sessions_item ON edit_sessions(item_id);
-      CREATE INDEX IF NOT EXISTS edit_sessions_project ON edit_sessions(project_id);`)
+      CREATE INDEX IF NOT EXISTS edit_sessions_project ON edit_sessions(project_id);
+      CREATE TABLE IF NOT EXISTS outputs (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        attachment_id TEXT REFERENCES attachments(id) ON DELETE SET NULL,
+        name TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        path TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        current_version INTEGER NOT NULL DEFAULT 1,
+        source_kind TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS outputs_project ON outputs(project_id);
+      CREATE INDEX IF NOT EXISTS outputs_event ON outputs(event_id);
+      CREATE INDEX IF NOT EXISTS outputs_item ON outputs(item_id);`)
     this.ensureItemTemplateLink()
     this.db.transaction(() => {
       for (const event of this.all('events')) this.reconcileEventTemplates(event.id)
@@ -326,7 +346,7 @@ export class WorkPackService {
     for (const project of projects) for (const event of project.events) for (const item of event.items) {
       if (!item.attachments.some(a => a.exists)) for (const task of item.tasks ?? []) if (task.position === 0) task.done = false
     }
-    return { projects, templates: templates.map(template => ({ id: template.id, name: template.name, purpose: template.purpose, categoryId: template.categoryId, assets: template.assets })), categories: this.all('library_categories') as {id:string;name:string}[], pendingView: this.reconcilePendingView(), editSessions: this.listEditSessions() }
+    return { projects, templates: templates.map(template => ({ id: template.id, name: template.name, purpose: template.purpose, categoryId: template.categoryId, assets: template.assets })), categories: this.all('library_categories') as {id:string;name:string}[], pendingView: this.reconcilePendingView(), editSessions: this.listEditSessions(), outputs: this.listOutputs() }
   }
   savePendingView(input: unknown): PendingViewState {
     const normalized = normalizePendingViewState(parsePendingViewState(input), this.pendingFilterIds())
@@ -481,6 +501,12 @@ export class WorkPackService {
             if (!isSameOrInside(current, oldDir)) continue
             this.db.prepare('UPDATE attachments SET path=? WHERE id=?').run(path.relative(root, inside(newDir, path.relative(oldDir, current))), attachment.id)
           }
+          const outputs = this.db.prepare('SELECT id, path FROM outputs WHERE event_id=?').all(data.id) as Row[]
+          for (const output of outputs) {
+            const current = path.resolve(root, output.path)
+            if (!isSameOrInside(current, oldDir)) continue
+            this.db.prepare('UPDATE outputs SET path=? WHERE id=?').run(path.relative(root, inside(newDir, path.relative(oldDir, current))), output.id)
+          }
         }
         this.db.prepare('UPDATE events SET name=?, date=?, owner=? WHERE id=?').run(data.name, data.date, data.owner, data.id)
         this.endMoves('move-event', data.id, newDir)
@@ -561,11 +587,7 @@ export class WorkPackService {
   }
   deleteItem(value: string) {
     const item = this.get('items', value)
-    const event = this.get('events', item.event_id)
-    const project = this.get('projects', event.project_id)
-    let root: string | null = null
-    try { root = this.root(project) } catch { /* Ignore offline folder when removing DB records. */ }
-    const draftDirs = root ? this.draftDirectoriesFor('item_id', item.id, root) : []
+    // Removing a checklist item removes database records only; existing files and edit drafts on disk stay preserved.
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM items WHERE id=?').run(value)
       if (item.template_id) this.db.prepare(`DELETE FROM event_templates WHERE event_id=? AND template_id=?
@@ -573,7 +595,6 @@ export class WorkPackService {
         .run(item.event_id, item.template_id, item.event_id, item.template_id)
       this.reconcileEventTemplates(item.event_id)
     })()
-    if (root) this.removeDraftDirectories(root, draftDirs)
   }
   importAttachments(value: string, sources: string[]) {
     const { item, event, project } = this.projectForItem(value), root = this.root(project)
@@ -706,12 +727,14 @@ export class WorkPackService {
   }
   private mapEditSession(row: Row, projectFolder?: string): EditSession {
     let fileExists = false
-    if (projectFolder) {
-      try { fileExists = present(inside(projectFolder, row.draft_path)) } catch { fileExists = false }
-    } else {
+    let draftFullPath = row.draft_path
+    const folder = projectFolder ?? (() => {
+      try { return this.root(this.get('projects', row.project_id)) } catch { return null }
+    })()
+    if (folder) {
       try {
-        const project = this.get('projects', row.project_id)
-        fileExists = present(inside(this.root(project), row.draft_path))
+        draftFullPath = inside(folder, row.draft_path)
+        fileExists = present(draftFullPath)
       } catch { fileExists = false }
     }
     return {
@@ -723,6 +746,7 @@ export class WorkPackService {
       sourceId: row.source_id,
       fileName: row.file_name,
       draftPath: row.draft_path,
+      draftFullPath,
       editorId: row.editor_id,
       initialSha256: row.initial_sha256,
       currentSha256: row.current_sha256,
@@ -764,6 +788,44 @@ export class WorkPackService {
   }
   getEditSession(sessionId: string): EditSession {
     return this.mapEditSession(this.get('edit_sessions', sessionId))
+  }
+  listOutputs(): ProjectOutput[] {
+    const projectFolders = new Map<string, string>()
+    for (const project of this.all('projects')) {
+      try { projectFolders.set(project.id, this.root(project)) } catch { /* Offline project folder. */ }
+    }
+    return this.all('outputs').map(row => {
+      const folder = projectFolders.get(row.project_id)
+      let exists = false
+      if (folder) {
+        try { exists = present(inside(folder, row.path)) } catch { exists = false }
+      }
+      return {
+        id: row.id,
+        projectId: row.project_id,
+        eventId: row.event_id,
+        itemId: row.item_id,
+        attachmentId: row.attachment_id ?? null,
+        name: row.name,
+        fileName: row.file_name,
+        path: row.path,
+        sha256: row.sha256,
+        currentVersion: Number(row.current_version) || 1,
+        exists,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at
+      }
+    })
+  }
+  outputPath(value: string) {
+    const output = this.get('outputs', value)
+    const project = this.get('projects', output.project_id)
+    const file = inside(this.root(project), output.path)
+    if (!present(file)) throw new Error('产出文件已被移动或删除，请在项目文件夹中核对')
+    if (!/\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z|rtf|odt|wps)$/i.test(file)) {
+      throw new Error('此文件类型请在项目文件夹中确认后手动打开')
+    }
+    return file
   }
   resolveTemplateEditTarget(input: unknown): {
     projectId: string
@@ -866,14 +928,35 @@ export class WorkPackService {
   deleteEditSessionRecord(sessionId: string) {
     this.db.prepare('DELETE FROM edit_sessions WHERE id=?').run(sessionId)
   }
-  commitEditSession(sessionId: string, stagedFile: string, options: { completePrepTask?: boolean } = {}) {
+  commitEditSession(sessionId: string, stagedFile: string, options: { completePrepTask?: boolean; sha256?: string } = {}) {
     const session = this.get('edit_sessions', sessionId)
     const { item, event, project } = this.projectForItem(session.item_id)
     const root = this.root(project)
+    const now = new Date().toISOString()
+    const outputBaseName = path.parse(path.basename(stagedFile)).name.trim() || item.name
     this.atomic((files, dirs) => {
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
       const copied = this.copy(stagedFile, target, files)
-      this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(randomUUID(), item.id, path.basename(copied), path.relative(root, copied), new Date().toISOString())
+      const relativePath = path.relative(root, copied)
+      const copiedFileName = path.basename(copied)
+      const attachmentId = randomUUID()
+      this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(attachmentId, item.id, copiedFileName, relativePath, now)
+
+      const existingOutput = (session.source_kind === 'attachment'
+        ? this.db.prepare('SELECT id, current_version FROM outputs WHERE item_id=? AND attachment_id=? ORDER BY rowid DESC LIMIT 1').get(item.id, session.source_id)
+        : undefined) as { id: string; current_version: number } | undefined
+        ?? (this.db.prepare('SELECT id, current_version FROM outputs WHERE item_id=? AND name=? ORDER BY rowid DESC LIMIT 1').get(item.id, outputBaseName) as { id: string; current_version: number } | undefined)
+
+      if (existingOutput) {
+        this.db.prepare('UPDATE outputs SET attachment_id=?, file_name=?, path=?, sha256=?, current_version=?, updated_at=? WHERE id=?')
+          .run(attachmentId, copiedFileName, relativePath, options.sha256 ?? session.current_sha256, existingOutput.current_version + 1, now, existingOutput.id)
+      } else {
+        this.db.prepare(`INSERT INTO outputs
+          (id, project_id, event_id, item_id, attachment_id, name, file_name, path, sha256, current_version, source_kind, source_id, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`)
+          .run(randomUUID(), project.id, event.id, item.id, attachmentId, outputBaseName, copiedFileName, relativePath, options.sha256 ?? session.current_sha256, session.source_kind, session.source_id, now, now)
+      }
+
       if (options.completePrepTask) {
         this.db.prepare('UPDATE document_tasks SET done=1 WHERE item_id=? AND position=0').run(item.id)
       }

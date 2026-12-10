@@ -220,6 +220,7 @@ export class EditorDetector {
     const expanded = this.platform === 'win32' ? expandWindowsEnvVars(raw, this.env) : raw
     const candidate = normalizeExecutableValue(expanded)
     if (!candidate || !this.isAbsoluteForPlatform(candidate)) return null
+    if (this.platform === 'win32' && !/\.exe$/i.test(candidate)) return null
     return this.existsFile(candidate) ? candidate : null
   }
 

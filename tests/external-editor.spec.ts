@@ -1,4 +1,5 @@
 import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -7,6 +8,55 @@ const electronExecutable = require('electron') as string
 let application: ElectronApplication
 let page: Page
 let root: string
+let mockEditorDir: string
+let mockEditorPath: string
+
+function findWindowsCsc(): string {
+  const windir = process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows'
+  const candidates = [
+    path.join(windir, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    path.join(windir, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe')
+  ]
+  const found = candidates.find(candidate => fs.existsSync(candidate))
+  if (!found) throw new Error('未找到 Windows .NET Framework csc.exe，无法构建测试编辑器替身')
+  return found
+}
+
+function buildMockEditorExecutable(directory: string): string {
+  if (process.platform === 'win32') {
+    const sourceFile = path.join(directory, 'mock-word-editor.cs')
+    const exeFile = path.join(directory, 'mock-word-editor.exe')
+    fs.writeFileSync(sourceFile, [
+      'using System;',
+      'using System.IO;',
+      'using System.Text;',
+      'class MockWordEditor {',
+      '  static int Main(string[] args) {',
+      '    if (args.Length == 0) return 1;',
+      '    File.AppendAllText(args[0], "\\nEDITED-BY-EXTERNAL-WORD", new UTF8Encoding(false));',
+      '    return 0;',
+      '  }',
+      '}'
+    ].join('\r\n'), 'utf8')
+    execFileSync(findWindowsCsc(), ['/nologo', '/target:exe', `/out:${exeFile}`, sourceFile], { stdio: 'pipe' })
+    return exeFile
+  }
+  const script = path.join(directory, 'mock-word-editor.sh')
+  fs.writeFileSync(script, '#!/bin/sh\nprintf "\\nEDITED-BY-EXTERNAL-WORD" >> "$1"\n')
+  fs.chmodSync(script, 0o755)
+  return script
+}
+
+test.beforeAll(() => {
+  mockEditorDir = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-mock-editor-'))
+  mockEditorPath = buildMockEditorExecutable(mockEditorDir)
+})
+
+test.afterAll(() => {
+  if (mockEditorDir && path.basename(mockEditorDir).startsWith('workpack-mock-editor-')) {
+    fs.rmSync(mockEditorDir, { recursive: true, force: true })
+  }
+})
 
 test.beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-editor-e2e-'))
@@ -24,34 +74,20 @@ test.afterEach(async () => {
   if (root && path.basename(root).startsWith('workpack-editor-e2e-')) fs.rmSync(root, { recursive: true, force: true })
 })
 
-function createMockEditorScript(directory: string) {
-  const isWin = process.platform === 'win32'
-  if (isWin) {
-    const script = path.join(directory, 'mock-word-editor.cmd')
-    fs.writeFileSync(script, '@echo off\r\necho EDITED-BY-EXTERNAL-WORD>> "%~1"\r\n')
-    return script
-  }
-  const script = path.join(directory, 'mock-word-editor.sh')
-  fs.writeFileSync(script, '#!/bin/sh\nprintf "\\nEDITED-BY-EXTERNAL-WORD" >> "$1"\n')
-  fs.chmodSync(script, 0o755)
-  return script
+async function mockPicker(selectedPath: string) {
+  await application.evaluate(({ dialog }, target) => {
+    Object.defineProperty(dialog, 'showOpenDialog', {
+      configurable: true,
+      value: async () => ({ canceled: false, filePaths: [target] })
+    })
+  }, selectedPath)
 }
 
-test('configures custom external editor, edits template copy in project folder, and preserves template original', async () => {
+test('configures custom external editor, edits template copy in project folder, registers searchable output, and preserves template original', async () => {
   const projectsDir = path.join(root, 'projects')
   fs.mkdirSync(projectsDir, { recursive: true })
   const sourceDoc = path.join(root, '交付方案模板.docx')
   fs.writeFileSync(sourceDoc, 'ORIGINAL-TEMPLATE-BODY', 'utf8')
-  const mockEditor = createMockEditorScript(root)
-
-  const mockPicker = async (selectedPath: string) => {
-    await application.evaluate(({ dialog }, target) => {
-      Object.defineProperty(dialog, 'showOpenDialog', {
-        configurable: true,
-        value: async () => ({ canceled: false, filePaths: [target] })
-      })
-    }, selectedPath)
-  }
 
   // 1. Configure project storage folder and custom external editor in Settings.
   await mockPicker(projectsDir)
@@ -62,9 +98,9 @@ test('configures custom external editor, edits template copy in project folder, 
 
   await page.getByRole('tab', { name: '文档编辑器' }).click()
   await expect(page.getByRole('heading', { name: '默认文档编辑器' })).toBeVisible()
-  await mockPicker(mockEditor)
+  await mockPicker(mockEditorPath)
   await page.getByRole('button', { name: '选择程序' }).click()
-  await expect(page.locator('.editor-list')).toContainText(mockEditor)
+  await expect(page.locator('.editor-list')).toContainText(mockEditorPath)
 
   // 2. Add a template and import the .docx original.
   const nav = page.getByRole('navigation', { name: '主导航' })
@@ -100,20 +136,49 @@ test('configures custom external editor, edits template copy in project folder, 
 
   const banner = drawer.locator('.edit-session-banner')
   await expect(banner).toBeVisible()
-  // Wait for mock editor to append content and refresh session status.
+  await expect(banner).toContainText('追踪文件：')
   await expect.poll(async () => {
     await banner.getByRole('button', { name: '刷新状态' }).click()
     return await banner.textContent()
   }, { timeout: 5000 }).toContain('已检测到修改')
 
-  // 5. Commit edited draft into the project folder.
+  // Simulate Word lock file while open: commit must fail and preserve banner + unchecked task.
+  const projectFolder = path.join(projectsDir, '外部编辑项目')
+  const editingDir = path.join(projectFolder, '.workpack', 'editing')
+  const sessionFolder = path.join(editingDir, fs.readdirSync(editingDir)[0])
+  const lockFile = path.join(sessionFolder, '~$交付方案模板.docx')
+  fs.writeFileSync(lockFile, 'lock')
+  await banner.getByRole('button', { name: '保存到项目' }).click()
+  await expect(page.getByRole('alert')).toContainText('占用状态')
+  await expect(banner).toBeVisible()
+  await expect(drawer.locator('.document-task input').first()).not.toBeChecked()
+
+  // Remove lock and commit successfully.
+  fs.unlinkSync(lockFile)
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
   await expect(drawer.locator('.document-attachment')).toHaveCount(2)
+  await expect(drawer).toContainText('产出 V1')
+  await expect(drawer.locator('.document-task input').first()).toBeChecked()
+
+  // 5. Verify saved output is searchable in File Library -> 产出文件 by project, customer, and matter.
+  await page.keyboard.press('Escape')
+  await nav.getByRole('button', { name: '文件库' }).click()
+  await page.getByRole('tab', { name: '产出文件' }).click()
+  const outputPanel = page.getByRole('tabpanel', { name: '产出文件' })
+  await expect(outputPanel.locator('.output-library-table tbody tr')).toHaveCount(1)
+  await expect(outputPanel).toContainText('交付方案模板')
+  await expect(outputPanel).toContainText('外部编辑项目')
+  await expect(outputPanel).toContainText('星辰客户')
+  await expect(outputPanel).toContainText('方案编制')
+  await expect(outputPanel).toContainText('V1')
+  await outputPanel.getByRole('combobox', { name: '项目' }).selectOption({ label: '外部编辑项目' })
+  await outputPanel.getByRole('combobox', { name: '客户' }).selectOption({ label: '星辰客户' })
+  await outputPanel.getByRole('combobox', { name: '事项' }).selectOption({ label: '方案编制' })
+  await expect(outputPanel.locator('.output-library-table tbody tr')).toHaveCount(1)
 
   // Verify the committed output inside the project folder contains the external editor's change,
   // while the stored template original in data/templates remains untouched.
-  const projectFolder = path.join(projectsDir, '外部编辑项目')
   const eventFolders = fs.readdirSync(path.join(projectFolder, '事项'))
   const itemFolders = fs.readdirSync(path.join(projectFolder, '事项', eventFolders[0]))
   const itemFiles = fs.readdirSync(path.join(projectFolder, '事项', eventFolders[0], itemFolders[0]))
@@ -129,32 +194,20 @@ test('configures custom external editor, edits template copy in project folder, 
   expect(fs.readFileSync(storedTemplateFile, 'utf8')).toBe('ORIGINAL-TEMPLATE-BODY')
 })
 
-test('starts controlled template editing directly from File Library into a chosen project matter', async () => {
+test('starts controlled template editing from File Library, enforces source format, protects drafts on item delete, and lists output', async () => {
   const projectsDir = path.join(root, 'projects')
   fs.mkdirSync(projectsDir, { recursive: true })
   const sourceDoc = path.join(root, '验收表模板.docx')
   fs.writeFileSync(sourceDoc, 'TEMPLATE-ACCEPTANCE-V1', 'utf8')
-  const mockEditor = createMockEditorScript(root)
 
-  const mockPicker = async (selectedPath: string) => {
-    await application.evaluate(({ dialog }, target) => {
-      Object.defineProperty(dialog, 'showOpenDialog', {
-        configurable: true,
-        value: async () => ({ canceled: false, filePaths: [target] })
-      })
-    }, selectedPath)
-  }
-
-  // Configure storage and custom editor.
   await mockPicker(projectsDir)
   await page.getByRole('button', { name: '我的工作空间' }).click()
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.locator('.storage-row').first().getByRole('button', { name: '更改位置' }).click()
   await page.getByRole('tab', { name: '文档编辑器' }).click()
-  await mockPicker(mockEditor)
+  await mockPicker(mockEditorPath)
   await page.getByRole('button', { name: '选择程序' }).click()
 
-  // Create two templates: one for initial event, one to trigger directly from File Library.
   const nav = page.getByRole('navigation', { name: '主导航' })
   await nav.getByRole('button', { name: '文件库' }).click()
   for (const name of ['基础清单', '现场验收表']) {
@@ -167,7 +220,6 @@ test('starts controlled template editing directly from File Library into a chose
   await page.getByRole('button', { name: '导入模板', exact: true }).click()
   await expect(page.locator('.library-table tbody tr').nth(1)).toContainText('验收表模板.docx')
 
-  // Create project + matter using only the first template.
   await nav.getByRole('button', { name: '项目', exact: true }).click()
   await page.getByRole('button', { name: '新建项目' }).first().click()
   await page.getByRole('textbox', { name: '项目名称' }).fill('验收项目B')
@@ -180,15 +232,19 @@ test('starts controlled template editing directly from File Library into a chose
   await page.locator('.modal-card button[type="submit"]').click()
   await page.keyboard.press('Escape')
 
-  // Launch template edit from File Library targeting that matter.
+  // Reject mismatched extension (.pdf for .docx) without creating a stray item.
   await nav.getByRole('button', { name: '文件库' }).click()
   await page.locator('.library-table tbody tr').nth(1).getByRole('button', { name: /操作$/ }).click()
   await page.getByRole('button', { name: '基于模板在项目中编辑', exact: true }).click()
   await expect(page.getByRole('heading', { name: '基于模板在项目中编辑' })).toBeVisible()
-  await page.getByRole('textbox', { name: '产出文件名' }).fill('蓝海现场验收表.docx')
+  await page.getByRole('textbox', { name: '产出文件名' }).fill('蓝海现场验收表.pdf')
+  await page.locator('.modal-card button[type="submit"]').click()
+  await expect(page.getByRole('alert')).toContainText('保留源格式（.docx）')
+
+  // Now submit with valid name (auto-appends .docx).
+  await page.getByRole('textbox', { name: '产出文件名' }).fill('蓝海现场验收表')
   await page.locator('.modal-card button[type="submit"]').click()
 
-  // Drawer opens automatically with the active draft banner.
   const drawer = page.locator('.event-drawer')
   await expect(drawer).toBeVisible()
   const banner = drawer.locator('.edit-session-banner')
@@ -201,8 +257,36 @@ test('starts controlled template editing directly from File Library into a chose
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
   await expect(drawer).toContainText('蓝海现场验收表.docx')
+  await expect(drawer).toContainText('产出 V1')
 
-  // Stored template original remains untouched.
+  // Verify output appears in File Library -> 产出文件.
+  await page.keyboard.press('Escape')
+  await nav.getByRole('button', { name: '文件库' }).click()
+  await page.getByRole('tab', { name: '产出文件' }).click()
+  await expect(page.getByRole('tabpanel', { name: '产出文件' }).locator('.output-library-table')).toContainText('蓝海现场验收表')
+
+  // Start another edit session and verify deleting the checklist item keeps the draft file on disk
+  // and explicitly mentions draft preservation in the confirmation dialog.
+  await page.getByRole('tabpanel', { name: '产出文件' }).getByRole('button', { name: '查看事项' }).click()
+  await expect(drawer).toBeVisible()
+  await drawer.locator('.document-card').nth(1).getByRole('button', { name: '基于模板编辑' }).click()
+  await expect(drawer.locator('.edit-session-banner')).toBeVisible()
+  const editingDir = path.join(projectsDir, '验收项目B', '.workpack', 'editing')
+  const draftDir = path.join(editingDir, fs.readdirSync(editingDir)[0])
+  const draftFile = path.join(draftDir, '验收表模板.docx')
+  expect(fs.existsSync(draftFile)).toBe(true)
+
+  let confirmMessage = ''
+  page.once('dialog', dialog => {
+    confirmMessage = dialog.message()
+    void dialog.accept()
+  })
+  await drawer.locator('.document-card').nth(1).getByRole('button', { name: '现场验收表操作' }).click()
+  await drawer.getByRole('button', { name: '删除文件项', exact: true }).click()
+  await expect(drawer.locator('.document-card')).toHaveCount(1)
+  expect(confirmMessage).toContain('编辑草稿文件会保留')
+  expect(fs.existsSync(draftFile)).toBe(true)
+
   const templateRoot = path.join(root, 'data', 'templates')
   const templateDirs = fs.readdirSync(templateRoot)
   const storedTemplateFile = path.join(templateRoot, templateDirs[0], '验收表模板.docx')

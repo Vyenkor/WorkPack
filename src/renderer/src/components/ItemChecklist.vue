@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { type DetectedEditor, type EditSession, type Item, type Template } from '../../../shared/model'
+import { type DetectedEditor, type EditSession, type Item, type ProjectOutput, type Template } from '../../../shared/model'
 import UiIcon from './UiIcon.vue'
 import ActionMenu from './ActionMenu.vue'
 
@@ -9,6 +9,7 @@ const props = defineProps<{
   busy: boolean
   templates: Template[]
   editSessions: EditSession[]
+  outputs: ProjectOutput[]
   editors: DetectedEditor[]
 }>()
 
@@ -42,6 +43,10 @@ function itemSessions(itemId: string) {
   return props.editSessions.filter(session => session.itemId === itemId)
 }
 
+function outputForAttachment(attachmentId: string) {
+  return props.outputs.find(output => output.attachmentId === attachmentId) ?? null
+}
+
 function editorName(editorId: string) {
   return props.editors.find(editor => editor.id === editorId)?.name ?? '系统默认程序'
 }
@@ -51,6 +56,13 @@ function sessionBadge(session: EditSession) {
   if (session.locked) return { label: '编辑中（占用）', tone: 'orange' }
   if (session.modified) return { label: '已检测到修改', tone: 'green' }
   return { label: '编辑中', tone: 'neutral' }
+}
+
+function sessionHint(session: EditSession) {
+  if (!session.fileExists) return '追踪的草稿文件已不存在，请放弃该草稿后重新发起编辑。'
+  if (session.locked) return '文档正在外部编辑器中占用，请先保存（Ctrl+S）并关闭文档后再点击「保存到项目」。'
+  if (session.modified) return '已检测到修改，可保存为项目产出；模板原件不受影响。'
+  return '请直接保存当前追踪文件（Ctrl+S）并关闭编辑器；若使用了「另存为」更改路径，请手动上传新文件。'
 }
 
 /** The box shows saved state only: undo the native toggle and let the refreshed snapshot set it. */
@@ -73,17 +85,18 @@ function toggle(id: string, event: Event) {
               <strong>{{ session.fileName }}</strong>
               <span class="tag" :class="sessionBadge(session).tone">{{ sessionBadge(session).label }}</span>
             </div>
-            <p class="edit-session-meta">项目草稿 · {{ editorName(session.editorId) }} · 模板原件不受影响</p>
+            <p class="edit-session-meta">{{ editorName(session.editorId) }} · {{ sessionHint(session) }}</p>
+            <p class="edit-session-path" :title="session.draftFullPath || session.draftPath">追踪文件：{{ session.draftFullPath || session.draftPath }}</p>
           </div>
           <div class="edit-session-actions">
-            <button :class="session.modified && session.fileExists ? 'button primary small' : 'button secondary small'" :disabled="busy || !session.fileExists" @click="emit('commitSession', session.id)">保存到项目</button>
+            <button :class="session.modified && !session.locked && session.fileExists ? 'button primary small' : 'button secondary small'" :disabled="busy || !session.fileExists" @click="emit('commitSession', session.id)">保存到项目</button>
             <button class="button secondary small" :disabled="busy || !session.fileExists" @click="emit('reopenSession', session.id)">继续编辑</button>
             <button class="button secondary small" :disabled="busy" @click="emit('refreshSession', session.id)">刷新状态</button>
             <button class="link danger" :disabled="busy" @click="emit('discardSession', session.id)">放弃</button>
           </div>
         </div>
       </div>
-      <div class="document-attachments"><div v-for="file in item.attachments" :key="file.id" class="document-attachment"><UiIcon name="file" /><button class="attachment-name" :title="file.path" :disabled="busy || !file.exists" @click="emit('open', file.id)">{{ file.name }}</button><span v-if="!file.exists" class="file-warning">文件失效</span><button v-if="!file.exists" class="link" :disabled="busy" @click="emit('relocate', file.id)">重新定位</button><button v-else class="button secondary small" :disabled="busy" @click="emit('open', file.id)">打开</button><ActionMenu :label="`${file.name}附件操作`" :disabled="busy"><template v-if="file.exists"><button @click="emit('startAttachmentEdit', file.id)"><UiIcon name="edit" />新建副本编辑</button><button v-for="editor in specificEditors" :key="editor.id" @click="emit('startAttachmentEdit', file.id, editor.id)"><UiIcon name="edit" />用 {{ editor.name }} 编辑副本</button><hr></template><button @click="emit('relocate', file.id)">重新定位</button><button class="danger" @click="emit('detach', file.id)">移除附件</button></ActionMenu></div><div v-if="!item.attachments.length" class="document-attachment"><UiIcon name="file" /><span class="attachment-name muted">未上传</span><button class="button secondary small" :disabled="busy" @click="emit('upload', item.id)"><UiIcon name="upload" />上传</button></div></div>
+      <div class="document-attachments"><div v-for="file in item.attachments" :key="file.id" class="document-attachment"><UiIcon name="file" /><button class="attachment-name" :title="file.path" :disabled="busy || !file.exists" @click="emit('open', file.id)">{{ file.name }}</button><span v-if="outputForAttachment(file.id)" class="tag green">产出 V{{ outputForAttachment(file.id)!.currentVersion }}</span><span v-if="!file.exists" class="file-warning">文件失效</span><button v-if="!file.exists" class="link" :disabled="busy" @click="emit('relocate', file.id)">重新定位</button><button v-else class="button secondary small" :disabled="busy" @click="emit('open', file.id)">打开</button><ActionMenu :label="`${file.name}附件操作`" :disabled="busy"><template v-if="file.exists"><button @click="emit('startAttachmentEdit', file.id)"><UiIcon name="edit" />新建副本编辑</button><button v-for="editor in specificEditors" :key="editor.id" @click="emit('startAttachmentEdit', file.id, editor.id)"><UiIcon name="edit" />用 {{ editor.name }} 编辑副本</button><hr></template><button @click="emit('relocate', file.id)">重新定位</button><button class="danger" @click="emit('detach', file.id)">移除附件</button></ActionMenu></div><div v-if="!item.attachments.length" class="document-attachment"><UiIcon name="file" /><span class="attachment-name muted">未上传</span><button class="button secondary small" :disabled="busy" @click="emit('upload', item.id)"><UiIcon name="upload" />上传</button></div></div>
     </article>
     <div v-if="!items.length" class="empty compact">暂无文件项</div>
   </div>

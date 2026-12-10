@@ -6,7 +6,21 @@ export interface Attachment extends Asset { itemId: string; createdAt: string }
 export interface Item { id: string; eventId: string; name: string; note: string; attachments: Attachment[]; tasks: DocumentTask[]; templateId: string | null }
 export interface BusinessEvent { id: string; projectId: string; templateId: string; templateIds: string[]; name: string; date: string; owner: string; items: Item[] }
 export interface Project { id: string; name: string; customer: string; contact: string; owner: string; note: string; folder: string; folderExists: boolean; events: BusinessEvent[] }
-export interface Snapshot { projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState }
+export type EditorKind = 'system' | 'word' | 'wps' | 'onlyoffice' | 'libreoffice' | 'custom'
+export interface DetectedEditor { id: string; kind: EditorKind; name: string; executablePath: string | null; available: boolean; source: 'system' | 'registry' | 'path' | 'custom' }
+export interface EditorPreference { preferredEditorId: string; customEditorPath: string }
+export type EditSourceKind = 'template' | 'attachment'
+export interface EditSession {
+  id: string; projectId: string; eventId: string; itemId: string
+  sourceKind: EditSourceKind; sourceId: string; fileName: string; draftPath: string; editorId: string
+  initialSha256: string; currentSha256: string; modified: boolean; locked: boolean; fileExists: boolean
+  createdAt: string; updatedAt: string
+}
+export interface StartTemplateEditInput { itemId?: string; eventId?: string; templateId?: string; editorId?: string; fileName?: string }
+export interface StartAttachmentEditInput { attachmentId: string; editorId?: string }
+export interface ReopenEditSessionInput { sessionId: string; editorId?: string }
+export interface CommitEditSessionInput { sessionId: string; targetName?: string; completePrepTask?: boolean }
+export interface Snapshot { projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState; editSessions: EditSession[] }
 export interface StorageLocations { project: string; template: string; workspace: string }
 export interface StorageChangeResult { locations: StorageLocations; unavailable: (keyof StorageLocations)[]; warning?: string }
 export interface ProjectInput { id?: string; name: string; customer: string; contact: string; owner: string; note: string }
@@ -43,6 +57,17 @@ export interface WorkPackAPI {
   storageLocations(): Promise<StorageLocations>
   unavailableStorage(): Promise<(keyof StorageLocations)[]>
   chooseStorageLocation(kind: keyof StorageLocations): Promise<StorageChangeResult | null>
+  detectEditors(): Promise<DetectedEditor[]>
+  editorPreference(): Promise<EditorPreference>
+  saveEditorPreference(input: EditorPreference): Promise<EditorPreference>
+  chooseCustomEditor(): Promise<string | null>
+  startTemplateEdit(input: StartTemplateEditInput): Promise<EditSession>
+  startAttachmentEdit(input: StartAttachmentEditInput): Promise<EditSession>
+  reopenEditSession(input: ReopenEditSessionInput): Promise<EditSession>
+  refreshEditSession(sessionId: string): Promise<EditSession>
+  commitEditSession(input: CommitEditSessionInput): Promise<void>
+  discardEditSession(sessionId: string): Promise<void>
+  onEditSessionChanged(listener: (session: EditSession) => void): () => void
 }
 /** `YYYY-MM-DD` on the user's calendar. `toISOString()` gives the UTC date instead. */
 export function localDateInput(date = new Date()) {
@@ -138,4 +163,24 @@ export function groupPendingRows<T extends { project: Pick<Project, 'id' | 'name
     else { const group = { key, label, rows: [row] }; index.set(key, group); groups.push(group) }
   }
   return groups
+}
+export const EDITOR_PREFERENCE_KEY = 'editor.preference'
+export function defaultEditorPreference(): EditorPreference {
+  return { preferredEditorId: 'system', customEditorPath: '' }
+}
+export function parseEditorPreference(raw: unknown): EditorPreference {
+  const fallback = defaultEditorPreference()
+  let parsed: unknown = raw
+  if (typeof raw === 'string') { try { parsed = JSON.parse(raw) } catch { return fallback } }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fallback
+  const record = parsed as Record<string, unknown>
+  const preferredEditorId = storedString(record.preferredEditorId).trim() || fallback.preferredEditorId
+  const customEditorPath = storedString(record.customEditorPath).trim()
+  return { preferredEditorId, customEditorPath }
+}
+export function serializeEditorPreference(preference: EditorPreference) {
+  return JSON.stringify(parseEditorPreference(preference))
+}
+export function isWordDocumentName(fileName: string) {
+  return /\.(docx?|rtf|odt|wps)$/i.test(fileName.trim())
 }

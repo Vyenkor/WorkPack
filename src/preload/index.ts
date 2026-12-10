@@ -1,5 +1,5 @@
-import { contextBridge, ipcRenderer } from 'electron'
-import type { WorkPackAPI } from '../shared/model'
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import type { EditSession, WorkPackAPI } from '../shared/model'
 
 async function call(channel: string, input?: unknown) {
   const result = await ipcRenderer.invoke(`workpack:${channel}`, input)
@@ -35,6 +35,21 @@ const api: WorkPackAPI = {
   deleteDocumentTask: id => call('deleteDocumentTask', id),
   storageLocations: () => call('storageLocations'),
   unavailableStorage: () => call('unavailableStorage'),
-  chooseStorageLocation: kind => call('chooseStorageLocation', kind)
+  chooseStorageLocation: kind => call('chooseStorageLocation', kind),
+  detectEditors: () => call('detectEditors'),
+  editorPreference: () => call('editorPreference'),
+  saveEditorPreference: input => call('saveEditorPreference', input),
+  chooseCustomEditor: () => call('chooseCustomEditor'),
+  startTemplateEdit: input => call('startTemplateEdit', input),
+  startAttachmentEdit: input => call('startAttachmentEdit', input),
+  reopenEditSession: input => call('reopenEditSession', input),
+  refreshEditSession: sessionId => call('refreshEditSession', sessionId),
+  commitEditSession: input => call('commitEditSession', input),
+  discardEditSession: sessionId => call('discardEditSession', sessionId),
+  onEditSessionChanged: listener => {
+    const handler = (_event: IpcRendererEvent, session: EditSession) => listener(session)
+    ipcRenderer.on('workpack:edit-session-updated', handler)
+    return () => ipcRenderer.removeListener('workpack:edit-session-updated', handler)
+  }
 }
 contextBridge.exposeInMainWorld('workpack', Object.freeze(api))

@@ -3,7 +3,23 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { normalizePendingViewState, parsePendingViewState, PENDING_VIEW_PREFERENCE_KEY, serializePendingViewState, type PendingViewState, type Snapshot, type Project, type Template, type Item, type BusinessEvent } from '../shared/model'
+import {
+  EDITOR_PREFERENCE_KEY,
+  normalizePendingViewState,
+  parseEditorPreference,
+  parsePendingViewState,
+  PENDING_VIEW_PREFERENCE_KEY,
+  serializeEditorPreference,
+  serializePendingViewState,
+  type BusinessEvent,
+  type EditSession,
+  type EditorPreference,
+  type Item,
+  type PendingViewState,
+  type Project,
+  type Snapshot,
+  type Template
+} from '../shared/model'
 
 const name = z.string().trim().min(1, '名称不能为空').max(100)
 const text = z.string().max(4000)
@@ -119,7 +135,24 @@ export class WorkPackService {
       CREATE INDEX IF NOT EXISTS document_tasks_item ON document_tasks(item_id, position);
       CREATE INDEX IF NOT EXISTS assets_template ON assets(template_id);
       CREATE INDEX IF NOT EXISTS event_templates_template ON event_templates(template_id);
-      CREATE TABLE IF NOT EXISTS pending_operations (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL);`)
+      CREATE TABLE IF NOT EXISTS pending_operations (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS edit_sessions (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        source_kind TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        draft_path TEXT NOT NULL,
+        editor_id TEXT NOT NULL,
+        initial_sha256 TEXT NOT NULL,
+        current_sha256 TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS edit_sessions_item ON edit_sessions(item_id);
+      CREATE INDEX IF NOT EXISTS edit_sessions_project ON edit_sessions(project_id);`)
     this.ensureItemTemplateLink()
     this.db.transaction(() => {
       for (const event of this.all('events')) this.reconcileEventTemplates(event.id)
@@ -148,6 +181,14 @@ export class WorkPackService {
   }
   private recover(kind: string, p: Record<string, string>): boolean {
     if (!folderPresent(p.root)) return false
+    if (kind === 'cleanup-edit-draft') {
+      const editingRoot = inside(p.root, path.join('.workpack', 'editing'))
+      const target = path.resolve(p.draftDir)
+      if (!isSameOrInside(target, editingRoot) || target === editingRoot) return true
+      if (!fs.existsSync(target)) return true
+      fs.rmSync(target, { recursive: true, force: true })
+      return true
+    }
     if (kind === 'delete-event') {
       const kept = this.db.prepare('SELECT 1 FROM events WHERE id=?').get(p.eventId)
       if (!fs.existsSync(p.trash)) return true
@@ -285,7 +326,7 @@ export class WorkPackService {
     for (const project of projects) for (const event of project.events) for (const item of event.items) {
       if (!item.attachments.some(a => a.exists)) for (const task of item.tasks ?? []) if (task.position === 0) task.done = false
     }
-    return { projects, templates: templates.map(template => ({ id: template.id, name: template.name, purpose: template.purpose, categoryId: template.categoryId, assets: template.assets })), categories: this.all('library_categories') as {id:string;name:string}[], pendingView: this.reconcilePendingView() }
+    return { projects, templates: templates.map(template => ({ id: template.id, name: template.name, purpose: template.purpose, categoryId: template.categoryId, assets: template.assets })), categories: this.all('library_categories') as {id:string;name:string}[], pendingView: this.reconcilePendingView(), editSessions: this.listEditSessions() }
   }
   savePendingView(input: unknown): PendingViewState {
     const normalized = normalizePendingViewState(parsePendingViewState(input), this.pendingFilterIds())
@@ -457,6 +498,7 @@ export class WorkPackService {
     const event = this.get('events', value), project = this.get('projects', event.project_id)
     let root: string | null = null
     try { root = this.root(project) } catch { /* Records can still be removed when the project folder is gone. */ }
+    const draftDirs = root ? this.draftDirectoriesFor('event_id', event.id, root) : []
     const eventsDir = root ? inside(root, '事项') : null
     const eventDir = eventsDir ? inside(eventsDir, `${event.date}_${event.id}`) : null
     const trash = eventDir ? inside(eventsDir!, `.deleting_${event.id}`) : null
@@ -483,6 +525,7 @@ export class WorkPackService {
       try { fs.rmSync(trash!, { recursive: true, force: true }); this.endOperation(operation!) }
       catch { /* The records are gone; the next launch removes the staged folder. */ }
     }
+    if (root) this.removeDraftDirectories(root, draftDirs)
     if (eventsDir && fs.existsSync(eventsDir) && !fs.readdirSync(eventsDir).length) fs.rmdirSync(eventsDir)
   }
   private hasFile(itemId: string, root: string) {
@@ -518,6 +561,11 @@ export class WorkPackService {
   }
   deleteItem(value: string) {
     const item = this.get('items', value)
+    const event = this.get('events', item.event_id)
+    const project = this.get('projects', event.project_id)
+    let root: string | null = null
+    try { root = this.root(project) } catch { /* Ignore offline folder when removing DB records. */ }
+    const draftDirs = root ? this.draftDirectoriesFor('item_id', item.id, root) : []
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM items WHERE id=?').run(value)
       if (item.template_id) this.db.prepare(`DELETE FROM event_templates WHERE event_id=? AND template_id=?
@@ -525,6 +573,7 @@ export class WorkPackService {
         .run(item.event_id, item.template_id, item.event_id, item.template_id)
       this.reconcileEventTemplates(item.event_id)
     })()
+    if (root) this.removeDraftDirectories(root, draftDirs)
   }
   importAttachments(value: string, sources: string[]) {
     const { item, event, project } = this.projectForItem(value), root = this.root(project)
@@ -638,5 +687,197 @@ export class WorkPackService {
     const task = this.get('document_tasks', value)
     if (task.position === 0) throw new Error('准备文件是默认待办')
     this.db.prepare('DELETE FROM document_tasks WHERE id=?').run(value)
+  }
+  editorPreference(): EditorPreference {
+    return parseEditorPreference(this.preference(EDITOR_PREFERENCE_KEY))
+  }
+  saveEditorPreference(input: unknown): EditorPreference {
+    const schema = z.object({
+      preferredEditorId: z.string().trim().min(1).max(64),
+      customEditorPath: z.string().trim().max(4096).refine(value => !value.includes('\0'), '编辑器路径无效')
+    })
+    const parsed = schema.parse(input)
+    if (parsed.customEditorPath && !path.isAbsolute(parsed.customEditorPath)) {
+      throw new Error('自定义编辑器路径必须是绝对路径')
+    }
+    const normalized = parseEditorPreference(parsed)
+    this.writePreference(EDITOR_PREFERENCE_KEY, serializeEditorPreference(normalized))
+    return normalized
+  }
+  private mapEditSession(row: Row, projectFolder?: string): EditSession {
+    let fileExists = false
+    if (projectFolder) {
+      try { fileExists = present(inside(projectFolder, row.draft_path)) } catch { fileExists = false }
+    } else {
+      try {
+        const project = this.get('projects', row.project_id)
+        fileExists = present(inside(this.root(project), row.draft_path))
+      } catch { fileExists = false }
+    }
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      eventId: row.event_id,
+      itemId: row.item_id,
+      sourceKind: row.source_kind === 'attachment' ? 'attachment' : 'template',
+      sourceId: row.source_id,
+      fileName: row.file_name,
+      draftPath: row.draft_path,
+      editorId: row.editor_id,
+      initialSha256: row.initial_sha256,
+      currentSha256: row.current_sha256,
+      modified: row.current_sha256 !== row.initial_sha256,
+      locked: false,
+      fileExists,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    }
+  }
+  private draftDirectoriesFor(column: 'event_id' | 'item_id', value: string, root: string): string[] {
+    const rows = this.db.prepare(`SELECT draft_path FROM edit_sessions WHERE ${column}=?`).all(value) as Array<{ draft_path: string }>
+    const dirs: string[] = []
+    const editingRoot = inside(root, path.join('.workpack', 'editing'))
+    for (const row of rows) {
+      try {
+        const draftDir = path.dirname(inside(root, row.draft_path))
+        if (isSameOrInside(draftDir, editingRoot) && draftDir !== editingRoot) dirs.push(draftDir)
+      } catch { /* ignore invalid paths */ }
+    }
+    return dirs
+  }
+  private removeDraftDirectories(root: string, draftDirs: string[]) {
+    for (const dir of draftDirs) {
+      if (!fs.existsSync(dir)) continue
+      try { fs.rmSync(dir, { recursive: true, force: true }) }
+      catch { this.queueDraftCleanup(root, dir) }
+    }
+  }
+  queueDraftCleanup(projectRoot: string, draftDir: string) {
+    this.beginOperation('cleanup-edit-draft', { root: projectRoot, draftDir })
+  }
+  listEditSessions(): EditSession[] {
+    const projectFolders = new Map<string, string>()
+    for (const project of this.all('projects')) {
+      try { projectFolders.set(project.id, this.root(project)) } catch { /* Offline project folder. */ }
+    }
+    return this.all('edit_sessions').map(row => this.mapEditSession(row, projectFolders.get(row.project_id)))
+  }
+  getEditSession(sessionId: string): EditSession {
+    return this.mapEditSession(this.get('edit_sessions', sessionId))
+  }
+  resolveTemplateEditTarget(input: unknown): {
+    projectId: string
+    eventId: string
+    itemId: string
+    templateId: string
+    sourceFile: string
+    originalFileName: string
+    createdItem: boolean
+  } {
+    const data = z.object({
+      itemId: id.optional(),
+      eventId: id.optional(),
+      templateId: id.optional(),
+      editorId: z.string().trim().max(64).optional(),
+      fileName: z.string().trim().max(255).optional()
+    }).parse(input)
+
+    if (!folderPresent(this.templateRoot)) throw new Error('模板存储位置当前不可用，请连接所在磁盘或在设置中重新选择')
+
+    if (data.itemId) {
+      const { item, event, project } = this.projectForItem(data.itemId)
+      this.root(project)
+      const templateId = data.templateId ?? (item.template_id as string | null) ?? undefined
+      if (!templateId) throw new Error('此文件项未关联模板，请从文件库选择模板发起编辑')
+      const template = this.get('templates', templateId)
+      const asset = this.db.prepare('SELECT * FROM assets WHERE template_id=? ORDER BY rowid LIMIT 1').get(template.id) as Row | undefined
+      if (!asset) throw new Error(`模板“${template.name}”尚未导入模板文件，请先在文件库导入`)
+      const sourceFile = inside(this.templateRoot, asset.path, '模板')
+      if (!present(sourceFile)) throw new Error(`模板文件已失效：${template.name}`)
+      return { projectId: project.id, eventId: event.id, itemId: item.id, templateId: template.id, sourceFile, originalFileName: asset.name, createdItem: false }
+    }
+
+    if (!data.eventId || !data.templateId) throw new Error('请选择目标事项和模板文件')
+    const event = this.get('events', data.eventId)
+    const project = this.get('projects', event.project_id)
+    this.root(project)
+    const template = this.get('templates', data.templateId)
+    const asset = this.db.prepare('SELECT * FROM assets WHERE template_id=? ORDER BY rowid LIMIT 1').get(template.id) as Row | undefined
+    if (!asset) throw new Error(`模板“${template.name}”尚未导入模板文件，请先在文件库导入`)
+    const sourceFile = inside(this.templateRoot, asset.path, '模板')
+    if (!present(sourceFile)) throw new Error(`模板文件已失效：${template.name}`)
+
+    const existing = this.db.prepare('SELECT id FROM items WHERE event_id=? AND template_id=? ORDER BY rowid LIMIT 1').get(event.id, template.id) as { id: string } | undefined
+    if (existing) {
+      return { projectId: project.id, eventId: event.id, itemId: existing.id, templateId: template.id, sourceFile, originalFileName: asset.name, createdItem: false }
+    }
+
+    const itemId = randomUUID()
+    const purpose = (this.db.prepare('SELECT purpose FROM library_meta WHERE template_id=?').get(template.id) as { purpose: string } | undefined)?.purpose ?? ''
+    this.db.transaction(() => {
+      this.db.prepare('INSERT OR IGNORE INTO event_templates VALUES (?, ?)').run(event.id, template.id)
+      this.db.prepare('INSERT INTO items (id, event_id, name, note, required, states, template_id) VALUES (?, ?, ?, ?, ?, ?, ?)').run(itemId, event.id, template.name, purpose, '[]', '{}', template.id)
+      this.db.prepare('INSERT INTO document_tasks VALUES (?, ?, ?, 0, 0)').run(randomUUID(), itemId, '准备文件')
+      if (!event.template_id) this.db.prepare('UPDATE events SET template_id=? WHERE id=?').run(template.id, event.id)
+    })()
+    return { projectId: project.id, eventId: event.id, itemId, templateId: template.id, sourceFile, originalFileName: asset.name, createdItem: true }
+  }
+  resolveAttachmentEditTarget(attachmentId: string): {
+    projectId: string
+    eventId: string
+    itemId: string
+    attachmentId: string
+    sourceFile: string
+    originalFileName: string
+  } {
+    const sourceFile = this.attachmentPath(attachmentId)
+    const attachment = this.get('attachments', attachmentId)
+    const { item, event, project } = this.projectForItem(attachment.item_id)
+    return { projectId: project.id, eventId: event.id, itemId: item.id, attachmentId: attachment.id, sourceFile, originalFileName: attachment.name }
+  }
+  createEditSession(record: {
+    id: string
+    projectId: string
+    eventId: string
+    itemId: string
+    sourceKind: 'template' | 'attachment'
+    sourceId: string
+    fileName: string
+    draftPath: string
+    editorId: string
+    initialSha256: string
+  }): EditSession {
+    const now = new Date().toISOString()
+    this.db.prepare(`INSERT INTO edit_sessions
+      (id, project_id, event_id, item_id, source_kind, source_id, file_name, draft_path, editor_id, initial_sha256, current_sha256, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(record.id, record.projectId, record.eventId, record.itemId, record.sourceKind, record.sourceId, record.fileName, record.draftPath, record.editorId, record.initialSha256, record.initialSha256, now, now)
+    return this.getEditSession(record.id)
+  }
+  updateEditSessionDigest(sessionId: string, currentSha256: string): EditSession {
+    this.get('edit_sessions', sessionId)
+    this.db.prepare('UPDATE edit_sessions SET current_sha256=?, updated_at=? WHERE id=?').run(currentSha256, new Date().toISOString(), sessionId)
+    return this.getEditSession(sessionId)
+  }
+  updateEditSessionEditor(sessionId: string, editorId: string) {
+    this.get('edit_sessions', sessionId)
+    this.db.prepare('UPDATE edit_sessions SET editor_id=?, updated_at=? WHERE id=?').run(editorId, new Date().toISOString(), sessionId)
+  }
+  deleteEditSessionRecord(sessionId: string) {
+    this.db.prepare('DELETE FROM edit_sessions WHERE id=?').run(sessionId)
+  }
+  commitEditSession(sessionId: string, stagedFile: string, options: { completePrepTask?: boolean } = {}) {
+    const session = this.get('edit_sessions', sessionId)
+    const { item, event, project } = this.projectForItem(session.item_id)
+    const root = this.root(project)
+    this.atomic((files, dirs) => {
+      const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
+      const copied = this.copy(stagedFile, target, files)
+      this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(randomUUID(), item.id, path.basename(copied), path.relative(root, copied), new Date().toISOString())
+      if (options.completePrepTask) {
+        this.db.prepare('UPDATE document_tasks SET done=1 WHERE item_id=? AND position=0').run(item.id)
+      }
+      this.db.prepare('DELETE FROM edit_sessions WHERE id=?').run(sessionId)
+    })
   }
 }

@@ -2,11 +2,15 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
+import { EditSessionManager } from './edit-session'
+import { EditorDetector } from './editor-detector'
 import { WorkPackService } from './service'
 import { StorageManager, WorkspaceMissingError, type StorageKind, type WorkspaceRecovery } from './storage'
 
 let service: WorkPackService
 let storage: StorageManager
+let editorDetector: EditorDetector
+let editSessions: EditSessionManager
 let window: BrowserWindow
 const stringId = z.string().uuid()
 // The test instance uses an isolated local database and never touches production data.
@@ -17,6 +21,11 @@ function validRendererFrame(url: string) {
   if (!devURL) return url === pathToFileURL(rendererFile).href
   try { return new URL(url).origin === new URL(devURL).origin }
   catch { return false }
+}
+
+async function openWithSystem(file: string) {
+  const error = await shell.openPath(file)
+  if (error) throw new Error(`无法打开：${error}`)
 }
 
 function registerIPC() {
@@ -38,14 +47,18 @@ function registerIPC() {
     const result = await dialog.showOpenDialog(window, { title: '选择需要导入的文件', properties: multiple ? ['openFile', 'multiSelections'] : ['openFile'] })
     return result.canceled ? [] : result.filePaths
   }
-  const open = async (file: string) => { const error = await shell.openPath(file); if (error) throw new Error(`无法打开：${error}`) }
+  const selectExecutable = async () => {
+    const filters = process.platform === 'win32' ? [{ name: '可执行程序', extensions: ['exe'] }] : undefined
+    const result = await dialog.showOpenDialog(window, { title: '选择本地文档编辑器程序', properties: ['openFile'], filters })
+    return result.canceled ? null : result.filePaths[0]
+  }
   handle('snapshot', () => service.snapshot())
   handle('copyPath', value => { clipboard.writeText(z.string().min(1).max(32768).refine(text => !text.includes('\0')).parse(value)) })
   handle('savePendingView', value => service.savePendingView(value))
   handle('saveProject', input => service.saveProject(input))
   handle('deleteProject', value => { stringId.parse(value); service.deleteProject(value) })
   handle('relocateProject', async value => { stringId.parse(value); const folder = await selectFolder(); if (!folder) return false; service.relocateProject(value, folder); return true })
-  handle('openProject', value => open(service.projectPath(stringId.parse(value))))
+  handle('openProject', value => openWithSystem(service.projectPath(stringId.parse(value))))
   handle('deleteLibraryFile', value => service.deleteLibraryFile(stringId.parse(value)))
   handle('importLibraryFile', async value => { stringId.parse(value); const files = await selectFiles(false); if (!files.length) return false; service.importLibraryFile(value, files); return true })
   handle('removeTemplateAsset', value => service.removeTemplateAsset(stringId.parse(value)))
@@ -55,7 +68,7 @@ function registerIPC() {
   handle('saveItem', value => service.saveItem(value))
   handle('deleteItem', value => service.deleteItem(stringId.parse(value)))
   handle('importAttachments', async value => { stringId.parse(value); const files = await selectFiles(); if (!files.length) return false; service.importAttachments(value, files); return true })
-  handle('openAttachment', value => open(service.attachmentPath(stringId.parse(value))))
+  handle('openAttachment', value => openWithSystem(service.attachmentPath(stringId.parse(value))))
   handle('relocateAttachment', async value => { stringId.parse(value); const files = await selectFiles(false); if (!files.length) return false; service.relocateAttachment(value, files[0]); return true })
   handle('removeAttachment', value => service.removeAttachment(stringId.parse(value)))
   handle('saveLibraryCategory', value => service.saveLibraryCategory(value))
@@ -72,8 +85,31 @@ function registerIPC() {
     const folder = await selectFolder()
     if (!folder) return null
     try { return await storage.change(kind, folder) }
-    finally { service = storage.service }
+    finally {
+      service = storage.service
+      editSessions?.rebindService(service)
+    }
   })
+  handle('detectEditors', () => editorDetector.detect(service.editorPreference()))
+  handle('editorPreference', () => service.editorPreference())
+  handle('saveEditorPreference', value => service.saveEditorPreference(value))
+  handle('chooseCustomEditor', () => selectExecutable())
+  handle('startTemplateEdit', value => editSessions.startTemplateEdit(value))
+  handle('startAttachmentEdit', value => editSessions.startAttachmentEdit(z.object({
+    attachmentId: stringId,
+    editorId: z.string().trim().max(64).optional()
+  }).parse(value)))
+  handle('reopenEditSession', value => editSessions.reopen(z.object({
+    sessionId: stringId,
+    editorId: z.string().trim().max(64).optional()
+  }).parse(value)))
+  handle('refreshEditSession', value => editSessions.probe(stringId.parse(value)))
+  handle('commitEditSession', value => editSessions.commit(z.object({
+    sessionId: stringId,
+    targetName: z.string().trim().max(255).optional(),
+    completePrepTask: z.boolean().optional()
+  }).parse(value)))
+  handle('discardEditSession', value => editSessions.discard(stringId.parse(value)))
 }
 
 /** Ask before replacing a configured workspace whose database is missing. Returns null when the user quits. */
@@ -113,6 +149,10 @@ if (!hasInstanceLock) {
     if (!opened) { app.quit(); return }
     storage = opened
     service = storage.service
+    editorDetector = new EditorDetector({ openWithSystem })
+    editSessions = new EditSessionManager(service, editorDetector, session => {
+      if (window && !window.isDestroyed()) window.webContents.send('workpack:edit-session-updated', session)
+    })
     window = new BrowserWindow({
       title: 'WorkPack', width: 1440, height: 960, minWidth: 1050, minHeight: 700,
       icon: path.join(__dirname, '../renderer/icon.png'),
@@ -124,11 +164,16 @@ if (!hasInstanceLock) {
     window.webContents.on('will-navigate', event => event.preventDefault())
     window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     window.webContents.session.setPermissionCheckHandler(() => false)
+    window.on('focus', () => { void editSessions.probeAll() })
     registerIPC()
+    editSessions.restoreWatchers()
     window.once('ready-to-show', () => window.show())
     if (devURL) window.loadURL(devURL)
     else window.loadFile(rendererFile)
   }).catch(error => { dialog.showErrorBox('WorkPack 启动失败', String(error)); app.quit() })
 }
 app.on('window-all-closed', () => app.quit())
-app.on('will-quit', () => service?.close())
+app.on('will-quit', () => {
+  editSessions?.close()
+  service?.close()
+})

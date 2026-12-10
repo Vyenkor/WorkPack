@@ -101,13 +101,13 @@ export function normalizeDraftFileName(requested: string | undefined, fallbackOr
 
   if (trimmed.toLowerCase().endsWith(sourceExt.toLowerCase())) {
     const stem = trimmed.slice(0, trimmed.length - sourceExt.length).trim()
-    if (!stem) throw new Error('文件名不能为空')
+    if (!stem) throw new Error('请输入文件名')
     return safeFileName(`${stem}${sourceExt}`)
   }
 
   const extMatch = trimmed.match(/(\.[a-z][a-z0-9]{0,9})$/i)
   if (extMatch) {
-    throw new Error(`重命名须保留源格式（${sourceExt}），不能直接修改为 ${extMatch[1]}；如需转换格式，请使用实际格式转换流程`)
+    throw new Error(`请保留 ${sourceExt} 扩展名。要使用 ${extMatch[1]}，请先转换文件格式。`)
   }
   return safeFileName(`${trimmed}${sourceExt}`)
 }
@@ -147,12 +147,12 @@ async function stageReadableCopy(source: string, destination: string): Promise<s
       await fs.promises.rm(destination, { force: true }).catch(() => {})
       if (isBusyError(error)) {
         if (attempt + 1 < DIGEST_RETRY_COUNT) { await sleep(DIGEST_RETRY_DELAY_MS); continue }
-        throw new Error('文档仍在外部编辑器中打开或处于占用状态，请先保存并关闭该文档后再保存到项目')
+        throw new Error('文档占用中。请在编辑器中保存并关闭文档，再保存到项目。')
       }
       throw error
     }
   }
-  throw new Error('文档仍在外部编辑器中打开或处于占用状态，请先保存并关闭该文档后再保存到项目')
+  throw new Error('文档占用中。请在编辑器中保存并关闭文档，再保存到项目。')
 }
 
 async function pruneEmptyDirectoriesUpTo(startDir: string, stopDir: string) {
@@ -444,7 +444,7 @@ export class EditSessionManager {
   async reopen(input: ReopenEditSessionInput): Promise<EditSession> {
     const current = this.service.getEditSession(input.sessionId)
     const resolved = this.resolveDraftFile(current)
-    if (!resolved || !filePresent(resolved.draftFile)) throw new Error('草稿文件已丢失，请放弃该草稿后重新发起编辑')
+    if (!resolved || !filePresent(resolved.draftFile)) throw new Error('找不到草稿。放弃后可重新开始编辑。')
     const preference = this.service.editorPreference()
     const editor = await this.detector.resolve(input.editorId ?? current.editorId, preference)
     await this.detector.launch(editor, resolved.draftFile)
@@ -513,31 +513,31 @@ export class EditSessionManager {
   async commit(input: CommitEditSessionInput): Promise<void> {
     const latest = await this.probe(input.sessionId)
     const resolved = this.resolveDraftFile(latest)
-    if (!resolved) throw new Error('草稿目录不可用，无法保存到项目')
+    if (!resolved) throw new Error('草稿目录不可用。恢复目录后重试。')
     if (latest.locked) {
-      throw new Error('文档仍在外部编辑器中打开或处于占用状态，请先保存并关闭该文档后再点击「保存到项目」')
+      throw new Error('文档占用中。请在编辑器中保存并关闭文档，再保存到项目。')
     }
 
     const extras = extraDraftFiles(resolved.sessionDir, latest.fileName)
     const selected = input.selectedFile?.trim()
     if (extras.length > 0 && !selected) {
-      throw new Error(`草稿目录中同时存在追踪文件（${latest.fileName}）和另存文件（${extras.join('、')}），请先明确选择要提交的稿件后再保存；未提交的其他稿件会保留在草稿目录中`)
+      throw new Error(`请选择要保存的稿件。草稿目录中的另存件有 ${extras.join('、')}。其余稿件会留在草稿目录。`)
     }
 
     const chosenRelative = selected || latest.fileName
-    if (chosenRelative.includes('\0')) throw new Error('选择的稿件文件名无效，请重新选择')
+    if (chosenRelative.includes('\0')) throw new Error('稿件文件名无效。请重新选择。')
     const chosenFile = inside(resolved.sessionDir, chosenRelative.replaceAll('\\', '/').replaceAll('/', path.sep), '草稿')
     const chosenBaseName = path.basename(chosenFile)
-    if (isEditorLockFileName(chosenBaseName)) throw new Error('选择的稿件文件名无效，请重新选择')
-    if (!filePresent(chosenFile)) throw new Error(`待提交的稿件文件不存在：${chosenRelative}`)
+    if (isEditorLockFileName(chosenBaseName)) throw new Error('稿件文件名无效。请重新选择。')
+    if (!filePresent(chosenFile)) throw new Error(`找不到稿件 ${chosenRelative}。请重新选择。`)
     if (await isFileWriteLocked(chosenFile)) {
-      throw new Error('所选稿件仍在外部编辑器中打开或处于占用状态，请先保存并关闭该文档后再点击「保存到项目」')
+      throw new Error('所选稿件占用中。请在编辑器中保存并关闭稿件，再保存到项目。')
     }
 
     const submittingTrackedDraft = path.resolve(chosenFile) === path.resolve(resolved.draftFile)
     if (submittingTrackedDraft && !latest.modified) {
-      const extraHint = extras.length ? `（检测到同目录下另存了 ${extras.join('、')}）` : ''
-      throw new Error(`未检测到外部修改已保存到当前追踪文件（${resolved.draftFile}）${extraHint}。请先在编辑器中直接保存（Ctrl+S）并关闭文档；若已使用「另存为」更改路径，请在事项中手动上传另存后的文件`)
+      const extraHint = extras.length ? `也可以选择草稿目录中的另存件（${extras.join('、')}）。` : ''
+      throw new Error(`草稿内容未变（${resolved.draftFile}）。请按 Ctrl+S 保存后关闭文档。${extraHint}另存到其他位置的文件可在事项中上传。`)
     }
 
     const stagingDir = inside(resolved.projectRoot, path.join('.workpack', 'editing', `.commit-${randomUUID()}`))
@@ -547,7 +547,7 @@ export class EditSessionManager {
     try {
       const stagedSha256 = await stageReadableCopy(chosenFile, stagedFile)
       if (submittingTrackedDraft && stagedSha256 === latest.initialSha256) {
-        throw new Error(`当前追踪文件（${resolved.draftFile}）内容尚未更新，请确认已保存修改后重试`)
+        throw new Error(`草稿内容未变（${resolved.draftFile}）。请保存修改后重试。`)
       }
       this.service.commitEditSession(latest.id, stagedFile, {
         completePrepTask: input.completePrepTask ?? true,

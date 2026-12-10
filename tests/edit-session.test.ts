@@ -52,9 +52,9 @@ describe('EditSessionManager', () => {
     expect(normalizeDraftFileName('项目A合同', '合同模板.docx')).toBe('项目A合同.docx')
     expect(normalizeDraftFileName('项目A合同.DOCX', '合同模板.docx')).toBe('项目A合同.docx')
     expect(normalizeDraftFileName('项目A合同 v1.2', '合同模板.docx')).toBe('项目A合同 v1.2.docx')
-    expect(() => normalizeDraftFileName('项目A合同.pdf', '合同模板.docx')).toThrow(/保留源格式（\.docx）/)
-    expect(() => normalizeDraftFileName('项目A合同.txt', '合同模板.docx')).toThrow(/保留源格式（\.docx）/)
-    expect(() => normalizeDraftFileName('.docx', '合同模板.docx')).toThrow(/文件名不能为空/)
+    expect(() => normalizeDraftFileName('项目A合同.pdf', '合同模板.docx')).toThrow(/请保留 \.docx 扩展名/)
+    expect(() => normalizeDraftFileName('项目A合同.txt', '合同模板.docx')).toThrow(/请保留 \.docx 扩展名/)
+    expect(() => normalizeDraftFileName('.docx', '合同模板.docx')).toThrow(/请输入文件名/)
   })
 
   it('edits template via isolated project draft, blocks locked/unsaved commits, saves searchable output, and preserves template original', async () => {
@@ -79,8 +79,10 @@ describe('EditSessionManager', () => {
       const saveAsExtra = path.join(path.dirname(draftFullPath), '另存副本.docx')
       fs.writeFileSync(saveAsExtra, Buffer.from('SAVED-ELSEWHERE'))
       await expect(manager.commit({ sessionId: session.id, completePrepTask: true }))
-        .rejects.toThrow(new RegExp(path.basename(draftFullPath)))
+        .rejects.toThrow(path.basename(saveAsExtra))
       fs.unlinkSync(saveAsExtra)
+      await expect(manager.commit({ sessionId: session.id, completePrepTask: true }))
+        .rejects.toThrow('草稿内容未变')
       expect(service.listEditSessions()).toHaveLength(1)
       expect(service.snapshot().projects[0].events[0].items[0].tasks[0].done).toBe(false)
       expect(service.snapshot().outputs).toHaveLength(0)
@@ -98,7 +100,7 @@ describe('EditSessionManager', () => {
 
       // Attempting to commit while document is locked MUST fail and keep draft/session/task intact.
       await expect(manager.commit({ sessionId: session.id, completePrepTask: true }))
-        .rejects.toThrow(/打开或处于占用状态/)
+        .rejects.toThrow(/文档占用中/)
       expect(fs.existsSync(draftFullPath)).toBe(true)
       expect(service.listEditSessions()).toHaveLength(1)
       expect(service.snapshot().projects[0].events[0].items[0].tasks[0].done).toBe(false)
@@ -164,7 +166,7 @@ describe('EditSessionManager', () => {
       eventId: fixture.eventId,
       templateId: secondTemplateId,
       editorId: 'wps'
-    })).rejects.toThrow(/WPS Office 文字 当前不可用/)
+    })).rejects.toThrow(/WPS Office 文字 不可用/)
     expect(service.snapshot().projects[0].events[0].items).toHaveLength(1)
     expect(service.listEditSessions()).toHaveLength(0)
     unavailableManager.close()
@@ -177,7 +179,7 @@ describe('EditSessionManager', () => {
         eventId: fixture.eventId,
         templateId: secondTemplateId,
         fileName: '项目A验收单.pdf'
-      })).rejects.toThrow(/保留源格式（\.docx）/)
+      })).rejects.toThrow(/请保留 \.docx 扩展名/)
       expect(service.snapshot().projects[0].events[0].items).toHaveLength(1)
       expect(service.listEditSessions()).toHaveLength(0)
 
@@ -589,7 +591,7 @@ describe('EditSessionManager', () => {
 
       const replacement = path.join(root, 'replace-attempt.docx')
       fs.writeFileSync(replacement, Buffer.from('REPLACE-ATTEMPT'))
-      expect(() => service.relocateAttachment(v2AttachmentId, replacement)).toThrow(/待确认的历史版本/)
+      expect(() => service.relocateAttachment(v2AttachmentId, replacement)).toThrow(/请先确认此文件项的历史版本/)
 
       // Step 3 (manual resolution): user explicitly assigns real V1 and real V2.
       service.resolveOutputVersion({ action: 'assign', outputId: mainOutputId, version: 1, attachmentId: v1AttachmentId })
@@ -736,7 +738,7 @@ describe('EditSessionManager', () => {
     expect(flagged.versions.find(v => v.version === 2)?.status).toBe('unverified')
     expect(flagged.versions.find(v => v.version === 3)?.status).toBe('confirmed')
     // Confirmed V3 cannot be unlinked.
-    expect(() => service.resolveOutputVersion({ action: 'unlink', versionId: legacyV3Id })).toThrow(/仅历史人工关联或待核对版本支持撤回关联/)
+    expect(() => service.resolveOutputVersion({ action: 'unlink', versionId: legacyV3Id })).toThrow(/手动关联的历史版本和待核对的版本可撤回关联/)
 
     // Reconciling with the V2 backup automatically revokes the mis-linked ordinary attachment and confirms real V2,
     // while leaving unverified V1 (not proven by the V2-only backup) for explicit user confirmation.
@@ -904,7 +906,7 @@ describe('EditSessionManager', () => {
       fs.writeFileSync(differentFile, Buffer.from('DIFFERENT-CONTENT-NOT-V1'))
 
       // 1. While V1 exists on disk, relocating it with ANY file must be rejected.
-      expect(() => service.relocateAttachment(v1AttachmentId, differentFile)).toThrow(/不能通过「重新定位」替换原版本内容/)
+      expect(() => service.relocateAttachment(v1AttachmentId, differentFile)).toThrow(/V1 文件仍在。请选择「编辑新版本」/)
       expect(fs.readFileSync(service.outputVersionPath(service.outputVersionForAttachment(v1AttachmentId)!.id), 'utf8')).toBe('IMMUTABLE-V1-BYTES')
 
       // 2. If V1 goes missing on disk, relocating with different content MUST STILL be rejected.
@@ -912,7 +914,7 @@ describe('EditSessionManager', () => {
       fs.copyFileSync(v1Path, backupExactV1)
       fs.unlinkSync(v1Path)
 
-      expect(() => service.relocateAttachment(v1AttachmentId, differentFile)).toThrow(/不一致，不能替换原版本内容/)
+      expect(() => service.relocateAttachment(v1AttachmentId, differentFile)).toThrow(/恢复 V1 需要该版本的原件/)
 
       // 3. Relocating the missing V1 with the exact original bytes succeeds and preserves V1's hash and version.
       service.relocateAttachment(v1AttachmentId, backupExactV1)

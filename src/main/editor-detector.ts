@@ -88,7 +88,7 @@ async function defaultSpawnEditor(executablePath: string, args: string[]): Promi
     child.once('error', (error: NodeJS.ErrnoException) => {
       if (settled) return
       settled = true
-      reject(new Error(error.code === 'ENOENT' ? `找不到编辑器程序：${executablePath}` : `无法启动编辑器：${error.message}`))
+      reject(new Error(error.code === 'ENOENT' ? `找不到编辑器程序 ${executablePath}。请在设置中重新选择。` : `无法启动编辑器（${error.message}）。`))
     })
     child.once('spawn', () => {
       if (settled) return
@@ -207,7 +207,7 @@ export class EditorDetector {
     this.existsFile = deps.existsFile ?? defaultExistsFile
     this.listDir = deps.listDir ?? defaultListDir
     this.queryRegistry = deps.queryRegistry ?? defaultQueryRegistry
-    this.openWithSystem = deps.openWithSystem ?? (async () => { throw new Error('未配置系统默认打开程序') })
+    this.openWithSystem = deps.openWithSystem ?? (async () => { throw new Error('请在系统中为此文件类型设置默认程序。') })
     this.spawnEditor = deps.spawnEditor ?? defaultSpawnEditor
   }
 
@@ -280,20 +280,20 @@ export class EditorDetector {
     const exact = editors.find(editor => editor.id === requested)
     if (exact && exact.available) return exact
     if (editorId?.trim() && editorId.trim() !== 'system') {
-      throw new Error(exact ? `${exact.name} 当前不可用，请在设置中检查路径或改用系统默认程序` : '所选编辑器不可用，请重新选择')
+      throw new Error(exact ? `${exact.name} 不可用。请检查编辑器路径，或选择系统默认程序。` : '编辑器不可用。请重新选择。')
     }
     return editors[0]
   }
 
   async launch(editor: DetectedEditor, filePath: string): Promise<void> {
-    if (!filePath || filePath.includes('\0') || !this.isAbsoluteForPlatform(filePath)) throw new Error('待打开的文件路径无效')
-    if (!this.existsFile(filePath)) throw new Error('待编辑的文件不存在，请刷新后重试')
+    if (!filePath || filePath.includes('\0') || !this.isAbsoluteForPlatform(filePath)) throw new Error('文件路径无效。')
+    if (!this.existsFile(filePath)) throw new Error('找不到要编辑的文件。请刷新后重试。')
     if (editor.kind === 'system') {
       await this.openWithSystem(filePath)
       return
     }
-    if (!editor.executablePath || !editor.available) throw new Error(`${editor.name} 当前不可用，请在设置中检查编辑器路径`)
-    if (!this.validExecutable(editor.executablePath)) throw new Error(`找不到编辑器程序：${editor.executablePath}`)
+    if (!editor.executablePath || !editor.available) throw new Error(`${editor.name} 不可用。请在设置中检查编辑器路径。`)
+    if (!this.validExecutable(editor.executablePath)) throw new Error(`找不到编辑器程序 ${editor.executablePath}。请在设置中重新选择。`)
     await this.spawnEditor(editor.executablePath, editorLaunchArgs(editor, filePath))
   }
 }

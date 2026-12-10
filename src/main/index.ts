@@ -48,13 +48,13 @@ function registerIPC() {
     return result.canceled ? [] : result.filePaths
   }
   const selectExecutable = async () => {
-    const filters = process.platform === 'win32' ? [{ name: '可执行程序', extensions: ['exe'] }] : undefined
-    const result = await dialog.showOpenDialog(window, { title: '选择本地文档编辑器程序', properties: ['openFile'], filters })
+    const filters = process.platform === 'win32' ? [{ name: '应用程序', extensions: ['exe'] }] : undefined
+    const result = await dialog.showOpenDialog(window, { title: '选择编辑器程序', properties: ['openFile'], filters })
     return result.canceled ? null : result.filePaths[0]
   }
   const selectBackupDatabase = async () => {
     const result = await dialog.showOpenDialog(window, {
-      title: '选择升级前的 WorkPack 数据库备份',
+      title: '选择用于核对版本的 WorkPack 备份',
       properties: ['openFile'],
       filters: [{ name: 'SQLite 数据库备份', extensions: ['sqlite', 'db'] }]
     })

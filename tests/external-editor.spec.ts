@@ -132,15 +132,15 @@ test('configures custom external editor, edits template copy in project folder, 
   // 4. Launch external editor from template inside the event drawer.
   const drawer = page.locator('.event-drawer')
   await expect(drawer).toBeVisible()
-  await drawer.getByRole('button', { name: '基于模板编辑' }).click()
+  await drawer.getByRole('button', { name: '用模板编辑' }).click()
 
   const banner = drawer.locator('.edit-session-banner')
   await expect(banner).toBeVisible()
-  await expect(banner).toContainText('追踪文件：')
+  await expect(banner).toContainText('草稿路径')
   await expect.poll(async () => {
     await banner.getByRole('button', { name: '刷新状态' }).click()
     return await banner.textContent()
-  }, { timeout: 5000 }).toContain('已检测到修改')
+  }, { timeout: 5000 }).toContain('草稿已修改')
 
   // Simulate Word lock file while open: commit must fail and preserve banner + unchecked task.
   const projectFolder = path.join(projectsDir, '外部编辑项目')
@@ -149,7 +149,7 @@ test('configures custom external editor, edits template copy in project folder, 
   const lockFile = path.join(sessionFolder, '~$交付方案模板.docx')
   fs.writeFileSync(lockFile, 'lock')
   await banner.getByRole('button', { name: '保存到项目' }).click()
-  await expect(page.getByRole('alert')).toContainText('占用状态')
+  await expect(page.getByRole('alert')).toContainText('文档占用中')
   await expect(banner).toBeVisible()
   await expect(drawer.locator('.document-task input').first()).not.toBeChecked()
 
@@ -235,11 +235,11 @@ test('starts controlled template editing from File Library, enforces source form
   // Reject mismatched extension (.pdf for .docx) without creating a stray item.
   await nav.getByRole('button', { name: '文件库' }).click()
   await page.locator('.library-table tbody tr').nth(1).getByRole('button', { name: /操作$/ }).click()
-  await page.getByRole('button', { name: '基于模板在项目中编辑', exact: true }).click()
-  await expect(page.getByRole('heading', { name: '基于模板在项目中编辑' })).toBeVisible()
+  await page.getByRole('button', { name: '用模板新建草稿', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '用模板新建草稿' })).toBeVisible()
   await page.getByRole('textbox', { name: '产出文件名' }).fill('蓝海现场验收表.pdf')
   await page.locator('.modal-card button[type="submit"]').click()
-  await expect(page.getByRole('alert')).toContainText('保留源格式（.docx）')
+  await expect(page.getByRole('alert')).toContainText('请保留 .docx 扩展名')
 
   // Now submit with valid name (auto-appends .docx).
   await page.getByRole('textbox', { name: '产出文件名' }).fill('蓝海现场验收表')
@@ -252,7 +252,7 @@ test('starts controlled template editing from File Library, enforces source form
   await expect.poll(async () => {
     await banner.getByRole('button', { name: '刷新状态' }).click()
     return await banner.textContent()
-  }, { timeout: 5000 }).toContain('已检测到修改')
+  }, { timeout: 5000 }).toContain('草稿已修改')
 
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
@@ -269,7 +269,7 @@ test('starts controlled template editing from File Library, enforces source form
   // and explicitly mentions draft preservation in the confirmation dialog.
   await page.getByRole('tabpanel', { name: '产出文件' }).getByRole('button', { name: '查看事项' }).click()
   await expect(drawer).toBeVisible()
-  await drawer.locator('.document-card').nth(1).getByRole('button', { name: '基于模板编辑' }).click()
+  await drawer.locator('.document-card').nth(1).getByRole('button', { name: '用模板编辑' }).click()
   await expect(drawer.locator('.edit-session-banner')).toBeVisible()
   const editingDir = path.join(projectsDir, '验收项目B', '.workpack', 'editing')
   const draftDir = path.join(editingDir, fs.readdirSync(editingDir)[0])
@@ -284,7 +284,7 @@ test('starts controlled template editing from File Library, enforces source form
   await drawer.locator('.document-card').nth(1).getByRole('button', { name: '现场验收表操作' }).click()
   await drawer.getByRole('button', { name: '删除文件项', exact: true }).click()
   await expect(drawer.locator('.document-card')).toHaveCount(1)
-  expect(confirmMessage).toContain('编辑草稿文件会保留')
+  expect(confirmMessage).toContain('附件和草稿文件仍保存在项目文件夹中')
   expect(fs.existsSync(draftFile)).toBe(true)
 
   const templateRoot = path.join(root, 'data', 'templates')
@@ -332,19 +332,19 @@ test('handles secondary Save-As selection without deleting copies, keeps same-na
   const editingDir = path.join(projectFolder, '.workpack', 'editing')
 
   // 1. First template edit: mock editor modifies original draft, then user also Save-As a newer copy in the same draft folder.
-  await drawer.getByRole('button', { name: '基于模板编辑' }).click()
+  await drawer.getByRole('button', { name: '用模板编辑' }).click()
   const banner = drawer.locator('.edit-session-banner')
   await expect.poll(async () => {
     await banner.getByRole('button', { name: '刷新状态' }).click()
     return await banner.textContent()
-  }, { timeout: 5000 }).toContain('已检测到修改')
+  }, { timeout: 5000 }).toContain('草稿已修改')
 
   const sessionDir = path.join(editingDir, fs.readdirSync(editingDir)[0])
   const originalDraft = path.join(sessionDir, '合同模板.docx')
   const saveAsCopy = path.join(sessionDir, '合同模板-最新修订.docx')
   fs.writeFileSync(saveAsCopy, 'LATEST-REVISED-SAVE-AS', 'utf8')
   await banner.getByRole('button', { name: '刷新状态' }).click()
-  await expect(banner).toContainText('检测到另存件')
+  await expect(banner).toContainText('有另存件')
 
   // Clicking 保存到项目 without picking a file must fail and keep both files.
   await banner.getByRole('button', { name: '保存到项目' }).click()
@@ -353,18 +353,18 @@ test('handles secondary Save-As selection without deleting copies, keeps same-na
   expect(fs.existsSync(saveAsCopy)).toBe(true)
 
   // Explicitly pick the Save-As copy and commit -> commits Save-As copy and preserves originalDraft on disk.
-  await banner.getByRole('combobox', { name: '选择要提交的稿件' }).selectOption('合同模板-最新修订.docx')
+  await banner.getByRole('combobox', { name: '选择要保存的稿件' }).selectOption('合同模板-最新修订.docx')
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
   expect(fs.existsSync(originalDraft)).toBe(true)
 
   // 2. Create two independent same-name outputs from the same template -> must create two separate V1 outputs.
   for (let round = 0; round < 2; round++) {
-    await drawer.getByRole('button', { name: '基于模板编辑' }).click()
+    await drawer.getByRole('button', { name: '用模板编辑' }).click()
     await expect.poll(async () => {
       await banner.getByRole('button', { name: '刷新状态' }).click()
       return await banner.textContent()
-    }, { timeout: 5000 }).toContain('已检测到修改')
+    }, { timeout: 5000 }).toContain('草稿已修改')
     await banner.getByRole('button', { name: '保存到项目' }).click()
     await expect(banner).toHaveCount(0)
   }
@@ -385,7 +385,7 @@ test('handles secondary Save-As selection without deleting copies, keeps same-na
   await expect.poll(async () => {
     await banner.getByRole('button', { name: '刷新状态' }).click()
     return await banner.textContent()
-  }, { timeout: 5000 }).toContain('已检测到修改')
+  }, { timeout: 5000 }).toContain('草稿已修改')
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
 
@@ -438,11 +438,11 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   const editingDir = path.join(projectFolder, '.workpack', 'editing')
 
   // 1. Subfolder Save-As during edit: commit original must preserve nested Save-As file byte-for-byte.
-  await drawer.getByRole('button', { name: '基于模板编辑' }).click()
+  await drawer.getByRole('button', { name: '用模板编辑' }).click()
   await expect.poll(async () => {
     await banner.getByRole('button', { name: '刷新状态' }).click()
     return await banner.textContent()
-  }, { timeout: 5000 }).toContain('已检测到修改')
+  }, { timeout: 5000 }).toContain('草稿已修改')
 
   const firstSessionDir = path.join(editingDir, fs.readdirSync(editingDir)[0])
   const nestedCommitSaveAs = path.join(firstSessionDir, '最终稿', '最新协议.docx')
@@ -450,12 +450,12 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   fs.writeFileSync(nestedCommitSaveAs, 'NESTED-SAVE-AS-COMMIT-KEEP', 'utf8')
 
   await banner.getByRole('button', { name: '刷新状态' }).click()
-  await expect(banner).toContainText('检测到另存件')
+  await expect(banner).toContainText('有另存件')
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(page.getByRole('alert')).toContainText('最终稿/最新协议.docx')
   expect(fs.existsSync(nestedCommitSaveAs)).toBe(true)
 
-  await banner.getByRole('combobox', { name: '选择要提交的稿件' }).selectOption('协议模板.docx')
+  await banner.getByRole('combobox', { name: '选择要保存的稿件' }).selectOption('协议模板.docx')
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
   expect(fs.existsSync(nestedCommitSaveAs)).toBe(true)
@@ -463,7 +463,7 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
 
   // 2. Subfolder Save-As during discard: discarding session must NOT delete the nested Save-As file.
   const existingDirs = new Set(fs.readdirSync(editingDir))
-  await drawer.getByRole('button', { name: '基于模板编辑' }).click()
+  await drawer.getByRole('button', { name: '用模板编辑' }).click()
   await expect(banner).toBeVisible()
   const secondSessionName = fs.readdirSync(editingDir).find(name => !existingDirs.has(name))!
   const secondSessionDir = path.join(editingDir, secondSessionName)
@@ -473,7 +473,7 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   fs.writeFileSync(nestedDiscardSaveAs, 'NESTED-SAVE-AS-DISCARD-KEEP', 'utf8')
 
   page.once('dialog', dialog => { void dialog.accept() })
-  await banner.getByRole('button', { name: '放弃' }).click()
+  await banner.getByRole('button', { name: '放弃草稿' }).click()
   await expect(banner).toHaveCount(0)
   expect(fs.existsSync(secondTrackedDraft)).toBe(false)
   expect(fs.existsSync(nestedDiscardSaveAs)).toBe(true)
@@ -489,7 +489,7 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   await expect.poll(async () => {
     await banner.getByRole('button', { name: '刷新状态' }).click()
     return await banner.textContent()
-  }, { timeout: 5000 }).toContain('已检测到修改')
+  }, { timeout: 5000 }).toContain('草稿已修改')
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
 
@@ -555,7 +555,7 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
 
   await mockPicker(differentReplacement)
   await missingV1Row.getByRole('button', { name: '重新定位', exact: true }).click()
-  await expect(page.getByRole('alert')).toContainText('不能替换原版本内容')
+  await expect(page.getByRole('alert')).toContainText('恢复 V1 需要该版本的原件')
   await expect(missingV1Row).toContainText('文件失效')
 
   await mockPicker(v1ExactBackup)
@@ -602,11 +602,11 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   const banner = drawer.locator('.edit-session-banner')
 
   // Create V1, upload an ordinary same-name attachment, then create V2.
-  await drawer.getByRole('button', { name: '基于模板编辑' }).click()
+  await drawer.getByRole('button', { name: '用模板编辑' }).click()
   await expect.poll(async () => {
     await banner.getByRole('button', { name: '刷新状态' }).click()
     return await banner.textContent()
-  }, { timeout: 5000 }).toContain('已检测到修改')
+  }, { timeout: 5000 }).toContain('草稿已修改')
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
 
@@ -621,7 +621,7 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   await expect.poll(async () => {
     await banner.getByRole('button', { name: '刷新状态' }).click()
     return await banner.textContent()
-  }, { timeout: 5000 }).toContain('已检测到修改')
+  }, { timeout: 5000 }).toContain('草稿已修改')
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
 
@@ -696,4 +696,3 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   await expect(reopenedDrawer.locator('.document-attachment', { hasText: '历史 V1' })).toContainText(v1AttName)
   await expect(reopenedDrawer.locator('.document-attachment', { hasText: '产出 V2' })).toHaveCount(1)
 })
-

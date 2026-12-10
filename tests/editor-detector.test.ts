@@ -86,6 +86,6 @@ HKEY_CURRENT_USER\\Software\\Kingsoft\\Office\\6.0\\Common
     expect(editors.find(item => item.id === 'custom')?.available).toBe(false)
     const fallback = await detector.resolve(undefined, { preferredEditorId: 'wps', customEditorPath: '' })
     expect(fallback.id).toBe('system')
-    await expect(detector.resolve('wps', { preferredEditorId: 'system', customEditorPath: '' })).rejects.toThrow(/WPS Office 文字 当前不可用/)
+    await expect(detector.resolve('wps', { preferredEditorId: 'system', customEditorPath: '' })).rejects.toThrow(/WPS Office 文字 不可用/)
   })
 })

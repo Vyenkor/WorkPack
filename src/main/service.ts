@@ -700,12 +700,12 @@ export class WorkPackService {
       let currentExists = false
       try { currentExists = present(inside(root, existingPath)) } catch { currentExists = false }
       if (currentExists) {
-        throw new Error(`已登记的产出版本 V${versionNum} 文件完好，不能通过「重新定位」替换原版本内容；如需修改请使用「编辑新版本」`)
+        throw new Error(`V${versionNum} 文件仍在。请选择「编辑新版本」修改内容。`)
       }
-      if (!present(source)) throw new Error(`来源文件不存在：${path.basename(source)}`)
+      if (!present(source)) throw new Error(`找不到所选文件 ${path.basename(source)}。请重新选择。`)
       const sourceDigest = createHash('sha256').update(fs.readFileSync(source)).digest('hex')
       if (!expectedSha256 || sourceDigest !== expectedSha256) {
-        throw new Error(`所选文件内容与已登记产出版本 V${versionNum} 不一致，不能替换原版本内容；请选择原版本文件重新定位，或使用「编辑新版本」`)
+        throw new Error(`恢复 V${versionNum} 需要该版本的原件。要保存其他内容，请选择「编辑新版本」。`)
       }
       this.atomic((files, dirs) => {
         const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
@@ -722,7 +722,7 @@ export class WorkPackService {
       let currentExists = false
       try { currentExists = present(inside(root, a.path)) } catch { currentExists = false }
       if (currentExists) {
-        throw new Error('该文件项存在待确认的历史版本，请先确认历史版本归属后再重新定位文件')
+        throw new Error('请先确认此文件项的历史版本，再重新定位文件。')
       }
     }
     this.atomic((files, dirs) => {
@@ -829,7 +829,7 @@ export class WorkPackService {
     })
     const parsed = schema.parse(input)
     if (parsed.customEditorPath && !path.isAbsolute(parsed.customEditorPath)) {
-      throw new Error('自定义编辑器路径必须是绝对路径')
+      throw new Error('请选择编辑器程序的完整路径。')
     }
     const normalized = parseEditorPreference(parsed)
     this.writePreference(EDITOR_PREFERENCE_KEY, serializeEditorPreference(normalized))
@@ -1055,7 +1055,7 @@ export class WorkPackService {
       const output = this.get('outputs', row.output_id)
       const project = this.get('projects', output.project_id)
       const fullPath = inside(this.root(project), row.path)
-      if (!present(fullPath)) throw new Error('该待核对版本对应的磁盘文件不存在，请先恢复原文件或撤回关联')
+      if (!present(fullPath)) throw new Error('找不到该版本的文件。请恢复文件或撤回关联。')
       const actualDigest = createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex')
       this.db.prepare(`UPDATE output_versions SET sha256=?, source='user_confirmed' WHERE id=?`).run(actualDigest, parsed.versionId)
       return
@@ -1065,7 +1065,7 @@ export class WorkPackService {
       const output = this.get('outputs', row.output_id)
       const currentVersion = Number(output.current_version) || 1
       if (Number(row.version) >= currentVersion || !this.isManualHistoricalSource(row.source)) {
-        throw new Error('仅历史人工关联或待核对版本支持撤回关联')
+        throw new Error('手动关联的历史版本和待核对的版本可撤回关联。')
       }
       this.db.prepare('DELETE FROM output_versions WHERE id=?').run(parsed.versionId)
       return
@@ -1073,9 +1073,9 @@ export class WorkPackService {
     if (parsed.action === 'dismiss') {
       const output = this.get('outputs', parsed.outputId)
       const currentVersion = Number(output.current_version) || 1
-      if (parsed.version >= currentVersion) throw new Error('只能对历史版本缺口执行此操作')
+      if (parsed.version >= currentVersion) throw new Error('请选择缺少记录的历史版本。')
       const existing = this.db.prepare('SELECT id FROM output_versions WHERE output_id=? AND version=?').get(output.id, parsed.version)
-      if (existing) throw new Error(`V${parsed.version} 已有版本记录`)
+      if (existing) throw new Error(`V${parsed.version} 已有记录。`)
       this.db.prepare(`INSERT INTO output_versions
         (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
         VALUES (?, ?, ?, NULL, '', '', '', ?, 'missing_confirmed')`)
@@ -1085,17 +1085,17 @@ export class WorkPackService {
     // action === 'assign'
     const output = this.get('outputs', parsed.outputId)
     const currentVersion = Number(output.current_version) || 1
-    if (parsed.version >= currentVersion) throw new Error('只能关联小于当前版本的历史版本')
+    if (parsed.version >= currentVersion) throw new Error('请选择早于当前版本的版本。')
     const existing = this.db.prepare('SELECT id FROM output_versions WHERE output_id=? AND version=?').get(output.id, parsed.version)
-    if (existing) throw new Error(`V${parsed.version} 已有版本记录，如需更改请先撤回历史关联`)
+    if (existing) throw new Error(`V${parsed.version} 已有记录。请先撤回版本关联，再选择附件。`)
     const attachment = this.get('attachments', parsed.attachmentId)
-    if (attachment.item_id !== output.item_id) throw new Error('只能关联同一文件项下的附件')
+    if (attachment.item_id !== output.item_id) throw new Error('请选择此文件项的附件。')
     const claimed = this.db.prepare('SELECT id FROM output_versions WHERE attachment_id=? LIMIT 1').get(attachment.id)
       ?? this.db.prepare('SELECT id FROM outputs WHERE attachment_id=? LIMIT 1').get(attachment.id)
-    if (claimed) throw new Error('该附件已关联到其他产出版本，不能重复关联')
+    if (claimed) throw new Error('该附件已有版本关联。请选择其他附件。')
     const project = this.get('projects', output.project_id)
     const fullPath = inside(this.root(project), attachment.path)
-    if (!present(fullPath)) throw new Error('所选附件文件在磁盘上不存在，无法登记为历史版本')
+    if (!present(fullPath)) throw new Error('找不到所选附件。请恢复文件或选择其他附件。')
     const digest = createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex')
     this.db.prepare(`INSERT INTO output_versions
       (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
@@ -1103,16 +1103,16 @@ export class WorkPackService {
       .run(randomUUID(), output.id, parsed.version, attachment.id, attachment.name, attachment.path, digest, attachment.created_at)
   }
   reconcileOutputHistoryFromBackup(backupFilePath: string): BackupReconcileResult {
-    if (!present(backupFilePath)) throw new Error('所选备份数据库文件不存在')
+    if (!present(backupFilePath)) throw new Error('找不到备份文件。请重新选择。')
     let backupDb: Database.Database
     try {
       backupDb = new Database(backupFilePath, { readonly: true, fileMustExist: true })
     } catch {
-      throw new Error('无法读取所选备份文件，请选择有效的 WorkPack SQLite 备份文件')
+      throw new Error('无法读取备份。请选择 WorkPack 的 SQLite 备份。')
     }
     try {
       const hasOutputs = backupDb.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='outputs'`).get()
-      if (!hasOutputs) throw new Error('所选备份文件中缺少产出记录表（outputs），请确认选择了升级前的 WorkPack 数据库备份')
+      if (!hasOutputs) throw new Error('备份缺少产出记录。请选择包含产出记录的 WorkPack 备份。')
 
       const backupOutputs = backupDb.prepare('SELECT * FROM outputs').all() as Row[]
       const backupOutputById = new Map<string, Row>()
@@ -1355,21 +1355,21 @@ export class WorkPackService {
     const output = this.get('outputs', value)
     const project = this.get('projects', output.project_id)
     const file = inside(this.root(project), output.path)
-    if (!present(file)) throw new Error('产出文件已被移动或删除，请在项目文件夹中核对')
+    if (!present(file)) throw new Error('找不到产出文件。请检查项目文件夹。')
     if (!/\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z|rtf|odt|wps)$/i.test(file)) {
-      throw new Error('此文件类型请在项目文件夹中确认后手动打开')
+      throw new Error('请在项目文件夹中核对并打开此文件。')
     }
     return file
   }
   outputVersionPath(versionId: string) {
     const version = this.get('output_versions', versionId)
-    if (!version.path) throw new Error('该历史版本已标记为无原件')
+    if (!version.path) throw new Error('该历史版本已标记为缺少原件。')
     const output = this.get('outputs', version.output_id)
     const project = this.get('projects', output.project_id)
     const file = inside(this.root(project), version.path)
-    if (!present(file)) throw new Error('该历史版本文件已被移动或删除，请在项目文件夹中核对')
+    if (!present(file)) throw new Error('找不到历史版本文件。请检查项目文件夹。')
     if (!/\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z|rtf|odt|wps)$/i.test(file)) {
-      throw new Error('此文件类型请在项目文件夹中确认后手动打开')
+      throw new Error('请在项目文件夹中核对并打开此文件。')
     }
     return file
   }
@@ -1390,30 +1390,30 @@ export class WorkPackService {
       fileName: z.string().trim().max(255).optional()
     }).parse(input)
 
-    if (!folderPresent(this.templateRoot)) throw new Error('模板存储位置当前不可用，请连接所在磁盘或在设置中重新选择')
+    if (!folderPresent(this.templateRoot)) throw new Error('模板目录不可用。请连接磁盘，或在设置中选择位置。')
 
     if (data.itemId) {
       const { item, event, project } = this.projectForItem(data.itemId)
       this.root(project)
       const templateId = data.templateId ?? (item.template_id as string | null) ?? undefined
-      if (!templateId) throw new Error('此文件项未关联模板，请从文件库选择模板发起编辑')
+      if (!templateId) throw new Error('此文件项暂无模板。请在文件库选择模板并新建草稿。')
       const template = this.get('templates', templateId)
       const asset = this.db.prepare('SELECT * FROM assets WHERE template_id=? ORDER BY rowid LIMIT 1').get(template.id) as Row | undefined
-      if (!asset) throw new Error(`模板“${template.name}”尚未导入模板文件，请先在文件库导入`)
+      if (!asset) throw new Error(`请先在文件库为「${template.name}」导入模板文件。`)
       const sourceFile = inside(this.templateRoot, asset.path, '模板')
-      if (!present(sourceFile)) throw new Error(`模板文件已失效：${template.name}`)
+      if (!present(sourceFile)) throw new Error(`找不到「${template.name}」的模板文件。请在文件库重新导入。`)
       return { projectId: project.id, eventId: event.id, itemId: item.id, templateId: template.id, sourceFile, originalFileName: asset.name, createdItem: false }
     }
 
-    if (!data.eventId || !data.templateId) throw new Error('请选择目标事项和模板文件')
+    if (!data.eventId || !data.templateId) throw new Error('请选择事项和模板文件。')
     const event = this.get('events', data.eventId)
     const project = this.get('projects', event.project_id)
     this.root(project)
     const template = this.get('templates', data.templateId)
     const asset = this.db.prepare('SELECT * FROM assets WHERE template_id=? ORDER BY rowid LIMIT 1').get(template.id) as Row | undefined
-    if (!asset) throw new Error(`模板“${template.name}”尚未导入模板文件，请先在文件库导入`)
+    if (!asset) throw new Error(`请先在文件库为「${template.name}」导入模板文件。`)
     const sourceFile = inside(this.templateRoot, asset.path, '模板')
-    if (!present(sourceFile)) throw new Error(`模板文件已失效：${template.name}`)
+    if (!present(sourceFile)) throw new Error(`找不到「${template.name}」的模板文件。请在文件库重新导入。`)
 
     const existing = this.db.prepare('SELECT id FROM items WHERE event_id=? AND template_id=? ORDER BY rowid LIMIT 1').get(event.id, template.id) as { id: string } | undefined
     if (existing) {

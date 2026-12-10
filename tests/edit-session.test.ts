@@ -906,7 +906,7 @@ describe('EditSessionManager', () => {
       fs.writeFileSync(differentFile, Buffer.from('DIFFERENT-CONTENT-NOT-V1'))
 
       // 1. While V1 exists on disk, relocating it with ANY file must be rejected.
-      expect(() => service.relocateAttachment(v1AttachmentId, differentFile)).toThrow(/V1 文件仍在。请选择「编辑新版本」/)
+      expect(() => service.relocateAttachment(v1AttachmentId, differentFile)).toThrow(/Version 1 文件仍在。请选择「编辑新版本」/)
       expect(fs.readFileSync(service.outputVersionPath(service.outputVersionForAttachment(v1AttachmentId)!.id), 'utf8')).toBe('IMMUTABLE-V1-BYTES')
 
       // 2. If V1 goes missing on disk, relocating with different content MUST STILL be rejected.
@@ -914,7 +914,7 @@ describe('EditSessionManager', () => {
       fs.copyFileSync(v1Path, backupExactV1)
       fs.unlinkSync(v1Path)
 
-      expect(() => service.relocateAttachment(v1AttachmentId, differentFile)).toThrow(/恢复 V1 需要该版本的原件/)
+      expect(() => service.relocateAttachment(v1AttachmentId, differentFile)).toThrow(/恢复 Version 1 需要该版本的原件/)
 
       // 3. Relocating the missing V1 with the exact original bytes succeeds and preserves V1's hash and version.
       service.relocateAttachment(v1AttachmentId, backupExactV1)

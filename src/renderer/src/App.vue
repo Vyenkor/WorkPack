@@ -8,6 +8,7 @@ import UiIcon from './components/UiIcon.vue'
 import workpackLogo from './assets/workpack-logo.png'
 import { defaultOutputLibraryFilters, type OutputLibraryRow } from './output-library'
 import {
+  formatOutputVersion,
   gaps,
   defaultEditorPreference,
   defaultPendingFilter,
@@ -773,8 +774,8 @@ async function resolveOutputVersion(input: ResolveOutputVersionInput) {
     : input.action === 'unlink'
       ? '已撤回版本关联。请重新确认该版本。'
       : input.action === 'dismiss'
-        ? `已标记 V${input.version} 缺少原件`
-        : `已将附件关联为 V${input.version}`
+        ? `已标记 ${formatOutputVersion(input.version)} 缺少原件`
+        : `已将附件关联为 ${formatOutputVersion(input.version)}`
   await run(() => window.workpack.resolveOutputVersion(input), message)
 }
 async function reconcileOutputHistoryFromBackup() {

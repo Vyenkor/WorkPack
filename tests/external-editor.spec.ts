@@ -157,8 +157,15 @@ test('configures custom external editor, edits template copy in project folder, 
   fs.unlinkSync(lockFile)
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
-  await expect(drawer.locator('.document-attachment')).toHaveCount(2)
-  await expect(drawer).toContainText('产出 V1')
+  const templates = drawer.getByRole('region', { name: '模板文件' })
+  const attachments = drawer.getByRole('region', { name: '附件', exact: true })
+  const outputs = drawer.getByRole('region', { name: '产出文件' })
+  await expect(templates).toContainText('交付方案模板.docx')
+  await expect(templates.getByText('Version 1', { exact: true })).toHaveCount(0)
+  await expect(attachments.locator('.document-attachment')).toHaveCount(1)
+  await expect(attachments.getByText('Version 1', { exact: true })).toHaveCount(0)
+  await expect(outputs.locator('.document-attachment')).toHaveCount(1)
+  await expect(outputs.getByText('Version 1', { exact: true })).toBeVisible()
   await expect(drawer.locator('.document-task input').first()).toBeChecked()
 
   // 5. Verify saved output is searchable in File Library -> 产出文件 by project, customer, and matter.
@@ -171,7 +178,7 @@ test('configures custom external editor, edits template copy in project folder, 
   await expect(outputPanel).toContainText('外部编辑项目')
   await expect(outputPanel).toContainText('星辰客户')
   await expect(outputPanel).toContainText('方案编制')
-  await expect(outputPanel).toContainText('V1')
+  await expect(outputPanel).toContainText('Version 1')
   await outputPanel.getByRole('combobox', { name: '项目' }).selectOption({ label: '外部编辑项目' })
   await outputPanel.getByRole('combobox', { name: '客户' }).selectOption({ label: '星辰客户' })
   await outputPanel.getByRole('combobox', { name: '事项' }).selectOption({ label: '方案编制' })
@@ -257,7 +264,7 @@ test('starts controlled template editing from File Library, enforces source form
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
   await expect(drawer).toContainText('蓝海现场验收表.docx')
-  await expect(drawer).toContainText('产出 V1')
+  await expect(drawer).toContainText('Version 1')
 
   // Verify output appears in File Library -> 产出文件.
   await page.keyboard.press('Escape')
@@ -375,9 +382,9 @@ test('handles secondary Save-As selection without deleting copies, keeps same-na
   await page.getByRole('tab', { name: '产出文件' }).click()
   const outputTable = page.getByRole('tabpanel', { name: '产出文件' }).locator('.output-library-table tbody tr')
   await expect(outputTable).toHaveCount(3)
-  await expect(outputTable.nth(0)).toContainText('V1')
-  await expect(outputTable.nth(1)).toContainText('V1')
-  await expect(outputTable.nth(2)).toContainText('V1')
+  await expect(outputTable.nth(0)).toContainText('Version 1')
+  await expect(outputTable.nth(1)).toContainText('Version 1')
+  await expect(outputTable.nth(2)).toContainText('Version 1')
 
   // 3. Click 编辑新版本 on the first output -> only that output bumps to V2.
   await outputTable.nth(0).getByRole('button', { name: '编辑新版本' }).click()
@@ -393,9 +400,9 @@ test('handles secondary Save-As selection without deleting copies, keeps same-na
   await nav.getByRole('button', { name: '文件库' }).click()
   await page.getByRole('tab', { name: '产出文件' }).click()
   await expect(outputTable).toHaveCount(3)
-  await expect(outputTable.nth(0)).toContainText('V2')
-  await expect(outputTable.nth(1)).toContainText('V1')
-  await expect(outputTable.nth(2)).toContainText('V1')
+  await expect(outputTable.nth(0)).toContainText('Version 2')
+  await expect(outputTable.nth(1)).toContainText('Version 1')
+  await expect(outputTable.nth(2)).toContainText('Version 1')
 })
 
 test('preserves nested subfolder Save-As files on commit and discard, and protects historical V1 via read-only preview after V2', async () => {
@@ -481,7 +488,7 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
 
   // 3. Publish V2 via 编辑新版本 from the matter drawer, then verify BOTH historical V1 and current V2
   // open via isolated read-only preview copies (never the live project folder files).
-  const v1Row = drawer.locator('.document-attachment', { hasText: '产出 V1' })
+  const v1Row = drawer.locator('.document-attachment', { hasText: 'Version 1' })
   await expect(v1Row).toBeVisible()
   await v1Row.getByRole('button', { name: /附件操作$/ }).click()
   await drawer.getByRole('button', { name: '编辑新版本', exact: true }).click()
@@ -493,8 +500,9 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
 
-  const historicalV1Row = drawer.locator('.document-attachment', { hasText: '历史 V1' })
-  const currentV2Row = drawer.locator('.document-attachment', { hasText: '产出 V2' })
+  const outputFiles = drawer.getByRole('region', { name: '产出文件' })
+  const historicalV1Row = outputFiles.locator('.document-attachment', { hasText: 'Version 1' })
+  const currentV2Row = outputFiles.locator('.document-attachment', { hasText: 'Version 2' })
   await expect(historicalV1Row).toBeVisible()
   await expect(currentV2Row).toBeVisible()
 
@@ -550,12 +558,12 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   await page.locator('.project-card-main', { hasText: '保护历史版本项目D' }).click()
   await page.getByRole('button', { name: /协议签署/ }).first().click()
   await expect(drawer).toBeVisible()
-  const missingV1Row = drawer.locator('.document-attachment', { hasText: '历史 V1' })
+  const missingV1Row = drawer.locator('.document-attachment', { hasText: 'Version 1' })
   await expect(missingV1Row).toContainText('文件失效')
 
   await mockPicker(differentReplacement)
   await missingV1Row.getByRole('button', { name: '重新定位', exact: true }).click()
-  await expect(page.getByRole('alert')).toContainText('恢复 V1 需要该版本的原件')
+  await expect(page.getByRole('alert')).toContainText('恢复 Version 1 需要该版本的原件')
   await expect(missingV1Row).toContainText('文件失效')
 
   await mockPicker(v1ExactBackup)
@@ -615,7 +623,7 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   await drawer.locator('.document-task-area').getByRole('button', { name: '上传', exact: true }).click()
   await expect(drawer.locator('.document-attachment')).toHaveCount(3)
 
-  const v1Row = drawer.locator('.document-attachment', { hasText: '产出 V1' })
+  const v1Row = drawer.locator('.document-attachment', { hasText: 'Version 1' })
   await v1Row.getByRole('button', { name: /附件操作$/ }).click()
   await drawer.getByRole('button', { name: '编辑新版本', exact: true }).click()
   await expect.poll(async () => {
@@ -653,9 +661,9 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   const reopenedDrawer = page.locator('.event-drawer')
   const historyBanner = reopenedDrawer.locator('.output-history-banner')
   await expect(historyBanner).toBeVisible()
-  await expect(historyBanner).toContainText('待确认 V1')
-  await expect(reopenedDrawer.locator('.document-attachment', { hasText: '历史 V1' })).toHaveCount(0)
-  await expect(reopenedDrawer.locator('.document-attachment', { hasText: '产出 V2' })).toHaveCount(1)
+  await expect(historyBanner).toContainText('待确认 Version 1')
+  await expect(reopenedDrawer.locator('.document-attachment', { hasText: 'Version 1' })).toHaveCount(0)
+  await expect(reopenedDrawer.locator('.document-attachment', { hasText: 'Version 2' })).toHaveCount(1)
 
   // Step 2: While V1 is pending, opening unconfirmed attachments must go through isolated read-only preview.
   await application.evaluate(({ shell }) => {
@@ -679,20 +687,20 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   const ordinaryAtt = reopenedSnapshot.projects[0].events[0].items[0].attachments[2]
   expect(ordinaryAtt.id).not.toBe(v1AttId)
   expect(ordinaryAtt.id).not.toBe(reopenedSnapshot.outputs[0].attachmentId)
-  await historyBanner.getByRole('combobox', { name: '选择 V1 对应的附件' }).selectOption(ordinaryAtt.id)
-  await historyBanner.getByRole('button', { name: '关联为 V1', exact: true }).click()
+  await historyBanner.getByRole('combobox', { name: '选择 Version 1 对应的附件' }).selectOption(ordinaryAtt.id)
+  await historyBanner.getByRole('button', { name: '关联为 Version 1', exact: true }).click()
   await expect(historyBanner).toHaveCount(0)
 
-  const wrongLinkedRow = reopenedDrawer.locator('.document-attachment', { hasText: '历史 V1' })
+  const wrongLinkedRow = reopenedDrawer.locator('.document-attachment', { hasText: 'Version 1' })
   await wrongLinkedRow.getByRole('button', { name: /附件操作$/ }).click()
   await reopenedDrawer.getByRole('button', { name: '撤回历史版本关联', exact: true }).click()
   await expect(historyBanner).toBeVisible()
-  await expect(historyBanner).toContainText('待确认 V1')
+  await expect(historyBanner).toContainText('待确认 Version 1')
 
-  // Now link the real V1 attachment -> banner clears and real V1 shows 历史 V1.
-  await historyBanner.getByRole('combobox', { name: '选择 V1 对应的附件' }).selectOption(v1AttId)
-  await historyBanner.getByRole('button', { name: '关联为 V1', exact: true }).click()
+  // Now link the real V1 attachment -> banner clears and real Version 1 appears under 产出文件.
+  await historyBanner.getByRole('combobox', { name: '选择 Version 1 对应的附件' }).selectOption(v1AttId)
+  await historyBanner.getByRole('button', { name: '关联为 Version 1', exact: true }).click()
   await expect(historyBanner).toHaveCount(0)
-  await expect(reopenedDrawer.locator('.document-attachment', { hasText: '历史 V1' })).toContainText(v1AttName)
-  await expect(reopenedDrawer.locator('.document-attachment', { hasText: '产出 V2' })).toHaveCount(1)
+  await expect(reopenedDrawer.locator('.document-attachment', { hasText: 'Version 1' })).toContainText(v1AttName)
+  await expect(reopenedDrawer.locator('.document-attachment', { hasText: 'Version 2' })).toHaveCount(1)
 })

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import {
+  formatOutputVersion,
   EDITOR_PREFERENCE_KEY,
   normalizePendingViewState,
   parseEditorPreference,
@@ -700,12 +701,12 @@ export class WorkPackService {
       let currentExists = false
       try { currentExists = present(inside(root, existingPath)) } catch { currentExists = false }
       if (currentExists) {
-        throw new Error(`V${versionNum} 文件仍在。请选择「编辑新版本」修改内容。`)
+        throw new Error(`${formatOutputVersion(versionNum)} 文件仍在。请选择「编辑新版本」修改内容。`)
       }
       if (!present(source)) throw new Error(`找不到所选文件 ${path.basename(source)}。请重新选择。`)
       const sourceDigest = createHash('sha256').update(fs.readFileSync(source)).digest('hex')
       if (!expectedSha256 || sourceDigest !== expectedSha256) {
-        throw new Error(`恢复 V${versionNum} 需要该版本的原件。要保存其他内容，请选择「编辑新版本」。`)
+        throw new Error(`恢复 ${formatOutputVersion(versionNum)} 需要该版本的原件。要保存其他内容，请选择「编辑新版本」。`)
       }
       this.atomic((files, dirs) => {
         const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
@@ -1075,7 +1076,7 @@ export class WorkPackService {
       const currentVersion = Number(output.current_version) || 1
       if (parsed.version >= currentVersion) throw new Error('请选择缺少记录的历史版本。')
       const existing = this.db.prepare('SELECT id FROM output_versions WHERE output_id=? AND version=?').get(output.id, parsed.version)
-      if (existing) throw new Error(`V${parsed.version} 已有记录。`)
+      if (existing) throw new Error(`${formatOutputVersion(parsed.version)} 已有记录。`)
       this.db.prepare(`INSERT INTO output_versions
         (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
         VALUES (?, ?, ?, NULL, '', '', '', ?, 'missing_confirmed')`)
@@ -1087,7 +1088,7 @@ export class WorkPackService {
     const currentVersion = Number(output.current_version) || 1
     if (parsed.version >= currentVersion) throw new Error('请选择早于当前版本的版本。')
     const existing = this.db.prepare('SELECT id FROM output_versions WHERE output_id=? AND version=?').get(output.id, parsed.version)
-    if (existing) throw new Error(`V${parsed.version} 已有记录。请先撤回版本关联，再选择附件。`)
+    if (existing) throw new Error(`${formatOutputVersion(parsed.version)} 已有记录。请先撤回版本关联，再选择附件。`)
     const attachment = this.get('attachments', parsed.attachmentId)
     if (attachment.item_id !== output.item_id) throw new Error('请选择此文件项的附件。')
     const claimed = this.db.prepare('SELECT id FROM output_versions WHERE attachment_id=? LIMIT 1').get(attachment.id)

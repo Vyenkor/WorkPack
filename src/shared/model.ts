@@ -29,6 +29,9 @@ export interface ProjectOutput {
   versions: OutputVersion[]; pendingVersions: number[]
   createdAt: string; updatedAt: string
 }
+export function formatOutputVersion(version: number): string {
+  return `Version ${version}`
+}
 export type ResolveOutputVersionInput =
   | { action: 'confirm'; versionId: string }
   | { action: 'unlink'; versionId: string }

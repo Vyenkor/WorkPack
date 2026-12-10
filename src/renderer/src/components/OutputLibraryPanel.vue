@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
-import type { Project } from '../../../shared/model'
+import { formatOutputVersion, type Project } from '../../../shared/model'
 import UiIcon from './UiIcon.vue'
 import {
   defaultOutputLibraryFilters,
@@ -70,7 +70,7 @@ function clearFilters() {
           <td>{{ row.projectName }}</td>
           <td>{{ row.customer || '—' }}</td>
           <td>{{ row.eventName }}</td>
-          <td><span class="tag green">V{{ row.currentVersion }}</span></td>
+          <td><span class="tag green">{{ formatOutputVersion(row.currentVersion) }}</span></td>
           <td><div class="inline-actions"><button type="button" class="button secondary small" title="打开只读副本" :disabled="busy" @click="emit('open', row.id)">打开</button><button type="button" class="button secondary small" :disabled="busy" @click="emit('editNewVersion', row)">编辑新版本</button><button type="button" class="button secondary small" :disabled="busy" @click="emit('locate', row)">查看事项</button></div></td>
         </tr>
       </tbody>

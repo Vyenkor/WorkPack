@@ -563,3 +563,122 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   await expect(missingV1Row).not.toContainText('文件失效')
 })
 
+test('keeps unknown legacy versions pending without guessing, protects attachments via isolated preview, and allows user confirmation', async () => {
+  const projectsDir = path.join(root, 'projects')
+  fs.mkdirSync(projectsDir, { recursive: true })
+  const sourceDoc = path.join(root, '方案模板.docx')
+  fs.writeFileSync(sourceDoc, 'BASE-PLAN-TEMPLATE', 'utf8')
+  const ordinaryUpload = path.join(root, '方案模板.docx')
+
+  await mockPicker(projectsDir)
+  await page.getByRole('button', { name: '我的工作空间' }).click()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.locator('.storage-row').first().getByRole('button', { name: '更改位置' }).click()
+  await page.getByRole('tab', { name: '文档编辑器' }).click()
+  await mockPicker(mockEditorPath)
+  await page.getByRole('button', { name: '选择程序' }).click()
+
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  await nav.getByRole('button', { name: '文件库' }).click()
+  await page.getByRole('button', { name: '添加文件模板' }).click()
+  await page.getByRole('textbox', { name: '文件名称' }).fill('实施方案')
+  await page.locator('.modal-card button[type="submit"]').click()
+  await mockPicker(sourceDoc)
+  await page.locator('.library-table tbody tr').first().getByRole('button', { name: /操作$/ }).click()
+  await page.getByRole('button', { name: '导入模板', exact: true }).click()
+
+  await nav.getByRole('button', { name: '项目', exact: true }).click()
+  await page.getByRole('button', { name: '新建项目' }).first().click()
+  await page.getByRole('textbox', { name: '项目名称' }).fill('旧库升级项目E')
+  await page.getByRole('textbox', { name: '客户名称' }).fill('清风客户')
+  await page.getByRole('textbox', { name: '负责人' }).fill('陈八')
+  await page.locator('.modal-card button[type="submit"]').click()
+  await page.getByRole('button', { name: '新建事项' }).first().click()
+  await page.getByRole('textbox', { name: '事项名称' }).fill('方案评审')
+  await page.locator('.template-check input').first().check()
+  await page.locator('.modal-card button[type="submit"]').click()
+
+  const drawer = page.locator('.event-drawer')
+  const banner = drawer.locator('.edit-session-banner')
+
+  // Create V1, upload an ordinary same-name attachment, then create V2.
+  await drawer.getByRole('button', { name: '基于模板编辑' }).click()
+  await expect.poll(async () => {
+    await banner.getByRole('button', { name: '刷新状态' }).click()
+    return await banner.textContent()
+  }, { timeout: 5000 }).toContain('已检测到修改')
+  await banner.getByRole('button', { name: '保存到项目' }).click()
+  await expect(banner).toHaveCount(0)
+
+  fs.writeFileSync(ordinaryUpload, 'ORDINARY-SAME-NAME-UPLOAD', 'utf8')
+  await mockPicker(ordinaryUpload)
+  await drawer.locator('.document-task-area').getByRole('button', { name: '上传', exact: true }).click()
+  await expect(drawer.locator('.document-attachment')).toHaveCount(3)
+
+  const v1Row = drawer.locator('.document-attachment', { hasText: '产出 V1' })
+  await v1Row.getByRole('button', { name: /附件操作$/ }).click()
+  await drawer.getByRole('button', { name: '编辑新版本', exact: true }).click()
+  await expect.poll(async () => {
+    await banner.getByRole('button', { name: '刷新状态' }).click()
+    return await banner.textContent()
+  }, { timeout: 5000 }).toContain('已检测到修改')
+  await banner.getByRole('button', { name: '保存到项目' }).click()
+  await expect(banner).toHaveCount(0)
+
+  // Close app and drop `output_versions` to simulate upgrading from a legacy pre-output_versions workspace.
+  const snapshotBefore = await page.evaluate(() => window.workpack.snapshot())
+  const v1AttId = snapshotBefore.outputs[0].versions.find(v => v.version === 1)!.attachmentId!
+  const v1AttName = snapshotBefore.projects[0].events[0].items[0].attachments.find(a => a.id === v1AttId)!.name
+  await application.close()
+
+  const dbPath = path.join(root, 'data', 'workpack-v3.sqlite')
+  execFileSync(electronExecutable, [
+    '-e',
+    `const Database = require('better-sqlite3'); const db = new Database(${JSON.stringify(dbPath)}); db.exec('DROP TABLE output_versions'); db.close();`
+  ], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'pipe' })
+
+  // Reopen app on the legacy workspace.
+  application = await _electron.launch({
+    executablePath: electronExecutable,
+    args: ['.'],
+    env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') }
+  })
+  page = await application.firstWindow()
+  await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
+  const reopenedNav = page.getByRole('navigation', { name: '主导航' })
+  await reopenedNav.getByRole('button', { name: '项目', exact: true }).click()
+  await page.locator('.project-card-main', { hasText: '旧库升级项目E' }).click()
+  await page.getByRole('button', { name: /方案评审/ }).first().click()
+
+  const reopenedDrawer = page.locator('.event-drawer')
+  const historyBanner = reopenedDrawer.locator('.output-history-banner')
+  await expect(historyBanner).toBeVisible()
+  await expect(historyBanner).toContainText('待确认 V1')
+  await expect(reopenedDrawer.locator('.document-attachment', { hasText: '历史 V1' })).toHaveCount(0)
+  await expect(reopenedDrawer.locator('.document-attachment', { hasText: '产出 V2' })).toHaveCount(1)
+
+  // Step 2: While V1 is pending, opening unconfirmed attachments must go through isolated read-only preview.
+  await application.evaluate(({ shell }) => {
+    const opened: string[] = []
+    ;(globalThis as Record<string, unknown>).__workpackOpenedLegacy = opened
+    Object.defineProperty(shell, 'openPath', {
+      configurable: true,
+      value: async (target: string) => { opened.push(target); return '' }
+    })
+  })
+  const projectFolder = path.join(projectsDir, '旧库升级项目E')
+  const unconfirmedV1Row = reopenedDrawer.locator('.document-attachment', { hasText: v1AttName }).first()
+  await unconfirmedV1Row.getByRole('button', { name: '打开', exact: true }).click()
+  const openedLegacy = await application.evaluate(() => (globalThis as Record<string, unknown>).__workpackOpenedLegacy as string[])
+  expect(openedLegacy).toHaveLength(1)
+  expect(openedLegacy[0].startsWith(projectFolder)).toBe(false)
+  expect(path.basename(path.dirname(openedLegacy[0]))).toMatch(/^workpack-output-preview-/)
+
+  // Step 3: User explicitly links the real V1 attachment -> banner clears and real V1 shows 历史 V1.
+  await historyBanner.getByRole('combobox', { name: '选择 V1 对应的附件' }).selectOption(v1AttId)
+  await historyBanner.getByRole('button', { name: '关联为 V1', exact: true }).click()
+  await expect(historyBanner).toHaveCount(0)
+  await expect(reopenedDrawer.locator('.document-attachment', { hasText: '历史 V1' })).toHaveCount(1)
+  await expect(reopenedDrawer.locator('.document-attachment', { hasText: '产出 V2' })).toHaveCount(1)
+})
+

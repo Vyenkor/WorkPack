@@ -512,7 +512,7 @@ describe('EditSessionManager', () => {
     }
   })
 
-  it('backfills historical V1 and intermediate V2 versions when upgrading a legacy workspace without output_versions', async () => {
+  it('migrates only explicitly linked current version without guessing, protects pending-history attachments via preview, and supports manual resolution', async () => {
     const fixture = makeFixture()
     const openedPaths: string[] = []
     const detector = new EditorDetector({
@@ -521,33 +521,33 @@ describe('EditSessionManager', () => {
     const initialAttachmentId = service.snapshot().projects[0].events[0].items[0].attachments[0].id
     const manager = new EditSessionManager(service, detector)
     let v1AttachmentId = ''
+    let ordinaryAttachmentId = ''
     let v2AttachmentId = ''
     let v3AttachmentId = ''
-    let independentV1AttachmentId = ''
     let mainOutputId = ''
-    let independentOutputId = ''
-    let v1Path = ''
+    let v2Path = ''
     try {
-      // Create V1, then an independent same-name output, then V2 and V3 of the first output.
+      // 1. Create V1
       const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
       fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('LEGACY-MAIN-V1'))
       await manager.commit({ sessionId: s1.id })
       const afterV1 = service.snapshot().outputs[0]
       mainOutputId = afterV1.id
       v1AttachmentId = afterV1.attachmentId!
-      v1Path = service.outputPath(mainOutputId)
 
-      const sIndep = await manager.startTemplateEdit({ itemId: fixture.itemId })
-      fs.writeFileSync(path.join(fixture.projectFolder, sIndep.draftPath), Buffer.from('LEGACY-OTHER-V1'))
-      await manager.commit({ sessionId: sIndep.id })
-      const otherOutput = service.snapshot().outputs.find(o => o.id !== mainOutputId)!
-      independentOutputId = otherOutput.id
-      independentV1AttachmentId = otherOutput.attachmentId!
+      // 2. Upload an ordinary same-name attachment BETWEEN V1 and V2
+      const ordinaryUpload = path.join(root, '合同模板.docx')
+      fs.writeFileSync(ordinaryUpload, Buffer.from('ORDINARY-UPLOAD-BETWEEN-V1-AND-V2'))
+      service.importAttachments(fixture.itemId, [ordinaryUpload])
+      const itemAttachmentsAfterUpload = service.snapshot().projects[0].events[0].items[0].attachments
+      ordinaryAttachmentId = itemAttachmentsAfterUpload.at(-1)!.id
 
+      // 3. Create V2 and V3
       const s2 = await manager.startOutputEdit({ outputId: mainOutputId })
       fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('LEGACY-MAIN-V2'))
       await manager.commit({ sessionId: s2.id })
       v2AttachmentId = service.snapshot().outputs.find(o => o.id === mainOutputId)!.attachmentId!
+      v2Path = service.outputPath(mainOutputId)
 
       const s3 = await manager.startOutputEdit({ outputId: mainOutputId })
       fs.writeFileSync(path.join(fixture.projectFolder, s3.draftPath), Buffer.from('LEGACY-MAIN-V3'))
@@ -557,7 +557,7 @@ describe('EditSessionManager', () => {
       manager.close()
     }
 
-    // Simulate a legacy workspace created before `output_versions` existed.
+    // Simulate upgrading from a legacy workspace before `output_versions` existed.
     service.db.exec('DROP TABLE output_versions')
     service.close()
 
@@ -565,33 +565,205 @@ describe('EditSessionManager', () => {
     const upgradedManager = new EditSessionManager(service, detector)
     let previewFile = ''
     try {
-      const outputs = service.snapshot().outputs
-      const mainOutput = outputs.find(o => o.id === mainOutputId)!
-      const otherOutput = outputs.find(o => o.id === independentOutputId)!
-
-      expect(mainOutput.versions.map(v => v.version)).toEqual([1, 2, 3])
-      expect(mainOutput.versions.map(v => v.attachmentId)).toEqual([v1AttachmentId, v2AttachmentId, v3AttachmentId])
-      expect(otherOutput.versions.map(v => v.attachmentId)).toEqual([independentV1AttachmentId])
-      // Initial template attachment from event creation must NOT be misclassified as an output version.
+      const mainOutput = service.snapshot().outputs.find(o => o.id === mainOutputId)!
+      // Step 1: ONLY current version (V3) is migrated; V1 and V2 stay pending, and the ordinary upload is NOT misclassified!
+      expect(mainOutput.currentVersion).toBe(3)
+      expect(mainOutput.versions.map(v => v.version)).toEqual([3])
+      expect(mainOutput.versions[0].attachmentId).toBe(v3AttachmentId)
+      expect(mainOutput.versions[0].status).toBe('confirmed')
+      expect(mainOutput.pendingVersions).toEqual([1, 2])
+      expect(service.outputVersionForAttachment(ordinaryAttachmentId)).toBeNull()
+      expect(service.outputVersionForAttachment(v1AttachmentId)).toBeNull()
+      expect(service.outputVersionForAttachment(v2AttachmentId)).toBeNull()
       expect(service.outputVersionForAttachment(initialAttachmentId)).toBeNull()
 
-      const migratedV1 = service.outputVersionForAttachment(v1AttachmentId)!
-      expect(migratedV1.version).toBe(1)
-      expect(migratedV1.sha256).toBe(await fileDigest(v1Path))
-
-      previewFile = await upgradedManager.openOutputVersionPreview(migratedV1.id)
-      expect(previewFile).not.toBe(v1Path)
+      // Step 2: While historical gaps exist, ALL attachments on this item require isolated read-only preview
+      // and healthy attachments cannot be overwritten via relocateAttachment.
+      expect(service.itemHasPendingOutputHistory(fixture.itemId)).toBe(true)
+      expect(service.attachmentNeedsReadOnlyPreview(v2AttachmentId)).toBe(true)
+      expect(service.attachmentNeedsReadOnlyPreview(ordinaryAttachmentId)).toBe(true)
+      previewFile = await upgradedManager.openAttachmentPreview(v2AttachmentId)
+      expect(previewFile).not.toBe(v2Path)
       expect(openedPaths.at(-1)).toBe(previewFile)
-      expect(fs.readFileSync(previewFile, 'utf8')).toBe('LEGACY-MAIN-V1')
+      expect(fs.readFileSync(previewFile, 'utf8')).toBe('LEGACY-MAIN-V2')
+
+      const replacement = path.join(root, 'replace-attempt.docx')
+      fs.writeFileSync(replacement, Buffer.from('REPLACE-ATTEMPT'))
+      expect(() => service.relocateAttachment(v2AttachmentId, replacement)).toThrow(/待确认的历史版本/)
+
+      // Step 3 (manual resolution): user explicitly assigns real V1 and real V2.
+      service.resolveOutputVersion({ action: 'assign', outputId: mainOutputId, version: 1, attachmentId: v1AttachmentId })
+      service.resolveOutputVersion({ action: 'assign', outputId: mainOutputId, version: 2, attachmentId: v2AttachmentId })
+
+      const resolvedOutput = service.snapshot().outputs.find(o => o.id === mainOutputId)!
+      expect(resolvedOutput.pendingVersions).toEqual([])
+      expect(resolvedOutput.versions.map(v => v.version)).toEqual([1, 2, 3])
+      expect(resolvedOutput.versions.map(v => v.attachmentId)).toEqual([v1AttachmentId, v2AttachmentId, v3AttachmentId])
+      expect(resolvedOutput.versions.every(v => v.status === 'confirmed')).toBe(true)
+      expect(service.outputVersionForAttachment(ordinaryAttachmentId)).toBeNull()
+      expect(service.itemHasPendingOutputHistory(fixture.itemId)).toBe(false)
     } finally {
       upgradedManager.close()
     }
     expect(fs.existsSync(path.dirname(previewFile))).toBe(false)
+  })
 
-    // Reopening again must be idempotent.
+  it('keeps removed V1 as pending without misclassifying different-name attachments and supports marking missing', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    let outputId = ''
+    let unrelatedAttachmentId = ''
+    try {
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('V1-TO-REMOVE'))
+      await manager.commit({ sessionId: s1.id })
+      const afterV1 = service.snapshot().outputs[0]
+      outputId = afterV1.id
+      const v1AttachmentId = afterV1.attachmentId!
+
+      // Remove V1 attachment record, upload an unrelated different-name file, then create V2.
+      service.removeAttachment(v1AttachmentId)
+      const unrelated = path.join(root, '说明材料.docx')
+      fs.writeFileSync(unrelated, Buffer.from('UNRELATED-DOC'))
+      service.importAttachments(fixture.itemId, [unrelated])
+      unrelatedAttachmentId = service.snapshot().projects[0].events[0].items[0].attachments.at(-1)!.id
+
+      const s2 = await manager.startOutputEdit({ outputId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('V2-CONTENT'))
+      await manager.commit({ sessionId: s2.id })
+    } finally {
+      manager.close()
+    }
+
+    service.db.exec('DROP TABLE output_versions')
     service.close()
+
     service = new WorkPackService(dataDir, undefined, { projectRoot })
-    expect(service.snapshot().outputs.find(o => o.id === mainOutputId)!.versions).toHaveLength(3)
+    const afterUpgrade = service.snapshot().outputs.find(o => o.id === outputId)!
+    expect(afterUpgrade.currentVersion).toBe(2)
+    expect(afterUpgrade.versions.map(v => v.version)).toEqual([2])
+    expect(afterUpgrade.pendingVersions).toEqual([1])
+    expect(service.outputVersionForAttachment(unrelatedAttachmentId)).toBeNull()
+    expect(service.attachmentNeedsReadOnlyPreview(unrelatedAttachmentId)).toBe(true)
+
+    // User marks V1 as having no original file to link -> resolves gap cleanly without touching unrelated attachment.
+    service.resolveOutputVersion({ action: 'dismiss', outputId, version: 1 })
+    const settled = service.snapshot().outputs.find(o => o.id === outputId)!
+    expect(settled.pendingVersions).toEqual([])
+    expect(settled.versions.find(v => v.version === 1)?.status).toBe('missing')
+    expect(service.outputVersionForAttachment(unrelatedAttachmentId)).toBeNull()
+    expect(service.itemHasPendingOutputHistory(fixture.itemId)).toBe(false)
+  })
+
+  it('flags pre-source heuristic rows as unverified and repairs mis-migrated workspaces via backup or manual unlink', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    const v2BackupPath = path.join(root, 'backup-at-v2.sqlite')
+    let outputId = ''
+    let v1AttachmentId = ''
+    let ordinaryAttachmentId = ''
+    let realV2AttachmentId = ''
+    let v3AttachmentId = ''
+    try {
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('REPAIR-V1'))
+      await manager.commit({ sessionId: s1.id })
+      outputId = service.snapshot().outputs[0].id
+      v1AttachmentId = service.snapshot().outputs[0].attachmentId!
+
+      const ordinaryFile = path.join(root, '合同模板.docx')
+      fs.writeFileSync(ordinaryFile, Buffer.from('ORDINARY-MISLINKED-FILE'))
+      service.importAttachments(fixture.itemId, [ordinaryFile])
+      ordinaryAttachmentId = service.snapshot().projects[0].events[0].items[0].attachments.at(-1)!.id
+
+      const s2 = await manager.startOutputEdit({ outputId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('REPAIR-V2-REAL'))
+      await manager.commit({ sessionId: s2.id })
+      realV2AttachmentId = service.snapshot().outputs[0].attachmentId!
+
+      // Take a pre-upgrade style backup right at V2 (without output_versions, like commit 9ec81c5).
+      service.backupDatabase(v2BackupPath)
+
+      const s3 = await manager.startOutputEdit({ outputId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s3.draftPath), Buffer.from('REPAIR-V3'))
+      await manager.commit({ sessionId: s3.id })
+      v3AttachmentId = service.snapshot().outputs[0].attachmentId!
+    } finally {
+      manager.close()
+    }
+
+    // Strip `output_versions` from the backup so it represents a true pre-upgrade backup.
+    const Database = (await import('better-sqlite3')).default
+    const backupDb = new Database(v2BackupPath)
+    backupDb.exec('DROP TABLE output_versions')
+    backupDb.close()
+
+    // Simulate a workspace that was already mis-migrated by the earlier heuristic build (no `source` column,
+    // where the ordinary attachment was wrongly linked as V2 instead of realV2AttachmentId).
+    const ordinaryAtt = service.db.prepare('SELECT * FROM attachments WHERE id=?').get(ordinaryAttachmentId) as Record<string, string>
+    const v1Att = service.db.prepare('SELECT * FROM attachments WHERE id=?').get(v1AttachmentId) as Record<string, string>
+    const v3Att = service.db.prepare('SELECT * FROM attachments WHERE id=?').get(v3AttachmentId) as Record<string, string>
+    service.db.exec(`
+      DROP TABLE output_versions;
+      CREATE TABLE output_versions (
+        id TEXT PRIMARY KEY,
+        output_id TEXT NOT NULL REFERENCES outputs(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL,
+        attachment_id TEXT REFERENCES attachments(id) ON DELETE SET NULL,
+        file_name TEXT NOT NULL,
+        path TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(output_id, version)
+      );
+    `)
+    const { randomUUID } = await import('node:crypto')
+    const legacyV1Id = randomUUID()
+    const legacyWrongV2Id = randomUUID()
+    const legacyV3Id = randomUUID()
+    const insertOld = service.db.prepare('INSERT INTO output_versions VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    insertOld.run(legacyV1Id, outputId, 1, v1AttachmentId, v1Att.name, v1Att.path, 'hash-v1', v1Att.created_at)
+    insertOld.run(legacyWrongV2Id, outputId, 2, ordinaryAttachmentId, ordinaryAtt.name, ordinaryAtt.path, 'hash-wrong', ordinaryAtt.created_at)
+    insertOld.run(legacyV3Id, outputId, 3, v3AttachmentId, v3Att.name, v3Att.path, 'hash-v3', v3Att.created_at)
+    service.close()
+
+    // Reopen in the fixed version: pre-source historical rows (V1, wrong V2) are marked unverified.
+    service = new WorkPackService(dataDir, undefined, { projectRoot })
+    const flagged = service.snapshot().outputs.find(o => o.id === outputId)!
+    expect(flagged.versions.find(v => v.version === 1)?.status).toBe('unverified')
+    expect(flagged.versions.find(v => v.version === 2)?.status).toBe('unverified')
+    expect(flagged.versions.find(v => v.version === 3)?.status).toBe('confirmed')
+    // Confirmed V3 cannot be unlinked.
+    expect(() => service.resolveOutputVersion({ action: 'unlink', versionId: legacyV3Id })).toThrow(/仅待核对的历史版本记录支持撤回关联/)
+
+    // Reconciling with the V2 backup automatically revokes the mis-linked ordinary attachment and confirms real V2,
+    // while leaving unverified V1 (not proven by the V2-only backup) for explicit user confirmation.
+    const report = service.reconcileOutputHistoryFromBackup(v2BackupPath)
+    expect(report.revoked).toBe(1)
+    expect(report.confirmed).toBe(1)
+    expect(report.remainingPending).toBe(1)
+
+    const afterBackup = service.snapshot().outputs.find(o => o.id === outputId)!
+    expect(service.outputVersionForAttachment(ordinaryAttachmentId)).toBeNull()
+    expect(afterBackup.versions.find(v => v.version === 2)?.attachmentId).toBe(realV2AttachmentId)
+    expect(afterBackup.versions.find(v => v.version === 2)?.status).toBe('confirmed')
+    expect(afterBackup.versions.find(v => v.version === 1)?.status).toBe('unverified')
+
+    // User manually unlinks V1 and re-assigns it (and confirmed rows cannot be unlinked).
+    service.resolveOutputVersion({ action: 'unlink', versionId: legacyV1Id })
+    expect(service.snapshot().outputs.find(o => o.id === outputId)!.pendingVersions).toEqual([1])
+    service.resolveOutputVersion({ action: 'assign', outputId, version: 1, attachmentId: v1AttachmentId })
+
+    const finalOutput = service.snapshot().outputs.find(o => o.id === outputId)!
+    expect(finalOutput.pendingVersions).toEqual([])
+    expect(finalOutput.versions.map(v => [v.version, v.attachmentId, v.status])).toEqual([
+      [1, v1AttachmentId, 'confirmed'],
+      [2, realV2AttachmentId, 'confirmed'],
+      [3, v3AttachmentId, 'confirmed']
+    ])
+    expect(service.itemHasPendingOutputHistory(fixture.itemId)).toBe(false)
   })
 
   it('prevents relocateAttachment from replacing registered output version content while allowing exact-hash recovery when missing', async () => {

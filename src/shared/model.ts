@@ -18,16 +18,23 @@ export interface EditSession {
   extraFiles: string[]
   createdAt: string; updatedAt: string
 }
+export type OutputVersionStatus = 'confirmed' | 'unverified' | 'missing'
 export interface OutputVersion {
   id: string; outputId: string; version: number; attachmentId: string | null
-  fileName: string; path: string; sha256: string; exists: boolean; createdAt: string
+  fileName: string; path: string; sha256: string; exists: boolean; status: OutputVersionStatus; createdAt: string
 }
 export interface ProjectOutput {
   id: string; projectId: string; eventId: string; itemId: string; attachmentId: string | null
   name: string; fileName: string; path: string; sha256: string; currentVersion: number; exists: boolean
-  versions: OutputVersion[]
+  versions: OutputVersion[]; pendingVersions: number[]
   createdAt: string; updatedAt: string
 }
+export type ResolveOutputVersionInput =
+  | { action: 'confirm'; versionId: string }
+  | { action: 'unlink'; versionId: string }
+  | { action: 'assign'; outputId: string; version: number; attachmentId: string }
+  | { action: 'dismiss'; outputId: string; version: number }
+export interface BackupReconcileResult { confirmed: number; revoked: number; remainingPending: number }
 export interface StartTemplateEditInput { itemId?: string; eventId?: string; templateId?: string; editorId?: string; fileName?: string }
 export interface StartAttachmentEditInput { attachmentId: string; editorId?: string }
 export interface StartOutputEditInput { outputId: string; editorId?: string }
@@ -82,6 +89,8 @@ export interface WorkPackAPI {
   refreshEditSession(sessionId: string): Promise<EditSession>
   commitEditSession(input: CommitEditSessionInput): Promise<void>
   discardEditSession(sessionId: string): Promise<void>
+  resolveOutputVersion(input: ResolveOutputVersionInput): Promise<void>
+  reconcileOutputHistoryFromBackup(): Promise<BackupReconcileResult | null>
   onEditSessionChanged(listener: (session: EditSession) => void): () => void
 }
 /** `YYYY-MM-DD` on the user's calendar. `toISOString()` gives the UTC date instead. */

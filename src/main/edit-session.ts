@@ -433,6 +433,14 @@ export class EditSessionManager {
     return this.openReadOnlyPreview(this.service.outputVersionPath(versionId))
   }
 
+  /**
+   * Opens a checklist attachment via an isolated read-only preview copy (used when the item
+   * has pending/unverified historical output versions so unconfirmed files are never mutated in-place).
+   */
+  async openAttachmentPreview(attachmentId: string): Promise<string> {
+    return this.openReadOnlyPreview(this.service.attachmentPath(attachmentId))
+  }
+
   async reopen(input: ReopenEditSessionInput): Promise<EditSession> {
     const current = this.service.getEditSession(input.sessionId)
     const resolved = this.resolveDraftFile(current)

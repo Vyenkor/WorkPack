@@ -369,6 +369,14 @@ small { font-size: var(--font-body-sm); }
 .editor-option-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-sm); font-size: var(--font-body-sm); }
 .editor-option-path { font: var(--font-caption)/1.5 "Cascadia Mono", Consolas, monospace; color: var(--color-ink-muted); overflow-wrap: anywhere; }
 .editor-custom-row { display: grid; gap: var(--spacing-xs); max-width: 720px; margin-bottom: var(--spacing-lg); }
+.output-history-banner { display: grid; gap: var(--spacing-xs); padding: var(--spacing-sm); border: 1px solid var(--color-hairline-strong); border-radius: var(--radius-md); background: var(--color-surface-subtle); }
+.output-history-header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--spacing-sm); }
+.output-history-header strong { font-size: var(--font-body-sm); }
+.output-history-header p { font-size: var(--font-caption); color: var(--color-ink-muted); margin-top: var(--spacing-xxs); }
+.output-history-group { display: grid; gap: var(--spacing-xs); }
+.output-history-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--spacing-xs); padding-top: var(--spacing-xs); border-top: 1px solid var(--color-hairline); font-size: var(--font-body-sm); }
+.output-history-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-xs); }
+.output-history-actions select { max-width: 240px; min-height: 30px; font-size: var(--font-caption); }
 .modal-backdrop { position: fixed; inset: 0; z-index: 80; background: var(--color-overlay); display: grid; place-items: center; padding: var(--spacing-lg); }
 .modal-card { width: 600px; max-width: 100%; max-height: calc(100vh - 48px); overflow-y: auto; border: 1px solid var(--color-hairline); border-radius: var(--radius-xl); background: var(--color-surface); box-shadow: var(--floating-shadow); padding: var(--spacing-xl); }
 .modal-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--spacing-lg); margin-bottom: var(--spacing-md); }

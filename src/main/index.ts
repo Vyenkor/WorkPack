@@ -52,6 +52,14 @@ function registerIPC() {
     const result = await dialog.showOpenDialog(window, { title: '选择本地文档编辑器程序', properties: ['openFile'], filters })
     return result.canceled ? null : result.filePaths[0]
   }
+  const selectBackupDatabase = async () => {
+    const result = await dialog.showOpenDialog(window, {
+      title: '选择升级前的 WorkPack 数据库备份',
+      properties: ['openFile'],
+      filters: [{ name: 'SQLite 数据库备份', extensions: ['sqlite', 'db'] }]
+    })
+    return result.canceled ? null : result.filePaths[0]
+  }
   handle('snapshot', () => service.snapshot())
   handle('copyPath', value => { clipboard.writeText(z.string().min(1).max(32768).refine(text => !text.includes('\0')).parse(value)) })
   handle('savePendingView', value => service.savePendingView(value))
@@ -74,6 +82,10 @@ function registerIPC() {
     if (registeredVersion) { await editSessions.openOutputVersionPreview(registeredVersion.id); return }
     const registered = service.outputForAttachment(attachmentId)
     if (registered) { await editSessions.openOutputPreview(registered.id); return }
+    if (service.attachmentNeedsReadOnlyPreview(attachmentId)) {
+      await editSessions.openAttachmentPreview(attachmentId)
+      return
+    }
     await openWithSystem(service.attachmentPath(attachmentId))
   })
   handle('openOutput', async value => { await editSessions.openOutputPreview(stringId.parse(value)) })
@@ -123,6 +135,11 @@ function registerIPC() {
     completePrepTask: z.boolean().optional()
   }).parse(value)))
   handle('discardEditSession', value => editSessions.discard(stringId.parse(value)))
+  handle('resolveOutputVersion', value => service.resolveOutputVersion(value))
+  handle('reconcileOutputHistoryFromBackup', async () => {
+    const backup = await selectBackupDatabase()
+    return backup ? service.reconcileOutputHistoryFromBackup(backup) : null
+  })
 }
 
 /** Ask before replacing a configured workspace whose database is missing. Returns null when the user quits. */

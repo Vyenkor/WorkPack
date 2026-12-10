@@ -28,6 +28,7 @@ import {
   type BusinessEvent,
   type Item,
   type Project,
+  type ResolveOutputVersionInput,
   type Snapshot,
   type StorageLocations,
   type Template
@@ -766,6 +767,22 @@ async function discardEditSession(sessionId: string) {
   if (!window.confirm('放弃这份编辑草稿？未保存的修改不会写入项目，模板原件不受影响。')) return
   await run(() => window.workpack.discardEditSession(sessionId), '已放弃草稿')
 }
+async function resolveOutputVersion(input: ResolveOutputVersionInput) {
+  const message = input.action === 'confirm'
+    ? '已确认历史版本归属'
+    : input.action === 'unlink'
+      ? '已撤回该条关联，请重新确认版本归属'
+      : input.action === 'dismiss'
+        ? `已标记 V${input.version} 无原件`
+        : `已关联为历史版本 V${input.version}`
+  await run(() => window.workpack.resolveOutputVersion(input), message)
+}
+async function reconcileOutputHistoryFromBackup() {
+  const result = await run(() => window.workpack.reconcileOutputHistoryFromBackup())
+  if (!result || typeof result !== 'object') return
+  const summary = `核对完成：确认 ${result.confirmed} 条，撤回误关联 ${result.revoked} 条${result.remainingPending ? `，仍有 ${result.remainingPending} 条待人工确认` : '，全部已确认'}`
+  showToast(summary)
+}
 
 let modalOrigin: HTMLElement | null = null
 let unsubscribeEditSession: (() => void) | null = null
@@ -973,7 +990,7 @@ onBeforeUnmount(() => {
 
     <div v-if="drawerOpen && activeProject && activeEvent" ref="drawerCard" class="event-drawer" role="dialog" aria-modal="true" aria-labelledby="event-drawer-title" :aria-hidden="modal ? 'true' : undefined" tabindex="-1" @keydown="handleDrawerKeydown">
       <div class="event-detail">
-        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p>{{ formatDate(activeEvent.date) }} · {{ activeEvent.owner }}</p></div><div class="event-progress-large"><strong>{{ eventProgress(activeEvent).percent }}%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><div class="checklist-heading"><div><h3>文件清单</h3></div><div class="heading-actions"><button class="button primary small" @click="openItemModal(activeEvent)"><UiIcon name="plus" />添加文件项</button></div></div><ItemChecklist :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @upload="importAttachments" @open="openAttachment" @relocate="relocateAttachment" @detach="removeAttachment" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" />
+        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p>{{ formatDate(activeEvent.date) }} · {{ activeEvent.owner }}</p></div><div class="event-progress-large"><strong>{{ eventProgress(activeEvent).percent }}%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><div class="checklist-heading"><div><h3>文件清单</h3></div><div class="heading-actions"><button class="button primary small" @click="openItemModal(activeEvent)"><UiIcon name="plus" />添加文件项</button></div></div><ItemChecklist :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @upload="importAttachments" @open="openAttachment" @relocate="relocateAttachment" @detach="removeAttachment" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
       </div>
     </div>
 

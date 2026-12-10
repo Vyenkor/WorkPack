@@ -11,14 +11,17 @@ import {
   PENDING_VIEW_PREFERENCE_KEY,
   serializeEditorPreference,
   serializePendingViewState,
+  type BackupReconcileResult,
   type BusinessEvent,
   type EditSession,
   type EditorPreference,
   type Item,
   type OutputVersion,
+  type OutputVersionStatus,
   type PendingViewState,
   type Project,
   type ProjectOutput,
+  type ResolveOutputVersionInput,
   type Snapshot,
   type Template
 } from '../shared/model'
@@ -184,6 +187,7 @@ export class WorkPackService {
         path TEXT NOT NULL,
         sha256 TEXT NOT NULL,
         created_at TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'recorded',
         UNIQUE(output_id, version)
       );
       CREATE INDEX IF NOT EXISTS output_versions_output ON output_versions(output_id);
@@ -202,111 +206,27 @@ export class WorkPackService {
     this.db.exec('ALTER TABLE edit_sessions ADD COLUMN output_id TEXT')
   }
   private ensureOutputVersions() {
-    const outputs = this.all('outputs')
-    if (!outputs.length) return
-    const projectFolders = new Map<string, string>()
-    for (const project of this.all('projects')) {
-      try { projectFolders.set(project.id, this.root(project)) } catch { /* Offline project folder. */ }
-    }
-    const normalizeLineage = (fileName: string) => {
-      const parsed = path.parse(fileName)
-      const stem = parsed.name.replace(/(?: \(\d+\))+$/, '').trim().toLowerCase()
-      return { stem, ext: parsed.ext.toLowerCase() }
-    }
-    const digestIfPresent = (projectId: string, relPath: string): string => {
-      const folder = projectFolders.get(projectId)
-      if (!folder) return ''
-      try {
-        const fullPath = inside(folder, relPath)
-        if (!present(fullPath)) return ''
-        return createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex')
-      } catch {
-        return ''
-      }
-    }
+    const columns = this.db.prepare('PRAGMA table_info(output_versions)').all() as Array<{ name: string }>
+    const addingSourceColumn = !columns.some(column => column.name === 'source')
     this.db.transaction(() => {
+      if (addingSourceColumn) {
+        this.db.exec(`ALTER TABLE output_versions ADD COLUMN source TEXT NOT NULL DEFAULT 'recorded'`)
+        // Workspaces upgraded by an earlier heuristic build may contain inferred historical rows
+        // (version < current_version). Mark them unverified so users can verify or revoke them
+        // instead of blindly trusting or re-guessing.
+        this.db.exec(`UPDATE output_versions
+          SET source = 'unverified_legacy'
+          WHERE version < COALESCE((SELECT current_version FROM outputs WHERE outputs.id = output_versions.output_id), 1)`)
+      }
+      const outputs = this.all('outputs')
+      if (!outputs.length) return
+      // Only migrate the current version explicitly recorded on `outputs` (exact attachment_id, path, sha256).
+      // Missing older versions (1 .. current_version - 1) stay pending until confirmed by user or backup.
       const insert = this.db.prepare(`INSERT OR IGNORE INTO output_versions
-        (id, output_id, version, attachment_id, file_name, path, sha256, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'migrated_current')`)
       for (const output of outputs) {
         insert.run(randomUUID(), output.id, Number(output.current_version) || 1, output.attachment_id ?? null, output.file_name, output.path, output.sha256, output.updated_at || output.created_at)
-      }
-
-      // Backfill historical versions (V1..V(N-1)) for legacy workspaces upgraded from before `output_versions` existed.
-      const existingRows = this.db.prepare('SELECT output_id, version, attachment_id FROM output_versions').all() as Array<{ output_id: string; version: number; attachment_id: string | null }>
-      const existingVersionsByOutput = new Map<string, Set<number>>()
-      const claimedAttachmentIds = new Set<string>()
-      for (const row of existingRows) {
-        let versions = existingVersionsByOutput.get(row.output_id)
-        if (!versions) { versions = new Set<number>(); existingVersionsByOutput.set(row.output_id, versions) }
-        versions.add(Number(row.version))
-        if (row.attachment_id) claimedAttachmentIds.add(row.attachment_id)
-      }
-      const attachmentsByItem = groupBy(
-        this.db.prepare('SELECT * FROM attachments ORDER BY created_at ASC, rowid ASC').all() as Row[],
-        'item_id'
-      )
-
-      for (const output of outputs) {
-        const currentVersion = Number(output.current_version) || 1
-        if (currentVersion <= 1) continue
-        const existingVersions = existingVersionsByOutput.get(output.id) ?? new Set<number>()
-        const missingVersions: number[] = []
-        for (let version = 1; version < currentVersion; version++) {
-          if (!existingVersions.has(version)) missingVersions.push(version)
-        }
-        if (!missingVersions.length) continue
-
-        const itemAttachments = attachmentsByItem.get(output.item_id) ?? []
-        const targetLineage = normalizeLineage(output.file_name)
-        const targetBaseName = String(output.name || '').trim().toLowerCase()
-        const matchesLineage = (att: Row) => {
-          const candidate = normalizeLineage(att.name)
-          return (
-            (candidate.stem === targetLineage.stem && candidate.ext === targetLineage.ext) ||
-            (Boolean(targetBaseName) && candidate.stem === targetBaseName)
-          )
-        }
-        const recordVersion = (version: number, att: Row) => {
-          insert.run(
-            randomUUID(),
-            output.id,
-            version,
-            att.id,
-            att.name,
-            att.path,
-            digestIfPresent(output.project_id, att.path),
-            att.created_at
-          )
-          claimedAttachmentIds.add(att.id)
-          existingVersions.add(version)
-        }
-
-        // 1. Exact V1 match: legacy commitEditSession wrote the V1 attachment and output row with the exact same timestamp.
-        if (missingVersions.includes(1)) {
-          const exactV1Candidates = itemAttachments.filter(att => !claimedAttachmentIds.has(att.id) && att.created_at === output.created_at)
-          const v1Match = exactV1Candidates.find(matchesLineage) ?? exactV1Candidates[0]
-          if (v1Match) {
-            recordVersion(1, v1Match)
-            missingVersions.splice(missingVersions.indexOf(1), 1)
-          }
-        }
-
-        // 2. Remaining missing versions (intermediate V2..V(N-1) or timestamp-skewed legacy V1): match unclaimed attachments in [created_at, updated_at].
-        if (missingVersions.length > 0) {
-          const inWindow = itemAttachments.filter(att =>
-            !claimedAttachmentIds.has(att.id) &&
-            att.created_at >= output.created_at &&
-            att.created_at <= output.updated_at
-          )
-          const lineageMatches = inWindow.filter(matchesLineage)
-          const orderedCandidates = lineageMatches.length >= missingVersions.length
-            ? lineageMatches
-            : [...lineageMatches, ...inWindow.filter(att => !lineageMatches.includes(att))]
-          for (let index = 0; index < missingVersions.length && index < orderedCandidates.length; index++) {
-            recordVersion(missingVersions[index], orderedCandidates[index])
-          }
-        }
       }
     })()
   }
@@ -798,6 +718,13 @@ export class WorkPackService {
       })
       return
     }
+    if (this.itemHasPendingOutputHistory(a.item_id)) {
+      let currentExists = false
+      try { currentExists = present(inside(root, a.path)) } catch { currentExists = false }
+      if (currentExists) {
+        throw new Error('该文件项存在待确认的历史版本，请先确认历史版本归属后再重新定位文件')
+      }
+    }
     this.atomic((files, dirs) => {
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
       const copied = this.copy(source, target, files)
@@ -1012,6 +939,11 @@ export class WorkPackService {
   getEditSession(sessionId: string): EditSession {
     return this.mapEditSession(this.get('edit_sessions', sessionId))
   }
+  private mapVersionStatus(source: unknown): OutputVersionStatus {
+    if (source === 'unverified_legacy') return 'unverified'
+    if (source === 'missing_confirmed') return 'missing'
+    return 'confirmed'
+  }
   listOutputs(): ProjectOutput[] {
     const projectFolders = new Map<string, string>()
     for (const project of this.all('projects')) {
@@ -1020,13 +952,15 @@ export class WorkPackService {
     const versionsByOutput = groupBy(this.db.prepare('SELECT * FROM output_versions ORDER BY version ASC, rowid ASC').all() as Row[], 'output_id')
     return this.all('outputs').map(row => {
       const folder = projectFolders.get(row.project_id)
+      const currentVersion = Number(row.current_version) || 1
       let exists = false
       if (folder) {
         try { exists = present(inside(folder, row.path)) } catch { exists = false }
       }
       const versions: OutputVersion[] = (versionsByOutput.get(row.id) ?? []).map(ver => {
+        const status = this.mapVersionStatus(ver.source)
         let verExists = false
-        if (folder) {
+        if (folder && ver.path) {
           try { verExists = present(inside(folder, ver.path)) } catch { verExists = false }
         }
         return {
@@ -1038,9 +972,15 @@ export class WorkPackService {
           path: ver.path,
           sha256: ver.sha256,
           exists: verExists,
+          status,
           createdAt: ver.created_at
         }
       })
+      const recordedVersions = new Set(versions.map(ver => ver.version))
+      const pendingVersions: number[] = []
+      for (let version = 1; version < currentVersion; version++) {
+        if (!recordedVersions.has(version)) pendingVersions.push(version)
+      }
       return {
         id: row.id,
         projectId: row.project_id,
@@ -1051,13 +991,249 @@ export class WorkPackService {
         fileName: row.file_name,
         path: row.path,
         sha256: row.sha256,
-        currentVersion: Number(row.current_version) || 1,
+        currentVersion,
         exists,
         versions,
+        pendingVersions,
         createdAt: row.created_at,
         updatedAt: row.updated_at
       }
     })
+  }
+  itemHasPendingOutputHistory(itemId: string): boolean {
+    const outputs = this.db.prepare('SELECT id, current_version FROM outputs WHERE item_id=?').all(itemId) as Array<{ id: string; current_version: number }>
+    if (!outputs.length) return false
+    const versionsByOutput = groupBy(
+      this.db.prepare(`SELECT v.output_id, v.version, v.source
+        FROM output_versions v JOIN outputs o ON o.id = v.output_id
+        WHERE o.item_id=?`).all(itemId) as Row[],
+      'output_id'
+    )
+    for (const output of outputs) {
+      const currentVersion = Number(output.current_version) || 1
+      const rows = versionsByOutput.get(output.id) ?? []
+      if (rows.some(row => row.source === 'unverified_legacy')) return true
+      if (currentVersion > 1) {
+        const presentVersions = new Set(rows.map(row => Number(row.version)))
+        for (let version = 1; version < currentVersion; version++) {
+          if (!presentVersions.has(version)) return true
+        }
+      }
+    }
+    return false
+  }
+  attachmentNeedsReadOnlyPreview(attachmentId: string): boolean {
+    const attachment = this.get('attachments', attachmentId)
+    return this.itemHasPendingOutputHistory(attachment.item_id)
+  }
+  resolveOutputVersion(input: ResolveOutputVersionInput): void {
+    const parsed = z.discriminatedUnion('action', [
+      z.object({ action: z.literal('confirm'), versionId: id }),
+      z.object({ action: z.literal('unlink'), versionId: id }),
+      z.object({ action: z.literal('assign'), outputId: id, version: z.number().int().min(1).max(10000), attachmentId: id }),
+      z.object({ action: z.literal('dismiss'), outputId: id, version: z.number().int().min(1).max(10000) })
+    ]).parse(input)
+
+    if (parsed.action === 'confirm') {
+      const row = this.get('output_versions', parsed.versionId)
+      if (row.source !== 'unverified_legacy') return
+      this.db.prepare(`UPDATE output_versions SET source='user_confirmed' WHERE id=?`).run(parsed.versionId)
+      return
+    }
+    if (parsed.action === 'unlink') {
+      const row = this.get('output_versions', parsed.versionId)
+      if (row.source !== 'unverified_legacy') {
+        throw new Error('仅待核对的历史版本记录支持撤回关联')
+      }
+      this.db.prepare('DELETE FROM output_versions WHERE id=?').run(parsed.versionId)
+      return
+    }
+    if (parsed.action === 'dismiss') {
+      const output = this.get('outputs', parsed.outputId)
+      const currentVersion = Number(output.current_version) || 1
+      if (parsed.version >= currentVersion) throw new Error('只能对历史版本缺口执行此操作')
+      const existing = this.db.prepare('SELECT id FROM output_versions WHERE output_id=? AND version=?').get(output.id, parsed.version)
+      if (existing) throw new Error(`V${parsed.version} 已有版本记录`)
+      this.db.prepare(`INSERT INTO output_versions
+        (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+        VALUES (?, ?, ?, NULL, '', '', '', ?, 'missing_confirmed')`)
+        .run(randomUUID(), output.id, parsed.version, new Date().toISOString())
+      return
+    }
+    // action === 'assign'
+    const output = this.get('outputs', parsed.outputId)
+    const currentVersion = Number(output.current_version) || 1
+    if (parsed.version >= currentVersion) throw new Error('只能关联小于当前版本的历史版本')
+    const existing = this.db.prepare('SELECT id FROM output_versions WHERE output_id=? AND version=?').get(output.id, parsed.version)
+    if (existing) throw new Error(`V${parsed.version} 已有版本记录，如需更改请先撤回待核对关联`)
+    const attachment = this.get('attachments', parsed.attachmentId)
+    if (attachment.item_id !== output.item_id) throw new Error('只能关联同一文件项下的附件')
+    const claimed = this.db.prepare('SELECT id FROM output_versions WHERE attachment_id=? LIMIT 1').get(attachment.id)
+      ?? this.db.prepare('SELECT id FROM outputs WHERE attachment_id=? LIMIT 1').get(attachment.id)
+    if (claimed) throw new Error('该附件已关联到其他产出版本，不能重复关联')
+    const project = this.get('projects', output.project_id)
+    const fullPath = inside(this.root(project), attachment.path)
+    if (!present(fullPath)) throw new Error('所选附件文件在磁盘上不存在，无法登记为历史版本')
+    const digest = createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex')
+    this.db.prepare(`INSERT INTO output_versions
+      (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'user_confirmed')`)
+      .run(randomUUID(), output.id, parsed.version, attachment.id, attachment.name, attachment.path, digest, attachment.created_at)
+  }
+  reconcileOutputHistoryFromBackup(backupFilePath: string): BackupReconcileResult {
+    if (!present(backupFilePath)) throw new Error('所选备份数据库文件不存在')
+    let backupDb: Database.Database
+    try {
+      backupDb = new Database(backupFilePath, { readonly: true, fileMustExist: true })
+    } catch {
+      throw new Error('无法读取所选备份文件，请选择有效的 WorkPack SQLite 备份文件')
+    }
+    try {
+      const hasOutputs = backupDb.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='outputs'`).get()
+      if (!hasOutputs) throw new Error('所选备份文件中缺少产出记录表（outputs），请确认选择了升级前的 WorkPack 数据库备份')
+
+      const backupOutputs = backupDb.prepare('SELECT * FROM outputs').all() as Row[]
+      const backupOutputById = new Map<string, Row>()
+      const backupOutputByAttachment = new Map<string, Row>()
+      const provenFacts = new Map<string, Map<number, { attachmentId: string | null; fileName: string; path: string; sha256: string; createdAt: string }>>()
+
+      const addProven = (outputId: string, version: number, fact: { attachmentId: string | null; fileName: string; path: string; sha256: string; createdAt: string }) => {
+        let map = provenFacts.get(outputId)
+        if (!map) { map = new Map(); provenFacts.set(outputId, map) }
+        map.set(version, fact)
+      }
+
+      for (const bo of backupOutputs) {
+        backupOutputById.set(bo.id, bo)
+        if (bo.attachment_id) backupOutputByAttachment.set(bo.attachment_id, bo)
+        addProven(bo.id, Number(bo.current_version) || 1, {
+          attachmentId: bo.attachment_id ?? null,
+          fileName: bo.file_name,
+          path: bo.path,
+          sha256: bo.sha256,
+          createdAt: bo.updated_at || bo.created_at
+        })
+      }
+
+      const hasBackupVersions = backupDb.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='output_versions'`).get()
+      if (hasBackupVersions) {
+        const cols = backupDb.prepare('PRAGMA table_info(output_versions)').all() as Array<{ name: string }>
+        const hasSource = cols.some(c => c.name === 'source')
+        const rows = backupDb.prepare('SELECT * FROM output_versions').all() as Row[]
+        for (const bv of rows) {
+          const bo = backupOutputById.get(bv.output_id)
+          const reliable = hasSource
+            ? (bv.source === 'recorded' || bv.source === 'migrated_current' || bv.source === 'user_confirmed')
+            : Boolean(bo && Number(bv.version) === Number(bo.current_version))
+          if (!reliable) continue
+          addProven(bv.output_id, Number(bv.version) || 1, {
+            attachmentId: bv.attachment_id ?? null,
+            fileName: bv.file_name,
+            path: bv.path,
+            sha256: bv.sha256,
+            createdAt: bv.created_at
+          })
+        }
+      }
+
+      const hasBackupAttachments = backupDb.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='attachments'`).get()
+      const backupAttachmentsById = new Map<string, Row>()
+      if (hasBackupAttachments) {
+        for (const att of backupDb.prepare('SELECT * FROM attachments').all() as Row[]) {
+          backupAttachmentsById.set(att.id, att)
+        }
+      }
+
+      let confirmed = 0
+      let revoked = 0
+      this.db.transaction(() => {
+        const liveOutputs = this.all('outputs')
+        const liveAttachments = new Map((this.all('attachments') as Row[]).map(att => [att.id, att]))
+        for (const liveOutput of liveOutputs) {
+          const currentVersion = Number(liveOutput.current_version) || 1
+          const facts = provenFacts.get(liveOutput.id)
+
+          // 1. Apply explicitly proven version facts from backup.
+          if (facts) {
+            for (const [version, fact] of facts.entries()) {
+              if (version < 1 || version >= currentVersion) continue
+              const existing = this.db.prepare('SELECT * FROM output_versions WHERE output_id=? AND version=?').get(liveOutput.id, version) as Row | undefined
+              const liveAtt = fact.attachmentId ? liveAttachments.get(fact.attachmentId) : undefined
+              const resolvedAttId = liveAtt && liveAtt.item_id === liveOutput.item_id ? liveAtt.id : null
+              const resolvedPath = liveAtt ? liveAtt.path : fact.path
+              const resolvedFileName = liveAtt ? liveAtt.name : fact.fileName
+
+              if (existing) {
+                if (existing.source !== 'unverified_legacy') continue
+                if (existing.attachment_id === resolvedAttId && existing.path === resolvedPath) {
+                  this.db.prepare(`UPDATE output_versions SET sha256=?, source='user_confirmed' WHERE id=?`)
+                    .run(fact.sha256 || existing.sha256, existing.id)
+                  confirmed++
+                } else {
+                  this.db.prepare('DELETE FROM output_versions WHERE id=?').run(existing.id)
+                  revoked++
+                  const claimedElsewhere = resolvedAttId
+                    ? this.db.prepare('SELECT id FROM output_versions WHERE attachment_id=? LIMIT 1').get(resolvedAttId)
+                    : null
+                  if (!claimedElsewhere) {
+                    this.db.prepare(`INSERT INTO output_versions
+                      (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'user_confirmed')`)
+                      .run(randomUUID(), liveOutput.id, version, resolvedAttId, resolvedFileName, resolvedPath, fact.sha256, fact.createdAt)
+                    confirmed++
+                  }
+                }
+              } else {
+                const claimedElsewhere = resolvedAttId
+                  ? this.db.prepare('SELECT id FROM output_versions WHERE attachment_id=? LIMIT 1').get(resolvedAttId)
+                  : null
+                if (claimedElsewhere) continue
+                this.db.prepare(`INSERT INTO output_versions
+                  (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'user_confirmed')`)
+                  .run(randomUUID(), liveOutput.id, version, resolvedAttId, resolvedFileName, resolvedPath, fact.sha256, fact.createdAt)
+                confirmed++
+              }
+            }
+          }
+
+          // 2. Revoke any remaining unverified_legacy rows definitively refuted by the backup.
+          const unverifiedRows = this.db.prepare(`SELECT * FROM output_versions WHERE output_id=? AND source='unverified_legacy'`).all(liveOutput.id) as Row[]
+          const backupOutput = backupOutputById.get(liveOutput.id)
+          for (const row of unverifiedRows) {
+            if (!row.attachment_id) continue
+            let refuted = false
+            const ownerInBackup = backupOutputByAttachment.get(row.attachment_id)
+            if (ownerInBackup && ownerInBackup.id !== liveOutput.id) refuted = true
+            if (backupOutput) {
+              const backupVersion = Number(backupOutput.current_version) || 1
+              const rowVersion = Number(row.version) || 1
+              const backupAtt = backupAttachmentsById.get(row.attachment_id)
+              if (backupVersion === rowVersion && backupOutput.attachment_id && backupOutput.attachment_id !== row.attachment_id) {
+                refuted = true
+              } else if (backupAtt && backupAtt.created_at < backupOutput.created_at) {
+                refuted = true
+              } else if (backupVersion < rowVersion && backupAtt) {
+                // Attachment already existed before version `rowVersion` was ever created.
+                refuted = true
+              }
+            }
+            if (refuted) {
+              this.db.prepare('DELETE FROM output_versions WHERE id=?').run(row.id)
+              revoked++
+            }
+          }
+        }
+      })()
+
+      const remainingPending = this.listOutputs().reduce(
+        (count, output) => count + output.pendingVersions.length + output.versions.filter(v => v.status === 'unverified').length,
+        0
+      )
+      return { confirmed, revoked, remainingPending }
+    } finally {
+      backupDb.close()
+    }
   }
   outputPath(value: string) {
     const output = this.get('outputs', value)
@@ -1071,6 +1247,7 @@ export class WorkPackService {
   }
   outputVersionPath(versionId: string) {
     const version = this.get('output_versions', versionId)
+    if (!version.path) throw new Error('该历史版本已标记为无原件')
     const output = this.get('outputs', version.output_id)
     const project = this.get('projects', output.project_id)
     const file = inside(this.root(project), version.path)
@@ -1238,8 +1415,8 @@ export class WorkPackService {
         this.db.prepare('UPDATE outputs SET attachment_id=?, file_name=?, path=?, sha256=?, current_version=?, updated_at=? WHERE id=?')
           .run(attachmentId, copiedFileName, relativePath, digest, nextVersion, now, existingOutput.id)
         this.db.prepare(`INSERT INTO output_versions
-          (id, output_id, version, attachment_id, file_name, path, sha256, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+          (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'recorded')`)
           .run(randomUUID(), existingOutput.id, nextVersion, attachmentId, copiedFileName, relativePath, digest, now)
       } else {
         const outputId = randomUUID()
@@ -1248,8 +1425,8 @@ export class WorkPackService {
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`)
           .run(outputId, project.id, event.id, item.id, attachmentId, outputBaseName, copiedFileName, relativePath, digest, session.source_kind, session.source_id, now, now)
         this.db.prepare(`INSERT INTO output_versions
-          (id, output_id, version, attachment_id, file_name, path, sha256, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+          (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'recorded')`)
           .run(randomUUID(), outputId, 1, attachmentId, copiedFileName, relativePath, digest, now)
       }
 

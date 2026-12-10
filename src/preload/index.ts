@@ -48,6 +48,8 @@ const api: WorkPackAPI = {
   refreshEditSession: sessionId => call('refreshEditSession', sessionId),
   commitEditSession: input => call('commitEditSession', input),
   discardEditSession: sessionId => call('discardEditSession', sessionId),
+  resolveOutputVersion: input => call('resolveOutputVersion', input),
+  reconcileOutputHistoryFromBackup: () => call('reconcileOutputHistoryFromBackup'),
   onEditSessionChanged: listener => {
     const handler = (_event: IpcRendererEvent, session: EditSession) => listener(session)
     ipcRenderer.on('workpack:edit-session-updated', handler)

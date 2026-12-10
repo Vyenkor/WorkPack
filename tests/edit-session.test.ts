@@ -511,4 +511,131 @@ describe('EditSessionManager', () => {
       expect(fs.existsSync(path.dirname(previewFile))).toBe(false)
     }
   })
+
+  it('backfills historical V1 and intermediate V2 versions when upgrading a legacy workspace without output_versions', async () => {
+    const fixture = makeFixture()
+    const openedPaths: string[] = []
+    const detector = new EditorDetector({
+      openWithSystem: async filePath => { openedPaths.push(filePath) }
+    })
+    const initialAttachmentId = service.snapshot().projects[0].events[0].items[0].attachments[0].id
+    const manager = new EditSessionManager(service, detector)
+    let v1AttachmentId = ''
+    let v2AttachmentId = ''
+    let v3AttachmentId = ''
+    let independentV1AttachmentId = ''
+    let mainOutputId = ''
+    let independentOutputId = ''
+    let v1Path = ''
+    try {
+      // Create V1, then an independent same-name output, then V2 and V3 of the first output.
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('LEGACY-MAIN-V1'))
+      await manager.commit({ sessionId: s1.id })
+      const afterV1 = service.snapshot().outputs[0]
+      mainOutputId = afterV1.id
+      v1AttachmentId = afterV1.attachmentId!
+      v1Path = service.outputPath(mainOutputId)
+
+      const sIndep = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, sIndep.draftPath), Buffer.from('LEGACY-OTHER-V1'))
+      await manager.commit({ sessionId: sIndep.id })
+      const otherOutput = service.snapshot().outputs.find(o => o.id !== mainOutputId)!
+      independentOutputId = otherOutput.id
+      independentV1AttachmentId = otherOutput.attachmentId!
+
+      const s2 = await manager.startOutputEdit({ outputId: mainOutputId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('LEGACY-MAIN-V2'))
+      await manager.commit({ sessionId: s2.id })
+      v2AttachmentId = service.snapshot().outputs.find(o => o.id === mainOutputId)!.attachmentId!
+
+      const s3 = await manager.startOutputEdit({ outputId: mainOutputId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s3.draftPath), Buffer.from('LEGACY-MAIN-V3'))
+      await manager.commit({ sessionId: s3.id })
+      v3AttachmentId = service.snapshot().outputs.find(o => o.id === mainOutputId)!.attachmentId!
+    } finally {
+      manager.close()
+    }
+
+    // Simulate a legacy workspace created before `output_versions` existed.
+    service.db.exec('DROP TABLE output_versions')
+    service.close()
+
+    service = new WorkPackService(dataDir, undefined, { projectRoot })
+    const upgradedManager = new EditSessionManager(service, detector)
+    let previewFile = ''
+    try {
+      const outputs = service.snapshot().outputs
+      const mainOutput = outputs.find(o => o.id === mainOutputId)!
+      const otherOutput = outputs.find(o => o.id === independentOutputId)!
+
+      expect(mainOutput.versions.map(v => v.version)).toEqual([1, 2, 3])
+      expect(mainOutput.versions.map(v => v.attachmentId)).toEqual([v1AttachmentId, v2AttachmentId, v3AttachmentId])
+      expect(otherOutput.versions.map(v => v.attachmentId)).toEqual([independentV1AttachmentId])
+      // Initial template attachment from event creation must NOT be misclassified as an output version.
+      expect(service.outputVersionForAttachment(initialAttachmentId)).toBeNull()
+
+      const migratedV1 = service.outputVersionForAttachment(v1AttachmentId)!
+      expect(migratedV1.version).toBe(1)
+      expect(migratedV1.sha256).toBe(await fileDigest(v1Path))
+
+      previewFile = await upgradedManager.openOutputVersionPreview(migratedV1.id)
+      expect(previewFile).not.toBe(v1Path)
+      expect(openedPaths.at(-1)).toBe(previewFile)
+      expect(fs.readFileSync(previewFile, 'utf8')).toBe('LEGACY-MAIN-V1')
+    } finally {
+      upgradedManager.close()
+    }
+    expect(fs.existsSync(path.dirname(previewFile))).toBe(false)
+
+    // Reopening again must be idempotent.
+    service.close()
+    service = new WorkPackService(dataDir, undefined, { projectRoot })
+    expect(service.snapshot().outputs.find(o => o.id === mainOutputId)!.versions).toHaveLength(3)
+  })
+
+  it('prevents relocateAttachment from replacing registered output version content while allowing exact-hash recovery when missing', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    try {
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('IMMUTABLE-V1-BYTES'))
+      await manager.commit({ sessionId: s1.id })
+
+      const afterV1 = service.snapshot().outputs[0]
+      const v1AttachmentId = afterV1.attachmentId!
+      const v1Path = service.outputPath(afterV1.id)
+      const v1Hash = await fileDigest(v1Path)
+
+      const s2 = await manager.startOutputEdit({ outputId: afterV1.id })
+      fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('IMMUTABLE-V2-BYTES'))
+      await manager.commit({ sessionId: s2.id })
+
+      const differentFile = path.join(root, 'tampered.docx')
+      fs.writeFileSync(differentFile, Buffer.from('DIFFERENT-CONTENT-NOT-V1'))
+
+      // 1. While V1 exists on disk, relocating it with ANY file must be rejected.
+      expect(() => service.relocateAttachment(v1AttachmentId, differentFile)).toThrow(/不能通过「重新定位」替换原版本内容/)
+      expect(fs.readFileSync(service.outputVersionPath(service.outputVersionForAttachment(v1AttachmentId)!.id), 'utf8')).toBe('IMMUTABLE-V1-BYTES')
+
+      // 2. If V1 goes missing on disk, relocating with different content MUST STILL be rejected.
+      const backupExactV1 = path.join(root, 'v1-backup.docx')
+      fs.copyFileSync(v1Path, backupExactV1)
+      fs.unlinkSync(v1Path)
+
+      expect(() => service.relocateAttachment(v1AttachmentId, differentFile)).toThrow(/不一致，不能替换原版本内容/)
+
+      // 3. Relocating the missing V1 with the exact original bytes succeeds and preserves V1's hash and version.
+      service.relocateAttachment(v1AttachmentId, backupExactV1)
+      const recoveredV1 = service.outputVersionForAttachment(v1AttachmentId)!
+      expect(recoveredV1.version).toBe(1)
+      expect(recoveredV1.sha256).toBe(v1Hash)
+      const recoveredPath = service.outputVersionPath(recoveredV1.id)
+      expect(await fileDigest(recoveredPath)).toBe(v1Hash)
+      expect(fs.readFileSync(recoveredPath, 'utf8')).toBe('IMMUTABLE-V1-BYTES')
+    } finally {
+      manager.close()
+    }
+  })
 })

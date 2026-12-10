@@ -204,12 +204,109 @@ export class WorkPackService {
   private ensureOutputVersions() {
     const outputs = this.all('outputs')
     if (!outputs.length) return
+    const projectFolders = new Map<string, string>()
+    for (const project of this.all('projects')) {
+      try { projectFolders.set(project.id, this.root(project)) } catch { /* Offline project folder. */ }
+    }
+    const normalizeLineage = (fileName: string) => {
+      const parsed = path.parse(fileName)
+      const stem = parsed.name.replace(/(?: \(\d+\))+$/, '').trim().toLowerCase()
+      return { stem, ext: parsed.ext.toLowerCase() }
+    }
+    const digestIfPresent = (projectId: string, relPath: string): string => {
+      const folder = projectFolders.get(projectId)
+      if (!folder) return ''
+      try {
+        const fullPath = inside(folder, relPath)
+        if (!present(fullPath)) return ''
+        return createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex')
+      } catch {
+        return ''
+      }
+    }
     this.db.transaction(() => {
       const insert = this.db.prepare(`INSERT OR IGNORE INTO output_versions
         (id, output_id, version, attachment_id, file_name, path, sha256, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
       for (const output of outputs) {
         insert.run(randomUUID(), output.id, Number(output.current_version) || 1, output.attachment_id ?? null, output.file_name, output.path, output.sha256, output.updated_at || output.created_at)
+      }
+
+      // Backfill historical versions (V1..V(N-1)) for legacy workspaces upgraded from before `output_versions` existed.
+      const existingRows = this.db.prepare('SELECT output_id, version, attachment_id FROM output_versions').all() as Array<{ output_id: string; version: number; attachment_id: string | null }>
+      const existingVersionsByOutput = new Map<string, Set<number>>()
+      const claimedAttachmentIds = new Set<string>()
+      for (const row of existingRows) {
+        let versions = existingVersionsByOutput.get(row.output_id)
+        if (!versions) { versions = new Set<number>(); existingVersionsByOutput.set(row.output_id, versions) }
+        versions.add(Number(row.version))
+        if (row.attachment_id) claimedAttachmentIds.add(row.attachment_id)
+      }
+      const attachmentsByItem = groupBy(
+        this.db.prepare('SELECT * FROM attachments ORDER BY created_at ASC, rowid ASC').all() as Row[],
+        'item_id'
+      )
+
+      for (const output of outputs) {
+        const currentVersion = Number(output.current_version) || 1
+        if (currentVersion <= 1) continue
+        const existingVersions = existingVersionsByOutput.get(output.id) ?? new Set<number>()
+        const missingVersions: number[] = []
+        for (let version = 1; version < currentVersion; version++) {
+          if (!existingVersions.has(version)) missingVersions.push(version)
+        }
+        if (!missingVersions.length) continue
+
+        const itemAttachments = attachmentsByItem.get(output.item_id) ?? []
+        const targetLineage = normalizeLineage(output.file_name)
+        const targetBaseName = String(output.name || '').trim().toLowerCase()
+        const matchesLineage = (att: Row) => {
+          const candidate = normalizeLineage(att.name)
+          return (
+            (candidate.stem === targetLineage.stem && candidate.ext === targetLineage.ext) ||
+            (Boolean(targetBaseName) && candidate.stem === targetBaseName)
+          )
+        }
+        const recordVersion = (version: number, att: Row) => {
+          insert.run(
+            randomUUID(),
+            output.id,
+            version,
+            att.id,
+            att.name,
+            att.path,
+            digestIfPresent(output.project_id, att.path),
+            att.created_at
+          )
+          claimedAttachmentIds.add(att.id)
+          existingVersions.add(version)
+        }
+
+        // 1. Exact V1 match: legacy commitEditSession wrote the V1 attachment and output row with the exact same timestamp.
+        if (missingVersions.includes(1)) {
+          const exactV1Candidates = itemAttachments.filter(att => !claimedAttachmentIds.has(att.id) && att.created_at === output.created_at)
+          const v1Match = exactV1Candidates.find(matchesLineage) ?? exactV1Candidates[0]
+          if (v1Match) {
+            recordVersion(1, v1Match)
+            missingVersions.splice(missingVersions.indexOf(1), 1)
+          }
+        }
+
+        // 2. Remaining missing versions (intermediate V2..V(N-1) or timestamp-skewed legacy V1): match unclaimed attachments in [created_at, updated_at].
+        if (missingVersions.length > 0) {
+          const inWindow = itemAttachments.filter(att =>
+            !claimedAttachmentIds.has(att.id) &&
+            att.created_at >= output.created_at &&
+            att.created_at <= output.updated_at
+          )
+          const lineageMatches = inWindow.filter(matchesLineage)
+          const orderedCandidates = lineageMatches.length >= missingVersions.length
+            ? lineageMatches
+            : [...lineageMatches, ...inWindow.filter(att => !lineageMatches.includes(att))]
+          for (let index = 0; index < missingVersions.length && index < orderedCandidates.length; index++) {
+            recordVersion(missingVersions[index], orderedCandidates[index])
+          }
+        }
       }
     })()
   }
@@ -674,15 +771,37 @@ export class WorkPackService {
   }
   relocateAttachment(value: string, source: string) {
     const a = this.get('attachments', value), { item, event, project } = this.projectForItem(a.item_id), root = this.root(project)
+    const versionRow = this.db.prepare('SELECT id, output_id, version, path, sha256 FROM output_versions WHERE attachment_id=? ORDER BY version DESC, rowid DESC LIMIT 1').get(value) as Row | undefined
+    const outputRow = this.db.prepare('SELECT id, current_version, path, sha256 FROM outputs WHERE attachment_id=? ORDER BY rowid DESC LIMIT 1').get(value) as Row | undefined
+    if (versionRow || outputRow) {
+      const versionNum = Number(versionRow?.version ?? outputRow?.current_version) || 1
+      const expectedSha256 = String(versionRow?.sha256 || outputRow?.sha256 || '')
+      const existingPath = String(versionRow?.path || outputRow?.path || a.path)
+      let currentExists = false
+      try { currentExists = present(inside(root, existingPath)) } catch { currentExists = false }
+      if (currentExists) {
+        throw new Error(`已登记的产出版本 V${versionNum} 文件完好，不能通过「重新定位」替换原版本内容；如需修改请使用「编辑新版本」`)
+      }
+      if (!present(source)) throw new Error(`来源文件不存在：${path.basename(source)}`)
+      const sourceDigest = createHash('sha256').update(fs.readFileSync(source)).digest('hex')
+      if (!expectedSha256 || sourceDigest !== expectedSha256) {
+        throw new Error(`所选文件内容与已登记产出版本 V${versionNum} 不一致，不能替换原版本内容；请选择原版本文件重新定位，或使用「编辑新版本」`)
+      }
+      this.atomic((files, dirs) => {
+        const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
+        const copied = this.copy(source, target, files)
+        const relPath = path.relative(root, copied)
+        const baseName = path.basename(copied)
+        this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(baseName, relPath, value)
+        this.db.prepare('UPDATE output_versions SET file_name=?, path=? WHERE attachment_id=?').run(baseName, relPath, value)
+        this.db.prepare('UPDATE outputs SET file_name=?, path=?, updated_at=? WHERE attachment_id=?').run(baseName, relPath, new Date().toISOString(), value)
+      })
+      return
+    }
     this.atomic((files, dirs) => {
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
       const copied = this.copy(source, target, files)
-      const relPath = path.relative(root, copied)
-      const baseName = path.basename(source)
-      const digest = createHash('sha256').update(fs.readFileSync(copied)).digest('hex')
-      this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(baseName, relPath, value)
-      this.db.prepare('UPDATE output_versions SET file_name=?, path=?, sha256=? WHERE attachment_id=?').run(baseName, relPath, digest, value)
-      this.db.prepare('UPDATE outputs SET file_name=?, path=?, sha256=?, updated_at=? WHERE attachment_id=?').run(baseName, relPath, digest, new Date().toISOString(), value)
+      this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(path.basename(source), path.relative(root, copied), value)
     })
   }
   removeAttachment(value: string) {

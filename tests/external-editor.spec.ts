@@ -526,5 +526,40 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   expect(v1PreviewText).toContain('BASE-AGREEMENT-TEMPLATE')
   expect(v2PreviewText).toContain('BASE-AGREEMENT-TEMPLATE')
   expect(v2PreviewText.length).toBeGreaterThan(v1PreviewText.length)
+
+  // 4. Healthy historical V1 must not offer 重新定位 in its menu; even if V1 goes missing on disk,
+  // relocating it with a file of different content must be rejected so V1 cannot be replaced in-place.
+  await historicalV1Row.getByRole('button', { name: /附件操作$/ }).click()
+  await expect(drawer.getByRole('button', { name: '重新定位', exact: true })).toHaveCount(0)
+  await expect(drawer.getByRole('button', { name: '编辑新版本', exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  const eventDir = path.join(projectFolder, '事项', fs.readdirSync(path.join(projectFolder, '事项'))[0])
+  const itemDir = path.join(eventDir, fs.readdirSync(eventDir)[0])
+  const v1DiskFileName = (await historicalV1Row.locator('.attachment-name').textContent())!.trim()
+  const v1DiskPath = path.join(itemDir, v1DiskFileName)
+  const v1ExactBackup = path.join(root, '协议模板-v1原件备份.docx')
+  const differentReplacement = path.join(root, '被篡改的新文件.docx')
+  fs.copyFileSync(v1DiskPath, v1ExactBackup)
+  fs.writeFileSync(differentReplacement, 'TAMPERED-REPLACEMENT-CONTENT', 'utf8')
+  fs.unlinkSync(v1DiskPath)
+
+  // Reload app to refresh missing file state and reopen the matter drawer.
+  await page.reload()
+  await nav.getByRole('button', { name: '项目', exact: true }).click()
+  await page.locator('.project-card-main', { hasText: '保护历史版本项目D' }).click()
+  await page.getByRole('button', { name: /协议签署/ }).first().click()
+  await expect(drawer).toBeVisible()
+  const missingV1Row = drawer.locator('.document-attachment', { hasText: '历史 V1' })
+  await expect(missingV1Row).toContainText('文件失效')
+
+  await mockPicker(differentReplacement)
+  await missingV1Row.getByRole('button', { name: '重新定位', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('不能替换原版本内容')
+  await expect(missingV1Row).toContainText('文件失效')
+
+  await mockPicker(v1ExactBackup)
+  await missingV1Row.getByRole('button', { name: '重新定位', exact: true }).click()
+  await expect(missingV1Row).not.toContainText('文件失效')
 })
 

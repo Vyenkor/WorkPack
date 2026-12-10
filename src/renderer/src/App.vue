@@ -780,8 +780,10 @@ async function resolveOutputVersion(input: ResolveOutputVersionInput) {
 async function reconcileOutputHistoryFromBackup() {
   const result = await run(() => window.workpack.reconcileOutputHistoryFromBackup())
   if (!result || typeof result !== 'object') return
-  const summary = `核对完成：确认 ${result.confirmed} 条，撤回误关联 ${result.revoked} 条${result.remainingPending ? `，仍有 ${result.remainingPending} 条待人工确认` : '，全部已确认'}`
-  showToast(summary)
+  const parts = [`确认 ${result.confirmed} 条`, `撤回误关联 ${result.revoked} 条`]
+  if (result.mismatched) parts.push(`${result.mismatched} 条磁盘文件哈希与备份不一致（保留待核对）`)
+  parts.push(result.remainingPending ? `仍有 ${result.remainingPending} 条待人工确认` : '全部已确认')
+  showToast(`核对结果：${parts.join('，')}`, result.mismatched > 0 ? 'error' : 'success')
 }
 
 let modalOrigin: HTMLElement | null = null

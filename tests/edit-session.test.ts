@@ -736,13 +736,14 @@ describe('EditSessionManager', () => {
     expect(flagged.versions.find(v => v.version === 2)?.status).toBe('unverified')
     expect(flagged.versions.find(v => v.version === 3)?.status).toBe('confirmed')
     // Confirmed V3 cannot be unlinked.
-    expect(() => service.resolveOutputVersion({ action: 'unlink', versionId: legacyV3Id })).toThrow(/仅待核对的历史版本记录支持撤回关联/)
+    expect(() => service.resolveOutputVersion({ action: 'unlink', versionId: legacyV3Id })).toThrow(/仅历史人工关联或待核对版本支持撤回关联/)
 
     // Reconciling with the V2 backup automatically revokes the mis-linked ordinary attachment and confirms real V2,
     // while leaving unverified V1 (not proven by the V2-only backup) for explicit user confirmation.
     const report = service.reconcileOutputHistoryFromBackup(v2BackupPath)
     expect(report.revoked).toBe(1)
     expect(report.confirmed).toBe(1)
+    expect(report.mismatched).toBe(0)
     expect(report.remainingPending).toBe(1)
 
     const afterBackup = service.snapshot().outputs.find(o => o.id === outputId)!
@@ -764,6 +765,121 @@ describe('EditSessionManager', () => {
       [3, v3AttachmentId, 'confirmed']
     ])
     expect(service.itemHasPendingOutputHistory(fixture.itemId)).toBe(false)
+  })
+
+  it('keeps content-relocated V1 unverified on backup reconciliation when disk SHA-256 mismatches, and allows revoking or backup-overriding manual mis-picks', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    const v1BackupPath = path.join(root, 'backup-at-v1.sqlite')
+    let outputId = ''
+    let v1AttachmentId = ''
+    let ordinaryAttachmentId = ''
+    let originalV1Sha = ''
+    let originalV1SavedCopy = ''
+    try {
+      // 1. Create V1 and take a true pre-upgrade backup at V1.
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('TRUE-ORIGINAL-V1-CONTENT'))
+      await manager.commit({ sessionId: s1.id })
+
+      const afterV1 = service.snapshot().outputs[0]
+      outputId = afterV1.id
+      v1AttachmentId = afterV1.attachmentId!
+      originalV1Sha = afterV1.sha256
+      originalV1SavedCopy = path.join(root, 'original-v1-copy.docx')
+      fs.copyFileSync(service.outputPath(outputId), originalV1SavedCopy)
+
+      service.backupDatabase(v1BackupPath)
+
+      // Upload an ordinary attachment as well.
+      const ordinaryDoc = path.join(root, '普通补充材料.docx')
+      fs.writeFileSync(ordinaryDoc, Buffer.from('ORDINARY-EXTRA-DOC'))
+      service.importAttachments(fixture.itemId, [ordinaryDoc])
+      ordinaryAttachmentId = service.snapshot().projects[0].events[0].items[0].attachments.at(-1)!.id
+
+      // Create V2 so V1 becomes historical.
+      const s2 = await manager.startOutputEdit({ outputId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('NEW-V2-CONTENT'))
+      await manager.commit({ sessionId: s2.id })
+    } finally {
+      manager.close()
+    }
+
+    const Database = (await import('better-sqlite3')).default
+    const stripDb = new Database(v1BackupPath)
+    stripDb.exec('DROP TABLE output_versions')
+    stripDb.close()
+
+    // Simulate what happened in the old version BEFORE output_versions existed:
+    // V1's attachment record was relocated to a different file with WRONG content, and output_versions didn't exist yet.
+    const wrongRelocatedFile = path.join(fixture.projectFolder, '事项', fs.readdirSync(path.join(fixture.projectFolder, '事项'))[0], fixture.itemId, '错误替换文件.docx')
+    fs.writeFileSync(wrongRelocatedFile, Buffer.from('WRONG-REPLACED-V1-FILE'))
+    const wrongRelPath = path.relative(fixture.projectFolder, wrongRelocatedFile)
+    const wrongSha = await fileDigest(wrongRelocatedFile)
+    // Remove the old V1 file from the item folder so only the wrong relocated file exists at v1AttachmentId.
+    const oldV1RelPath = (service.db.prepare('SELECT path FROM attachments WHERE id=?').get(v1AttachmentId) as { path: string }).path
+    fs.unlinkSync(path.join(fixture.projectFolder, oldV1RelPath))
+    service.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run('错误替换文件.docx', wrongRelPath, v1AttachmentId)
+    service.db.exec('DROP TABLE output_versions')
+    service.close()
+
+    // Reopen in the new version -> V1 is pending (`pendingVersions: [1]`).
+    service = new WorkPackService(dataDir, undefined, { projectRoot })
+    expect(service.snapshot().outputs[0].pendingVersions).toEqual([1])
+
+    // P1 check: Reconciling with the true V1 backup MUST check disk SHA-256!
+    // Since v1AttachmentId now points to `错误替换文件.docx` whose SHA-256 != originalV1Sha,
+    // it MUST NOT mark it confirmed and MUST NOT overwrite its sha256 with originalV1Sha!
+    const mismatchReport = service.reconcileOutputHistoryFromBackup(v1BackupPath)
+    expect(mismatchReport.confirmed).toBe(0)
+    expect(mismatchReport.mismatched).toBe(1)
+    expect(mismatchReport.remainingPending).toBe(1)
+
+    const afterMismatch = service.snapshot().outputs[0]
+    const unverifiedV1 = afterMismatch.versions.find(v => v.version === 1)!
+    expect(unverifiedV1.status).toBe('unverified')
+    expect(unverifiedV1.sha256).toBe(wrongSha)
+    expect(unverifiedV1.sha256).not.toBe(originalV1Sha)
+    expect(service.itemHasPendingOutputHistory(fixture.itemId)).toBe(true)
+
+    // P2 check (part A - manual unlink): User unlinks unverified V1, then accidentally assigns `ordinaryAttachmentId` as V1.
+    // Even after `assign`, `reversible` MUST be true so the user can manually unlink their mistake!
+    service.resolveOutputVersion({ action: 'unlink', versionId: unverifiedV1.id })
+    service.resolveOutputVersion({ action: 'assign', outputId, version: 1, attachmentId: ordinaryAttachmentId })
+    const misPicked = service.snapshot().outputs[0].versions.find(v => v.version === 1)!
+    expect(misPicked.attachmentId).toBe(ordinaryAttachmentId)
+    expect(misPicked.status).toBe('confirmed')
+    expect(misPicked.reversible).toBe(true)
+    // Recorded V2 is NOT reversible.
+    expect(service.snapshot().outputs[0].versions.find(v => v.version === 2)!.reversible).toBe(false)
+
+    // Manual unlink of the mis-picked user_confirmed row works cleanly!
+    service.resolveOutputVersion({ action: 'unlink', versionId: misPicked.id })
+    expect(service.snapshot().outputs[0].pendingVersions).toEqual([1])
+    expect(service.outputVersionForAttachment(ordinaryAttachmentId)).toBeNull()
+
+    // P2 check (part B - backup override of wrong manual pick):
+    // User again wrongly assigns `ordinaryAttachmentId` as V1, then restores the true V1 file onto v1AttachmentId's path
+    // and runs backup reconciliation -> backup MUST override `user_confirmed` mis-pick, revoke `ordinaryAttachmentId`,
+    // and confirm the true V1!
+    service.resolveOutputVersion({ action: 'assign', outputId, version: 1, attachmentId: ordinaryAttachmentId })
+    fs.copyFileSync(originalV1SavedCopy, wrongRelocatedFile)
+
+    const fixedReport = service.reconcileOutputHistoryFromBackup(v1BackupPath)
+    expect(fixedReport.revoked).toBe(1)
+    expect(fixedReport.confirmed).toBe(1)
+    expect(fixedReport.mismatched).toBe(0)
+    expect(fixedReport.remainingPending).toBe(0)
+
+    const afterFix = service.snapshot().outputs[0]
+    expect(service.outputVersionForAttachment(ordinaryAttachmentId)).toBeNull()
+    const confirmedV1 = afterFix.versions.find(v => v.version === 1)!
+    expect(confirmedV1.attachmentId).toBe(v1AttachmentId)
+    expect(confirmedV1.status).toBe('confirmed')
+    expect(confirmedV1.sha256).toBe(originalV1Sha)
+    // Backup-verified row is now immutable (`recorded` -> `reversible === false`).
+    expect(confirmedV1.reversible).toBe(false)
   })
 
   it('prevents relocateAttachment from replacing registered output version content while allowing exact-hash recovery when missing', async () => {

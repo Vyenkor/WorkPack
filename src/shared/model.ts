@@ -21,7 +21,7 @@ export interface EditSession {
 export type OutputVersionStatus = 'confirmed' | 'unverified' | 'missing'
 export interface OutputVersion {
   id: string; outputId: string; version: number; attachmentId: string | null
-  fileName: string; path: string; sha256: string; exists: boolean; status: OutputVersionStatus; createdAt: string
+  fileName: string; path: string; sha256: string; exists: boolean; status: OutputVersionStatus; reversible: boolean; createdAt: string
 }
 export interface ProjectOutput {
   id: string; projectId: string; eventId: string; itemId: string; attachmentId: string | null
@@ -34,7 +34,7 @@ export type ResolveOutputVersionInput =
   | { action: 'unlink'; versionId: string }
   | { action: 'assign'; outputId: string; version: number; attachmentId: string }
   | { action: 'dismiss'; outputId: string; version: number }
-export interface BackupReconcileResult { confirmed: number; revoked: number; remainingPending: number }
+export interface BackupReconcileResult { confirmed: number; revoked: number; mismatched: number; remainingPending: number }
 export interface StartTemplateEditInput { itemId?: string; eventId?: string; templateId?: string; editorId?: string; fileName?: string }
 export interface StartAttachmentEditInput { attachmentId: string; editorId?: string }
 export interface StartOutputEditInput { outputId: string; editorId?: string }

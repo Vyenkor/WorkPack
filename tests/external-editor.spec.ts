@@ -674,11 +674,26 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   expect(openedLegacy[0].startsWith(projectFolder)).toBe(false)
   expect(path.basename(path.dirname(openedLegacy[0]))).toMatch(/^workpack-output-preview-/)
 
-  // Step 3: User explicitly links the real V1 attachment -> banner clears and real V1 shows 历史 V1.
+  // Step 3: User first accidentally picks the ordinary upload as V1 -> can revoke via 撤回历史版本关联 and re-select real V1!
+  const reopenedSnapshot = await page.evaluate(() => window.workpack.snapshot())
+  const ordinaryAtt = reopenedSnapshot.projects[0].events[0].items[0].attachments[2]
+  expect(ordinaryAtt.id).not.toBe(v1AttId)
+  expect(ordinaryAtt.id).not.toBe(reopenedSnapshot.outputs[0].attachmentId)
+  await historyBanner.getByRole('combobox', { name: '选择 V1 对应的附件' }).selectOption(ordinaryAtt.id)
+  await historyBanner.getByRole('button', { name: '关联为 V1', exact: true }).click()
+  await expect(historyBanner).toHaveCount(0)
+
+  const wrongLinkedRow = reopenedDrawer.locator('.document-attachment', { hasText: '历史 V1' })
+  await wrongLinkedRow.getByRole('button', { name: /附件操作$/ }).click()
+  await reopenedDrawer.getByRole('button', { name: '撤回历史版本关联', exact: true }).click()
+  await expect(historyBanner).toBeVisible()
+  await expect(historyBanner).toContainText('待确认 V1')
+
+  // Now link the real V1 attachment -> banner clears and real V1 shows 历史 V1.
   await historyBanner.getByRole('combobox', { name: '选择 V1 对应的附件' }).selectOption(v1AttId)
   await historyBanner.getByRole('button', { name: '关联为 V1', exact: true }).click()
   await expect(historyBanner).toHaveCount(0)
-  await expect(reopenedDrawer.locator('.document-attachment', { hasText: '历史 V1' })).toHaveCount(1)
+  await expect(reopenedDrawer.locator('.document-attachment', { hasText: '历史 V1' })).toContainText(v1AttName)
   await expect(reopenedDrawer.locator('.document-attachment', { hasText: '产出 V2' })).toHaveCount(1)
 })
 

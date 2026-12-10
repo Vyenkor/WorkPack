@@ -944,6 +944,9 @@ export class WorkPackService {
     if (source === 'missing_confirmed') return 'missing'
     return 'confirmed'
   }
+  private isManualHistoricalSource(source: unknown): boolean {
+    return source === 'unverified_legacy' || source === 'user_confirmed' || source === 'missing_confirmed'
+  }
   listOutputs(): ProjectOutput[] {
     const projectFolders = new Map<string, string>()
     for (const project of this.all('projects')) {
@@ -959,6 +962,7 @@ export class WorkPackService {
       }
       const versions: OutputVersion[] = (versionsByOutput.get(row.id) ?? []).map(ver => {
         const status = this.mapVersionStatus(ver.source)
+        const versionNum = Number(ver.version) || 1
         let verExists = false
         if (folder && ver.path) {
           try { verExists = present(inside(folder, ver.path)) } catch { verExists = false }
@@ -966,13 +970,14 @@ export class WorkPackService {
         return {
           id: ver.id,
           outputId: ver.output_id,
-          version: Number(ver.version) || 1,
+          version: versionNum,
           attachmentId: ver.attachment_id ?? null,
           fileName: ver.file_name,
           path: ver.path,
           sha256: ver.sha256,
           exists: verExists,
           status,
+          reversible: versionNum < currentVersion && this.isManualHistoricalSource(ver.source),
           createdAt: ver.created_at
         }
       })
@@ -1026,6 +1031,16 @@ export class WorkPackService {
     const attachment = this.get('attachments', attachmentId)
     return this.itemHasPendingOutputHistory(attachment.item_id)
   }
+  private diskDigestForRelativePath(projectFolder: string | undefined, relPath: string): string | null {
+    if (!projectFolder || !relPath) return null
+    try {
+      const fullPath = inside(projectFolder, relPath)
+      if (!present(fullPath)) return null
+      return createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex')
+    } catch {
+      return null
+    }
+  }
   resolveOutputVersion(input: ResolveOutputVersionInput): void {
     const parsed = z.discriminatedUnion('action', [
       z.object({ action: z.literal('confirm'), versionId: id }),
@@ -1037,13 +1052,20 @@ export class WorkPackService {
     if (parsed.action === 'confirm') {
       const row = this.get('output_versions', parsed.versionId)
       if (row.source !== 'unverified_legacy') return
-      this.db.prepare(`UPDATE output_versions SET source='user_confirmed' WHERE id=?`).run(parsed.versionId)
+      const output = this.get('outputs', row.output_id)
+      const project = this.get('projects', output.project_id)
+      const fullPath = inside(this.root(project), row.path)
+      if (!present(fullPath)) throw new Error('该待核对版本对应的磁盘文件不存在，请先恢复原文件或撤回关联')
+      const actualDigest = createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex')
+      this.db.prepare(`UPDATE output_versions SET sha256=?, source='user_confirmed' WHERE id=?`).run(actualDigest, parsed.versionId)
       return
     }
     if (parsed.action === 'unlink') {
       const row = this.get('output_versions', parsed.versionId)
-      if (row.source !== 'unverified_legacy') {
-        throw new Error('仅待核对的历史版本记录支持撤回关联')
+      const output = this.get('outputs', row.output_id)
+      const currentVersion = Number(output.current_version) || 1
+      if (Number(row.version) >= currentVersion || !this.isManualHistoricalSource(row.source)) {
+        throw new Error('仅历史人工关联或待核对版本支持撤回关联')
       }
       this.db.prepare('DELETE FROM output_versions WHERE id=?').run(parsed.versionId)
       return
@@ -1065,7 +1087,7 @@ export class WorkPackService {
     const currentVersion = Number(output.current_version) || 1
     if (parsed.version >= currentVersion) throw new Error('只能关联小于当前版本的历史版本')
     const existing = this.db.prepare('SELECT id FROM output_versions WHERE output_id=? AND version=?').get(output.id, parsed.version)
-    if (existing) throw new Error(`V${parsed.version} 已有版本记录，如需更改请先撤回待核对关联`)
+    if (existing) throw new Error(`V${parsed.version} 已有版本记录，如需更改请先撤回历史关联`)
     const attachment = this.get('attachments', parsed.attachmentId)
     if (attachment.item_id !== output.item_id) throw new Error('只能关联同一文件项下的附件')
     const claimed = this.db.prepare('SELECT id FROM output_versions WHERE attachment_id=? LIMIT 1').get(attachment.id)
@@ -1122,8 +1144,9 @@ export class WorkPackService {
         const rows = backupDb.prepare('SELECT * FROM output_versions').all() as Row[]
         for (const bv of rows) {
           const bo = backupOutputById.get(bv.output_id)
+          // Only trust immutable recorded/migrated_current facts in backup (not manual/unverified links).
           const reliable = hasSource
-            ? (bv.source === 'recorded' || bv.source === 'migrated_current' || bv.source === 'user_confirmed')
+            ? (bv.source === 'recorded' || bv.source === 'migrated_current')
             : Boolean(bo && Number(bv.version) === Number(bo.current_version))
           if (!reliable) continue
           addProven(bv.output_id, Number(bv.version) || 1, {
@@ -1144,63 +1167,157 @@ export class WorkPackService {
         }
       }
 
+      const projectFolders = new Map<string, string>()
+      for (const project of this.all('projects')) {
+        try { projectFolders.set(project.id, this.root(project)) } catch { /* Offline project folder. */ }
+      }
+
       let confirmed = 0
       let revoked = 0
+      let mismatched = 0
       this.db.transaction(() => {
         const liveOutputs = this.all('outputs')
         const liveAttachments = new Map((this.all('attachments') as Row[]).map(att => [att.id, att]))
+        const liveAttachmentsByItem = groupBy(this.all('attachments') as Row[], 'item_id')
+
         for (const liveOutput of liveOutputs) {
           const currentVersion = Number(liveOutput.current_version) || 1
+          const projectFolder = projectFolders.get(liveOutput.project_id)
           const facts = provenFacts.get(liveOutput.id)
 
-          // 1. Apply explicitly proven version facts from backup.
+          // 1. Apply explicitly proven version facts from backup, strictly verifying live disk SHA-256!
           if (facts) {
             for (const [version, fact] of facts.entries()) {
               if (version < 1 || version >= currentVersion) continue
               const existing = this.db.prepare('SELECT * FROM output_versions WHERE output_id=? AND version=?').get(liveOutput.id, version) as Row | undefined
-              const liveAtt = fact.attachmentId ? liveAttachments.get(fact.attachmentId) : undefined
-              const resolvedAttId = liveAtt && liveAtt.item_id === liveOutput.item_id ? liveAtt.id : null
-              const resolvedPath = liveAtt ? liveAtt.path : fact.path
-              const resolvedFileName = liveAtt ? liveAtt.name : fact.fileName
+              if (existing && !this.isManualHistoricalSource(existing.source)) continue
 
-              if (existing) {
-                if (existing.source !== 'unverified_legacy') continue
-                if (existing.attachment_id === resolvedAttId && existing.path === resolvedPath) {
-                  this.db.prepare(`UPDATE output_versions SET sha256=?, source='user_confirmed' WHERE id=?`)
-                    .run(fact.sha256 || existing.sha256, existing.id)
-                  confirmed++
-                } else {
-                  this.db.prepare('DELETE FROM output_versions WHERE id=?').run(existing.id)
-                  revoked++
-                  const claimedElsewhere = resolvedAttId
-                    ? this.db.prepare('SELECT id FROM output_versions WHERE attachment_id=? LIMIT 1').get(resolvedAttId)
-                    : null
+              const expectedSha = String(fact.sha256 || '').trim()
+              const liveAtt = fact.attachmentId ? liveAttachments.get(fact.attachmentId) : undefined
+              let candidateAttId = liveAtt && liveAtt.item_id === liveOutput.item_id ? liveAtt.id : null
+              let candidatePath = liveAtt ? String(liveAtt.path) : String(fact.path || '')
+              let candidateFileName = liveAtt ? String(liveAtt.name) : String(fact.fileName || '')
+              let diskSha = this.diskDigestForRelativePath(projectFolder, candidatePath)
+              let hashVerified = Boolean(expectedSha && diskSha && diskSha === expectedSha)
+
+              // If the attachment was relocated to another file in an older version, also check if another
+              // unclaimed attachment on the same item or the original backup path still holds the exact SHA-256 bytes.
+              if (!hashVerified && expectedSha && projectFolder) {
+                for (const itemAtt of liveAttachmentsByItem.get(liveOutput.item_id) ?? []) {
+                  const claimed = this.db.prepare('SELECT id FROM output_versions WHERE attachment_id=? AND NOT (output_id=? AND version=?) LIMIT 1')
+                    .get(itemAtt.id, liveOutput.id, version)
+                    ?? this.db.prepare('SELECT id FROM outputs WHERE attachment_id=? LIMIT 1').get(itemAtt.id)
+                  if (claimed) continue
+                  const attSha = this.diskDigestForRelativePath(projectFolder, itemAtt.path)
+                  if (attSha === expectedSha) {
+                    candidateAttId = itemAtt.id
+                    candidatePath = itemAtt.path
+                    candidateFileName = itemAtt.name
+                    diskSha = attSha
+                    hashVerified = true
+                    break
+                  }
+                }
+                if (!hashVerified && fact.path && fact.path !== candidatePath) {
+                  const backupPathSha = this.diskDigestForRelativePath(projectFolder, fact.path)
+                  if (backupPathSha === expectedSha) {
+                    candidateAttId = null
+                    candidatePath = fact.path
+                    candidateFileName = fact.fileName
+                    diskSha = backupPathSha
+                    hashVerified = true
+                  }
+                }
+              }
+
+              if (!hashVerified) {
+                // Disk file is missing or its actual SHA-256 does NOT match the backup's proven V_k hash!
+                // Never mark a content-mismatched file as confirmed.
+                mismatched++
+                if (existing) {
+                  if (existing.attachment_id === candidateAttId && existing.path === candidatePath) {
+                    // Same attachment, but content on disk was replaced (e.g. legacy relocate) -> demote/keep unverified with actual disk hash.
+                    if (existing.source !== 'unverified_legacy' || (diskSha && existing.sha256 !== diskSha)) {
+                      this.db.prepare(`UPDATE output_versions SET sha256=?, source='unverified_legacy' WHERE id=?`)
+                        .run(diskSha || existing.sha256, existing.id)
+                      if (existing.source !== 'unverified_legacy') revoked++
+                    }
+                  } else {
+                    // Existing row pointed to a completely wrong attachment (e.g. user mis-picked or heuristic mis-linked) -> revoke it!
+                    this.db.prepare('DELETE FROM output_versions WHERE id=?').run(existing.id)
+                    revoked++
+                    if (candidateAttId && diskSha) {
+                      const claimedElsewhere = this.db.prepare('SELECT id FROM output_versions WHERE attachment_id=? LIMIT 1').get(candidateAttId)
+                      if (!claimedElsewhere) {
+                        this.db.prepare(`INSERT INTO output_versions
+                          (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unverified_legacy')`)
+                          .run(randomUUID(), liveOutput.id, version, candidateAttId, candidateFileName, candidatePath, diskSha, fact.createdAt)
+                      }
+                    }
+                  }
+                } else if (candidateAttId && diskSha) {
+                  const claimedElsewhere = this.db.prepare('SELECT id FROM output_versions WHERE attachment_id=? LIMIT 1').get(candidateAttId)
                   if (!claimedElsewhere) {
                     this.db.prepare(`INSERT INTO output_versions
                       (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
-                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'user_confirmed')`)
-                      .run(randomUUID(), liveOutput.id, version, resolvedAttId, resolvedFileName, resolvedPath, fact.sha256, fact.createdAt)
-                    confirmed++
+                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unverified_legacy')`)
+                      .run(randomUUID(), liveOutput.id, version, candidateAttId, candidateFileName, candidatePath, diskSha, fact.createdAt)
                   }
                 }
+                continue
+              }
+
+              // `hashVerified === true`: live disk file's actual SHA-256 equals `expectedSha`!
+              // Free `candidateAttId` if a wrong manual/unverified row on another version slot was holding it.
+              if (candidateAttId) {
+                const conflicting = this.db.prepare(
+                  `SELECT id, source, version FROM output_versions WHERE attachment_id=? AND NOT (output_id=? AND version=?)`
+                ).all(candidateAttId, liveOutput.id, version) as Row[]
+                for (const conflict of conflicting) {
+                  if (this.isManualHistoricalSource(conflict.source)) {
+                    this.db.prepare('DELETE FROM output_versions WHERE id=?').run(conflict.id)
+                    revoked++
+                  }
+                }
+                const stillClaimed = this.db.prepare(
+                  `SELECT id FROM output_versions WHERE attachment_id=? AND NOT (output_id=? AND version=?) LIMIT 1`
+                ).get(candidateAttId, liveOutput.id, version)
+                if (stillClaimed) continue
+              }
+
+              if (existing) {
+                if (existing.attachment_id === candidateAttId && existing.path === candidatePath) {
+                  if (existing.source !== 'recorded' || existing.sha256 !== expectedSha) {
+                    this.db.prepare(`UPDATE output_versions SET file_name=?, path=?, sha256=?, source='recorded' WHERE id=?`)
+                      .run(candidateFileName, candidatePath, expectedSha, existing.id)
+                    if (existing.source === 'unverified_legacy') confirmed++
+                  }
+                } else {
+                  this.db.prepare('DELETE FROM output_versions WHERE id=?').run(existing.id)
+                  revoked++
+                  this.db.prepare(`INSERT INTO output_versions
+                    (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'recorded')`)
+                    .run(randomUUID(), liveOutput.id, version, candidateAttId, candidateFileName, candidatePath, expectedSha, fact.createdAt)
+                  confirmed++
+                }
               } else {
-                const claimedElsewhere = resolvedAttId
-                  ? this.db.prepare('SELECT id FROM output_versions WHERE attachment_id=? LIMIT 1').get(resolvedAttId)
-                  : null
-                if (claimedElsewhere) continue
                 this.db.prepare(`INSERT INTO output_versions
                   (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'user_confirmed')`)
-                  .run(randomUUID(), liveOutput.id, version, resolvedAttId, resolvedFileName, resolvedPath, fact.sha256, fact.createdAt)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'recorded')`)
+                  .run(randomUUID(), liveOutput.id, version, candidateAttId, candidateFileName, candidatePath, expectedSha, fact.createdAt)
                 confirmed++
               }
             }
           }
 
-          // 2. Revoke any remaining unverified_legacy rows definitively refuted by the backup.
-          const unverifiedRows = this.db.prepare(`SELECT * FROM output_versions WHERE output_id=? AND source='unverified_legacy'`).all(liveOutput.id) as Row[]
+          // 2. Revoke any remaining manual/unverified historical rows definitively refuted by the backup.
+          const candidateRows = this.db.prepare(
+            `SELECT * FROM output_versions WHERE output_id=? AND version < ? AND source IN ('unverified_legacy', 'user_confirmed')`
+          ).all(liveOutput.id, currentVersion) as Row[]
           const backupOutput = backupOutputById.get(liveOutput.id)
-          for (const row of unverifiedRows) {
+          for (const row of candidateRows) {
             if (!row.attachment_id) continue
             let refuted = false
             const ownerInBackup = backupOutputByAttachment.get(row.attachment_id)
@@ -1214,7 +1331,6 @@ export class WorkPackService {
               } else if (backupAtt && backupAtt.created_at < backupOutput.created_at) {
                 refuted = true
               } else if (backupVersion < rowVersion && backupAtt) {
-                // Attachment already existed before version `rowVersion` was ever created.
                 refuted = true
               }
             }
@@ -1230,7 +1346,7 @@ export class WorkPackService {
         (count, output) => count + output.pendingVersions.length + output.versions.filter(v => v.status === 'unverified').length,
         0
       )
-      return { confirmed, revoked, remainingPending }
+      return { confirmed, revoked, mismatched, remainingPending }
     } finally {
       backupDb.close()
     }

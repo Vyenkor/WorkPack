@@ -144,6 +144,7 @@ export class WorkPackService {
         item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
         source_kind TEXT NOT NULL,
         source_id TEXT NOT NULL,
+        output_id TEXT,
         file_name TEXT NOT NULL,
         draft_path TEXT NOT NULL,
         editor_id TEXT NOT NULL,
@@ -174,10 +175,16 @@ export class WorkPackService {
       CREATE INDEX IF NOT EXISTS outputs_event ON outputs(event_id);
       CREATE INDEX IF NOT EXISTS outputs_item ON outputs(item_id);`)
     this.ensureItemTemplateLink()
+    this.ensureEditSessionOutputColumn()
     this.db.transaction(() => {
       for (const event of this.all('events')) this.reconcileEventTemplates(event.id)
     })()
     this.recoverOperations()
+  }
+  private ensureEditSessionOutputColumn() {
+    const columns = this.db.prepare('PRAGMA table_info(edit_sessions)').all() as Array<{ name: string }>
+    if (columns.some(column => column.name === 'output_id')) return
+    this.db.exec('ALTER TABLE edit_sessions ADD COLUMN output_id TEXT')
   }
   /** Recorded before a folder is moved; removed in the same transaction that commits the records. */
   private beginOperation(kind: string, payload: Record<string, string>) {
@@ -728,6 +735,7 @@ export class WorkPackService {
   private mapEditSession(row: Row, projectFolder?: string): EditSession {
     let fileExists = false
     let draftFullPath = row.draft_path
+    let extraFiles: string[] = []
     const folder = projectFolder ?? (() => {
       try { return this.root(this.get('projects', row.project_id)) } catch { return null }
     })()
@@ -735,6 +743,17 @@ export class WorkPackService {
       try {
         draftFullPath = inside(folder, row.draft_path)
         fileExists = present(draftFullPath)
+        const dir = path.dirname(draftFullPath)
+        if (folderPresent(dir)) {
+          extraFiles = fs.readdirSync(dir)
+            .filter(entry =>
+              entry !== row.file_name &&
+              !/^(?:~\$|\.~|\.~lock\.)/i.test(entry) &&
+              !/\.tmp$/i.test(entry) &&
+              present(path.join(dir, entry))
+            )
+            .sort((a, b) => a.localeCompare(b, 'zh-CN'))
+        }
       } catch { fileExists = false }
     }
     return {
@@ -742,8 +761,9 @@ export class WorkPackService {
       projectId: row.project_id,
       eventId: row.event_id,
       itemId: row.item_id,
-      sourceKind: row.source_kind === 'attachment' ? 'attachment' : 'template',
+      sourceKind: row.source_kind === 'attachment' ? 'attachment' : row.source_kind === 'output' ? 'output' : 'template',
       sourceId: row.source_id,
+      outputId: row.output_id ?? null,
       fileName: row.file_name,
       draftPath: row.draft_path,
       draftFullPath,
@@ -753,6 +773,7 @@ export class WorkPackService {
       modified: row.current_sha256 !== row.initial_sha256,
       locked: false,
       fileExists,
+      extraFiles,
       createdAt: row.created_at,
       updatedAt: row.updated_at
     }
@@ -897,13 +918,38 @@ export class WorkPackService {
     const { item, event, project } = this.projectForItem(attachment.item_id)
     return { projectId: project.id, eventId: event.id, itemId: item.id, attachmentId: attachment.id, sourceFile, originalFileName: attachment.name }
   }
+  resolveOutputEditTarget(outputId: string): {
+    projectId: string
+    eventId: string
+    itemId: string
+    outputId: string
+    sourceFile: string
+    originalFileName: string
+  } {
+    const sourceFile = this.outputPath(outputId)
+    const output = this.get('outputs', outputId)
+    return {
+      projectId: output.project_id,
+      eventId: output.event_id,
+      itemId: output.item_id,
+      outputId: output.id,
+      sourceFile,
+      originalFileName: output.file_name
+    }
+  }
+  outputForAttachment(attachmentId: string): ProjectOutput | null {
+    const row = this.db.prepare('SELECT id FROM outputs WHERE attachment_id=? ORDER BY rowid DESC LIMIT 1').get(attachmentId) as { id: string } | undefined
+    if (!row) return null
+    return this.listOutputs().find(output => output.id === row.id) ?? null
+  }
   createEditSession(record: {
     id: string
     projectId: string
     eventId: string
     itemId: string
-    sourceKind: 'template' | 'attachment'
+    sourceKind: 'template' | 'attachment' | 'output'
     sourceId: string
+    outputId?: string | null
     fileName: string
     draftPath: string
     editorId: string
@@ -911,9 +957,9 @@ export class WorkPackService {
   }): EditSession {
     const now = new Date().toISOString()
     this.db.prepare(`INSERT INTO edit_sessions
-      (id, project_id, event_id, item_id, source_kind, source_id, file_name, draft_path, editor_id, initial_sha256, current_sha256, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(record.id, record.projectId, record.eventId, record.itemId, record.sourceKind, record.sourceId, record.fileName, record.draftPath, record.editorId, record.initialSha256, record.initialSha256, now, now)
+      (id, project_id, event_id, item_id, source_kind, source_id, output_id, file_name, draft_path, editor_id, initial_sha256, current_sha256, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(record.id, record.projectId, record.eventId, record.itemId, record.sourceKind, record.sourceId, record.outputId ?? null, record.fileName, record.draftPath, record.editorId, record.initialSha256, record.initialSha256, now, now)
     return this.getEditSession(record.id)
   }
   updateEditSessionDigest(sessionId: string, currentSha256: string): EditSession {
@@ -942,10 +988,11 @@ export class WorkPackService {
       const attachmentId = randomUUID()
       this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(attachmentId, item.id, copiedFileName, relativePath, now)
 
-      const existingOutput = (session.source_kind === 'attachment'
-        ? this.db.prepare('SELECT id, current_version FROM outputs WHERE item_id=? AND attachment_id=? ORDER BY rowid DESC LIMIT 1').get(item.id, session.source_id)
-        : undefined) as { id: string; current_version: number } | undefined
-        ?? (this.db.prepare('SELECT id, current_version FROM outputs WHERE item_id=? AND name=? ORDER BY rowid DESC LIMIT 1').get(item.id, outputBaseName) as { id: string; current_version: number } | undefined)
+      // Only create a new version of an existing output when explicitly bound via output_id;
+      // independent outputs with the same filename stay distinct records.
+      const existingOutput = session.output_id
+        ? (this.db.prepare('SELECT id, current_version FROM outputs WHERE id=? AND item_id=?').get(session.output_id, item.id) as { id: string; current_version: number } | undefined)
+        : undefined
 
       if (existingOutput) {
         this.db.prepare('UPDATE outputs SET attachment_id=?, file_name=?, path=?, sha256=?, current_version=?, updated_at=? WHERE id=?')

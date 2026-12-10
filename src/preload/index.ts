@@ -43,6 +43,7 @@ const api: WorkPackAPI = {
   chooseCustomEditor: () => call('chooseCustomEditor'),
   startTemplateEdit: input => call('startTemplateEdit', input),
   startAttachmentEdit: input => call('startAttachmentEdit', input),
+  startOutputEdit: input => call('startOutputEdit', input),
   reopenEditSession: input => call('reopenEditSession', input),
   refreshEditSession: sessionId => call('refreshEditSession', sessionId),
   commitEditSession: input => call('commitEditSession', input),

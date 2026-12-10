@@ -9,11 +9,13 @@ export interface Project { id: string; name: string; customer: string; contact: 
 export type EditorKind = 'system' | 'word' | 'wps' | 'onlyoffice' | 'libreoffice' | 'custom'
 export interface DetectedEditor { id: string; kind: EditorKind; name: string; executablePath: string | null; available: boolean; source: 'system' | 'registry' | 'path' | 'custom' }
 export interface EditorPreference { preferredEditorId: string; customEditorPath: string }
-export type EditSourceKind = 'template' | 'attachment'
+export type EditSourceKind = 'template' | 'attachment' | 'output'
 export interface EditSession {
   id: string; projectId: string; eventId: string; itemId: string
-  sourceKind: EditSourceKind; sourceId: string; fileName: string; draftPath: string; draftFullPath: string; editorId: string
+  sourceKind: EditSourceKind; sourceId: string; outputId: string | null
+  fileName: string; draftPath: string; draftFullPath: string; editorId: string
   initialSha256: string; currentSha256: string; modified: boolean; locked: boolean; fileExists: boolean
+  extraFiles: string[]
   createdAt: string; updatedAt: string
 }
 export interface ProjectOutput {
@@ -23,8 +25,9 @@ export interface ProjectOutput {
 }
 export interface StartTemplateEditInput { itemId?: string; eventId?: string; templateId?: string; editorId?: string; fileName?: string }
 export interface StartAttachmentEditInput { attachmentId: string; editorId?: string }
+export interface StartOutputEditInput { outputId: string; editorId?: string }
 export interface ReopenEditSessionInput { sessionId: string; editorId?: string }
-export interface CommitEditSessionInput { sessionId: string; targetName?: string; completePrepTask?: boolean }
+export interface CommitEditSessionInput { sessionId: string; selectedFile?: string; targetName?: string; completePrepTask?: boolean }
 export interface Snapshot { projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState; editSessions: EditSession[]; outputs: ProjectOutput[] }
 export interface StorageLocations { project: string; template: string; workspace: string }
 export interface StorageChangeResult { locations: StorageLocations; unavailable: (keyof StorageLocations)[]; warning?: string }
@@ -69,6 +72,7 @@ export interface WorkPackAPI {
   chooseCustomEditor(): Promise<string | null>
   startTemplateEdit(input: StartTemplateEditInput): Promise<EditSession>
   startAttachmentEdit(input: StartAttachmentEditInput): Promise<EditSession>
+  startOutputEdit(input: StartOutputEditInput): Promise<EditSession>
   reopenEditSession(input: ReopenEditSessionInput): Promise<EditSession>
   refreshEditSession(sessionId: string): Promise<EditSession>
   commitEditSession(input: CommitEditSessionInput): Promise<void>

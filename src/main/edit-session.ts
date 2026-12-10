@@ -1,7 +1,15 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { CommitEditSessionInput, EditSession, ReopenEditSessionInput, StartAttachmentEditInput, StartTemplateEditInput } from '../shared/model'
+import type {
+  CommitEditSessionInput,
+  EditSession,
+  ReopenEditSessionInput,
+  StartAttachmentEditInput,
+  StartOutputEditInput,
+  StartTemplateEditInput
+} from '../shared/model'
 import { EditorDetector } from './editor-detector'
 import { inside, safeFileName, type WorkPackService } from './service'
 import { fileDigest } from './storage'
@@ -32,20 +40,27 @@ function directoryHasLockFile(directory: string): boolean {
   }
 }
 
+function filePresent(filePath: string): boolean {
+  try { return fs.statSync(filePath).isFile() } catch { return false }
+}
+
 function extraDraftFiles(directory: string, trackedName: string): string[] {
   try {
-    return fs.readdirSync(directory).filter(entry =>
-      entry !== trackedName &&
-      !isEditorLockFileName(entry) &&
-      !/\.tmp$/i.test(entry)
-    )
+    return fs.readdirSync(directory)
+      .filter(entry =>
+        entry !== trackedName &&
+        !isEditorLockFileName(entry) &&
+        !/\.tmp$/i.test(entry) &&
+        filePresent(path.join(directory, entry))
+      )
+      .sort((a, b) => a.localeCompare(b, 'zh-CN'))
   } catch {
     return []
   }
 }
 
-function filePresent(filePath: string): boolean {
-  try { return fs.statSync(filePath).isFile() } catch { return false }
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index])
 }
 
 /**
@@ -115,6 +130,17 @@ async function stageReadableCopy(source: string, destination: string): Promise<s
   throw new Error('文档仍在外部编辑器中打开或处于占用状态，请先保存并关闭该文档后再保存到项目')
 }
 
+function removePreviewDirectory(directory: string) {
+  if (!fs.existsSync(directory)) return
+  try {
+    for (const entry of fs.readdirSync(directory)) {
+      const target = path.join(directory, entry)
+      try { fs.chmodSync(target, 0o666) } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+  try { fs.rmSync(directory, { recursive: true, force: true }) } catch { /* ignore */ }
+}
+
 interface WatchEntry {
   watcher: fs.FSWatcher
   timer?: ReturnType<typeof setTimeout>
@@ -123,6 +149,8 @@ interface WatchEntry {
 export class EditSessionManager {
   private readonly watchers = new Map<string, WatchEntry>()
   private readonly lockedState = new Map<string, boolean>()
+  private readonly extraFilesState = new Map<string, string[]>()
+  private readonly previewDirs = new Set<string>()
   private readonly debounceMs: number
 
   constructor(
@@ -152,6 +180,7 @@ export class EditSessionManager {
       if (!activeIds.has(id)) {
         this.stopWatcher(id)
         this.lockedState.delete(id)
+        this.extraFilesState.delete(id)
       }
     }
   }
@@ -197,15 +226,20 @@ export class EditSessionManager {
   }
 
   private enrichSession(session: EditSession): EditSession {
-    return { ...session, locked: this.lockedState.get(session.id) ?? session.locked }
+    return {
+      ...session,
+      locked: this.lockedState.get(session.id) ?? session.locked,
+      extraFiles: this.extraFilesState.get(session.id) ?? session.extraFiles
+    }
   }
 
   private async createAndLaunch(params: {
     projectId: string
     eventId: string
     itemId: string
-    sourceKind: 'template' | 'attachment'
+    sourceKind: 'template' | 'attachment' | 'output'
     sourceId: string
+    outputId?: string | null
     sourceFile: string
     fileName: string
     editorId?: string
@@ -228,7 +262,7 @@ export class EditSessionManager {
       await fs.promises.mkdir(editingRoot, { recursive: true })
       await fs.promises.mkdir(sessionDir, { recursive: false })
       createdDir = true
-      // Strictly read-only copy from template/attachment into the project's isolated draft folder.
+      // Strictly read-only copy from template/attachment/output into the project's isolated draft folder.
       await fs.promises.copyFile(params.sourceFile, draftFile, fs.constants.COPYFILE_EXCL)
       const initialSha256 = await fileDigest(draftFile)
       const session = this.service.createEditSession({
@@ -238,6 +272,7 @@ export class EditSessionManager {
         itemId: params.itemId,
         sourceKind: params.sourceKind,
         sourceId: params.sourceId,
+        outputId: params.outputId ?? null,
         fileName: safeName,
         draftPath: draftRelativePath,
         editorId: editor.id,
@@ -246,6 +281,7 @@ export class EditSessionManager {
       insertedRecord = true
       await this.detector.launch(editor, draftFile)
       this.lockedState.set(session.id, directoryHasLockFile(sessionDir))
+      this.extraFilesState.set(session.id, [])
       this.ensureWatcher(session)
       const enriched = this.enrichSession(session)
       this.onChanged?.(enriched)
@@ -253,6 +289,7 @@ export class EditSessionManager {
     } catch (error) {
       this.stopWatcher(sessionId)
       this.lockedState.delete(sessionId)
+      this.extraFilesState.delete(sessionId)
       if (insertedRecord) try { this.service.deleteEditSessionRecord(sessionId) } catch { /* ignore */ }
       if (createdDir && sessionDir) await fs.promises.rm(sessionDir, { recursive: true, force: true }).catch(() => {})
       if (params.cleanupItemOnFailure) try { this.service.deleteItem(params.itemId) } catch { /* ignore */ }
@@ -270,6 +307,7 @@ export class EditSessionManager {
       itemId: resolved.itemId,
       sourceKind: 'template',
       sourceId: resolved.templateId,
+      outputId: null,
       sourceFile: resolved.sourceFile,
       fileName: input.fileName ?? resolved.originalFileName,
       editorId: input.editorId,
@@ -286,10 +324,49 @@ export class EditSessionManager {
       itemId: resolved.itemId,
       sourceKind: 'attachment',
       sourceId: resolved.attachmentId,
+      outputId: null,
       sourceFile: resolved.sourceFile,
       fileName: resolved.originalFileName,
       editorId: input.editorId
     })
+  }
+
+  async startOutputEdit(input: StartOutputEditInput): Promise<EditSession> {
+    await this.detector.resolve(input.editorId, this.service.editorPreference())
+    const resolved = this.service.resolveOutputEditTarget(input.outputId)
+    return this.createAndLaunch({
+      projectId: resolved.projectId,
+      eventId: resolved.eventId,
+      itemId: resolved.itemId,
+      sourceKind: 'output',
+      sourceId: resolved.outputId,
+      outputId: resolved.outputId,
+      sourceFile: resolved.sourceFile,
+      fileName: resolved.originalFileName,
+      editorId: input.editorId
+    })
+  }
+
+  /**
+   * Opens a registered output via an isolated read-only preview copy so viewing
+   * never mutates the registered version file or invalidates its stored SHA-256.
+   */
+  async openOutputPreview(outputId: string): Promise<string> {
+    const sourceFile = this.service.outputPath(outputId)
+    const previewDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-output-preview-'))
+    const previewFile = path.join(previewDir, safeFileName(path.basename(sourceFile)))
+    try {
+      await fs.promises.copyFile(sourceFile, previewFile, fs.constants.COPYFILE_EXCL)
+      await fs.promises.chmod(previewFile, 0o444).catch(() => { /* Best-effort read-only flag. */ })
+      this.previewDirs.add(previewDir)
+      const systemEditor = await this.detector.resolve('system')
+      await this.detector.launch(systemEditor, previewFile)
+      return previewFile
+    } catch (error) {
+      this.previewDirs.delete(previewDir)
+      removePreviewDirectory(previewDir)
+      throw error
+    }
   }
 
   async reopen(input: ReopenEditSessionInput): Promise<EditSession> {
@@ -307,14 +384,17 @@ export class EditSessionManager {
   async probe(sessionId: string): Promise<EditSession> {
     const previous = this.service.getEditSession(sessionId)
     const previousLocked = this.lockedState.get(sessionId) ?? false
+    const previousExtras = this.extraFilesState.get(sessionId) ?? previous.extraFiles
     const resolved = this.resolveDraftFile(previous)
     if (!resolved) {
-      const missing: EditSession = { ...previous, fileExists: false, locked: false }
+      const missing: EditSession = { ...previous, fileExists: false, locked: false, extraFiles: [] }
       this.lockedState.set(sessionId, false)
+      this.extraFilesState.set(sessionId, [])
       return missing
     }
     const exists = filePresent(resolved.draftFile)
-    const hasLock = exists && directoryHasLockFile(resolved.sessionDir)
+    const extraFiles = extraDraftFiles(resolved.sessionDir, previous.fileName)
+    const hasLock = directoryHasLockFile(resolved.sessionDir)
     const writeLocked = exists && !hasLock ? await isFileWriteLocked(resolved.draftFile) : false
     let nextSha = previous.currentSha256
     let busy = false
@@ -325,17 +405,19 @@ export class EditSessionManager {
     }
     const locked = hasLock || writeLocked || busy
     this.lockedState.set(sessionId, locked)
+    this.extraFilesState.set(sessionId, extraFiles)
     let updated = previous
     if (exists && nextSha !== previous.currentSha256) {
       updated = this.service.updateEditSessionDigest(sessionId, nextSha)
     } else {
       updated = { ...previous, fileExists: exists, modified: nextSha !== previous.initialSha256 }
     }
-    const enriched: EditSession = { ...updated, fileExists: exists, locked, draftFullPath: resolved.draftFile }
+    const enriched: EditSession = { ...updated, fileExists: exists, locked, extraFiles, draftFullPath: resolved.draftFile }
     if (
       enriched.currentSha256 !== previous.currentSha256 ||
       enriched.fileExists !== previous.fileExists ||
-      enriched.locked !== previousLocked
+      enriched.locked !== previousLocked ||
+      !sameStringArray(enriched.extraFiles, previousExtras)
     ) {
       this.onChanged?.(enriched)
     }
@@ -359,23 +441,40 @@ export class EditSessionManager {
   async commit(input: CommitEditSessionInput): Promise<void> {
     const latest = await this.probe(input.sessionId)
     const resolved = this.resolveDraftFile(latest)
-    if (!resolved || !latest.fileExists) throw new Error('草稿文件不存在，无法保存到项目')
+    if (!resolved) throw new Error('草稿目录不可用，无法保存到项目')
     if (latest.locked) {
       throw new Error('文档仍在外部编辑器中打开或处于占用状态，请先保存并关闭该文档后再点击「保存到项目」')
     }
-    if (!latest.modified) {
-      const extras = extraDraftFiles(resolved.sessionDir, latest.fileName)
+
+    const extras = extraDraftFiles(resolved.sessionDir, latest.fileName)
+    const selected = input.selectedFile?.trim()
+    if (extras.length > 0 && !selected) {
+      throw new Error(`草稿目录中同时存在追踪文件（${latest.fileName}）和另存文件（${extras.join('、')}），请先明确选择要提交的稿件后再保存；未提交的其他稿件会保留在草稿目录中`)
+    }
+
+    const chosenName = selected || latest.fileName
+    if (path.basename(chosenName) !== chosenName || isEditorLockFileName(chosenName)) {
+      throw new Error('选择的稿件文件名无效，请重新选择')
+    }
+    const chosenFile = inside(resolved.sessionDir, chosenName, '草稿')
+    if (!filePresent(chosenFile)) throw new Error(`待提交的稿件文件不存在：${chosenName}`)
+    if (await isFileWriteLocked(chosenFile)) {
+      throw new Error('所选稿件仍在外部编辑器中打开或处于占用状态，请先保存并关闭该文档后再点击「保存到项目」')
+    }
+
+    const submittingTrackedDraft = chosenName === latest.fileName
+    if (submittingTrackedDraft && !latest.modified) {
       const extraHint = extras.length ? `（检测到同目录下另存了 ${extras.join('、')}）` : ''
       throw new Error(`未检测到外部修改已保存到当前追踪文件（${resolved.draftFile}）${extraHint}。请先在编辑器中直接保存（Ctrl+S）并关闭文档；若已使用「另存为」更改路径，请在事项中手动上传另存后的文件`)
     }
 
     const stagingDir = inside(resolved.projectRoot, path.join('.workpack', 'editing', `.commit-${randomUUID()}`))
-    const targetName = normalizeDraftFileName(input.targetName, latest.fileName)
+    const targetName = normalizeDraftFileName(input.targetName, chosenName)
     const stagedFile = path.join(stagingDir, targetName)
     await fs.promises.mkdir(stagingDir, { recursive: true })
     try {
-      const stagedSha256 = await stageReadableCopy(resolved.draftFile, stagedFile)
-      if (stagedSha256 === latest.initialSha256) {
+      const stagedSha256 = await stageReadableCopy(chosenFile, stagedFile)
+      if (submittingTrackedDraft && stagedSha256 === latest.initialSha256) {
         throw new Error(`当前追踪文件（${resolved.draftFile}）内容尚未更新，请确认已保存修改后重试`)
       }
       this.service.commitEditSession(latest.id, stagedFile, {
@@ -388,20 +487,13 @@ export class EditSessionManager {
 
     this.stopWatcher(latest.id)
     this.lockedState.delete(latest.id)
-    try {
-      await fs.promises.rm(resolved.sessionDir, { recursive: true, force: true })
-    } catch {
-      this.service.queueDraftCleanup(resolved.projectRoot, resolved.sessionDir)
-    }
-  }
+    this.extraFilesState.delete(latest.id)
 
-  async discard(sessionId: string): Promise<void> {
-    const session = this.service.getEditSession(sessionId)
-    const resolved = this.resolveDraftFile(session)
-    this.stopWatcher(sessionId)
-    this.lockedState.delete(sessionId)
-    this.service.deleteEditSessionRecord(sessionId)
-    if (resolved && fs.existsSync(resolved.sessionDir)) {
+    // Preserve any other unsubmitted files (such as Save-As copies) in the draft directory.
+    const otherFiles = extraDraftFiles(resolved.sessionDir, chosenName)
+    if (otherFiles.length > 0) {
+      await fs.promises.rm(chosenFile, { force: true }).catch(() => {})
+    } else {
       try {
         await fs.promises.rm(resolved.sessionDir, { recursive: true, force: true })
       } catch {
@@ -410,8 +502,34 @@ export class EditSessionManager {
     }
   }
 
+  async discard(sessionId: string): Promise<void> {
+    const session = this.service.getEditSession(sessionId)
+    const resolved = this.resolveDraftFile(session)
+    this.stopWatcher(sessionId)
+    this.lockedState.delete(sessionId)
+    this.extraFilesState.delete(sessionId)
+    this.service.deleteEditSessionRecord(sessionId)
+    if (resolved && fs.existsSync(resolved.sessionDir)) {
+      const extras = extraDraftFiles(resolved.sessionDir, session.fileName)
+      if (extras.length > 0) {
+        await fs.promises.rm(resolved.draftFile, { force: true }).catch(() => {})
+      } else {
+        try {
+          await fs.promises.rm(resolved.sessionDir, { recursive: true, force: true })
+        } catch {
+          this.service.queueDraftCleanup(resolved.projectRoot, resolved.sessionDir)
+        }
+      }
+    }
+  }
+
   close() {
     for (const id of [...this.watchers.keys()]) this.stopWatcher(id)
     this.lockedState.clear()
+    this.extraFilesState.clear()
+    for (const dir of [...this.previewDirs]) {
+      removePreviewDirectory(dir)
+      this.previewDirs.delete(dir)
+    }
   }
 }

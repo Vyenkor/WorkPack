@@ -742,6 +742,16 @@ async function startTemplateEdit(itemId: string, editorId?: string) {
 async function startAttachmentEdit(attachmentId: string, editorId?: string) {
   await run(() => window.workpack.startAttachmentEdit({ attachmentId, editorId }), '已创建独立副本并打开编辑器')
 }
+async function startOutputEdit(outputId: string, editorId?: string) {
+  return await run(() => window.workpack.startOutputEdit({ outputId, editorId }), '已为该产出创建新版本草稿并打开编辑器')
+}
+async function editOutputNewVersion(row: OutputLibraryRow) {
+  const session = await startOutputEdit(row.id)
+  if (!session || typeof session !== 'object') return
+  const project = snapshot.value.projects.find(item => item.id === row.projectId)
+  const event = project?.events.find(item => item.id === row.eventId)
+  if (project && event) openEvent(project, event, { projectPage: true })
+}
 async function reopenEditSession(sessionId: string, editorId?: string) {
   await run(() => window.workpack.reopenEditSession({ sessionId, editorId }), undefined, { readOnly: true })
 }
@@ -749,8 +759,8 @@ async function refreshEditSession(sessionId: string) {
   const updated = await run(() => window.workpack.refreshEditSession(sessionId), undefined, { readOnly: true })
   if (updated && typeof updated === 'object') upsertEditSession(updated)
 }
-async function commitEditSession(sessionId: string) {
-  await run(() => window.workpack.commitEditSession({ sessionId, completePrepTask: true }), '已保存到项目目录')
+async function commitEditSession(sessionId: string, selectedFile?: string) {
+  await run(() => window.workpack.commitEditSession({ sessionId, selectedFile, completePrepTask: true }), '已保存到项目目录')
 }
 async function discardEditSession(sessionId: string) {
   if (!window.confirm('放弃这份编辑草稿？未保存的修改不会写入项目，模板原件不受影响。')) return
@@ -900,7 +910,7 @@ onBeforeUnmount(() => {
             </template>
             </div>
             <div v-show="libraryTab === 'outputs'" id="library-panel-outputs" role="tabpanel" aria-labelledby="library-tab-outputs">
-              <OutputLibraryPanel v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @locate="locateOutput" />
+              <OutputLibraryPanel v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @edit-new-version="editOutputNewVersion" @locate="locateOutput" />
             </div>
           </section>
 
@@ -963,7 +973,7 @@ onBeforeUnmount(() => {
 
     <div v-if="drawerOpen && activeProject && activeEvent" ref="drawerCard" class="event-drawer" role="dialog" aria-modal="true" aria-labelledby="event-drawer-title" :aria-hidden="modal ? 'true' : undefined" tabindex="-1" @keydown="handleDrawerKeydown">
       <div class="event-detail">
-        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p>{{ formatDate(activeEvent.date) }} · {{ activeEvent.owner }}</p></div><div class="event-progress-large"><strong>{{ eventProgress(activeEvent).percent }}%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><div class="checklist-heading"><div><h3>文件清单</h3></div><div class="heading-actions"><button class="button primary small" @click="openItemModal(activeEvent)"><UiIcon name="plus" />添加文件项</button></div></div><ItemChecklist :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @upload="importAttachments" @open="openAttachment" @relocate="relocateAttachment" @detach="removeAttachment" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @reopen-session="reopenEditSession" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" />
+        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p>{{ formatDate(activeEvent.date) }} · {{ activeEvent.owner }}</p></div><div class="event-progress-large"><strong>{{ eventProgress(activeEvent).percent }}%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><div class="checklist-heading"><div><h3>文件清单</h3></div><div class="heading-actions"><button class="button primary small" @click="openItemModal(activeEvent)"><UiIcon name="plus" />添加文件项</button></div></div><ItemChecklist :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @upload="importAttachments" @open="openAttachment" @relocate="relocateAttachment" @detach="removeAttachment" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" />
       </div>
     </div>
 

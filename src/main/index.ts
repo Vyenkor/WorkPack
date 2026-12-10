@@ -68,8 +68,13 @@ function registerIPC() {
   handle('saveItem', value => service.saveItem(value))
   handle('deleteItem', value => { service.deleteItem(stringId.parse(value)); editSessions?.pruneWatchers() })
   handle('importAttachments', async value => { stringId.parse(value); const files = await selectFiles(); if (!files.length) return false; service.importAttachments(value, files); return true })
-  handle('openAttachment', value => openWithSystem(service.attachmentPath(stringId.parse(value))))
-  handle('openOutput', value => openWithSystem(service.outputPath(stringId.parse(value))))
+  handle('openAttachment', async value => {
+    const attachmentId = stringId.parse(value)
+    const registered = service.outputForAttachment(attachmentId)
+    if (registered) { await editSessions.openOutputPreview(registered.id); return }
+    await openWithSystem(service.attachmentPath(attachmentId))
+  })
+  handle('openOutput', async value => { await editSessions.openOutputPreview(stringId.parse(value)) })
   handle('relocateAttachment', async value => { stringId.parse(value); const files = await selectFiles(false); if (!files.length) return false; service.relocateAttachment(value, files[0]); return true })
   handle('removeAttachment', value => service.removeAttachment(stringId.parse(value)))
   handle('saveLibraryCategory', value => service.saveLibraryCategory(value))
@@ -100,6 +105,10 @@ function registerIPC() {
     attachmentId: stringId,
     editorId: z.string().trim().max(64).optional()
   }).parse(value)))
+  handle('startOutputEdit', value => editSessions.startOutputEdit(z.object({
+    outputId: stringId,
+    editorId: z.string().trim().max(64).optional()
+  }).parse(value)))
   handle('reopenEditSession', value => editSessions.reopen(z.object({
     sessionId: stringId,
     editorId: z.string().trim().max(64).optional()
@@ -107,6 +116,7 @@ function registerIPC() {
   handle('refreshEditSession', value => editSessions.probe(stringId.parse(value)))
   handle('commitEditSession', value => editSessions.commit(z.object({
     sessionId: stringId,
+    selectedFile: z.string().trim().max(255).optional(),
     targetName: z.string().trim().max(255).optional(),
     completePrepTask: z.boolean().optional()
   }).parse(value)))

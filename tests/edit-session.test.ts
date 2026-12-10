@@ -245,35 +245,121 @@ describe('EditSessionManager', () => {
     }
   })
 
-  it('bumps output version when editing an isolated copy of an existing output attachment', async () => {
+  it('keeps independent same-name outputs separate and only bumps version via explicit startOutputEdit', async () => {
     const fixture = makeFixture()
     const onChanged = vi.fn()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
     const manager = new EditSessionManager(service, detector, onChanged)
     try {
-      // Create V1 from template
-      const v1Session = await manager.startTemplateEdit({ itemId: fixture.itemId })
-      fs.writeFileSync(path.join(fixture.projectFolder, v1Session.draftPath), Buffer.from('OUTPUT-V1'))
-      await manager.commit({ sessionId: v1Session.id })
-      const v1Output = service.snapshot().outputs[0]
-      expect(v1Output.currentVersion).toBe(1)
+      // Create two independent outputs from the same template -> must stay two separate V1 outputs.
+      const firstSession = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, firstSession.draftPath), Buffer.from('OUTPUT-FIRST-V1'))
+      await manager.commit({ sessionId: firstSession.id })
 
-      const v1AttachmentPath = path.join(fixture.projectFolder, v1Output.path)
-      const v1Hash = await fileDigest(v1AttachmentPath)
+      const secondSession = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, secondSession.draftPath), Buffer.from('OUTPUT-SECOND-V1'))
+      await manager.commit({ sessionId: secondSession.id })
 
-      // Edit a copy of V1 attachment -> commit bumps output to V2 while V1 file remains untouched
-      const v2Session = await manager.startAttachmentEdit({ attachmentId: v1Output.attachmentId! })
-      fs.writeFileSync(path.join(fixture.projectFolder, v2Session.draftPath), Buffer.from('OUTPUT-V2'))
+      const twoOutputs = service.snapshot().outputs
+      expect(twoOutputs).toHaveLength(2)
+      expect(twoOutputs.map(output => output.currentVersion)).toEqual([1, 1])
+      expect(twoOutputs[0].id).not.toBe(twoOutputs[1].id)
+      expect(fs.readFileSync(service.outputPath(twoOutputs[0].id), 'utf8')).toBe('OUTPUT-FIRST-V1')
+      expect(fs.readFileSync(service.outputPath(twoOutputs[1].id), 'utf8')).toBe('OUTPUT-SECOND-V1')
+
+      const firstV1Path = path.join(fixture.projectFolder, twoOutputs[0].path)
+      const firstV1Hash = await fileDigest(firstV1Path)
+
+      // Explicitly edit a new version of the first output -> only the first bumps to V2; V1 file stays intact.
+      const v2Session = await manager.startOutputEdit({ outputId: twoOutputs[0].id })
+      expect(v2Session.outputId).toBe(twoOutputs[0].id)
+      fs.writeFileSync(path.join(fixture.projectFolder, v2Session.draftPath), Buffer.from('OUTPUT-FIRST-V2'))
       await manager.commit({ sessionId: v2Session.id })
 
       expect(onChanged).toHaveBeenCalled()
-      expect(await fileDigest(v1AttachmentPath)).toBe(v1Hash)
-      const after = service.snapshot()
-      expect(after.outputs).toHaveLength(1)
-      expect(after.outputs[0].currentVersion).toBe(2)
-      expect(fs.readFileSync(service.outputPath(after.outputs[0].id), 'utf8')).toBe('OUTPUT-V2')
+      expect(await fileDigest(firstV1Path)).toBe(firstV1Hash)
+      const after = service.snapshot().outputs
+      expect(after).toHaveLength(2)
+      const updatedFirst = after.find(output => output.id === twoOutputs[0].id)!
+      const unchangedSecond = after.find(output => output.id === twoOutputs[1].id)!
+      expect(updatedFirst.currentVersion).toBe(2)
+      expect(unchangedSecond.currentVersion).toBe(1)
+      expect(fs.readFileSync(service.outputPath(updatedFirst.id), 'utf8')).toBe('OUTPUT-FIRST-V2')
+      expect(fs.readFileSync(service.outputPath(unchangedSecond.id), 'utf8')).toBe('OUTPUT-SECOND-V1')
     } finally {
       manager.close()
     }
+  })
+
+  it('requires explicit selection when secondary Save-As exists in draft dir and preserves unsubmitted files', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    try {
+      const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
+      const sessionDir = path.dirname(draftFullPath)
+
+      // Step 1: modify original tracked draft (so modified === true).
+      fs.writeFileSync(draftFullPath, Buffer.from('MODIFIED-ORIGINAL-DRAFT'))
+      // Step 2: Save-As a newer copy into the SAME draft directory.
+      const saveAsPath = path.join(sessionDir, '合同模板-最新稿.docx')
+      fs.writeFileSync(saveAsPath, Buffer.from('LATEST-SAVE-AS-DRAFT'))
+
+      const probed = await manager.probe(session.id)
+      expect(probed.modified).toBe(true)
+      expect(probed.extraFiles).toEqual(['合同模板-最新稿.docx'])
+
+      // Committing without explicit selection MUST fail and keep BOTH files + session intact.
+      await expect(manager.commit({ sessionId: session.id })).rejects.toThrow(/合同模板-最新稿\.docx/)
+      expect(fs.existsSync(draftFullPath)).toBe(true)
+      expect(fs.existsSync(saveAsPath)).toBe(true)
+      expect(service.listEditSessions()).toHaveLength(1)
+
+      // Committing the explicitly selected Save-As copy succeeds and preserves the unsubmitted original draft.
+      await manager.commit({ sessionId: session.id, selectedFile: '合同模板-最新稿.docx' })
+      expect(service.listEditSessions()).toHaveLength(0)
+      const output = service.snapshot().outputs[0]
+      expect(output.name).toBe('合同模板-最新稿')
+      expect(fs.readFileSync(service.outputPath(output.id), 'utf8')).toBe('LATEST-SAVE-AS-DRAFT')
+      expect(fs.existsSync(draftFullPath)).toBe(true)
+      expect(fs.readFileSync(draftFullPath, 'utf8')).toBe('MODIFIED-ORIGINAL-DRAFT')
+    } finally {
+      manager.close()
+    }
+  })
+
+  it('opens registered outputs via an isolated read-only preview copy without mutating registered version bytes', async () => {
+    const fixture = makeFixture()
+    const openedPaths: string[] = []
+    const detector = new EditorDetector({
+      openWithSystem: async filePath => { openedPaths.push(filePath) }
+    })
+    const manager = new EditSessionManager(service, detector)
+    let previewFile = ''
+    try {
+      const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, session.draftPath), Buffer.from('REGISTERED-V1-BYTES'))
+      await manager.commit({ sessionId: session.id })
+
+      const output = service.snapshot().outputs[0]
+      const registeredPath = service.outputPath(output.id)
+      const registeredHash = await fileDigest(registeredPath)
+
+      previewFile = await manager.openOutputPreview(output.id)
+      expect(openedPaths.at(-1)).toBe(previewFile)
+      expect(previewFile).not.toBe(registeredPath)
+      expect(fs.readFileSync(previewFile, 'utf8')).toBe('REGISTERED-V1-BYTES')
+
+      // Even if a viewer forces a write on the preview copy, the registered output stays untouched.
+      fs.chmodSync(previewFile, 0o666)
+      fs.writeFileSync(previewFile, Buffer.from('TAMPERED-PREVIEW'))
+      expect(await fileDigest(registeredPath)).toBe(registeredHash)
+      expect(service.snapshot().outputs[0].sha256).toBe(registeredHash)
+      expect(service.snapshot().outputs[0].currentVersion).toBe(1)
+    } finally {
+      manager.close()
+    }
+    expect(fs.existsSync(path.dirname(previewFile))).toBe(false)
   })
 })

@@ -354,6 +354,8 @@ small { font-size: var(--font-body-sm); }
 .edit-session-title strong { overflow-wrap: anywhere; }
 .edit-session-meta { margin-top: var(--spacing-xxs); font-size: var(--font-caption); color: var(--color-ink-secondary); }
 .edit-session-path { margin-top: var(--spacing-xxs); font: var(--font-caption)/1.5 "Cascadia Mono", Consolas, monospace; color: var(--color-ink-muted); overflow-wrap: anywhere; }
+.edit-session-picker { margin-top: var(--spacing-xs); }
+.edit-session-picker label { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-xs); font-size: var(--font-caption); color: var(--color-ink-secondary); }
 .edit-session-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-xs); }
 .editor-settings-header { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-md); margin-bottom: var(--spacing-sm); max-width: 720px; }
 .editor-settings-header h2, .editor-custom-row h2 { font-size: var(--font-section-title); }

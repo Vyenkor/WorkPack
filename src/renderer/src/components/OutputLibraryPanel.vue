@@ -11,7 +11,7 @@ import {
 } from '../output-library'
 
 const props = defineProps<{ rows: readonly OutputLibraryRow[]; projects: readonly Project[]; busy?: boolean }>()
-const emit = defineEmits<{ open: [id: string]; locate: [row: OutputLibraryRow] }>()
+const emit = defineEmits<{ open: [id: string]; editNewVersion: [row: OutputLibraryRow]; locate: [row: OutputLibraryRow] }>()
 const filters = defineModel<OutputLibraryFilters>({ required: true })
 const customers = computed(() => [...new Set(props.projects.map(project => project.customer.trim()).filter(Boolean))])
 const events = computed(() => outputEventOptions(props.projects, filters.value))
@@ -66,12 +66,12 @@ function clearFilters() {
       <thead><tr><th scope="col">产出名称</th><th scope="col">项目</th><th scope="col">客户</th><th scope="col">事项</th><th scope="col">当前版本</th><th scope="col">操作</th></tr></thead>
       <tbody>
         <tr v-for="row in visibleRows" :key="row.id">
-          <td><div class="library-name"><span class="file-tile"><UiIcon name="file" /></span><button type="button" class="title-button" :disabled="busy" @click="emit('open', row.id)">{{ row.name }}</button></div></td>
+          <td><div class="library-name"><span class="file-tile"><UiIcon name="file" /></span><button type="button" class="title-button" title="以只读副本查看，不修改已登记版本" :disabled="busy" @click="emit('open', row.id)">{{ row.name }}</button></div></td>
           <td>{{ row.projectName }}</td>
           <td>{{ row.customer || '—' }}</td>
           <td>{{ row.eventName }}</td>
           <td><span class="tag green">V{{ row.currentVersion }}</span></td>
-          <td><div class="inline-actions"><button type="button" class="button secondary small" :disabled="busy" @click="emit('open', row.id)">打开</button><button type="button" class="button secondary small" :disabled="busy" @click="emit('locate', row)">查看事项</button></div></td>
+          <td><div class="inline-actions"><button type="button" class="button secondary small" title="以只读副本查看，不修改已登记版本" :disabled="busy" @click="emit('open', row.id)">打开</button><button type="button" class="button secondary small" :disabled="busy" @click="emit('editNewVersion', row)">编辑新版本</button><button type="button" class="button secondary small" :disabled="busy" @click="emit('locate', row)">查看事项</button></div></td>
         </tr>
       </tbody>
     </table>

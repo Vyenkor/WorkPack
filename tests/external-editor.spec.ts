@@ -292,3 +292,108 @@ test('starts controlled template editing from File Library, enforces source form
   const storedTemplateFile = path.join(templateRoot, templateDirs[0], '验收表模板.docx')
   expect(fs.readFileSync(storedTemplateFile, 'utf8')).toBe('TEMPLATE-ACCEPTANCE-V1')
 })
+
+test('handles secondary Save-As selection without deleting copies, keeps same-name outputs separate, and bumps version via 编辑新版本', async () => {
+  const projectsDir = path.join(root, 'projects')
+  fs.mkdirSync(projectsDir, { recursive: true })
+  const sourceDoc = path.join(root, '合同模板.docx')
+  fs.writeFileSync(sourceDoc, 'BASE-CONTRACT-TEMPLATE', 'utf8')
+
+  await mockPicker(projectsDir)
+  await page.getByRole('button', { name: '我的工作空间' }).click()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.locator('.storage-row').first().getByRole('button', { name: '更改位置' }).click()
+  await page.getByRole('tab', { name: '文档编辑器' }).click()
+  await mockPicker(mockEditorPath)
+  await page.getByRole('button', { name: '选择程序' }).click()
+
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  await nav.getByRole('button', { name: '文件库' }).click()
+  await page.getByRole('button', { name: '添加文件模板' }).click()
+  await page.getByRole('textbox', { name: '文件名称' }).fill('采购合同')
+  await page.locator('.modal-card button[type="submit"]').click()
+  await mockPicker(sourceDoc)
+  await page.locator('.library-table tbody tr').first().getByRole('button', { name: /操作$/ }).click()
+  await page.getByRole('button', { name: '导入模板', exact: true }).click()
+
+  await nav.getByRole('button', { name: '项目', exact: true }).click()
+  await page.getByRole('button', { name: '新建项目' }).first().click()
+  await page.getByRole('textbox', { name: '项目名称' }).fill('多版本项目C')
+  await page.getByRole('textbox', { name: '客户名称' }).fill('远景客户')
+  await page.getByRole('textbox', { name: '负责人' }).fill('赵六')
+  await page.locator('.modal-card button[type="submit"]').click()
+  await page.getByRole('button', { name: '新建事项' }).first().click()
+  await page.getByRole('textbox', { name: '事项名称' }).fill('签约')
+  await page.locator('.template-check input').first().check()
+  await page.locator('.modal-card button[type="submit"]').click()
+
+  const drawer = page.locator('.event-drawer')
+  const projectFolder = path.join(projectsDir, '多版本项目C')
+  const editingDir = path.join(projectFolder, '.workpack', 'editing')
+
+  // 1. First template edit: mock editor modifies original draft, then user also Save-As a newer copy in the same draft folder.
+  await drawer.getByRole('button', { name: '基于模板编辑' }).click()
+  const banner = drawer.locator('.edit-session-banner')
+  await expect.poll(async () => {
+    await banner.getByRole('button', { name: '刷新状态' }).click()
+    return await banner.textContent()
+  }, { timeout: 5000 }).toContain('已检测到修改')
+
+  const sessionDir = path.join(editingDir, fs.readdirSync(editingDir)[0])
+  const originalDraft = path.join(sessionDir, '合同模板.docx')
+  const saveAsCopy = path.join(sessionDir, '合同模板-最新修订.docx')
+  fs.writeFileSync(saveAsCopy, 'LATEST-REVISED-SAVE-AS', 'utf8')
+  await banner.getByRole('button', { name: '刷新状态' }).click()
+  await expect(banner).toContainText('检测到另存件')
+
+  // Clicking 保存到项目 without picking a file must fail and keep both files.
+  await banner.getByRole('button', { name: '保存到项目' }).click()
+  await expect(page.getByRole('alert')).toContainText('合同模板-最新修订.docx')
+  expect(fs.existsSync(originalDraft)).toBe(true)
+  expect(fs.existsSync(saveAsCopy)).toBe(true)
+
+  // Explicitly pick the Save-As copy and commit -> commits Save-As copy and preserves originalDraft on disk.
+  await banner.getByRole('combobox', { name: '选择要提交的稿件' }).selectOption('合同模板-最新修订.docx')
+  await banner.getByRole('button', { name: '保存到项目' }).click()
+  await expect(banner).toHaveCount(0)
+  expect(fs.existsSync(originalDraft)).toBe(true)
+
+  // 2. Create two independent same-name outputs from the same template -> must create two separate V1 outputs.
+  for (let round = 0; round < 2; round++) {
+    await drawer.getByRole('button', { name: '基于模板编辑' }).click()
+    await expect.poll(async () => {
+      await banner.getByRole('button', { name: '刷新状态' }).click()
+      return await banner.textContent()
+    }, { timeout: 5000 }).toContain('已检测到修改')
+    await banner.getByRole('button', { name: '保存到项目' }).click()
+    await expect(banner).toHaveCount(0)
+  }
+
+  // Verify File Library -> 产出文件 lists all 3 independent V1 outputs (not merged by filename).
+  await page.keyboard.press('Escape')
+  await nav.getByRole('button', { name: '文件库' }).click()
+  await page.getByRole('tab', { name: '产出文件' }).click()
+  const outputTable = page.getByRole('tabpanel', { name: '产出文件' }).locator('.output-library-table tbody tr')
+  await expect(outputTable).toHaveCount(3)
+  await expect(outputTable.nth(0)).toContainText('V1')
+  await expect(outputTable.nth(1)).toContainText('V1')
+  await expect(outputTable.nth(2)).toContainText('V1')
+
+  // 3. Click 编辑新版本 on the first output -> only that output bumps to V2.
+  await outputTable.nth(0).getByRole('button', { name: '编辑新版本' }).click()
+  await expect(drawer).toBeVisible()
+  await expect.poll(async () => {
+    await banner.getByRole('button', { name: '刷新状态' }).click()
+    return await banner.textContent()
+  }, { timeout: 5000 }).toContain('已检测到修改')
+  await banner.getByRole('button', { name: '保存到项目' }).click()
+  await expect(banner).toHaveCount(0)
+
+  await page.keyboard.press('Escape')
+  await nav.getByRole('button', { name: '文件库' }).click()
+  await page.getByRole('tab', { name: '产出文件' }).click()
+  await expect(outputTable).toHaveCount(3)
+  await expect(outputTable.nth(0)).toContainText('V2')
+  await expect(outputTable.nth(1)).toContainText('V1')
+  await expect(outputTable.nth(2)).toContainText('V1')
+})

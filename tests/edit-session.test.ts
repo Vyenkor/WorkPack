@@ -233,13 +233,26 @@ describe('EditSessionManager', () => {
 
       const strayDir = path.join(fixture.projectFolder, '.workpack', 'editing', 'stray-session')
       fs.mkdirSync(strayDir, { recursive: true })
-      fs.writeFileSync(path.join(strayDir, 'leftover.docx'), 'tmp')
-      service.queueDraftCleanup(fixture.projectFolder, strayDir)
+      const leftoverFile = path.join(strayDir, 'leftover.docx')
+      fs.writeFileSync(leftoverFile, 'tmp')
+      service.queueDraftCleanup(fixture.projectFolder, strayDir, leftoverFile)
+
+      const strayDirWithSaveAs = path.join(fixture.projectFolder, '.workpack', 'editing', 'stray-with-saveas')
+      fs.mkdirSync(path.join(strayDirWithSaveAs, '最终稿'), { recursive: true })
+      const trackedLeftover = path.join(strayDirWithSaveAs, 'tracked.docx')
+      const preservedSubfolderCopy = path.join(strayDirWithSaveAs, '最终稿', '另存件.docx')
+      fs.writeFileSync(trackedLeftover, 'tracked')
+      fs.writeFileSync(preservedSubfolderCopy, 'KEEP-ME-SAFE')
+      service.queueDraftCleanup(fixture.projectFolder, strayDirWithSaveAs, trackedLeftover)
+
       reopenedManager.close()
       service.close()
 
       service = new WorkPackService(dataDir, undefined, { projectRoot })
       expect(fs.existsSync(strayDir)).toBe(false)
+      expect(fs.existsSync(trackedLeftover)).toBe(false)
+      expect(fs.existsSync(preservedSubfolderCopy)).toBe(true)
+      expect(fs.readFileSync(preservedSubfolderCopy, 'utf8')).toBe('KEEP-ME-SAFE')
     } finally {
       reopenedManager.close()
     }
@@ -361,5 +374,141 @@ describe('EditSessionManager', () => {
       manager.close()
     }
     expect(fs.existsSync(path.dirname(previewFile))).toBe(false)
+  })
+
+  it('detects and preserves Save-As files inside nested draft subfolders on both commit and discard', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    try {
+      // Case A: Commit original tracked draft while a newer file exists inside a subfolder -> subfolder file preserved.
+      const sessionA = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      const draftA = path.join(fixture.projectFolder, sessionA.draftPath)
+      const sessionDirA = path.dirname(draftA)
+      fs.writeFileSync(draftA, Buffer.from('TRACKED-DRAFT-A'))
+      const nestedFileA = path.join(sessionDirA, '最终稿', '最新合同.docx')
+      fs.mkdirSync(path.dirname(nestedFileA), { recursive: true })
+      fs.writeFileSync(nestedFileA, Buffer.from('SUBFOLDER-SAVE-AS-A'))
+
+      const nestedLock = path.join(sessionDirA, '最终稿', '~$最新合同.docx')
+      fs.writeFileSync(nestedLock, 'lock')
+      expect((await manager.probe(sessionA.id)).locked).toBe(true)
+      fs.unlinkSync(nestedLock)
+
+      const probedA = await manager.probe(sessionA.id)
+      expect(probedA.locked).toBe(false)
+      expect(probedA.extraFiles).toEqual(['最终稿/最新合同.docx'])
+
+      await expect(manager.commit({ sessionId: sessionA.id })).rejects.toThrow(/最终稿\/最新合同\.docx/)
+      expect(fs.existsSync(draftA)).toBe(true)
+      expect(fs.existsSync(nestedFileA)).toBe(true)
+
+      await manager.commit({ sessionId: sessionA.id, selectedFile: '合同模板.docx' })
+      expect(fs.existsSync(draftA)).toBe(false)
+      expect(fs.existsSync(nestedFileA)).toBe(true)
+      expect(fs.readFileSync(nestedFileA, 'utf8')).toBe('SUBFOLDER-SAVE-AS-A')
+
+      // Case B: Explicitly commit the subfolder Save-As copy -> subfolder file moved in, empty subfolder pruned, original draft kept.
+      const sessionB = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      const draftB = path.join(fixture.projectFolder, sessionB.draftPath)
+      const sessionDirB = path.dirname(draftB)
+      fs.writeFileSync(draftB, Buffer.from('TRACKED-DRAFT-B'))
+      const nestedFileB = path.join(sessionDirB, '最终稿', '定稿合同.docx')
+      fs.mkdirSync(path.dirname(nestedFileB), { recursive: true })
+      fs.writeFileSync(nestedFileB, Buffer.from('SUBFOLDER-FINAL-B'))
+
+      await manager.commit({ sessionId: sessionB.id, selectedFile: '最终稿/定稿合同.docx' })
+      expect(fs.existsSync(nestedFileB)).toBe(false)
+      expect(fs.existsSync(path.dirname(nestedFileB))).toBe(false)
+      expect(fs.existsSync(draftB)).toBe(true)
+      expect(fs.readFileSync(draftB, 'utf8')).toBe('TRACKED-DRAFT-B')
+      const committedB = service.snapshot().outputs.find(output => output.name === '定稿合同')
+      expect(committedB).toBeTruthy()
+      expect(fs.readFileSync(service.outputPath(committedB!.id), 'utf8')).toBe('SUBFOLDER-FINAL-B')
+
+      // Case C: Discard session when subfolder Save-As exists -> only tracked draft is removed, subfolder copy preserved.
+      const sessionC = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      const draftC = path.join(fixture.projectFolder, sessionC.draftPath)
+      const sessionDirC = path.dirname(draftC)
+      const nestedFileC = path.join(sessionDirC, '最终稿', '放弃保留稿.docx')
+      fs.mkdirSync(path.dirname(nestedFileC), { recursive: true })
+      fs.writeFileSync(nestedFileC, Buffer.from('SUBFOLDER-DISCARD-KEEP-C'))
+
+      await manager.discard(sessionC.id)
+      expect(service.listEditSessions()).toHaveLength(0)
+      expect(fs.existsSync(draftC)).toBe(false)
+      expect(fs.existsSync(nestedFileC)).toBe(true)
+      expect(fs.readFileSync(nestedFileC, 'utf8')).toBe('SUBFOLDER-DISCARD-KEEP-C')
+    } finally {
+      manager.close()
+    }
+  })
+
+  it('protects historical V1 via isolated read-only preview after V2 is published and across event date moves', async () => {
+    const fixture = makeFixture()
+    const openedPaths: string[] = []
+    const detector = new EditorDetector({
+      openWithSystem: async filePath => { openedPaths.push(filePath) }
+    })
+    const manager = new EditSessionManager(service, detector)
+    const previewFiles: string[] = []
+    try {
+      // Commit V1
+      const v1Session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, v1Session.draftPath), Buffer.from('HISTORY-PROTECT-V1'))
+      await manager.commit({ sessionId: v1Session.id })
+
+      const afterV1 = service.snapshot().outputs[0]
+      expect(afterV1.versions).toHaveLength(1)
+      const v1AttachmentId = afterV1.attachmentId!
+      const v1Path = service.outputPath(afterV1.id)
+      const v1Hash = await fileDigest(v1Path)
+
+      // Publish V2 via startOutputEdit
+      const v2Session = await manager.startOutputEdit({ outputId: afterV1.id })
+      fs.writeFileSync(path.join(fixture.projectFolder, v2Session.draftPath), Buffer.from('HISTORY-PROTECT-V2'))
+      await manager.commit({ sessionId: v2Session.id })
+
+      const afterV2 = service.snapshot().outputs[0]
+      expect(afterV2.currentVersion).toBe(2)
+      expect(afterV2.versions).toHaveLength(2)
+      const v2AttachmentId = afterV2.attachmentId!
+      const v2Path = service.outputPath(afterV2.id)
+      const v2Hash = await fileDigest(v2Path)
+
+      const v1Version = service.outputVersionForAttachment(v1AttachmentId)
+      const v2Version = service.outputVersionForAttachment(v2AttachmentId)
+      expect(v1Version?.version).toBe(1)
+      expect(v2Version?.version).toBe(2)
+
+      // Opening BOTH historical V1 and current V2 must use isolated preview copies.
+      const v1Preview = await manager.openOutputVersionPreview(v1Version!.id)
+      const v2Preview = await manager.openOutputVersionPreview(v2Version!.id)
+      previewFiles.push(v1Preview, v2Preview)
+
+      expect(v1Preview).not.toBe(v1Path)
+      expect(v2Preview).not.toBe(v2Path)
+      expect(fs.readFileSync(v1Preview, 'utf8')).toBe('HISTORY-PROTECT-V1')
+      expect(fs.readFileSync(v2Preview, 'utf8')).toBe('HISTORY-PROTECT-V2')
+      expect(openedPaths.slice(-2)).toEqual([v1Preview, v2Preview])
+
+      // Mutating both preview copies must never mutate the stored V1 or V2 project files.
+      fs.chmodSync(v1Preview, 0o666)
+      fs.writeFileSync(v1Preview, Buffer.from('TAMPERED-V1'))
+      fs.chmodSync(v2Preview, 0o666)
+      fs.writeFileSync(v2Preview, Buffer.from('TAMPERED-V2'))
+      expect(await fileDigest(v1Path)).toBe(v1Hash)
+      expect(await fileDigest(v2Path)).toBe(v2Hash)
+
+      // Moving the event date keeps BOTH historical V1 and current V2 version paths valid.
+      service.updateEvent({ id: fixture.eventId, projectId: fixture.projectId, name: '设备交付', date: '2026-12-11', owner: '张三' })
+      expect(fs.readFileSync(service.outputVersionPath(v1Version!.id), 'utf8')).toBe('HISTORY-PROTECT-V1')
+      expect(fs.readFileSync(service.outputVersionPath(v2Version!.id), 'utf8')).toBe('HISTORY-PROTECT-V2')
+    } finally {
+      manager.close()
+    }
+    for (const previewFile of previewFiles) {
+      expect(fs.existsSync(path.dirname(previewFile))).toBe(false)
+    }
   })
 })

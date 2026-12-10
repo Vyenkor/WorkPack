@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3'
 import fs from 'node:fs'
 import path from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import {
   EDITOR_PREFERENCE_KEY,
@@ -15,6 +15,7 @@ import {
   type EditSession,
   type EditorPreference,
   type Item,
+  type OutputVersion,
   type PendingViewState,
   type Project,
   type ProjectOutput,
@@ -173,9 +174,23 @@ export class WorkPackService {
       );
       CREATE INDEX IF NOT EXISTS outputs_project ON outputs(project_id);
       CREATE INDEX IF NOT EXISTS outputs_event ON outputs(event_id);
-      CREATE INDEX IF NOT EXISTS outputs_item ON outputs(item_id);`)
+      CREATE INDEX IF NOT EXISTS outputs_item ON outputs(item_id);
+      CREATE TABLE IF NOT EXISTS output_versions (
+        id TEXT PRIMARY KEY,
+        output_id TEXT NOT NULL REFERENCES outputs(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL,
+        attachment_id TEXT REFERENCES attachments(id) ON DELETE SET NULL,
+        file_name TEXT NOT NULL,
+        path TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(output_id, version)
+      );
+      CREATE INDEX IF NOT EXISTS output_versions_output ON output_versions(output_id);
+      CREATE INDEX IF NOT EXISTS output_versions_attachment ON output_versions(attachment_id);`)
     this.ensureItemTemplateLink()
     this.ensureEditSessionOutputColumn()
+    this.ensureOutputVersions()
     this.db.transaction(() => {
       for (const event of this.all('events')) this.reconcileEventTemplates(event.id)
     })()
@@ -185,6 +200,18 @@ export class WorkPackService {
     const columns = this.db.prepare('PRAGMA table_info(edit_sessions)').all() as Array<{ name: string }>
     if (columns.some(column => column.name === 'output_id')) return
     this.db.exec('ALTER TABLE edit_sessions ADD COLUMN output_id TEXT')
+  }
+  private ensureOutputVersions() {
+    const outputs = this.all('outputs')
+    if (!outputs.length) return
+    this.db.transaction(() => {
+      const insert = this.db.prepare(`INSERT OR IGNORE INTO output_versions
+        (id, output_id, version, attachment_id, file_name, path, sha256, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      for (const output of outputs) {
+        insert.run(randomUUID(), output.id, Number(output.current_version) || 1, output.attachment_id ?? null, output.file_name, output.path, output.sha256, output.updated_at || output.created_at)
+      }
+    })()
   }
   /** Recorded before a folder is moved; removed in the same transaction that commits the records. */
   private beginOperation(kind: string, payload: Record<string, string>) {
@@ -206,14 +233,33 @@ export class WorkPackService {
       if (settled) this.endOperation(operation.id)
     }
   }
+  private pruneEmptyDraftDirs(startDir: string, stopDir: string) {
+    let current = path.resolve(startDir)
+    const boundary = path.resolve(stopDir)
+    while (isSameOrInside(current, boundary)) {
+      if (!fs.existsSync(current)) break
+      try { fs.rmdirSync(current) }
+      catch { break }
+      if (current === boundary) break
+      current = path.dirname(current)
+    }
+  }
   private recover(kind: string, p: Record<string, string>): boolean {
     if (!folderPresent(p.root)) return false
     if (kind === 'cleanup-edit-draft') {
       const editingRoot = inside(p.root, path.join('.workpack', 'editing'))
-      const target = path.resolve(p.draftDir)
-      if (!isSameOrInside(target, editingRoot) || target === editingRoot) return true
-      if (!fs.existsSync(target)) return true
-      fs.rmSync(target, { recursive: true, force: true })
+      const targetDir = path.resolve(p.draftDir)
+      if (!isSameOrInside(targetDir, editingRoot) || targetDir === editingRoot) return true
+      if (p.draftFile) {
+        const targetFile = path.resolve(p.draftFile)
+        if (isSameOrInside(targetFile, targetDir) && fs.existsSync(targetFile)) {
+          fs.unlinkSync(targetFile)
+        }
+        this.pruneEmptyDraftDirs(path.dirname(targetFile), targetDir)
+        return true
+      }
+      // Never recursively delete unknown files or subdirectories; only remove if already empty.
+      this.pruneEmptyDraftDirs(targetDir, targetDir)
       return true
     }
     if (kind === 'delete-event') {
@@ -514,6 +560,12 @@ export class WorkPackService {
             if (!isSameOrInside(current, oldDir)) continue
             this.db.prepare('UPDATE outputs SET path=? WHERE id=?').run(path.relative(root, inside(newDir, path.relative(oldDir, current))), output.id)
           }
+          const versions = this.db.prepare('SELECT v.id, v.path FROM output_versions v JOIN outputs o ON o.id=v.output_id WHERE o.event_id=?').all(data.id) as Row[]
+          for (const version of versions) {
+            const current = path.resolve(root, version.path)
+            if (!isSameOrInside(current, oldDir)) continue
+            this.db.prepare('UPDATE output_versions SET path=? WHERE id=?').run(path.relative(root, inside(newDir, path.relative(oldDir, current))), version.id)
+          }
         }
         this.db.prepare('UPDATE events SET name=?, date=?, owner=? WHERE id=?').run(data.name, data.date, data.owner, data.id)
         this.endMoves('move-event', data.id, newDir)
@@ -625,7 +677,12 @@ export class WorkPackService {
     this.atomic((files, dirs) => {
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
       const copied = this.copy(source, target, files)
-      this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(path.basename(source), path.relative(root, copied), value)
+      const relPath = path.relative(root, copied)
+      const baseName = path.basename(source)
+      const digest = createHash('sha256').update(fs.readFileSync(copied)).digest('hex')
+      this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(baseName, relPath, value)
+      this.db.prepare('UPDATE output_versions SET file_name=?, path=?, sha256=? WHERE attachment_id=?').run(baseName, relPath, digest, value)
+      this.db.prepare('UPDATE outputs SET file_name=?, path=?, sha256=?, updated_at=? WHERE attachment_id=?').run(baseName, relPath, digest, new Date().toISOString(), value)
     })
   }
   removeAttachment(value: string) {
@@ -732,6 +789,32 @@ export class WorkPackService {
     this.writePreference(EDITOR_PREFERENCE_KEY, serializeEditorPreference(normalized))
     return normalized
   }
+  private scanExtraDraftFiles(sessionDir: string, trackedName: string): string[] {
+    const found: string[] = []
+    const walk = (currentDir: string, prefix: string) => {
+      let entries: string[]
+      try { entries = fs.readdirSync(currentDir) } catch { return }
+      for (const entry of entries) {
+        const fullPath = path.join(currentDir, entry)
+        let stat: fs.Stats
+        try { stat = fs.lstatSync(fullPath) } catch { continue }
+        if (stat.isSymbolicLink()) continue
+        const relative = prefix ? `${prefix}/${entry}` : entry
+        if (stat.isDirectory()) {
+          walk(fullPath, relative)
+        } else if (
+          stat.isFile() &&
+          relative !== trackedName &&
+          !/^(?:~\$|\.~|\.~lock\.)/i.test(entry) &&
+          !/\.tmp$/i.test(entry)
+        ) {
+          found.push(relative)
+        }
+      }
+    }
+    walk(sessionDir, '')
+    return found.sort((a, b) => a.localeCompare(b, 'zh-CN'))
+  }
   private mapEditSession(row: Row, projectFolder?: string): EditSession {
     let fileExists = false
     let draftFullPath = row.draft_path
@@ -745,14 +828,7 @@ export class WorkPackService {
         fileExists = present(draftFullPath)
         const dir = path.dirname(draftFullPath)
         if (folderPresent(dir)) {
-          extraFiles = fs.readdirSync(dir)
-            .filter(entry =>
-              entry !== row.file_name &&
-              !/^(?:~\$|\.~|\.~lock\.)/i.test(entry) &&
-              !/\.tmp$/i.test(entry) &&
-              present(path.join(dir, entry))
-            )
-            .sort((a, b) => a.localeCompare(b, 'zh-CN'))
+          extraFiles = this.scanExtraDraftFiles(dir, row.file_name)
         }
       } catch { fileExists = false }
     }
@@ -778,27 +854,34 @@ export class WorkPackService {
       updatedAt: row.updated_at
     }
   }
-  private draftDirectoriesFor(column: 'event_id' | 'item_id', value: string, root: string): string[] {
+  private draftDirectoriesFor(column: 'event_id' | 'item_id', value: string, root: string): Array<{ dir: string; file: string }> {
     const rows = this.db.prepare(`SELECT draft_path FROM edit_sessions WHERE ${column}=?`).all(value) as Array<{ draft_path: string }>
-    const dirs: string[] = []
+    const entries: Array<{ dir: string; file: string }> = []
     const editingRoot = inside(root, path.join('.workpack', 'editing'))
     for (const row of rows) {
       try {
-        const draftDir = path.dirname(inside(root, row.draft_path))
-        if (isSameOrInside(draftDir, editingRoot) && draftDir !== editingRoot) dirs.push(draftDir)
+        const draftFile = inside(root, row.draft_path)
+        const draftDir = path.dirname(draftFile)
+        if (isSameOrInside(draftDir, editingRoot) && draftDir !== editingRoot) entries.push({ dir: draftDir, file: draftFile })
       } catch { /* ignore invalid paths */ }
     }
-    return dirs
+    return entries
   }
-  private removeDraftDirectories(root: string, draftDirs: string[]) {
-    for (const dir of draftDirs) {
-      if (!fs.existsSync(dir)) continue
-      try { fs.rmSync(dir, { recursive: true, force: true }) }
-      catch { this.queueDraftCleanup(root, dir) }
+  private removeDraftDirectories(root: string, drafts: Array<{ dir: string; file: string }>) {
+    for (const entry of drafts) {
+      if (!fs.existsSync(entry.dir)) continue
+      try {
+        if (fs.existsSync(entry.file)) fs.unlinkSync(entry.file)
+        this.pruneEmptyDraftDirs(entry.dir, entry.dir)
+      } catch {
+        this.queueDraftCleanup(root, entry.dir, entry.file)
+      }
     }
   }
-  queueDraftCleanup(projectRoot: string, draftDir: string) {
-    this.beginOperation('cleanup-edit-draft', { root: projectRoot, draftDir })
+  queueDraftCleanup(projectRoot: string, draftDir: string, draftFile?: string) {
+    const payload: Record<string, string> = { root: projectRoot, draftDir }
+    if (draftFile) payload.draftFile = draftFile
+    this.beginOperation('cleanup-edit-draft', payload)
   }
   listEditSessions(): EditSession[] {
     const projectFolders = new Map<string, string>()
@@ -815,12 +898,30 @@ export class WorkPackService {
     for (const project of this.all('projects')) {
       try { projectFolders.set(project.id, this.root(project)) } catch { /* Offline project folder. */ }
     }
+    const versionsByOutput = groupBy(this.db.prepare('SELECT * FROM output_versions ORDER BY version ASC, rowid ASC').all() as Row[], 'output_id')
     return this.all('outputs').map(row => {
       const folder = projectFolders.get(row.project_id)
       let exists = false
       if (folder) {
         try { exists = present(inside(folder, row.path)) } catch { exists = false }
       }
+      const versions: OutputVersion[] = (versionsByOutput.get(row.id) ?? []).map(ver => {
+        let verExists = false
+        if (folder) {
+          try { verExists = present(inside(folder, ver.path)) } catch { verExists = false }
+        }
+        return {
+          id: ver.id,
+          outputId: ver.output_id,
+          version: Number(ver.version) || 1,
+          attachmentId: ver.attachment_id ?? null,
+          fileName: ver.file_name,
+          path: ver.path,
+          sha256: ver.sha256,
+          exists: verExists,
+          createdAt: ver.created_at
+        }
+      })
       return {
         id: row.id,
         projectId: row.project_id,
@@ -833,6 +934,7 @@ export class WorkPackService {
         sha256: row.sha256,
         currentVersion: Number(row.current_version) || 1,
         exists,
+        versions,
         createdAt: row.created_at,
         updatedAt: row.updated_at
       }
@@ -843,6 +945,17 @@ export class WorkPackService {
     const project = this.get('projects', output.project_id)
     const file = inside(this.root(project), output.path)
     if (!present(file)) throw new Error('产出文件已被移动或删除，请在项目文件夹中核对')
+    if (!/\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z|rtf|odt|wps)$/i.test(file)) {
+      throw new Error('此文件类型请在项目文件夹中确认后手动打开')
+    }
+    return file
+  }
+  outputVersionPath(versionId: string) {
+    const version = this.get('output_versions', versionId)
+    const output = this.get('outputs', version.output_id)
+    const project = this.get('projects', output.project_id)
+    const file = inside(this.root(project), version.path)
+    if (!present(file)) throw new Error('该历史版本文件已被移动或删除，请在项目文件夹中核对')
     if (!/\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z|rtf|odt|wps)$/i.test(file)) {
       throw new Error('此文件类型请在项目文件夹中确认后手动打开')
     }
@@ -942,6 +1055,12 @@ export class WorkPackService {
     if (!row) return null
     return this.listOutputs().find(output => output.id === row.id) ?? null
   }
+  outputVersionForAttachment(attachmentId: string): OutputVersion | null {
+    const row = this.db.prepare('SELECT id, output_id FROM output_versions WHERE attachment_id=? ORDER BY version DESC, rowid DESC LIMIT 1').get(attachmentId) as { id: string; output_id: string } | undefined
+    if (!row) return null
+    const output = this.listOutputs().find(entry => entry.id === row.output_id)
+    return output?.versions.find(ver => ver.id === row.id) ?? null
+  }
   createEditSession(record: {
     id: string
     projectId: string
@@ -980,6 +1099,7 @@ export class WorkPackService {
     const root = this.root(project)
     const now = new Date().toISOString()
     const outputBaseName = path.parse(path.basename(stagedFile)).name.trim() || item.name
+    const digest = options.sha256 ?? session.current_sha256
     this.atomic((files, dirs) => {
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
       const copied = this.copy(stagedFile, target, files)
@@ -995,13 +1115,23 @@ export class WorkPackService {
         : undefined
 
       if (existingOutput) {
+        const nextVersion = existingOutput.current_version + 1
         this.db.prepare('UPDATE outputs SET attachment_id=?, file_name=?, path=?, sha256=?, current_version=?, updated_at=? WHERE id=?')
-          .run(attachmentId, copiedFileName, relativePath, options.sha256 ?? session.current_sha256, existingOutput.current_version + 1, now, existingOutput.id)
+          .run(attachmentId, copiedFileName, relativePath, digest, nextVersion, now, existingOutput.id)
+        this.db.prepare(`INSERT INTO output_versions
+          (id, output_id, version, attachment_id, file_name, path, sha256, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(randomUUID(), existingOutput.id, nextVersion, attachmentId, copiedFileName, relativePath, digest, now)
       } else {
+        const outputId = randomUUID()
         this.db.prepare(`INSERT INTO outputs
           (id, project_id, event_id, item_id, attachment_id, name, file_name, path, sha256, current_version, source_kind, source_id, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`)
-          .run(randomUUID(), project.id, event.id, item.id, attachmentId, outputBaseName, copiedFileName, relativePath, options.sha256 ?? session.current_sha256, session.source_kind, session.source_id, now, now)
+          .run(outputId, project.id, event.id, item.id, attachmentId, outputBaseName, copiedFileName, relativePath, digest, session.source_kind, session.source_id, now, now)
+        this.db.prepare(`INSERT INTO output_versions
+          (id, output_id, version, attachment_id, file_name, path, sha256, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(randomUUID(), outputId, 1, attachmentId, copiedFileName, relativePath, digest, now)
       }
 
       if (options.completePrepTask) {

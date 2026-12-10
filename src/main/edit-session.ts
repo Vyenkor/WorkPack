@@ -11,7 +11,7 @@ import type {
   StartTemplateEditInput
 } from '../shared/model'
 import { EditorDetector } from './editor-detector'
-import { inside, safeFileName, type WorkPackService } from './service'
+import { inside, isSameOrInside, safeFileName, type WorkPackService } from './service'
 import { fileDigest } from './storage'
 
 const WATCH_DEBOUNCE_MS = 600
@@ -32,31 +32,56 @@ function sleep(ms: number) {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
-function directoryHasLockFile(directory: string): boolean {
-  try {
-    return fs.readdirSync(directory).some(isEditorLockFileName)
-  } catch {
-    return false
-  }
-}
-
 function filePresent(filePath: string): boolean {
   try { return fs.statSync(filePath).isFile() } catch { return false }
 }
 
-function extraDraftFiles(directory: string, trackedName: string): string[] {
-  try {
-    return fs.readdirSync(directory)
-      .filter(entry =>
-        entry !== trackedName &&
-        !isEditorLockFileName(entry) &&
-        !/\.tmp$/i.test(entry) &&
-        filePresent(path.join(directory, entry))
-      )
-      .sort((a, b) => a.localeCompare(b, 'zh-CN'))
-  } catch {
-    return []
+function directoryHasLockFile(directory: string): boolean {
+  const walk = (currentDir: string): boolean => {
+    let entries: string[]
+    try { entries = fs.readdirSync(currentDir) } catch { return false }
+    for (const entry of entries) {
+      if (isEditorLockFileName(entry)) return true
+      const fullPath = path.join(currentDir, entry)
+      let stat: fs.Stats
+      try { stat = fs.lstatSync(fullPath) } catch { continue }
+      if (!stat.isSymbolicLink() && stat.isDirectory() && walk(fullPath)) return true
+    }
+    return false
   }
+  return walk(directory)
+}
+
+/**
+ * Recursively lists non-lock, non-temp regular files inside `directory` other than `trackedName`,
+ * using forward-slash relative paths (e.g. `最终稿/最新合同.docx`) so Save-As copies inside
+ * nested subfolders are detected and never silently deleted.
+ */
+function extraDraftFiles(directory: string, trackedName: string): string[] {
+  const found: string[] = []
+  const walk = (currentDir: string, prefix: string) => {
+    let entries: string[]
+    try { entries = fs.readdirSync(currentDir) } catch { return }
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry)
+      let stat: fs.Stats
+      try { stat = fs.lstatSync(fullPath) } catch { continue }
+      if (stat.isSymbolicLink()) continue
+      const relative = prefix ? `${prefix}/${entry}` : entry
+      if (stat.isDirectory()) {
+        walk(fullPath, relative)
+      } else if (
+        stat.isFile() &&
+        relative !== trackedName &&
+        !isEditorLockFileName(entry) &&
+        !/\.tmp$/i.test(entry)
+      ) {
+        found.push(relative)
+      }
+    }
+  }
+  walk(directory, '')
+  return found.sort((a, b) => a.localeCompare(b, 'zh-CN'))
 }
 
 function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
@@ -128,6 +153,20 @@ async function stageReadableCopy(source: string, destination: string): Promise<s
     }
   }
   throw new Error('文档仍在外部编辑器中打开或处于占用状态，请先保存并关闭该文档后再保存到项目')
+}
+
+async function pruneEmptyDirectoriesUpTo(startDir: string, stopDir: string) {
+  let current = path.resolve(startDir)
+  const boundary = path.resolve(stopDir)
+  while (isSameOrInside(current, boundary)) {
+    try {
+      await fs.promises.rmdir(current)
+    } catch {
+      break
+    }
+    if (current === boundary) break
+    current = path.dirname(current)
+  }
 }
 
 function removePreviewDirectory(directory: string) {
@@ -231,6 +270,22 @@ export class EditSessionManager {
       locked: this.lockedState.get(session.id) ?? session.locked,
       extraFiles: this.extraFilesState.get(session.id) ?? session.extraFiles
     }
+  }
+
+  /**
+   * Removes ONLY the explicitly handled file and prunes empty directories up to `sessionDir`.
+   * Never recursively deletes non-empty directories, preserving any user Save-As files or subfolders.
+   */
+  private async removeHandledFileAndPruneEmpty(fileToRemove: string, sessionDir: string, projectRoot: string) {
+    if (fs.existsSync(fileToRemove)) {
+      try {
+        await fs.promises.unlink(fileToRemove)
+      } catch {
+        this.service.queueDraftCleanup(projectRoot, sessionDir, fileToRemove)
+        return
+      }
+    }
+    await pruneEmptyDirectoriesUpTo(path.dirname(fileToRemove), sessionDir)
   }
 
   private async createAndLaunch(params: {
@@ -347,12 +402,7 @@ export class EditSessionManager {
     })
   }
 
-  /**
-   * Opens a registered output via an isolated read-only preview copy so viewing
-   * never mutates the registered version file or invalidates its stored SHA-256.
-   */
-  async openOutputPreview(outputId: string): Promise<string> {
-    const sourceFile = this.service.outputPath(outputId)
+  private async openReadOnlyPreview(sourceFile: string): Promise<string> {
     const previewDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-output-preview-'))
     const previewFile = path.join(previewDir, safeFileName(path.basename(sourceFile)))
     try {
@@ -367,6 +417,20 @@ export class EditSessionManager {
       removePreviewDirectory(previewDir)
       throw error
     }
+  }
+
+  /**
+   * Opens a registered output's current version via an isolated read-only preview copy.
+   */
+  async openOutputPreview(outputId: string): Promise<string> {
+    return this.openReadOnlyPreview(this.service.outputPath(outputId))
+  }
+
+  /**
+   * Opens any registered output version (historical V1 or current V2+) via an isolated read-only preview copy.
+   */
+  async openOutputVersionPreview(versionId: string): Promise<string> {
+    return this.openReadOnlyPreview(this.service.outputVersionPath(versionId))
   }
 
   async reopen(input: ReopenEditSessionInput): Promise<EditSession> {
@@ -452,24 +516,24 @@ export class EditSessionManager {
       throw new Error(`草稿目录中同时存在追踪文件（${latest.fileName}）和另存文件（${extras.join('、')}），请先明确选择要提交的稿件后再保存；未提交的其他稿件会保留在草稿目录中`)
     }
 
-    const chosenName = selected || latest.fileName
-    if (path.basename(chosenName) !== chosenName || isEditorLockFileName(chosenName)) {
-      throw new Error('选择的稿件文件名无效，请重新选择')
-    }
-    const chosenFile = inside(resolved.sessionDir, chosenName, '草稿')
-    if (!filePresent(chosenFile)) throw new Error(`待提交的稿件文件不存在：${chosenName}`)
+    const chosenRelative = selected || latest.fileName
+    if (chosenRelative.includes('\0')) throw new Error('选择的稿件文件名无效，请重新选择')
+    const chosenFile = inside(resolved.sessionDir, chosenRelative.replaceAll('\\', '/').replaceAll('/', path.sep), '草稿')
+    const chosenBaseName = path.basename(chosenFile)
+    if (isEditorLockFileName(chosenBaseName)) throw new Error('选择的稿件文件名无效，请重新选择')
+    if (!filePresent(chosenFile)) throw new Error(`待提交的稿件文件不存在：${chosenRelative}`)
     if (await isFileWriteLocked(chosenFile)) {
       throw new Error('所选稿件仍在外部编辑器中打开或处于占用状态，请先保存并关闭该文档后再点击「保存到项目」')
     }
 
-    const submittingTrackedDraft = chosenName === latest.fileName
+    const submittingTrackedDraft = path.resolve(chosenFile) === path.resolve(resolved.draftFile)
     if (submittingTrackedDraft && !latest.modified) {
       const extraHint = extras.length ? `（检测到同目录下另存了 ${extras.join('、')}）` : ''
       throw new Error(`未检测到外部修改已保存到当前追踪文件（${resolved.draftFile}）${extraHint}。请先在编辑器中直接保存（Ctrl+S）并关闭文档；若已使用「另存为」更改路径，请在事项中手动上传另存后的文件`)
     }
 
     const stagingDir = inside(resolved.projectRoot, path.join('.workpack', 'editing', `.commit-${randomUUID()}`))
-    const targetName = normalizeDraftFileName(input.targetName, chosenName)
+    const targetName = normalizeDraftFileName(input.targetName, chosenBaseName)
     const stagedFile = path.join(stagingDir, targetName)
     await fs.promises.mkdir(stagingDir, { recursive: true })
     try {
@@ -489,17 +553,7 @@ export class EditSessionManager {
     this.lockedState.delete(latest.id)
     this.extraFilesState.delete(latest.id)
 
-    // Preserve any other unsubmitted files (such as Save-As copies) in the draft directory.
-    const otherFiles = extraDraftFiles(resolved.sessionDir, chosenName)
-    if (otherFiles.length > 0) {
-      await fs.promises.rm(chosenFile, { force: true }).catch(() => {})
-    } else {
-      try {
-        await fs.promises.rm(resolved.sessionDir, { recursive: true, force: true })
-      } catch {
-        this.service.queueDraftCleanup(resolved.projectRoot, resolved.sessionDir)
-      }
-    }
+    await this.removeHandledFileAndPruneEmpty(chosenFile, resolved.sessionDir, resolved.projectRoot)
   }
 
   async discard(sessionId: string): Promise<void> {
@@ -510,16 +564,7 @@ export class EditSessionManager {
     this.extraFilesState.delete(sessionId)
     this.service.deleteEditSessionRecord(sessionId)
     if (resolved && fs.existsSync(resolved.sessionDir)) {
-      const extras = extraDraftFiles(resolved.sessionDir, session.fileName)
-      if (extras.length > 0) {
-        await fs.promises.rm(resolved.draftFile, { force: true }).catch(() => {})
-      } else {
-        try {
-          await fs.promises.rm(resolved.sessionDir, { recursive: true, force: true })
-        } catch {
-          this.service.queueDraftCleanup(resolved.projectRoot, resolved.sessionDir)
-        }
-      }
+      await this.removeHandledFileAndPruneEmpty(resolved.draftFile, resolved.sessionDir, resolved.projectRoot)
     }
   }
 

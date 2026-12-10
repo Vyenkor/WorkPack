@@ -397,3 +397,134 @@ test('handles secondary Save-As selection without deleting copies, keeps same-na
   await expect(outputTable.nth(1)).toContainText('V1')
   await expect(outputTable.nth(2)).toContainText('V1')
 })
+
+test('preserves nested subfolder Save-As files on commit and discard, and protects historical V1 via read-only preview after V2', async () => {
+  const projectsDir = path.join(root, 'projects')
+  fs.mkdirSync(projectsDir, { recursive: true })
+  const sourceDoc = path.join(root, '协议模板.docx')
+  fs.writeFileSync(sourceDoc, 'BASE-AGREEMENT-TEMPLATE', 'utf8')
+
+  await mockPicker(projectsDir)
+  await page.getByRole('button', { name: '我的工作空间' }).click()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.locator('.storage-row').first().getByRole('button', { name: '更改位置' }).click()
+  await page.getByRole('tab', { name: '文档编辑器' }).click()
+  await mockPicker(mockEditorPath)
+  await page.getByRole('button', { name: '选择程序' }).click()
+
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  await nav.getByRole('button', { name: '文件库' }).click()
+  await page.getByRole('button', { name: '添加文件模板' }).click()
+  await page.getByRole('textbox', { name: '文件名称' }).fill('服务协议')
+  await page.locator('.modal-card button[type="submit"]').click()
+  await mockPicker(sourceDoc)
+  await page.locator('.library-table tbody tr').first().getByRole('button', { name: /操作$/ }).click()
+  await page.getByRole('button', { name: '导入模板', exact: true }).click()
+
+  await nav.getByRole('button', { name: '项目', exact: true }).click()
+  await page.getByRole('button', { name: '新建项目' }).first().click()
+  await page.getByRole('textbox', { name: '项目名称' }).fill('保护历史版本项目D')
+  await page.getByRole('textbox', { name: '客户名称' }).fill('明月客户')
+  await page.getByRole('textbox', { name: '负责人' }).fill('周七')
+  await page.locator('.modal-card button[type="submit"]').click()
+  await page.getByRole('button', { name: '新建事项' }).first().click()
+  await page.getByRole('textbox', { name: '事项名称' }).fill('协议签署')
+  await page.locator('.template-check input').first().check()
+  await page.locator('.modal-card button[type="submit"]').click()
+
+  const drawer = page.locator('.event-drawer')
+  const banner = drawer.locator('.edit-session-banner')
+  const projectFolder = path.join(projectsDir, '保护历史版本项目D')
+  const editingDir = path.join(projectFolder, '.workpack', 'editing')
+
+  // 1. Subfolder Save-As during edit: commit original must preserve nested Save-As file byte-for-byte.
+  await drawer.getByRole('button', { name: '基于模板编辑' }).click()
+  await expect.poll(async () => {
+    await banner.getByRole('button', { name: '刷新状态' }).click()
+    return await banner.textContent()
+  }, { timeout: 5000 }).toContain('已检测到修改')
+
+  const firstSessionDir = path.join(editingDir, fs.readdirSync(editingDir)[0])
+  const nestedCommitSaveAs = path.join(firstSessionDir, '最终稿', '最新协议.docx')
+  fs.mkdirSync(path.dirname(nestedCommitSaveAs), { recursive: true })
+  fs.writeFileSync(nestedCommitSaveAs, 'NESTED-SAVE-AS-COMMIT-KEEP', 'utf8')
+
+  await banner.getByRole('button', { name: '刷新状态' }).click()
+  await expect(banner).toContainText('检测到另存件')
+  await banner.getByRole('button', { name: '保存到项目' }).click()
+  await expect(page.getByRole('alert')).toContainText('最终稿/最新协议.docx')
+  expect(fs.existsSync(nestedCommitSaveAs)).toBe(true)
+
+  await banner.getByRole('combobox', { name: '选择要提交的稿件' }).selectOption('协议模板.docx')
+  await banner.getByRole('button', { name: '保存到项目' }).click()
+  await expect(banner).toHaveCount(0)
+  expect(fs.existsSync(nestedCommitSaveAs)).toBe(true)
+  expect(fs.readFileSync(nestedCommitSaveAs, 'utf8')).toBe('NESTED-SAVE-AS-COMMIT-KEEP')
+
+  // 2. Subfolder Save-As during discard: discarding session must NOT delete the nested Save-As file.
+  const existingDirs = new Set(fs.readdirSync(editingDir))
+  await drawer.getByRole('button', { name: '基于模板编辑' }).click()
+  await expect(banner).toBeVisible()
+  const secondSessionName = fs.readdirSync(editingDir).find(name => !existingDirs.has(name))!
+  const secondSessionDir = path.join(editingDir, secondSessionName)
+  const secondTrackedDraft = path.join(secondSessionDir, '协议模板.docx')
+  const nestedDiscardSaveAs = path.join(secondSessionDir, '最终稿', '放弃保留协议.docx')
+  fs.mkdirSync(path.dirname(nestedDiscardSaveAs), { recursive: true })
+  fs.writeFileSync(nestedDiscardSaveAs, 'NESTED-SAVE-AS-DISCARD-KEEP', 'utf8')
+
+  page.once('dialog', dialog => { void dialog.accept() })
+  await banner.getByRole('button', { name: '放弃' }).click()
+  await expect(banner).toHaveCount(0)
+  expect(fs.existsSync(secondTrackedDraft)).toBe(false)
+  expect(fs.existsSync(nestedDiscardSaveAs)).toBe(true)
+  expect(fs.readFileSync(nestedDiscardSaveAs, 'utf8')).toBe('NESTED-SAVE-AS-DISCARD-KEEP')
+
+  // 3. Publish V2 via 编辑新版本 from the matter drawer, then verify BOTH historical V1 and current V2
+  // open via isolated read-only preview copies (never the live project folder files).
+  const v1Row = drawer.locator('.document-attachment', { hasText: '产出 V1' })
+  await expect(v1Row).toBeVisible()
+  await v1Row.getByRole('button', { name: /附件操作$/ }).click()
+  await drawer.getByRole('button', { name: '编辑新版本', exact: true }).click()
+  await expect(banner).toBeVisible()
+  await expect.poll(async () => {
+    await banner.getByRole('button', { name: '刷新状态' }).click()
+    return await banner.textContent()
+  }, { timeout: 5000 }).toContain('已检测到修改')
+  await banner.getByRole('button', { name: '保存到项目' }).click()
+  await expect(banner).toHaveCount(0)
+
+  const historicalV1Row = drawer.locator('.document-attachment', { hasText: '历史 V1' })
+  const currentV2Row = drawer.locator('.document-attachment', { hasText: '产出 V2' })
+  await expect(historicalV1Row).toBeVisible()
+  await expect(currentV2Row).toBeVisible()
+
+  await application.evaluate(({ shell }) => {
+    const opened: string[] = []
+    ;(globalThis as Record<string, unknown>).__workpackOpenedPaths = opened
+    Object.defineProperty(shell, 'openPath', {
+      configurable: true,
+      value: async (target: string) => {
+        opened.push(target)
+        return ''
+      }
+    })
+  })
+
+  await historicalV1Row.getByRole('button', { name: '打开', exact: true }).click()
+  await currentV2Row.getByRole('button', { name: '打开', exact: true }).click()
+
+  const openedPaths = await application.evaluate(() => (globalThis as Record<string, unknown>).__workpackOpenedPaths as string[])
+  expect(openedPaths).toHaveLength(2)
+  for (const openedPath of openedPaths) {
+    expect(openedPath.startsWith(projectFolder)).toBe(false)
+    expect(path.basename(path.dirname(openedPath))).toMatch(/^workpack-output-preview-/)
+    expect(fs.existsSync(openedPath)).toBe(true)
+  }
+
+  const v1PreviewText = fs.readFileSync(openedPaths[0], 'utf8')
+  const v2PreviewText = fs.readFileSync(openedPaths[1], 'utf8')
+  expect(v1PreviewText).toContain('BASE-AGREEMENT-TEMPLATE')
+  expect(v2PreviewText).toContain('BASE-AGREEMENT-TEMPLATE')
+  expect(v2PreviewText.length).toBeGreaterThan(v1PreviewText.length)
+})
+

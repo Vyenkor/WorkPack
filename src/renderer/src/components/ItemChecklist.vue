@@ -45,8 +45,35 @@ function itemSessions(itemId: string) {
   return props.editSessions.filter(session => session.itemId === itemId)
 }
 
-function outputForAttachment(attachmentId: string) {
-  return props.outputs.find(output => output.attachmentId === attachmentId) ?? null
+function outputVersionForAttachment(attachmentId: string) {
+  for (const output of props.outputs) {
+    const version = output.versions.find(entry => entry.attachmentId === attachmentId)
+    if (version) {
+      return {
+        output,
+        version,
+        isCurrent: output.attachmentId === attachmentId && version.version === output.currentVersion
+      }
+    }
+    if (output.attachmentId === attachmentId) {
+      return {
+        output,
+        version: {
+          id: output.id,
+          outputId: output.id,
+          version: output.currentVersion,
+          attachmentId: output.attachmentId,
+          fileName: output.fileName,
+          path: output.path,
+          sha256: output.sha256,
+          exists: output.exists,
+          createdAt: output.updatedAt
+        },
+        isCurrent: true
+      }
+    }
+  }
+  return null
 }
 
 function editorName(editorId: string) {
@@ -64,7 +91,7 @@ function sessionBadge(session: EditSession) {
 function sessionHint(session: EditSession) {
   if (!session.fileExists && !session.extraFiles.length) return '追踪的草稿文件已不存在，请放弃该草稿后重新发起编辑。'
   if (session.locked) return '文档正在外部编辑器中占用，请先保存（Ctrl+S）并关闭文档后再点击「保存到项目」。'
-  if (session.extraFiles.length) return '检测到同目录存在另存文件，请先明确选择要提交的稿件；未提交的其他另存件会保留在草稿目录中。'
+  if (session.extraFiles.length) return '检测到草稿目录中存在另存文件，请先明确选择要提交的稿件；未提交的其他另存件会保留在草稿目录中。'
   if (session.modified) return session.outputId ? '已检测到修改，保存后将作为该产出的新版本入库；旧版本文件不受影响。' : '已检测到修改，可保存为项目产出；模板原件不受影响。'
   return '请直接保存当前追踪文件（Ctrl+S）并关闭编辑器；若使用了「另存为」更改路径，请手动上传新文件。'
 }
@@ -115,7 +142,7 @@ function toggle(id: string, event: Event) {
           </div>
         </div>
       </div>
-      <div class="document-attachments"><div v-for="file in item.attachments" :key="file.id" class="document-attachment"><UiIcon name="file" /><button class="attachment-name" :title="outputForAttachment(file.id) ? '以只读副本打开，不修改已登记版本' : file.path" :disabled="busy || !file.exists" @click="emit('open', file.id)">{{ file.name }}</button><span v-if="outputForAttachment(file.id)" class="tag green">产出 V{{ outputForAttachment(file.id)!.currentVersion }}</span><span v-if="!file.exists" class="file-warning">文件失效</span><button v-if="!file.exists" class="link" :disabled="busy" @click="emit('relocate', file.id)">重新定位</button><button v-else class="button secondary small" :disabled="busy" @click="emit('open', file.id)">打开</button><ActionMenu :label="`${file.name}附件操作`" :disabled="busy"><template v-if="file.exists && outputForAttachment(file.id)"><button @click="emit('startOutputEdit', outputForAttachment(file.id)!.id)"><UiIcon name="edit" />编辑新版本</button><button v-for="editor in specificEditors" :key="editor.id" @click="emit('startOutputEdit', outputForAttachment(file.id)!.id, editor.id)"><UiIcon name="edit" />用 {{ editor.name }} 编辑新版本</button><hr></template><template v-else-if="file.exists"><button @click="emit('startAttachmentEdit', file.id)"><UiIcon name="edit" />新建副本编辑</button><button v-for="editor in specificEditors" :key="editor.id" @click="emit('startAttachmentEdit', file.id, editor.id)"><UiIcon name="edit" />用 {{ editor.name }} 编辑副本</button><hr></template><button @click="emit('relocate', file.id)">重新定位</button><button class="danger" @click="emit('detach', file.id)">移除附件</button></ActionMenu></div><div v-if="!item.attachments.length" class="document-attachment"><UiIcon name="file" /><span class="attachment-name muted">未上传</span><button class="button secondary small" :disabled="busy" @click="emit('upload', item.id)"><UiIcon name="upload" />上传</button></div></div>
+      <div class="document-attachments"><div v-for="file in item.attachments" :key="file.id" class="document-attachment"><UiIcon name="file" /><button class="attachment-name" :title="outputVersionForAttachment(file.id) ? '以只读副本打开，不修改已登记版本' : file.path" :disabled="busy || !file.exists" @click="emit('open', file.id)">{{ file.name }}</button><span v-if="outputVersionForAttachment(file.id)" class="tag" :class="outputVersionForAttachment(file.id)!.isCurrent ? 'green' : 'neutral'">{{ outputVersionForAttachment(file.id)!.isCurrent ? `产出 V${outputVersionForAttachment(file.id)!.version.version}` : `历史 V${outputVersionForAttachment(file.id)!.version.version}` }}</span><span v-if="!file.exists" class="file-warning">文件失效</span><button v-if="!file.exists" class="link" :disabled="busy" @click="emit('relocate', file.id)">重新定位</button><button v-else class="button secondary small" :disabled="busy" @click="emit('open', file.id)">打开</button><ActionMenu :label="`${file.name}附件操作`" :disabled="busy"><template v-if="file.exists && outputVersionForAttachment(file.id)"><button @click="emit('startOutputEdit', outputVersionForAttachment(file.id)!.output.id)"><UiIcon name="edit" />编辑新版本</button><button v-for="editor in specificEditors" :key="editor.id" @click="emit('startOutputEdit', outputVersionForAttachment(file.id)!.output.id, editor.id)"><UiIcon name="edit" />用 {{ editor.name }} 编辑新版本</button><hr></template><template v-else-if="file.exists"><button @click="emit('startAttachmentEdit', file.id)"><UiIcon name="edit" />新建副本编辑</button><button v-for="editor in specificEditors" :key="editor.id" @click="emit('startAttachmentEdit', file.id, editor.id)"><UiIcon name="edit" />用 {{ editor.name }} 编辑副本</button><hr></template><button @click="emit('relocate', file.id)">重新定位</button><button class="danger" @click="emit('detach', file.id)">移除附件</button></ActionMenu></div><div v-if="!item.attachments.length" class="document-attachment"><UiIcon name="file" /><span class="attachment-name muted">未上传</span><button class="button secondary small" :disabled="busy" @click="emit('upload', item.id)"><UiIcon name="upload" />上传</button></div></div>
     </article>
     <div v-if="!items.length" class="empty compact">暂无文件项</div>
   </div>

@@ -18,9 +18,14 @@ export interface EditSession {
   extraFiles: string[]
   createdAt: string; updatedAt: string
 }
+export interface OutputVersion {
+  id: string; outputId: string; version: number; attachmentId: string | null
+  fileName: string; path: string; sha256: string; exists: boolean; createdAt: string
+}
 export interface ProjectOutput {
   id: string; projectId: string; eventId: string; itemId: string; attachmentId: string | null
   name: string; fileName: string; path: string; sha256: string; currentVersion: number; exists: boolean
+  versions: OutputVersion[]
   createdAt: string; updatedAt: string
 }
 export interface StartTemplateEditInput { itemId?: string; eventId?: string; templateId?: string; editorId?: string; fileName?: string }

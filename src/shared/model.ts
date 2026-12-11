@@ -6,7 +6,44 @@ export interface Attachment extends Asset { itemId: string; createdAt: string }
 export interface Item { id: string; eventId: string; name: string; note: string; attachments: Attachment[]; tasks: DocumentTask[]; templateId: string | null }
 export interface BusinessEvent { id: string; projectId: string; templateId: string; templateIds: string[]; name: string; date: string; owner: string; items: Item[] }
 export interface Project { id: string; name: string; customer: string; contact: string; owner: string; note: string; folder: string; folderExists: boolean; events: BusinessEvent[] }
-export interface Snapshot { projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState }
+export type EditorKind = 'system' | 'word' | 'wps' | 'onlyoffice' | 'libreoffice' | 'custom'
+export interface DetectedEditor { id: string; kind: EditorKind; name: string; executablePath: string | null; available: boolean; source: 'system' | 'registry' | 'path' | 'custom' }
+export interface EditorPreference { preferredEditorId: string; customEditorPath: string }
+export type EditSourceKind = 'template' | 'attachment' | 'output'
+export interface EditSession {
+  id: string; projectId: string; eventId: string; itemId: string
+  sourceKind: EditSourceKind; sourceId: string; outputId: string | null
+  fileName: string; draftPath: string; draftFullPath: string; editorId: string
+  initialSha256: string; currentSha256: string; modified: boolean; locked: boolean; fileExists: boolean
+  extraFiles: string[]
+  createdAt: string; updatedAt: string
+}
+export type OutputVersionStatus = 'confirmed' | 'unverified' | 'missing'
+export interface OutputVersion {
+  id: string; outputId: string; version: number; attachmentId: string | null
+  fileName: string; path: string; sha256: string; exists: boolean; contentMismatch: boolean; status: OutputVersionStatus; reversible: boolean; createdAt: string
+}
+export interface ProjectOutput {
+  id: string; projectId: string; eventId: string; itemId: string; attachmentId: string | null
+  name: string; fileName: string; path: string; sha256: string; currentVersion: number; exists: boolean; contentMismatch: boolean
+  versions: OutputVersion[]; pendingVersions: number[]
+  createdAt: string; updatedAt: string
+}
+export function formatOutputVersion(version: number): string {
+  return `Version ${version}`
+}
+export type ResolveOutputVersionInput =
+  | { action: 'confirm'; versionId: string }
+  | { action: 'unlink'; versionId: string }
+  | { action: 'assign'; outputId: string; version: number; attachmentId: string }
+  | { action: 'dismiss'; outputId: string; version: number }
+export interface BackupReconcileResult { confirmed: number; revoked: number; mismatched: number; remainingPending: number }
+export interface StartTemplateEditInput { itemId?: string; eventId?: string; templateId?: string; editorId?: string; fileName?: string }
+export interface StartAttachmentEditInput { attachmentId: string; editorId?: string }
+export interface StartOutputEditInput { outputId: string; versionId?: string; editorId?: string }
+export interface ReopenEditSessionInput { sessionId: string; editorId?: string }
+export interface CommitEditSessionInput { sessionId: string; selectedFile?: string; targetName?: string; completePrepTask?: boolean }
+export interface Snapshot { projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState; editSessions: EditSession[]; outputs: ProjectOutput[] }
 export interface StorageLocations { project: string; template: string; workspace: string }
 export interface StorageChangeResult { locations: StorageLocations; unavailable: (keyof StorageLocations)[]; warning?: string }
 export interface ProjectInput { id?: string; name: string; customer: string; contact: string; owner: string; note: string }
@@ -15,6 +52,7 @@ export interface EventUpdateInput { id: string; projectId: string; name: string;
 export interface ItemInput { id?: string; eventId: string; name: string; note: string }
 export interface WorkPackAPI {
   snapshot(): Promise<Snapshot>
+  checkEventOutputContents(eventId: string | null): Promise<ProjectOutput[]>
   copyPath(value: string): Promise<void>
   savePendingView(input: PendingViewState): Promise<PendingViewState>
   saveProject(input: ProjectInput): Promise<string>
@@ -31,7 +69,10 @@ export interface WorkPackAPI {
   deleteItem(id: string): Promise<void>
   importAttachments(id: string): Promise<boolean>
   openAttachment(id: string): Promise<void>
+  openOutput(id: string): Promise<void>
+  openOutputVersion(id: string): Promise<void>
   relocateAttachment(id: string): Promise<boolean>
+  relocateOutputVersion(id: string): Promise<boolean>
   removeAttachment(id: string): Promise<void>
   saveLibraryCategory(input: { id?: string; name: string }): Promise<void>
   deleteLibraryCategory(id: string): Promise<void>
@@ -43,6 +84,20 @@ export interface WorkPackAPI {
   storageLocations(): Promise<StorageLocations>
   unavailableStorage(): Promise<(keyof StorageLocations)[]>
   chooseStorageLocation(kind: keyof StorageLocations): Promise<StorageChangeResult | null>
+  detectEditors(): Promise<DetectedEditor[]>
+  editorPreference(): Promise<EditorPreference>
+  saveEditorPreference(input: EditorPreference): Promise<EditorPreference>
+  chooseCustomEditor(): Promise<string | null>
+  startTemplateEdit(input: StartTemplateEditInput): Promise<EditSession>
+  startAttachmentEdit(input: StartAttachmentEditInput): Promise<EditSession>
+  startOutputEdit(input: StartOutputEditInput): Promise<EditSession>
+  reopenEditSession(input: ReopenEditSessionInput): Promise<EditSession>
+  refreshEditSession(sessionId: string): Promise<EditSession>
+  commitEditSession(input: CommitEditSessionInput): Promise<void>
+  discardEditSession(sessionId: string): Promise<void>
+  resolveOutputVersion(input: ResolveOutputVersionInput): Promise<void>
+  reconcileOutputHistoryFromBackup(): Promise<BackupReconcileResult | null>
+  onEditSessionChanged(listener: (session: EditSession) => void): () => void
 }
 /** `YYYY-MM-DD` on the user's calendar. `toISOString()` gives the UTC date instead. */
 export function localDateInput(date = new Date()) {
@@ -138,4 +193,24 @@ export function groupPendingRows<T extends { project: Pick<Project, 'id' | 'name
     else { const group = { key, label, rows: [row] }; index.set(key, group); groups.push(group) }
   }
   return groups
+}
+export const EDITOR_PREFERENCE_KEY = 'editor.preference'
+export function defaultEditorPreference(): EditorPreference {
+  return { preferredEditorId: 'system', customEditorPath: '' }
+}
+export function parseEditorPreference(raw: unknown): EditorPreference {
+  const fallback = defaultEditorPreference()
+  let parsed: unknown = raw
+  if (typeof raw === 'string') { try { parsed = JSON.parse(raw) } catch { return fallback } }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fallback
+  const record = parsed as Record<string, unknown>
+  const preferredEditorId = storedString(record.preferredEditorId).trim() || fallback.preferredEditorId
+  const customEditorPath = storedString(record.customEditorPath).trim()
+  return { preferredEditorId, customEditorPath }
+}
+export function serializeEditorPreference(preference: EditorPreference) {
+  return JSON.stringify(parseEditorPreference(preference))
+}
+export function isWordDocumentName(fileName: string) {
+  return /\.(docx?|rtf|odt|wps)$/i.test(fileName.trim())
 }

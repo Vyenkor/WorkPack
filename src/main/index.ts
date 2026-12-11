@@ -2,11 +2,15 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
+import { EditSessionManager } from './edit-session'
+import { EditorDetector } from './editor-detector'
 import { WorkPackService } from './service'
 import { StorageManager, WorkspaceMissingError, type StorageKind, type WorkspaceRecovery } from './storage'
 
 let service: WorkPackService
 let storage: StorageManager
+let editorDetector: EditorDetector
+let editSessions: EditSessionManager
 let window: BrowserWindow
 const stringId = z.string().uuid()
 // The test instance uses an isolated local database and never touches production data.
@@ -17,6 +21,11 @@ function validRendererFrame(url: string) {
   if (!devURL) return url === pathToFileURL(rendererFile).href
   try { return new URL(url).origin === new URL(devURL).origin }
   catch { return false }
+}
+
+async function openWithSystem(file: string) {
+  const error = await shell.openPath(file)
+  if (error) throw new Error(`无法打开：${error}`)
 }
 
 function registerIPC() {
@@ -38,25 +47,58 @@ function registerIPC() {
     const result = await dialog.showOpenDialog(window, { title: '选择需要导入的文件', properties: multiple ? ['openFile', 'multiSelections'] : ['openFile'] })
     return result.canceled ? [] : result.filePaths
   }
-  const open = async (file: string) => { const error = await shell.openPath(file); if (error) throw new Error(`无法打开：${error}`) }
+  const selectExecutable = async () => {
+    const filters = process.platform === 'win32' ? [{ name: '应用程序', extensions: ['exe'] }] : undefined
+    const result = await dialog.showOpenDialog(window, { title: '选择编辑器程序', properties: ['openFile'], filters })
+    return result.canceled ? null : result.filePaths[0]
+  }
+  const selectBackupDatabase = async () => {
+    const result = await dialog.showOpenDialog(window, {
+      title: '选择用于核对版本的 WorkPack 备份',
+      properties: ['openFile'],
+      filters: [{ name: 'SQLite 数据库备份', extensions: ['sqlite', 'db'] }]
+    })
+    return result.canceled ? null : result.filePaths[0]
+  }
   handle('snapshot', () => service.snapshot())
+  handle('checkEventOutputContents', value => service.checkEventOutputContents(stringId.nullable().parse(value)))
   handle('copyPath', value => { clipboard.writeText(z.string().min(1).max(32768).refine(text => !text.includes('\0')).parse(value)) })
   handle('savePendingView', value => service.savePendingView(value))
   handle('saveProject', input => service.saveProject(input))
-  handle('deleteProject', value => { stringId.parse(value); service.deleteProject(value) })
+  handle('deleteProject', value => { stringId.parse(value); service.deleteProject(value); editSessions?.pruneWatchers() })
   handle('relocateProject', async value => { stringId.parse(value); const folder = await selectFolder(); if (!folder) return false; service.relocateProject(value, folder); return true })
-  handle('openProject', value => open(service.projectPath(stringId.parse(value))))
+  handle('openProject', value => openWithSystem(service.projectPath(stringId.parse(value))))
   handle('deleteLibraryFile', value => service.deleteLibraryFile(stringId.parse(value)))
   handle('importLibraryFile', async value => { stringId.parse(value); const files = await selectFiles(false); if (!files.length) return false; service.importLibraryFile(value, files); return true })
   handle('removeTemplateAsset', value => service.removeTemplateAsset(stringId.parse(value)))
   handle('exportTemplates', async value => { z.array(stringId).min(1).parse(value); const folder = await selectFolder(); return folder ? service.exportTemplates(value, folder) : 0 })
   handle('updateEvent', value => service.updateEvent(value))
-  handle('deleteEvent', value => { stringId.parse(value); service.deleteEvent(value) })
+  handle('deleteEvent', value => { stringId.parse(value); service.deleteEvent(value); editSessions?.pruneWatchers() })
   handle('saveItem', value => service.saveItem(value))
-  handle('deleteItem', value => service.deleteItem(stringId.parse(value)))
+  handle('deleteItem', value => { service.deleteItem(stringId.parse(value)); editSessions?.pruneWatchers() })
   handle('importAttachments', async value => { stringId.parse(value); const files = await selectFiles(); if (!files.length) return false; service.importAttachments(value, files); return true })
-  handle('openAttachment', value => open(service.attachmentPath(stringId.parse(value))))
+  handle('openAttachment', async value => {
+    const attachmentId = stringId.parse(value)
+    const registeredVersion = service.outputVersionForAttachment(attachmentId)
+    if (registeredVersion) { await editSessions.openOutputVersionPreview(registeredVersion.id); return }
+    const registered = service.outputForAttachment(attachmentId)
+    if (registered) { await editSessions.openOutputPreview(registered.id); return }
+    if (service.attachmentNeedsReadOnlyPreview(attachmentId)) {
+      await editSessions.openAttachmentPreview(attachmentId)
+      return
+    }
+    await openWithSystem(service.attachmentPath(attachmentId))
+  })
+  handle('openOutput', async value => { await editSessions.openOutputPreview(stringId.parse(value)) })
+  handle('openOutputVersion', async value => { await editSessions.openOutputVersionPreview(stringId.parse(value)) })
   handle('relocateAttachment', async value => { stringId.parse(value); const files = await selectFiles(false); if (!files.length) return false; service.relocateAttachment(value, files[0]); return true })
+  handle('relocateOutputVersion', async value => {
+    stringId.parse(value)
+    const files = await selectFiles(false)
+    if (!files.length) return false
+    service.relocateOutputVersion(value, files[0])
+    return true
+  })
   handle('removeAttachment', value => service.removeAttachment(stringId.parse(value)))
   handle('saveLibraryCategory', value => service.saveLibraryCategory(value))
   handle('deleteLibraryCategory', value => service.deleteLibraryCategory(stringId.parse(value)))
@@ -72,7 +114,41 @@ function registerIPC() {
     const folder = await selectFolder()
     if (!folder) return null
     try { return await storage.change(kind, folder) }
-    finally { service = storage.service }
+    finally {
+      service = storage.service
+      editSessions?.rebindService(service)
+    }
+  })
+  handle('detectEditors', () => editorDetector.detect(service.editorPreference()))
+  handle('editorPreference', () => service.editorPreference())
+  handle('saveEditorPreference', value => service.saveEditorPreference(value))
+  handle('chooseCustomEditor', () => selectExecutable())
+  handle('startTemplateEdit', value => editSessions.startTemplateEdit(value))
+  handle('startAttachmentEdit', value => editSessions.startAttachmentEdit(z.object({
+    attachmentId: stringId,
+    editorId: z.string().trim().max(64).optional()
+  }).parse(value)))
+  handle('startOutputEdit', value => editSessions.startOutputEdit(z.object({
+    outputId: stringId,
+    versionId: stringId.optional(),
+    editorId: z.string().trim().max(64).optional()
+  }).parse(value)))
+  handle('reopenEditSession', value => editSessions.reopen(z.object({
+    sessionId: stringId,
+    editorId: z.string().trim().max(64).optional()
+  }).parse(value)))
+  handle('refreshEditSession', value => editSessions.probe(stringId.parse(value)))
+  handle('commitEditSession', value => editSessions.commit(z.object({
+    sessionId: stringId,
+    selectedFile: z.string().trim().max(1024).optional(),
+    targetName: z.string().trim().max(255).optional(),
+    completePrepTask: z.boolean().optional()
+  }).parse(value)))
+  handle('discardEditSession', value => editSessions.discard(stringId.parse(value)))
+  handle('resolveOutputVersion', value => service.resolveOutputVersion(value))
+  handle('reconcileOutputHistoryFromBackup', async () => {
+    const backup = await selectBackupDatabase()
+    return backup ? service.reconcileOutputHistoryFromBackup(backup) : null
   })
 }
 
@@ -113,6 +189,10 @@ if (!hasInstanceLock) {
     if (!opened) { app.quit(); return }
     storage = opened
     service = storage.service
+    editorDetector = new EditorDetector({ openWithSystem })
+    editSessions = new EditSessionManager(service, editorDetector, session => {
+      if (window && !window.isDestroyed()) window.webContents.send('workpack:edit-session-updated', session)
+    })
     window = new BrowserWindow({
       title: 'WorkPack', width: 1440, height: 960, minWidth: 1050, minHeight: 700,
       icon: path.join(__dirname, '../renderer/icon.png'),
@@ -124,11 +204,16 @@ if (!hasInstanceLock) {
     window.webContents.on('will-navigate', event => event.preventDefault())
     window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     window.webContents.session.setPermissionCheckHandler(() => false)
+    window.on('focus', () => { void editSessions.probeAll() })
     registerIPC()
+    editSessions.restoreWatchers()
     window.once('ready-to-show', () => window.show())
     if (devURL) window.loadURL(devURL)
     else window.loadFile(rendererFile)
   }).catch(error => { dialog.showErrorBox('WorkPack 启动失败', String(error)); app.quit() })
 }
 app.on('window-all-closed', () => app.quit())
-app.on('will-quit', () => service?.close())
+app.on('will-quit', () => {
+  editSessions?.close()
+  service?.close()
+})

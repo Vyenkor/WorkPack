@@ -1,0 +1,1301 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EditSessionManager, isEditorLockFileName, normalizeDraftFileName } from '../src/main/edit-session'
+import { EditorDetector } from '../src/main/editor-detector'
+import { WorkPackService } from '../src/main/service'
+import { fileDigest } from '../src/main/storage'
+
+let root: string
+let dataDir: string
+let projectRoot: string
+let service: WorkPackService
+
+function makeFixture() {
+  const sourceTemplate = path.join(root, '合同模板.docx')
+  fs.writeFileSync(sourceTemplate, Buffer.from('TEMPLATE-ORIGINAL-CONTENT-V1'))
+
+  service.saveLibraryFile({ name: '交付合同', purpose: '合同模板' })
+  const templateId = service.snapshot().templates[0].id
+  service.importLibraryFile(templateId, [sourceTemplate])
+
+  const projectId = service.saveProject({ name: '测试项目A', customer: '客户甲', contact: '', owner: '张三', note: '' })
+  const eventId = service.createLibraryEvent({ projectId, templateIds: [templateId], name: '设备交付', date: '2026-12-09', owner: '张三' })
+  const snapshot = service.snapshot()
+  const project = snapshot.projects[0]
+  const item = project.events[0].items[0]
+  const templateAssetPath = path.join(service.templateRoot, snapshot.templates[0].assets[0].path)
+  return { templateId, projectId, eventId, itemId: item.id, projectFolder: project.folder, templateAssetPath }
+}
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-edit-session-'))
+  dataDir = path.join(root, 'data')
+  projectRoot = path.join(root, 'projects')
+  fs.mkdirSync(projectRoot, { recursive: true })
+  service = new WorkPackService(dataDir, undefined, { projectRoot })
+})
+
+afterEach(() => {
+  service?.close()
+  fs.rmSync(root, { recursive: true, force: true })
+})
+
+describe('EditSessionManager', () => {
+  it('recognizes MS Word, WPS, and ONLYOFFICE lock filenames and preserves source extensions on rename', () => {
+    expect(isEditorLockFileName('~$合同模板.docx')).toBe(true)
+    expect(isEditorLockFileName('.~合同模板.docx')).toBe(true)
+    expect(isEditorLockFileName('.~lock.合同模板.docx#')).toBe(true)
+    expect(isEditorLockFileName('合同模板.docx')).toBe(false)
+
+    expect(normalizeDraftFileName('项目A合同', '合同模板.docx')).toBe('项目A合同.docx')
+    expect(normalizeDraftFileName('项目A合同.DOCX', '合同模板.docx')).toBe('项目A合同.docx')
+    expect(normalizeDraftFileName('项目A合同 v1.2', '合同模板.docx')).toBe('项目A合同 v1.2.docx')
+    expect(() => normalizeDraftFileName('项目A合同.pdf', '合同模板.docx')).toThrow(/请保留 \.docx 扩展名/)
+    expect(() => normalizeDraftFileName('项目A合同.txt', '合同模板.docx')).toThrow(/请保留 \.docx 扩展名/)
+    expect(() => normalizeDraftFileName('.docx', '合同模板.docx')).toThrow(/请输入文件名/)
+  })
+
+  it('edits template via isolated project draft, blocks locked/unsaved commits, saves searchable output, and preserves template original', async () => {
+    const fixture = makeFixture()
+    const originalTemplateHash = await fileDigest(fixture.templateAssetPath)
+    const launchedFiles: string[] = []
+
+    const detector = new EditorDetector({
+      openWithSystem: async filePath => { launchedFiles.push(filePath) }
+    })
+    const manager = new EditSessionManager(service, detector, undefined, { debounceMs: 50 })
+    try {
+      const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      expect(launchedFiles).toHaveLength(1)
+      const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
+      expect(launchedFiles[0]).toBe(draftFullPath)
+      expect(session.draftFullPath).toBe(draftFullPath)
+      expect(launchedFiles[0]).not.toBe(fixture.templateAssetPath)
+      expect(session.modified).toBe(false)
+
+      // 1. Attempting to commit before any external save (or after Save-As to another file) must fail cleanly.
+      const saveAsExtra = path.join(path.dirname(draftFullPath), '另存副本.docx')
+      fs.writeFileSync(saveAsExtra, Buffer.from('SAVED-ELSEWHERE'))
+      await expect(manager.commit({ sessionId: session.id, completePrepTask: true }))
+        .rejects.toThrow(path.basename(saveAsExtra))
+      fs.unlinkSync(saveAsExtra)
+      await expect(manager.commit({ sessionId: session.id, completePrepTask: true }))
+        .rejects.toThrow('草稿内容未变')
+      expect(service.listEditSessions()).toHaveLength(1)
+      expect(service.snapshot().projects[0].events[0].items[0].tasks[0].done).toBe(false)
+      expect(service.snapshot().outputs).toHaveLength(0)
+
+      // 2. Simulate Word/WPS atomic replace save while lock file is still held.
+      const lockFile = path.join(path.dirname(draftFullPath), '~$合同模板.docx')
+      fs.writeFileSync(lockFile, 'lock')
+      const tempFile = path.join(path.dirname(draftFullPath), 'word-save.tmp')
+      fs.writeFileSync(tempFile, Buffer.from('PROJECT-A-CUSTOMIZED-CONTRACT'))
+      fs.renameSync(tempFile, draftFullPath)
+
+      const lockedProbe = await manager.probe(session.id)
+      expect(lockedProbe.locked).toBe(true)
+      expect(lockedProbe.modified).toBe(true)
+
+      // Attempting to commit while document is locked MUST fail and keep draft/session/task intact.
+      await expect(manager.commit({ sessionId: session.id, completePrepTask: true }))
+        .rejects.toThrow(/文档占用中/)
+      expect(fs.existsSync(draftFullPath)).toBe(true)
+      expect(service.listEditSessions()).toHaveLength(1)
+      expect(service.snapshot().projects[0].events[0].items[0].tasks[0].done).toBe(false)
+      expect(service.snapshot().outputs).toHaveLength(0)
+
+      // 3. Release lock file and commit successfully.
+      fs.unlinkSync(lockFile)
+      expect((await manager.probe(session.id)).locked).toBe(false)
+      await manager.commit({ sessionId: session.id, completePrepTask: true })
+
+      // Draft directory is cleaned up and DB session is removed.
+      expect(fs.existsSync(path.dirname(draftFullPath))).toBe(false)
+      expect(service.listEditSessions()).toHaveLength(0)
+
+      // New edited file is saved inside project folder AND registered in snapshot.outputs.
+      const after = service.snapshot()
+      const item = after.projects[0].events[0].items[0]
+      expect(item.attachments).toHaveLength(2)
+      const savedAttachment = item.attachments[1]
+      const savedFullPath = path.join(fixture.projectFolder, savedAttachment.path)
+      expect(fs.readFileSync(savedFullPath, 'utf8')).toBe('PROJECT-A-CUSTOMIZED-CONTRACT')
+      expect(item.tasks.find(task => task.position === 0)?.done).toBe(true)
+
+      expect(after.outputs).toHaveLength(1)
+      const output = after.outputs[0]
+      expect(output.projectId).toBe(fixture.projectId)
+      expect(output.eventId).toBe(fixture.eventId)
+      expect(output.itemId).toBe(fixture.itemId)
+      expect(output.attachmentId).toBe(savedAttachment.id)
+      expect(output.currentVersion).toBe(1)
+      expect(output.exists).toBe(true)
+      expect(service.outputPath(output.id)).toBe(savedFullPath)
+
+      // Updating event date keeps output path valid.
+      service.updateEvent({ id: fixture.eventId, projectId: fixture.projectId, name: '设备交付', date: '2026-12-10', owner: '张三' })
+      expect(service.snapshot().outputs[0].exists).toBe(true)
+      expect(fs.readFileSync(service.outputPath(output.id), 'utf8')).toBe('PROJECT-A-CUSTOMIZED-CONTRACT')
+
+      // Template original remains byte-for-byte identical.
+      expect(await fileDigest(fixture.templateAssetPath)).toBe(originalTemplateHash)
+    } finally {
+      manager.close()
+    }
+  })
+
+  it('rolls back newly created item and tasks when editor detection or rename validation fails from File Library', async () => {
+    const fixture = makeFixture()
+    const secondTemplateSource = path.join(root, '验收单.docx')
+    fs.writeFileSync(secondTemplateSource, Buffer.from('ACCEPTANCE-TEMPLATE'))
+    service.saveLibraryFile({ name: '现场验收单', purpose: '验收用' })
+    const secondTemplateId = service.snapshot().templates.find(t => t.name === '现场验收单')!.id
+    service.importLibraryFile(secondTemplateId, [secondTemplateSource])
+
+    // 1. Unavailable editor chosen from File Library must fail BEFORE leaving any item or task behind.
+    const unavailableDetector = new EditorDetector({
+      platform: 'win32',
+      env: {},
+      existsFile: () => false,
+      queryRegistry: async () => null
+    })
+    const unavailableManager = new EditSessionManager(service, unavailableDetector)
+    await expect(unavailableManager.startTemplateEdit({
+      eventId: fixture.eventId,
+      templateId: secondTemplateId,
+      editorId: 'wps'
+    })).rejects.toThrow(/WPS Office 文字 不可用/)
+    expect(service.snapshot().projects[0].events[0].items).toHaveLength(1)
+    expect(service.listEditSessions()).toHaveLength(0)
+    unavailableManager.close()
+
+    // 2. Mismatched extension (.pdf for .docx) must also roll back any created item.
+    const okDetector = new EditorDetector({ openWithSystem: async () => {} })
+    const okManager = new EditSessionManager(service, okDetector)
+    try {
+      await expect(okManager.startTemplateEdit({
+        eventId: fixture.eventId,
+        templateId: secondTemplateId,
+        fileName: '项目A验收单.pdf'
+      })).rejects.toThrow(/请保留 \.docx 扩展名/)
+      expect(service.snapshot().projects[0].events[0].items).toHaveLength(1)
+      expect(service.listEditSessions()).toHaveLength(0)
+
+      // 3. Valid name succeeds and creates the item + session.
+      const session = await okManager.startTemplateEdit({ eventId: fixture.eventId, templateId: secondTemplateId, fileName: '项目A验收单' })
+      expect(session.fileName).toBe('项目A验收单.docx')
+      expect(service.snapshot().projects[0].events[0].items).toHaveLength(2)
+      await okManager.discard(session.id)
+      expect(service.listEditSessions()).toHaveLength(0)
+    } finally {
+      okManager.close()
+    }
+  })
+
+  it('preserves draft files on disk when deleting an item that has an active edit session', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    try {
+      const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
+      fs.writeFileSync(draftFullPath, Buffer.from('UNSAVED-USER-DRAFT'))
+
+      service.deleteItem(fixture.itemId)
+      manager.pruneWatchers()
+
+      expect(service.listEditSessions()).toHaveLength(0)
+      // Draft file on disk MUST remain preserved rather than silently destroyed.
+      expect(fs.existsSync(draftFullPath)).toBe(true)
+      expect(fs.readFileSync(draftFullPath, 'utf8')).toBe('UNSAVED-USER-DRAFT')
+    } finally {
+      manager.close()
+    }
+  })
+
+  it('persists uncommitted edit sessions across restart and cleans deferred draft folders on recovery', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+    const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
+    fs.writeFileSync(draftFullPath, Buffer.from('EDITED-BEFORE-RESTART'))
+    manager.close()
+    service.close()
+
+    service = new WorkPackService(dataDir, undefined, { projectRoot })
+    const reopenedManager = new EditSessionManager(service, detector)
+    try {
+      const recovered = await reopenedManager.probeAll()
+      expect(recovered).toHaveLength(1)
+      expect(recovered[0].id).toBe(session.id)
+      expect(recovered[0].modified).toBe(true)
+
+      const strayDir = path.join(fixture.projectFolder, '.workpack', 'editing', 'stray-session')
+      fs.mkdirSync(strayDir, { recursive: true })
+      const leftoverFile = path.join(strayDir, 'leftover.docx')
+      fs.writeFileSync(leftoverFile, 'tmp')
+      service.queueDraftCleanup(fixture.projectFolder, strayDir, leftoverFile)
+
+      const strayDirWithSaveAs = path.join(fixture.projectFolder, '.workpack', 'editing', 'stray-with-saveas')
+      fs.mkdirSync(path.join(strayDirWithSaveAs, '最终稿'), { recursive: true })
+      const trackedLeftover = path.join(strayDirWithSaveAs, 'tracked.docx')
+      const preservedSubfolderCopy = path.join(strayDirWithSaveAs, '最终稿', '另存件.docx')
+      fs.writeFileSync(trackedLeftover, 'tracked')
+      fs.writeFileSync(preservedSubfolderCopy, 'KEEP-ME-SAFE')
+      service.queueDraftCleanup(fixture.projectFolder, strayDirWithSaveAs, trackedLeftover)
+
+      reopenedManager.close()
+      service.close()
+
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      expect(fs.existsSync(strayDir)).toBe(false)
+      expect(fs.existsSync(trackedLeftover)).toBe(false)
+      expect(fs.existsSync(preservedSubfolderCopy)).toBe(true)
+      expect(fs.readFileSync(preservedSubfolderCopy, 'utf8')).toBe('KEEP-ME-SAFE')
+    } finally {
+      reopenedManager.close()
+    }
+  })
+
+  it('keeps independent same-name outputs separate and only bumps version via explicit startOutputEdit', async () => {
+    const fixture = makeFixture()
+    const onChanged = vi.fn()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector, onChanged)
+    try {
+      // Create two independent outputs from the same template -> must stay two separate V1 outputs.
+      const firstSession = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, firstSession.draftPath), Buffer.from('OUTPUT-FIRST-V1'))
+      await manager.commit({ sessionId: firstSession.id })
+
+      const secondSession = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, secondSession.draftPath), Buffer.from('OUTPUT-SECOND-V1'))
+      await manager.commit({ sessionId: secondSession.id })
+
+      const twoOutputs = service.snapshot().outputs
+      expect(twoOutputs).toHaveLength(2)
+      expect(twoOutputs.map(output => output.currentVersion)).toEqual([1, 1])
+      expect(twoOutputs[0].id).not.toBe(twoOutputs[1].id)
+      expect(fs.readFileSync(service.outputPath(twoOutputs[0].id), 'utf8')).toBe('OUTPUT-FIRST-V1')
+      expect(fs.readFileSync(service.outputPath(twoOutputs[1].id), 'utf8')).toBe('OUTPUT-SECOND-V1')
+
+      const firstV1Path = path.join(fixture.projectFolder, twoOutputs[0].path)
+      const firstV1Hash = await fileDigest(firstV1Path)
+
+      // Explicitly edit a new version of the first output -> only the first bumps to V2; V1 file stays intact.
+      const v2Session = await manager.startOutputEdit({ outputId: twoOutputs[0].id })
+      expect(v2Session.outputId).toBe(twoOutputs[0].id)
+      fs.writeFileSync(path.join(fixture.projectFolder, v2Session.draftPath), Buffer.from('OUTPUT-FIRST-V2'))
+      await manager.commit({ sessionId: v2Session.id })
+
+      expect(onChanged).toHaveBeenCalled()
+      expect(await fileDigest(firstV1Path)).toBe(firstV1Hash)
+      const after = service.snapshot().outputs
+      expect(after).toHaveLength(2)
+      const updatedFirst = after.find(output => output.id === twoOutputs[0].id)!
+      const unchangedSecond = after.find(output => output.id === twoOutputs[1].id)!
+      expect(updatedFirst.currentVersion).toBe(2)
+      expect(unchangedSecond.currentVersion).toBe(1)
+      expect(fs.readFileSync(service.outputPath(updatedFirst.id), 'utf8')).toBe('OUTPUT-FIRST-V2')
+      expect(fs.readFileSync(service.outputPath(unchangedSecond.id), 'utf8')).toBe('OUTPUT-SECOND-V1')
+    } finally {
+      manager.close()
+    }
+  })
+
+  it('requires explicit selection when secondary Save-As exists in draft dir and preserves unsubmitted files', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    try {
+      const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
+      const sessionDir = path.dirname(draftFullPath)
+
+      // Step 1: modify original tracked draft (so modified === true).
+      fs.writeFileSync(draftFullPath, Buffer.from('MODIFIED-ORIGINAL-DRAFT'))
+      // Step 2: Save-As a newer copy into the SAME draft directory.
+      const saveAsPath = path.join(sessionDir, '合同模板-最新稿.docx')
+      fs.writeFileSync(saveAsPath, Buffer.from('LATEST-SAVE-AS-DRAFT'))
+
+      const probed = await manager.probe(session.id)
+      expect(probed.modified).toBe(true)
+      expect(probed.extraFiles).toEqual(['合同模板-最新稿.docx'])
+
+      // Committing without explicit selection MUST fail and keep BOTH files + session intact.
+      await expect(manager.commit({ sessionId: session.id })).rejects.toThrow(/合同模板-最新稿\.docx/)
+      expect(fs.existsSync(draftFullPath)).toBe(true)
+      expect(fs.existsSync(saveAsPath)).toBe(true)
+      expect(service.listEditSessions()).toHaveLength(1)
+
+      // Committing the explicitly selected Save-As copy succeeds and preserves the unsubmitted original draft.
+      await manager.commit({ sessionId: session.id, selectedFile: '合同模板-最新稿.docx' })
+      expect(service.listEditSessions()).toHaveLength(0)
+      const output = service.snapshot().outputs[0]
+      expect(output.name).toBe('合同模板-最新稿')
+      expect(fs.readFileSync(service.outputPath(output.id), 'utf8')).toBe('LATEST-SAVE-AS-DRAFT')
+      expect(fs.existsSync(draftFullPath)).toBe(true)
+      expect(fs.readFileSync(draftFullPath, 'utf8')).toBe('MODIFIED-ORIGINAL-DRAFT')
+    } finally {
+      manager.close()
+    }
+  })
+
+  it('opens registered outputs via an isolated read-only preview copy without mutating registered version bytes', async () => {
+    const fixture = makeFixture()
+    const openedPaths: string[] = []
+    const detector = new EditorDetector({
+      openWithSystem: async filePath => { openedPaths.push(filePath) }
+    })
+    const manager = new EditSessionManager(service, detector)
+    let previewFile = ''
+    try {
+      const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, session.draftPath), Buffer.from('REGISTERED-V1-BYTES'))
+      await manager.commit({ sessionId: session.id })
+
+      const output = service.snapshot().outputs[0]
+      const registeredPath = service.outputPath(output.id)
+      const registeredHash = await fileDigest(registeredPath)
+
+      previewFile = await manager.openOutputPreview(output.id)
+      expect(openedPaths.at(-1)).toBe(previewFile)
+      expect(previewFile).not.toBe(registeredPath)
+      expect(fs.readFileSync(previewFile, 'utf8')).toBe('REGISTERED-V1-BYTES')
+
+      // Even if a viewer forces a write on the preview copy, the registered output stays untouched.
+      fs.chmodSync(previewFile, 0o666)
+      fs.writeFileSync(previewFile, Buffer.from('TAMPERED-PREVIEW'))
+      expect(await fileDigest(registeredPath)).toBe(registeredHash)
+      expect(service.snapshot().outputs[0].sha256).toBe(registeredHash)
+      expect(service.snapshot().outputs[0].currentVersion).toBe(1)
+    } finally {
+      manager.close()
+    }
+    expect(fs.existsSync(path.dirname(previewFile))).toBe(false)
+  })
+
+  it('detects and preserves Save-As files inside nested draft subfolders on both commit and discard', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    try {
+      // Case A: Commit original tracked draft while a newer file exists inside a subfolder -> subfolder file preserved.
+      const sessionA = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      const draftA = path.join(fixture.projectFolder, sessionA.draftPath)
+      const sessionDirA = path.dirname(draftA)
+      fs.writeFileSync(draftA, Buffer.from('TRACKED-DRAFT-A'))
+      const nestedFileA = path.join(sessionDirA, '最终稿', '最新合同.docx')
+      fs.mkdirSync(path.dirname(nestedFileA), { recursive: true })
+      fs.writeFileSync(nestedFileA, Buffer.from('SUBFOLDER-SAVE-AS-A'))
+
+      const nestedLock = path.join(sessionDirA, '最终稿', '~$最新合同.docx')
+      fs.writeFileSync(nestedLock, 'lock')
+      expect((await manager.probe(sessionA.id)).locked).toBe(true)
+      fs.unlinkSync(nestedLock)
+
+      const probedA = await manager.probe(sessionA.id)
+      expect(probedA.locked).toBe(false)
+      expect(probedA.extraFiles).toEqual(['最终稿/最新合同.docx'])
+
+      await expect(manager.commit({ sessionId: sessionA.id })).rejects.toThrow(/最终稿\/最新合同\.docx/)
+      expect(fs.existsSync(draftA)).toBe(true)
+      expect(fs.existsSync(nestedFileA)).toBe(true)
+
+      await manager.commit({ sessionId: sessionA.id, selectedFile: '合同模板.docx' })
+      expect(fs.existsSync(draftA)).toBe(false)
+      expect(fs.existsSync(nestedFileA)).toBe(true)
+      expect(fs.readFileSync(nestedFileA, 'utf8')).toBe('SUBFOLDER-SAVE-AS-A')
+
+      // Case B: Explicitly commit the subfolder Save-As copy -> subfolder file moved in, empty subfolder pruned, original draft kept.
+      const sessionB = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      const draftB = path.join(fixture.projectFolder, sessionB.draftPath)
+      const sessionDirB = path.dirname(draftB)
+      fs.writeFileSync(draftB, Buffer.from('TRACKED-DRAFT-B'))
+      const nestedFileB = path.join(sessionDirB, '最终稿', '定稿合同.docx')
+      fs.mkdirSync(path.dirname(nestedFileB), { recursive: true })
+      fs.writeFileSync(nestedFileB, Buffer.from('SUBFOLDER-FINAL-B'))
+
+      await manager.commit({ sessionId: sessionB.id, selectedFile: '最终稿/定稿合同.docx' })
+      expect(fs.existsSync(nestedFileB)).toBe(false)
+      expect(fs.existsSync(path.dirname(nestedFileB))).toBe(false)
+      expect(fs.existsSync(draftB)).toBe(true)
+      expect(fs.readFileSync(draftB, 'utf8')).toBe('TRACKED-DRAFT-B')
+      const committedB = service.snapshot().outputs.find(output => output.name === '定稿合同')
+      expect(committedB).toBeTruthy()
+      expect(fs.readFileSync(service.outputPath(committedB!.id), 'utf8')).toBe('SUBFOLDER-FINAL-B')
+
+      // Case C: Discard session when subfolder Save-As exists -> only tracked draft is removed, subfolder copy preserved.
+      const sessionC = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      const draftC = path.join(fixture.projectFolder, sessionC.draftPath)
+      const sessionDirC = path.dirname(draftC)
+      const nestedFileC = path.join(sessionDirC, '最终稿', '放弃保留稿.docx')
+      fs.mkdirSync(path.dirname(nestedFileC), { recursive: true })
+      fs.writeFileSync(nestedFileC, Buffer.from('SUBFOLDER-DISCARD-KEEP-C'))
+
+      await manager.discard(sessionC.id)
+      expect(service.listEditSessions()).toHaveLength(0)
+      expect(fs.existsSync(draftC)).toBe(false)
+      expect(fs.existsSync(nestedFileC)).toBe(true)
+      expect(fs.readFileSync(nestedFileC, 'utf8')).toBe('SUBFOLDER-DISCARD-KEEP-C')
+    } finally {
+      manager.close()
+    }
+  })
+
+  it('protects historical V1 via isolated read-only preview after V2 is published and across event date moves', async () => {
+    const fixture = makeFixture()
+    const openedPaths: string[] = []
+    const detector = new EditorDetector({
+      openWithSystem: async filePath => { openedPaths.push(filePath) }
+    })
+    const manager = new EditSessionManager(service, detector)
+    const previewFiles: string[] = []
+    try {
+      // Commit V1
+      const v1Session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, v1Session.draftPath), Buffer.from('HISTORY-PROTECT-V1'))
+      await manager.commit({ sessionId: v1Session.id })
+
+      const afterV1 = service.snapshot().outputs[0]
+      expect(afterV1.versions).toHaveLength(1)
+      const v1AttachmentId = afterV1.attachmentId!
+      const v1Path = service.outputPath(afterV1.id)
+      const v1Hash = await fileDigest(v1Path)
+
+      // Publish V2 via startOutputEdit
+      const v2Session = await manager.startOutputEdit({ outputId: afterV1.id })
+      fs.writeFileSync(path.join(fixture.projectFolder, v2Session.draftPath), Buffer.from('HISTORY-PROTECT-V2'))
+      await manager.commit({ sessionId: v2Session.id })
+
+      const afterV2 = service.snapshot().outputs[0]
+      expect(afterV2.currentVersion).toBe(2)
+      expect(afterV2.versions).toHaveLength(2)
+      const v2AttachmentId = afterV2.attachmentId!
+      const v2Path = service.outputPath(afterV2.id)
+      const v2Hash = await fileDigest(v2Path)
+
+      const v1Version = service.outputVersionForAttachment(v1AttachmentId)
+      const v2Version = service.outputVersionForAttachment(v2AttachmentId)
+      expect(v1Version?.version).toBe(1)
+      expect(v2Version?.version).toBe(2)
+
+      // Opening BOTH historical V1 and current V2 must use isolated preview copies.
+      const v1Preview = await manager.openOutputVersionPreview(v1Version!.id)
+      const v2Preview = await manager.openOutputVersionPreview(v2Version!.id)
+      previewFiles.push(v1Preview, v2Preview)
+
+      expect(v1Preview).not.toBe(v1Path)
+      expect(v2Preview).not.toBe(v2Path)
+      expect(fs.readFileSync(v1Preview, 'utf8')).toBe('HISTORY-PROTECT-V1')
+      expect(fs.readFileSync(v2Preview, 'utf8')).toBe('HISTORY-PROTECT-V2')
+      expect(openedPaths.slice(-2)).toEqual([v1Preview, v2Preview])
+
+      // Mutating both preview copies must never mutate the stored V1 or V2 project files.
+      fs.chmodSync(v1Preview, 0o666)
+      fs.writeFileSync(v1Preview, Buffer.from('TAMPERED-V1'))
+      fs.chmodSync(v2Preview, 0o666)
+      fs.writeFileSync(v2Preview, Buffer.from('TAMPERED-V2'))
+      expect(await fileDigest(v1Path)).toBe(v1Hash)
+      expect(await fileDigest(v2Path)).toBe(v2Hash)
+
+      // Moving the event date keeps BOTH historical V1 and current V2 version paths valid.
+      service.updateEvent({ id: fixture.eventId, projectId: fixture.projectId, name: '设备交付', date: '2026-12-11', owner: '张三' })
+      expect(fs.readFileSync(service.outputVersionPath(v1Version!.id), 'utf8')).toBe('HISTORY-PROTECT-V1')
+      expect(fs.readFileSync(service.outputVersionPath(v2Version!.id), 'utf8')).toBe('HISTORY-PROTECT-V2')
+    } finally {
+      manager.close()
+    }
+    for (const previewFile of previewFiles) {
+      expect(fs.existsSync(path.dirname(previewFile))).toBe(false)
+    }
+  })
+
+  it('migrates only explicitly linked current version without guessing, protects pending-history attachments via preview, and supports manual resolution', async () => {
+    const fixture = makeFixture()
+    const openedPaths: string[] = []
+    const detector = new EditorDetector({
+      openWithSystem: async filePath => { openedPaths.push(filePath) }
+    })
+    const initialAttachmentId = service.snapshot().projects[0].events[0].items[0].attachments[0].id
+    const manager = new EditSessionManager(service, detector)
+    let v1AttachmentId = ''
+    let ordinaryAttachmentId = ''
+    let v2AttachmentId = ''
+    let v3AttachmentId = ''
+    let mainOutputId = ''
+    let v2Path = ''
+    try {
+      // 1. Create V1
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('LEGACY-MAIN-V1'))
+      await manager.commit({ sessionId: s1.id })
+      const afterV1 = service.snapshot().outputs[0]
+      mainOutputId = afterV1.id
+      v1AttachmentId = afterV1.attachmentId!
+
+      // 2. Upload an ordinary same-name attachment BETWEEN V1 and V2
+      const ordinaryUpload = path.join(root, '合同模板.docx')
+      fs.writeFileSync(ordinaryUpload, Buffer.from('ORDINARY-UPLOAD-BETWEEN-V1-AND-V2'))
+      service.importAttachments(fixture.itemId, [ordinaryUpload])
+      const itemAttachmentsAfterUpload = service.snapshot().projects[0].events[0].items[0].attachments
+      ordinaryAttachmentId = itemAttachmentsAfterUpload.at(-1)!.id
+
+      // 3. Create V2 and V3
+      const s2 = await manager.startOutputEdit({ outputId: mainOutputId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('LEGACY-MAIN-V2'))
+      await manager.commit({ sessionId: s2.id })
+      v2AttachmentId = service.snapshot().outputs.find(o => o.id === mainOutputId)!.attachmentId!
+      v2Path = service.outputPath(mainOutputId)
+
+      const s3 = await manager.startOutputEdit({ outputId: mainOutputId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s3.draftPath), Buffer.from('LEGACY-MAIN-V3'))
+      await manager.commit({ sessionId: s3.id })
+      v3AttachmentId = service.snapshot().outputs.find(o => o.id === mainOutputId)!.attachmentId!
+    } finally {
+      manager.close()
+    }
+
+    // Simulate upgrading from a legacy workspace before `output_versions` existed.
+    service.db.exec('DROP TABLE output_versions')
+    service.close()
+
+    service = new WorkPackService(dataDir, undefined, { projectRoot })
+    const upgradedManager = new EditSessionManager(service, detector)
+    let previewFile = ''
+    try {
+      const mainOutput = service.snapshot().outputs.find(o => o.id === mainOutputId)!
+      // Step 1: ONLY current version (V3) is migrated; V1 and V2 stay pending, and the ordinary upload is NOT misclassified!
+      expect(mainOutput.currentVersion).toBe(3)
+      expect(mainOutput.versions.map(v => v.version)).toEqual([3])
+      expect(mainOutput.versions[0].attachmentId).toBe(v3AttachmentId)
+      expect(mainOutput.versions[0].status).toBe('confirmed')
+      expect(mainOutput.pendingVersions).toEqual([1, 2])
+      expect(service.outputVersionForAttachment(ordinaryAttachmentId)).toBeNull()
+      expect(service.outputVersionForAttachment(v1AttachmentId)).toBeNull()
+      expect(service.outputVersionForAttachment(v2AttachmentId)).toBeNull()
+      expect(service.outputVersionForAttachment(initialAttachmentId)).toBeNull()
+
+      // Step 2: While historical gaps exist, ALL attachments on this item require isolated read-only preview
+      // and healthy attachments cannot be overwritten via relocateAttachment.
+      expect(service.itemHasPendingOutputHistory(fixture.itemId)).toBe(true)
+      expect(service.attachmentNeedsReadOnlyPreview(v2AttachmentId)).toBe(true)
+      expect(service.attachmentNeedsReadOnlyPreview(ordinaryAttachmentId)).toBe(true)
+      previewFile = await upgradedManager.openAttachmentPreview(v2AttachmentId)
+      expect(previewFile).not.toBe(v2Path)
+      expect(openedPaths.at(-1)).toBe(previewFile)
+      expect(fs.readFileSync(previewFile, 'utf8')).toBe('LEGACY-MAIN-V2')
+
+      const replacement = path.join(root, 'replace-attempt.docx')
+      fs.writeFileSync(replacement, Buffer.from('REPLACE-ATTEMPT'))
+      expect(() => service.relocateAttachment(v2AttachmentId, replacement)).toThrow(/请先确认此文件项的历史版本/)
+
+      // Step 3 (manual resolution): user explicitly assigns real V1 and real V2.
+      service.resolveOutputVersion({ action: 'assign', outputId: mainOutputId, version: 1, attachmentId: v1AttachmentId })
+      service.resolveOutputVersion({ action: 'assign', outputId: mainOutputId, version: 2, attachmentId: v2AttachmentId })
+
+      const resolvedOutput = service.snapshot().outputs.find(o => o.id === mainOutputId)!
+      expect(resolvedOutput.pendingVersions).toEqual([])
+      expect(resolvedOutput.versions.map(v => v.version)).toEqual([1, 2, 3])
+      expect(resolvedOutput.versions.map(v => v.attachmentId)).toEqual([v1AttachmentId, v2AttachmentId, v3AttachmentId])
+      expect(resolvedOutput.versions.every(v => v.status === 'confirmed')).toBe(true)
+      expect(service.outputVersionForAttachment(ordinaryAttachmentId)).toBeNull()
+      expect(service.itemHasPendingOutputHistory(fixture.itemId)).toBe(false)
+    } finally {
+      upgradedManager.close()
+    }
+    expect(fs.existsSync(path.dirname(previewFile))).toBe(false)
+  })
+
+  it('keeps removed V1 as pending without misclassifying different-name attachments and supports marking missing', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    let outputId = ''
+    let unrelatedAttachmentId = ''
+    try {
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('V1-TO-REMOVE'))
+      await manager.commit({ sessionId: s1.id })
+      const afterV1 = service.snapshot().outputs[0]
+      outputId = afterV1.id
+      const v1AttachmentId = afterV1.attachmentId!
+
+      // Remove V1 attachment record, upload an unrelated different-name file, then create V2.
+      service.removeAttachment(v1AttachmentId)
+      const unrelated = path.join(root, '说明材料.docx')
+      fs.writeFileSync(unrelated, Buffer.from('UNRELATED-DOC'))
+      service.importAttachments(fixture.itemId, [unrelated])
+      unrelatedAttachmentId = service.snapshot().projects[0].events[0].items[0].attachments.at(-1)!.id
+
+      const s2 = await manager.startOutputEdit({ outputId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('V2-CONTENT'))
+      await manager.commit({ sessionId: s2.id })
+    } finally {
+      manager.close()
+    }
+
+    service.db.exec('DROP TABLE output_versions')
+    service.close()
+
+    service = new WorkPackService(dataDir, undefined, { projectRoot })
+    const afterUpgrade = service.snapshot().outputs.find(o => o.id === outputId)!
+    expect(afterUpgrade.currentVersion).toBe(2)
+    expect(afterUpgrade.versions.map(v => v.version)).toEqual([2])
+    expect(afterUpgrade.pendingVersions).toEqual([1])
+    expect(service.outputVersionForAttachment(unrelatedAttachmentId)).toBeNull()
+    expect(service.attachmentNeedsReadOnlyPreview(unrelatedAttachmentId)).toBe(true)
+
+    // User marks V1 as having no original file to link -> resolves gap cleanly without touching unrelated attachment.
+    service.resolveOutputVersion({ action: 'dismiss', outputId, version: 1 })
+    const settled = service.snapshot().outputs.find(o => o.id === outputId)!
+    expect(settled.pendingVersions).toEqual([])
+    expect(settled.versions.find(v => v.version === 1)?.status).toBe('missing')
+    expect(service.outputVersionForAttachment(unrelatedAttachmentId)).toBeNull()
+    expect(service.itemHasPendingOutputHistory(fixture.itemId)).toBe(false)
+  })
+
+  it('flags pre-source heuristic rows as unverified and repairs mis-migrated workspaces via backup or manual unlink', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    const v2BackupPath = path.join(root, 'backup-at-v2.sqlite')
+    let outputId = ''
+    let v1AttachmentId = ''
+    let ordinaryAttachmentId = ''
+    let realV2AttachmentId = ''
+    let v3AttachmentId = ''
+    try {
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('REPAIR-V1'))
+      await manager.commit({ sessionId: s1.id })
+      outputId = service.snapshot().outputs[0].id
+      v1AttachmentId = service.snapshot().outputs[0].attachmentId!
+
+      const ordinaryFile = path.join(root, '合同模板.docx')
+      fs.writeFileSync(ordinaryFile, Buffer.from('ORDINARY-MISLINKED-FILE'))
+      service.importAttachments(fixture.itemId, [ordinaryFile])
+      ordinaryAttachmentId = service.snapshot().projects[0].events[0].items[0].attachments.at(-1)!.id
+
+      const s2 = await manager.startOutputEdit({ outputId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('REPAIR-V2-REAL'))
+      await manager.commit({ sessionId: s2.id })
+      realV2AttachmentId = service.snapshot().outputs[0].attachmentId!
+
+      // Take a pre-upgrade style backup right at V2 (without output_versions, like commit 9ec81c5).
+      service.backupDatabase(v2BackupPath)
+
+      const s3 = await manager.startOutputEdit({ outputId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s3.draftPath), Buffer.from('REPAIR-V3'))
+      await manager.commit({ sessionId: s3.id })
+      v3AttachmentId = service.snapshot().outputs[0].attachmentId!
+    } finally {
+      manager.close()
+    }
+
+    // Strip `output_versions` from the backup so it represents a true pre-upgrade backup.
+    const Database = (await import('better-sqlite3')).default
+    const backupDb = new Database(v2BackupPath)
+    backupDb.exec('DROP TABLE output_versions')
+    backupDb.close()
+
+    // Simulate a workspace that was already mis-migrated by the earlier heuristic build (no `source` column,
+    // where the ordinary attachment was wrongly linked as V2 instead of realV2AttachmentId).
+    const ordinaryAtt = service.db.prepare('SELECT * FROM attachments WHERE id=?').get(ordinaryAttachmentId) as Record<string, string>
+    const v1Att = service.db.prepare('SELECT * FROM attachments WHERE id=?').get(v1AttachmentId) as Record<string, string>
+    const v3Att = service.db.prepare('SELECT * FROM attachments WHERE id=?').get(v3AttachmentId) as Record<string, string>
+    service.db.exec(`
+      DROP TABLE output_versions;
+      CREATE TABLE output_versions (
+        id TEXT PRIMARY KEY,
+        output_id TEXT NOT NULL REFERENCES outputs(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL,
+        attachment_id TEXT REFERENCES attachments(id) ON DELETE SET NULL,
+        file_name TEXT NOT NULL,
+        path TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(output_id, version)
+      );
+    `)
+    const { randomUUID } = await import('node:crypto')
+    const legacyV1Id = randomUUID()
+    const legacyWrongV2Id = randomUUID()
+    const legacyV3Id = randomUUID()
+    const insertOld = service.db.prepare('INSERT INTO output_versions VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    insertOld.run(legacyV1Id, outputId, 1, v1AttachmentId, v1Att.name, v1Att.path, 'hash-v1', v1Att.created_at)
+    insertOld.run(legacyWrongV2Id, outputId, 2, ordinaryAttachmentId, ordinaryAtt.name, ordinaryAtt.path, 'hash-wrong', ordinaryAtt.created_at)
+    insertOld.run(legacyV3Id, outputId, 3, v3AttachmentId, v3Att.name, v3Att.path, 'hash-v3', v3Att.created_at)
+    service.close()
+
+    // Reopen in the fixed version: pre-source historical rows (V1, wrong V2) are marked unverified.
+    service = new WorkPackService(dataDir, undefined, { projectRoot })
+    const flagged = service.snapshot().outputs.find(o => o.id === outputId)!
+    expect(flagged.versions.find(v => v.version === 1)?.status).toBe('unverified')
+    expect(flagged.versions.find(v => v.version === 2)?.status).toBe('unverified')
+    expect(flagged.versions.find(v => v.version === 3)?.status).toBe('confirmed')
+    // Confirmed V3 cannot be unlinked.
+    expect(() => service.resolveOutputVersion({ action: 'unlink', versionId: legacyV3Id })).toThrow(/手动关联的历史版本和待核对的版本可撤回关联/)
+
+    // Reconciling with the V2 backup automatically revokes the mis-linked ordinary attachment and confirms real V2,
+    // while leaving unverified V1 (not proven by the V2-only backup) for explicit user confirmation.
+    const report = service.reconcileOutputHistoryFromBackup(v2BackupPath)
+    expect(report.revoked).toBe(1)
+    expect(report.confirmed).toBe(1)
+    expect(report.mismatched).toBe(0)
+    expect(report.remainingPending).toBe(1)
+
+    const afterBackup = service.snapshot().outputs.find(o => o.id === outputId)!
+    expect(service.outputVersionForAttachment(ordinaryAttachmentId)).toBeNull()
+    expect(afterBackup.versions.find(v => v.version === 2)?.attachmentId).toBe(realV2AttachmentId)
+    expect(afterBackup.versions.find(v => v.version === 2)?.status).toBe('confirmed')
+    expect(afterBackup.versions.find(v => v.version === 1)?.status).toBe('unverified')
+
+    // User manually unlinks V1 and re-assigns it (and confirmed rows cannot be unlinked).
+    service.resolveOutputVersion({ action: 'unlink', versionId: legacyV1Id })
+    expect(service.snapshot().outputs.find(o => o.id === outputId)!.pendingVersions).toEqual([1])
+    service.resolveOutputVersion({ action: 'assign', outputId, version: 1, attachmentId: v1AttachmentId })
+
+    const finalOutput = service.snapshot().outputs.find(o => o.id === outputId)!
+    expect(finalOutput.pendingVersions).toEqual([])
+    expect(finalOutput.versions.map(v => [v.version, v.attachmentId, v.status])).toEqual([
+      [1, v1AttachmentId, 'confirmed'],
+      [2, realV2AttachmentId, 'confirmed'],
+      [3, v3AttachmentId, 'confirmed']
+    ])
+    expect(service.itemHasPendingOutputHistory(fixture.itemId)).toBe(false)
+  })
+
+  it('keeps content-relocated V1 unverified on backup reconciliation when disk SHA-256 mismatches, and allows revoking or backup-overriding manual mis-picks', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    const v1BackupPath = path.join(root, 'backup-at-v1.sqlite')
+    let outputId = ''
+    let v1AttachmentId = ''
+    let ordinaryAttachmentId = ''
+    let originalV1Sha = ''
+    let originalV1SavedCopy = ''
+    try {
+      // 1. Create V1 and take a true pre-upgrade backup at V1.
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('TRUE-ORIGINAL-V1-CONTENT'))
+      await manager.commit({ sessionId: s1.id })
+
+      const afterV1 = service.snapshot().outputs[0]
+      outputId = afterV1.id
+      v1AttachmentId = afterV1.attachmentId!
+      originalV1Sha = afterV1.sha256
+      originalV1SavedCopy = path.join(root, 'original-v1-copy.docx')
+      fs.copyFileSync(service.outputPath(outputId), originalV1SavedCopy)
+
+      service.backupDatabase(v1BackupPath)
+
+      // Upload an ordinary attachment as well.
+      const ordinaryDoc = path.join(root, '普通补充材料.docx')
+      fs.writeFileSync(ordinaryDoc, Buffer.from('ORDINARY-EXTRA-DOC'))
+      service.importAttachments(fixture.itemId, [ordinaryDoc])
+      ordinaryAttachmentId = service.snapshot().projects[0].events[0].items[0].attachments.at(-1)!.id
+
+      // Create V2 so V1 becomes historical.
+      const s2 = await manager.startOutputEdit({ outputId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('NEW-V2-CONTENT'))
+      await manager.commit({ sessionId: s2.id })
+    } finally {
+      manager.close()
+    }
+
+    const Database = (await import('better-sqlite3')).default
+    const stripDb = new Database(v1BackupPath)
+    stripDb.exec('DROP TABLE output_versions')
+    stripDb.close()
+
+    // Simulate what happened in the old version BEFORE output_versions existed:
+    // V1's attachment record was relocated to a different file with WRONG content, and output_versions didn't exist yet.
+    const wrongRelocatedFile = path.join(fixture.projectFolder, '事项', fs.readdirSync(path.join(fixture.projectFolder, '事项'))[0], fixture.itemId, '错误替换文件.docx')
+    fs.writeFileSync(wrongRelocatedFile, Buffer.from('WRONG-REPLACED-V1-FILE'))
+    const wrongRelPath = path.relative(fixture.projectFolder, wrongRelocatedFile)
+    const wrongSha = await fileDigest(wrongRelocatedFile)
+    // Remove the old V1 file from the item folder so only the wrong relocated file exists at v1AttachmentId.
+    const oldV1RelPath = (service.db.prepare('SELECT path FROM attachments WHERE id=?').get(v1AttachmentId) as { path: string }).path
+    fs.unlinkSync(path.join(fixture.projectFolder, oldV1RelPath))
+    service.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run('错误替换文件.docx', wrongRelPath, v1AttachmentId)
+    service.db.exec('DROP TABLE output_versions')
+    service.close()
+
+    // Reopen in the new version -> V1 is pending (`pendingVersions: [1]`).
+    service = new WorkPackService(dataDir, undefined, { projectRoot })
+    expect(service.snapshot().outputs[0].pendingVersions).toEqual([1])
+
+    // P1 check: Reconciling with the true V1 backup MUST check disk SHA-256!
+    // Since v1AttachmentId now points to `错误替换文件.docx` whose SHA-256 != originalV1Sha,
+    // it MUST NOT mark it confirmed and MUST NOT overwrite its sha256 with originalV1Sha!
+    const mismatchReport = service.reconcileOutputHistoryFromBackup(v1BackupPath)
+    expect(mismatchReport.confirmed).toBe(0)
+    expect(mismatchReport.mismatched).toBe(1)
+    expect(mismatchReport.remainingPending).toBe(1)
+
+    const afterMismatch = service.snapshot().outputs[0]
+    const unverifiedV1 = afterMismatch.versions.find(v => v.version === 1)!
+    expect(unverifiedV1.status).toBe('unverified')
+    expect(unverifiedV1.sha256).toBe(wrongSha)
+    expect(unverifiedV1.sha256).not.toBe(originalV1Sha)
+    expect(service.itemHasPendingOutputHistory(fixture.itemId)).toBe(true)
+
+    // P2 check (part A - manual unlink): User unlinks unverified V1, then accidentally assigns `ordinaryAttachmentId` as V1.
+    // Even after `assign`, `reversible` MUST be true so the user can manually unlink their mistake!
+    service.resolveOutputVersion({ action: 'unlink', versionId: unverifiedV1.id })
+    service.resolveOutputVersion({ action: 'assign', outputId, version: 1, attachmentId: ordinaryAttachmentId })
+    const misPicked = service.snapshot().outputs[0].versions.find(v => v.version === 1)!
+    expect(misPicked.attachmentId).toBe(ordinaryAttachmentId)
+    expect(misPicked.status).toBe('confirmed')
+    expect(misPicked.reversible).toBe(true)
+    // Recorded V2 is NOT reversible.
+    expect(service.snapshot().outputs[0].versions.find(v => v.version === 2)!.reversible).toBe(false)
+
+    // Manual unlink of the mis-picked user_confirmed row works cleanly!
+    service.resolveOutputVersion({ action: 'unlink', versionId: misPicked.id })
+    expect(service.snapshot().outputs[0].pendingVersions).toEqual([1])
+    expect(service.outputVersionForAttachment(ordinaryAttachmentId)).toBeNull()
+
+    // P2 check (part B - backup override of wrong manual pick):
+    // User again wrongly assigns `ordinaryAttachmentId` as V1, then restores the true V1 file onto v1AttachmentId's path
+    // and runs backup reconciliation -> backup MUST override `user_confirmed` mis-pick, revoke `ordinaryAttachmentId`,
+    // and confirm the true V1!
+    service.resolveOutputVersion({ action: 'assign', outputId, version: 1, attachmentId: ordinaryAttachmentId })
+    fs.copyFileSync(originalV1SavedCopy, wrongRelocatedFile)
+
+    const fixedReport = service.reconcileOutputHistoryFromBackup(v1BackupPath)
+    expect(fixedReport.revoked).toBe(1)
+    expect(fixedReport.confirmed).toBe(1)
+    expect(fixedReport.mismatched).toBe(0)
+    expect(fixedReport.remainingPending).toBe(0)
+
+    const afterFix = service.snapshot().outputs[0]
+    expect(service.outputVersionForAttachment(ordinaryAttachmentId)).toBeNull()
+    const confirmedV1 = afterFix.versions.find(v => v.version === 1)!
+    expect(confirmedV1.attachmentId).toBe(v1AttachmentId)
+    expect(confirmedV1.status).toBe('confirmed')
+    expect(confirmedV1.sha256).toBe(originalV1Sha)
+    // Backup-verified row is now immutable (`recorded` -> `reversible === false`).
+    expect(confirmedV1.reversible).toBe(false)
+  })
+
+  it('prevents relocateAttachment from replacing registered output version content while allowing exact-hash recovery when missing', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    try {
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('IMMUTABLE-V1-BYTES'))
+      await manager.commit({ sessionId: s1.id })
+
+      const afterV1 = service.snapshot().outputs[0]
+      const v1AttachmentId = afterV1.attachmentId!
+      const v1Path = service.outputPath(afterV1.id)
+      const v1Hash = await fileDigest(v1Path)
+
+      const s2 = await manager.startOutputEdit({ outputId: afterV1.id })
+      fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('IMMUTABLE-V2-BYTES'))
+      await manager.commit({ sessionId: s2.id })
+
+      const differentFile = path.join(root, 'tampered.docx')
+      fs.writeFileSync(differentFile, Buffer.from('DIFFERENT-CONTENT-NOT-V1'))
+
+      // 1. While V1 exists on disk, relocating it with ANY file must be rejected.
+      expect(() => service.relocateAttachment(v1AttachmentId, differentFile)).toThrow(/Version 1 文件仍在。请选择「编辑新版本」/)
+      expect(fs.readFileSync(service.outputVersionPath(service.outputVersionForAttachment(v1AttachmentId)!.id), 'utf8')).toBe('IMMUTABLE-V1-BYTES')
+
+      // 2. If V1 goes missing on disk, relocating with different content MUST STILL be rejected.
+      const backupExactV1 = path.join(root, 'v1-backup.docx')
+      fs.copyFileSync(v1Path, backupExactV1)
+      fs.unlinkSync(v1Path)
+
+      expect(() => service.relocateAttachment(v1AttachmentId, differentFile)).toThrow(/恢复 Version 1 需要该版本的原件/)
+
+      // 3. Relocating the missing V1 with the exact original bytes succeeds and preserves V1's hash and version.
+      service.relocateAttachment(v1AttachmentId, backupExactV1)
+      const recoveredV1 = service.outputVersionForAttachment(v1AttachmentId)!
+      expect(recoveredV1.version).toBe(1)
+      expect(recoveredV1.sha256).toBe(v1Hash)
+      const recoveredPath = service.outputVersionPath(recoveredV1.id)
+      expect(path.basename(recoveredPath)).toBe(path.basename(backupExactV1))
+      expect(await fileDigest(recoveredPath)).toBe(v1Hash)
+      expect(fs.readFileSync(recoveredPath, 'utf8')).toBe('IMMUTABLE-V1-BYTES')
+    } finally {
+      manager.close()
+    }
+  })
+
+  it('recovers unattached V1 from original backup path and opens isolated preview by versionId', async () => {
+    const fixture = makeFixture()
+    const opened: string[] = []
+    const detector = new EditorDetector({
+      openWithSystem: async target => {
+        opened.push(target)
+      }
+    })
+    const manager = new EditSessionManager(service, detector)
+    const v1BackupPath = path.join(root, 'backup-v1-unattached.sqlite')
+    let outputId = ''
+    let v1AttachmentId = ''
+    let originalV1Sha = ''
+    let originalV1FileName = ''
+    try {
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('KEPT-ON-DISK-V1-BYTES'))
+      await manager.commit({ sessionId: s1.id })
+
+      const afterV1 = service.snapshot().outputs[0]
+      outputId = afterV1.id
+      v1AttachmentId = afterV1.attachmentId!
+      originalV1Sha = afterV1.sha256
+      originalV1FileName = afterV1.fileName
+      service.backupDatabase(v1BackupPath)
+
+      const s2 = await manager.startOutputEdit({ outputId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('LATEST-V2-BYTES'))
+      await manager.commit({ sessionId: s2.id })
+    } finally {
+      manager.close()
+    }
+
+    const Database = (await import('better-sqlite3')).default
+    const stripDb = new Database(v1BackupPath)
+    stripDb.exec('DROP TABLE output_versions')
+    stripDb.close()
+
+    // Keep the original V1 file intact on disk, while pointing v1AttachmentId to another file.
+    const itemDir = path.join(fixture.projectFolder, '事项', fs.readdirSync(path.join(fixture.projectFolder, '事项'))[0], fixture.itemId)
+    const otherFile = path.join(itemDir, '另一份文件.docx')
+    fs.writeFileSync(otherFile, Buffer.from('OTHER-ATTACHMENT-BYTES'))
+    const otherRelPath = path.relative(fixture.projectFolder, otherFile)
+    service.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run('另一份文件.docx', otherRelPath, v1AttachmentId)
+    service.db.exec('DROP TABLE output_versions')
+    service.close()
+
+    service = new WorkPackService(dataDir, undefined, { projectRoot })
+    expect(service.snapshot().outputs[0].pendingVersions).toEqual([1])
+
+    const report = service.reconcileOutputHistoryFromBackup(v1BackupPath)
+    expect(report).toEqual({ confirmed: 1, revoked: 0, mismatched: 0, remainingPending: 0 })
+
+    const recoveredOutput = service.snapshot().outputs.find(o => o.id === outputId)!
+    const recoveredV1 = recoveredOutput.versions.find(v => v.version === 1)!
+    expect(recoveredV1.attachmentId).toBeNull()
+    expect(recoveredV1.status).toBe('confirmed')
+    expect(recoveredV1.exists).toBe(true)
+    expect(recoveredV1.fileName).toBe(originalV1FileName)
+    expect(recoveredV1.sha256).toBe(originalV1Sha)
+    expect(service.outputVersionForAttachment(v1AttachmentId)).toBeNull()
+
+    const previewManager = new EditSessionManager(service, detector)
+    try {
+      const previewPath = await previewManager.openOutputVersionPreview(recoveredV1.id)
+      expect(opened).toContain(previewPath)
+      expect(previewPath.startsWith(fixture.projectFolder)).toBe(false)
+      expect(path.basename(path.dirname(previewPath))).toMatch(/^workpack-output-preview-/)
+      expect(fs.readFileSync(previewPath, 'utf8')).toBe('KEPT-ON-DISK-V1-BYTES')
+
+      // Create another independent output to verify cross-output versionId rejection.
+      const otherS1 = await previewManager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, otherS1.draftPath), Buffer.from('OTHER-OUTPUT-V1'))
+      await previewManager.commit({ sessionId: otherS1.id })
+      const otherOutputId = service.snapshot().outputs.find(o => o.id !== outputId)!.id
+      await expect(previewManager.startOutputEdit({ outputId: otherOutputId, versionId: recoveredV1.id }))
+        .rejects.toThrow(/所选历史版本不属于该产出文件/)
+
+      // Starting a new version from recovered V1 uses V1's bytes (not V2's) and commits V3 cleanly.
+      const s3 = await previewManager.startOutputEdit({ outputId, versionId: recoveredV1.id })
+      const s3DraftFull = path.join(fixture.projectFolder, s3.draftPath)
+      expect(fs.readFileSync(s3DraftFull, 'utf8')).toBe('KEPT-ON-DISK-V1-BYTES')
+      fs.writeFileSync(s3DraftFull, Buffer.from('BRANCHED-FROM-V1-TO-V3'))
+      await previewManager.commit({ sessionId: s3.id })
+
+      const afterV3 = service.snapshot().outputs.find(o => o.id === outputId)!
+      expect(afterV3.currentVersion).toBe(3)
+      expect(afterV3.versions.map(v => v.version)).toEqual([1, 2, 3])
+      expect(fs.readFileSync(service.outputVersionPath(afterV3.versions[0].id), 'utf8')).toBe('KEPT-ON-DISK-V1-BYTES')
+      expect(fs.readFileSync(service.outputVersionPath(afterV3.versions[1].id), 'utf8')).toBe('LATEST-V2-BYTES')
+      expect(fs.readFileSync(service.outputVersionPath(afterV3.versions[2].id), 'utf8')).toBe('BRANCHED-FROM-V1-TO-V3')
+
+      // Relocating unattached V1: rejects while file exists, rejects wrong-content replacement, restores on exact bytes.
+      const wrongFile = path.join(root, 'wrong-v1.docx')
+      fs.writeFileSync(wrongFile, Buffer.from('WRONG-CONTENT'))
+      expect(() => service.relocateOutputVersion(recoveredV1.id, wrongFile)).toThrow(/Version 1 文件仍在/)
+
+      const v1DiskPath = service.outputVersionPath(recoveredV1.id)
+      const movedV1Backup = path.join(root, 'moved-v1-original.docx.bak')
+      fs.renameSync(v1DiskPath, movedV1Backup)
+      expect(service.snapshot().outputs.find(o => o.id === outputId)!.versions.find(v => v.version === 1)!.exists).toBe(false)
+
+      const beforeFailedRecovery = service.snapshot().outputs
+      const versionDir = path.dirname(v1DiskPath)
+      const filesBeforeFailedRecovery = fs.readdirSync(versionDir)
+      expect(() => service.relocateOutputVersion(recoveredV1.id, wrongFile)).toThrow(/恢复 Version 1 需要该版本的原件/)
+
+      const changingBackup = path.join(root, 'changing-v1.docx')
+      fs.copyFileSync(movedV1Backup, changingBackup)
+      const copy = vi.spyOn(service, 'copyFile').mockImplementationOnce((source, destination, mode) => {
+        fs.writeFileSync(source, 'CHANGED-BEFORE-COPY')
+        fs.copyFileSync(source, destination, mode)
+      })
+      try {
+        expect(() => service.relocateOutputVersion(recoveredV1.id, changingBackup)).toThrow(/恢复 Version 1 需要该版本的原件/)
+      } finally {
+        copy.mockRestore()
+      }
+      expect(service.snapshot().outputs).toEqual(beforeFailedRecovery)
+      expect(fs.readdirSync(versionDir)).toEqual(filesBeforeFailedRecovery)
+
+      service.relocateOutputVersion(recoveredV1.id, movedV1Backup)
+      const relocatedV1 = service.snapshot().outputs.find(o => o.id === outputId)!.versions.find(v => v.version === 1)!
+      expect(relocatedV1.exists).toBe(true)
+      expect(relocatedV1.attachmentId).toBeNull()
+      expect(relocatedV1.fileName).toBe(path.basename(v1DiskPath))
+      expect(await fileDigest(service.outputVersionPath(relocatedV1.id))).toBe(relocatedV1.sha256)
+      const relocatedPreview = await previewManager.openOutputVersionPreview(relocatedV1.id)
+      expect(fs.readFileSync(relocatedPreview, 'utf8')).toBe('KEPT-ON-DISK-V1-BYTES')
+    } finally {
+      previewManager.close()
+    }
+  })
+
+  it('reserves missing historical version paths against new commits/uploads and enforces SHA-256 on version open and recovery', async () => {
+    const fixture = makeFixture()
+    const opened: string[] = []
+    const detector = new EditorDetector({
+      openWithSystem: async filePath => { opened.push(filePath) }
+    })
+    const manager = new EditSessionManager(service, detector)
+    try {
+      // 1. Save V1 and branch V1 -> V2 so they occupy distinct project paths.
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('OUTPUT-V1-BYTES'))
+      await manager.commit({ sessionId: s1.id })
+
+      const afterV1 = service.snapshot().outputs[0]
+      const s2 = await manager.startOutputEdit({ outputId: afterV1.id })
+      fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('OUTPUT-V2-BYTES'))
+      await manager.commit({ sessionId: s2.id })
+
+      const afterV2 = service.snapshot().outputs.find(o => o.id === afterV1.id)!
+      const v1 = afterV2.versions.find(v => v.version === 1)!
+      const v2 = afterV2.versions.find(v => v.version === 2)!
+      const v2OriginalFullPath = path.join(fixture.projectFolder, v2.path)
+      expect(v2.path).not.toBe(v1.path)
+
+      // 2. Move V2 out of the project directory (keeping its filename) while keeping V1 intact.
+      const movedOutDir = path.join(root, 'moved-out')
+      fs.mkdirSync(movedOutDir, { recursive: true })
+      const movedV2 = path.join(movedOutDir, path.basename(v2OriginalFullPath))
+      fs.renameSync(v2OriginalFullPath, movedV2)
+      expect(fs.existsSync(v2OriginalFullPath)).toBe(false)
+      expect(service.snapshot().outputs.find(o => o.id === afterV1.id)!.versions.find(v => v.version === 2)!.exists).toBe(false)
+
+      // 3. Branch from V1 -> commit V3; must NOT reuse V2's missing registered path.
+      const s3 = await manager.startOutputEdit({ outputId: afterV1.id, versionId: v1.id })
+      const s3DraftFull = path.join(fixture.projectFolder, s3.draftPath)
+      expect(fs.readFileSync(s3DraftFull, 'utf8')).toBe('OUTPUT-V1-BYTES')
+      fs.writeFileSync(s3DraftFull, Buffer.from('OUTPUT-V3-FROM-V1-BYTES'))
+      await manager.commit({ sessionId: s3.id })
+
+      const afterV3 = service.snapshot().outputs.find(o => o.id === afterV1.id)!
+      const v3 = afterV3.versions.find(v => v.version === 3)!
+      expect(v3.path).not.toBe(v2.path)
+      expect(afterV3.versions.find(v => v.version === 2)!.exists).toBe(false)
+      expect(afterV3.versions.find(v => v.version === 2)!.path).toBe(v2.path)
+      expect(fs.readFileSync(service.outputVersionPath(v1.id), 'utf8')).toBe('OUTPUT-V1-BYTES')
+      expect(fs.readFileSync(service.outputVersionPath(v3.id), 'utf8')).toBe('OUTPUT-V3-FROM-V1-BYTES')
+
+      // 4. While V2 is still missing, new independent commits and manual uploads must also skip V2's path.
+      const sOther = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, sOther.draftPath), Buffer.from('INDEPENDENT-OUTPUT-BYTES'))
+      await manager.commit({ sessionId: sOther.id })
+      const otherOutput = service.snapshot().outputs.find(o => o.id !== afterV1.id)!
+      expect(otherOutput.path).not.toBe(v2.path)
+
+      const uploadDir = path.join(root, 'upload-collision')
+      fs.mkdirSync(uploadDir, { recursive: true })
+      const uploadFile = path.join(uploadDir, path.basename(v2.path))
+      fs.writeFileSync(uploadFile, Buffer.from('UPLOADED-FILE-BYTES'))
+      service.importAttachments(fixture.itemId, [uploadFile])
+      const updatedItem = service.snapshot().projects[0].events[0].items[0]
+      const uploadedAtt = updatedItem.attachments.find(a => a.name === path.basename(v2.path) && a.id !== v2.attachmentId)
+      expect(uploadedAtt).toBeDefined()
+      expect(uploadedAtt!.path).not.toBe(v2.path)
+      expect(fs.existsSync(v2OriginalFullPath)).toBe(false)
+
+      // 5. Relocate V2 back to its original path cleanly.
+      service.relocateOutputVersion(v2.id, movedV2)
+      const relocatedV2 = service.snapshot().outputs.find(o => o.id === afterV1.id)!.versions.find(v => v.version === 2)!
+      expect(relocatedV2.exists).toBe(true)
+      expect(relocatedV2.contentMismatch).toBe(false)
+      expect(relocatedV2.path).toBe(v2.path)
+      const v2Preview = await manager.openOutputVersionPreview(v2.id)
+      expect(fs.readFileSync(v2Preview, 'utf8')).toBe('OUTPUT-V2-BYTES')
+
+      // 6. The current matter check reports the mismatch; open and edit also verify it independently.
+      fs.writeFileSync(v2OriginalFullPath, Buffer.from('TAMPERED-V2-BYTES'))
+      await service.checkEventOutputContents(fixture.eventId)
+      const tamperedOutput = service.snapshot().outputs.find(o => o.id === afterV1.id)!
+      const tamperedV2 = tamperedOutput.versions.find(v => v.version === 2)!
+      expect(tamperedV2.exists).toBe(true)
+      expect(tamperedV2.contentMismatch).toBe(true)
+      expect(tamperedOutput.versions.find(v => v.version === 1)!.contentMismatch).toBe(false)
+      expect(tamperedOutput.versions.find(v => v.version === 3)!.contentMismatch).toBe(false)
+      expect(() => service.outputVersionPath(v2.id)).toThrow(/文件内容与已登记记录不一致/)
+      await expect(manager.openOutputVersionPreview(v2.id)).rejects.toThrow(/文件内容与已登记记录不一致/)
+      await expect(manager.startOutputEdit({ outputId: afterV1.id, versionId: v2.id })).rejects.toThrow(/文件内容与已登记记录不一致/)
+
+      // The same checks apply to the current version.
+      const v3FullPath = path.join(fixture.projectFolder, v3.path)
+      fs.writeFileSync(v3FullPath, Buffer.from('TAMPERED-V3-BYTES'))
+      await service.checkEventOutputContents(fixture.eventId)
+      const tamperedV3Output = service.snapshot().outputs.find(o => o.id === afterV1.id)!
+      expect(tamperedV3Output.contentMismatch).toBe(true)
+      expect(tamperedV3Output.versions.find(v => v.version === 3)!.contentMismatch).toBe(true)
+      expect(() => service.outputPath(afterV1.id)).toThrow(/文件内容与已登记记录不一致/)
+      await expect(manager.openOutputPreview(afterV1.id)).rejects.toThrow(/文件内容与已登记记录不一致/)
+      fs.writeFileSync(v3FullPath, Buffer.from('OUTPUT-V3-FROM-V1-BYTES'))
+
+      // 7. Relocating V2 even while tampered bytes occupy V2's old path must succeed onto a clean path without touching tampered file.
+      service.relocateOutputVersion(v2.id, movedV2)
+      const recoveredV2 = service.snapshot().outputs.find(o => o.id === afterV1.id)!.versions.find(v => v.version === 2)!
+      expect(recoveredV2.exists).toBe(true)
+      expect(recoveredV2.contentMismatch).toBe(false)
+      expect(recoveredV2.path).not.toBe(v2.path)
+      expect(fs.readFileSync(v2OriginalFullPath, 'utf8')).toBe('TAMPERED-V2-BYTES')
+      const recoveredPreview = await manager.openOutputVersionPreview(v2.id)
+      expect(fs.readFileSync(recoveredPreview, 'utf8')).toBe('OUTPUT-V2-BYTES')
+
+      // A good source and cached digest cannot authorize a different copy.
+      await service.checkEventOutputContents(fixture.eventId)
+      const copyFile = fs.promises.copyFile
+      const changedCopy = async (source: Parameters<typeof copyFile>[0], destination: Parameters<typeof copyFile>[1], mode?: number) => {
+        await copyFile(source, destination, mode)
+        await fs.promises.writeFile(destination, 'CONTENTS-CHANGED-DURING-COPY')
+      }
+      const copy = vi.spyOn(fs.promises, 'copyFile').mockImplementationOnce(changedCopy).mockImplementationOnce(changedCopy)
+      const launchCount = opened.length
+      try {
+        await expect(manager.openOutputVersionPreview(v2.id)).rejects.toThrow(/文件内容与已登记记录不一致/)
+        await expect(manager.startOutputEdit({ outputId: afterV1.id, versionId: v2.id })).rejects.toThrow(/文件内容与已登记记录不一致/)
+        expect(copy).toHaveBeenCalledTimes(2)
+      } finally {
+        copy.mockRestore()
+      }
+      expect(opened).toHaveLength(launchCount)
+      expect(service.listEditSessions()).toHaveLength(0)
+      expect(fs.readFileSync(service.outputVersionPath(v2.id), 'utf8')).toBe('OUTPUT-V2-BYTES')
+    } finally {
+      manager.close()
+    }
+  })
+
+  it('reads no output contents on snapshot, checks only the selected matter, and rechecks changed files', async () => {
+    const fixture = makeFixture()
+    service.createLibraryEvent({ projectId: fixture.projectId, templateIds: [fixture.templateId], name: '其他事项', date: '2026-12-10', owner: '张三' })
+    const staged = path.join(root, '产出.docx')
+    fs.writeFileSync(staged, 'ORIGINAL')
+    const sha256 = await fileDigest(staged)
+    for (const event of service.snapshot().projects[0].events) {
+      const id = randomUUID()
+      service.createEditSession({ id, projectId: fixture.projectId, eventId: event.id, itemId: event.items[0].id, sourceKind: 'template', sourceId: fixture.templateId, fileName: '产出.docx', draftPath: '产出.docx', editorId: 'system', initialSha256: '' })
+      service.commitEditSession(id, staged, { sha256 })
+    }
+
+    const outputs = service.snapshot().outputs
+    const output = outputs.find(record => record.eventId === fixture.eventId)!
+    const fullPath = path.join(fixture.projectFolder, output.path)
+    const read = vi.spyOn(fs, 'readFileSync')
+    const stream = vi.spyOn(fs, 'createReadStream')
+    try {
+      expect(service.snapshot().outputs).toHaveLength(2)
+      for (const record of outputs) expect(read).not.toHaveBeenCalledWith(path.join(fixture.projectFolder, record.path))
+      expect(stream).not.toHaveBeenCalled()
+
+      const checked = await service.checkEventOutputContents(fixture.eventId)
+      expect(checked.map(record => record.id)).toEqual([output.id])
+      expect(checked[0].contentMismatch).toBe(false)
+      expect(stream.mock.calls.map(([file]) => file)).toEqual([fullPath])
+
+      await service.checkEventOutputContents(fixture.eventId)
+      expect(stream).toHaveBeenCalledTimes(1)
+
+      fs.writeFileSync(fullPath, 'REPLACED-CONTENT')
+      const canceled = service.checkEventOutputContents(fixture.eventId)
+      await service.checkEventOutputContents(null)
+      expect(await canceled).toEqual([])
+      expect(service.snapshot().outputs.find(record => record.id === output.id)!.contentMismatch).toBe(false)
+
+      const rechecked = await service.checkEventOutputContents(fixture.eventId)
+      expect(rechecked[0].contentMismatch).toBe(true)
+      expect(rechecked[0].versions[0].contentMismatch).toBe(true)
+      expect(service.snapshot().outputs.find(record => record.id === output.id)!.contentMismatch).toBe(true)
+      expect(stream.mock.calls.every(([file]) => file === fullPath)).toBe(true)
+    } finally {
+      stream.mockRestore()
+      read.mockRestore()
+    }
+  })
+
+  it('allows editing and committing from read-only sources and read-only drafts when not locked', async () => {
+    const fixture = makeFixture()
+    const originalTemplateHash = await fileDigest(fixture.templateAssetPath)
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    const readOnlyPathsToRestore: string[] = []
+    try {
+      // 1. Mark template original read-only (0o444).
+      fs.chmodSync(fixture.templateAssetPath, 0o444)
+      readOnlyPathsToRestore.push(fixture.templateAssetPath)
+      expect((fs.statSync(fixture.templateAssetPath).mode & 0o200) === 0).toBe(true)
+
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      const draft1Full = path.join(fixture.projectFolder, s1.draftPath)
+      // Draft must be made writable while template original stays read-only & untouched.
+      expect((fs.statSync(draft1Full).mode & 0o200) !== 0).toBe(true)
+      expect((fs.statSync(fixture.templateAssetPath).mode & 0o200) === 0).toBe(true)
+      expect(await fileDigest(fixture.templateAssetPath)).toBe(originalTemplateHash)
+
+      const probeInitial = await manager.probe(s1.id)
+      expect(probeInitial.locked).toBe(false)
+
+      fs.writeFileSync(draft1Full, Buffer.from('EDITED-FROM-READONLY-TEMPLATE'))
+      const probeModified = await manager.probe(s1.id)
+      expect(probeModified.locked).toBe(false)
+      expect(probeModified.modified).toBe(true)
+
+      await manager.commit({ sessionId: s1.id, completePrepTask: true })
+      const output1 = service.snapshot().outputs[0]
+      expect(fs.readFileSync(service.outputPath(output1.id), 'utf8')).toBe('EDITED-FROM-READONLY-TEMPLATE')
+
+      // 2. Even if an edited draft itself has read-only mode (0o444) with no lock file, probe() and commit() must succeed.
+      const s2 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      const draft2Full = path.join(fixture.projectFolder, s2.draftPath)
+      fs.writeFileSync(draft2Full, Buffer.from('EDITED-READONLY-DRAFT-BYTES'))
+      fs.chmodSync(draft2Full, 0o444)
+      readOnlyPathsToRestore.push(draft2Full)
+
+      const probeReadOnlyDraft = await manager.probe(s2.id)
+      expect(probeReadOnlyDraft.locked).toBe(false)
+      expect(probeReadOnlyDraft.modified).toBe(true)
+
+      await manager.commit({ sessionId: s2.id, completePrepTask: true })
+      expect(fs.existsSync(path.dirname(draft2Full))).toBe(false)
+      const output2 = service.snapshot().outputs.find(o => o.id !== output1.id)!
+      expect(fs.readFileSync(service.outputPath(output2.id), 'utf8')).toBe('EDITED-READONLY-DRAFT-BYTES')
+      expect((fs.statSync(service.outputPath(output2.id)).mode & 0o200) !== 0).toBe(true)
+    } finally {
+      for (const filePath of readOnlyPathsToRestore) {
+        try { if (fs.existsSync(filePath)) fs.chmodSync(filePath, 0o666) } catch { /* ignore */ }
+      }
+      manager.close()
+    }
+  })
+})

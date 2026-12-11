@@ -1,9 +1,32 @@
 import Database from 'better-sqlite3'
 import fs from 'node:fs'
 import path from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { normalizePendingViewState, parsePendingViewState, PENDING_VIEW_PREFERENCE_KEY, serializePendingViewState, type PendingViewState, type Snapshot, type Project, type Template, type Item, type BusinessEvent } from '../shared/model'
+import {
+  formatOutputVersion,
+  EDITOR_PREFERENCE_KEY,
+  normalizePendingViewState,
+  parseEditorPreference,
+  parsePendingViewState,
+  PENDING_VIEW_PREFERENCE_KEY,
+  serializeEditorPreference,
+  serializePendingViewState,
+  type BackupReconcileResult,
+  type BusinessEvent,
+  type EditSession,
+  type EditorPreference,
+  type Item,
+  type OutputVersion,
+  type OutputVersionStatus,
+  type PendingViewState,
+  type Project,
+  type ProjectOutput,
+  type ResolveOutputVersionInput,
+  type Snapshot,
+  type Template
+} from '../shared/model'
+import { fileDigest } from './file-digest'
 
 const name = z.string().trim().min(1, '名称不能为空').max(100)
 const text = z.string().max(4000)
@@ -74,7 +97,24 @@ function groupBy(rows: Row[], key: string) {
 }
 function present(file: string) { try { return fs.statSync(file).isFile() } catch { return false } }
 function folderPresent(file: string) { try { return fs.statSync(file).isDirectory() } catch { return false } }
+function pathKey(filePath: string): string {
+  const resolved = path.resolve(filePath)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+function fileFingerprint(file: string): string | null {
+  try {
+    const stat = fs.statSync(file, { bigint: true })
+    return stat.isFile() ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : null
+  } catch { return null }
+}
+function makeWritableSync(filePath: string) {
+  try {
+    const stat = fs.statSync(filePath)
+    if ((stat.mode & 0o200) === 0) fs.chmodSync(filePath, (stat.mode & 0o777) | 0o200)
+  } catch { /* Best-effort writable adjustment before deletion. */ }
+}
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
+export type OutputFileTarget = { sourceFile: string; expectedSha256: string; version: number }
 
 /** All disk access is in the main process. Rollbacks only remove paths created by this operation. */
 export class WorkPackService {
@@ -82,6 +122,8 @@ export class WorkPackService {
   templateRoot: string
   projectRoot?: string
   templateMoveInProgress = false
+  private readonly outputDigests = new Map<string, { fingerprint: string; sha256: string }>()
+  private outputCheck: AbortController | null = null
   constructor(readonly dataDirectory: string, readonly copyFile = fs.copyFileSync, locations: { templateRoot?: string; projectRoot?: string; databaseMustExist?: boolean } = {}) {
     if (!locations.databaseMustExist) fs.mkdirSync(dataDirectory, { recursive: true })
     this.templateRoot = locations.templateRoot ?? path.join(dataDirectory, 'templates')
@@ -119,12 +161,95 @@ export class WorkPackService {
       CREATE INDEX IF NOT EXISTS document_tasks_item ON document_tasks(item_id, position);
       CREATE INDEX IF NOT EXISTS assets_template ON assets(template_id);
       CREATE INDEX IF NOT EXISTS event_templates_template ON event_templates(template_id);
-      CREATE TABLE IF NOT EXISTS pending_operations (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL);`)
+      CREATE TABLE IF NOT EXISTS pending_operations (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS edit_sessions (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        source_kind TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        output_id TEXT,
+        file_name TEXT NOT NULL,
+        draft_path TEXT NOT NULL,
+        editor_id TEXT NOT NULL,
+        initial_sha256 TEXT NOT NULL,
+        current_sha256 TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS edit_sessions_item ON edit_sessions(item_id);
+      CREATE INDEX IF NOT EXISTS edit_sessions_project ON edit_sessions(project_id);
+      CREATE TABLE IF NOT EXISTS outputs (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        attachment_id TEXT REFERENCES attachments(id) ON DELETE SET NULL,
+        name TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        path TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        current_version INTEGER NOT NULL DEFAULT 1,
+        source_kind TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS outputs_project ON outputs(project_id);
+      CREATE INDEX IF NOT EXISTS outputs_event ON outputs(event_id);
+      CREATE INDEX IF NOT EXISTS outputs_item ON outputs(item_id);
+      CREATE TABLE IF NOT EXISTS output_versions (
+        id TEXT PRIMARY KEY,
+        output_id TEXT NOT NULL REFERENCES outputs(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL,
+        attachment_id TEXT REFERENCES attachments(id) ON DELETE SET NULL,
+        file_name TEXT NOT NULL,
+        path TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'recorded',
+        UNIQUE(output_id, version)
+      );
+      CREATE INDEX IF NOT EXISTS output_versions_output ON output_versions(output_id);
+      CREATE INDEX IF NOT EXISTS output_versions_attachment ON output_versions(attachment_id);`)
     this.ensureItemTemplateLink()
+    this.ensureEditSessionOutputColumn()
+    this.ensureOutputVersions()
     this.db.transaction(() => {
       for (const event of this.all('events')) this.reconcileEventTemplates(event.id)
     })()
     this.recoverOperations()
+  }
+  private ensureEditSessionOutputColumn() {
+    const columns = this.db.prepare('PRAGMA table_info(edit_sessions)').all() as Array<{ name: string }>
+    if (columns.some(column => column.name === 'output_id')) return
+    this.db.exec('ALTER TABLE edit_sessions ADD COLUMN output_id TEXT')
+  }
+  private ensureOutputVersions() {
+    const columns = this.db.prepare('PRAGMA table_info(output_versions)').all() as Array<{ name: string }>
+    const addingSourceColumn = !columns.some(column => column.name === 'source')
+    this.db.transaction(() => {
+      if (addingSourceColumn) {
+        this.db.exec(`ALTER TABLE output_versions ADD COLUMN source TEXT NOT NULL DEFAULT 'recorded'`)
+        // Workspaces upgraded by an earlier heuristic build may contain inferred historical rows
+        // (version < current_version). Mark them unverified so users can verify or revoke them
+        // instead of blindly trusting or re-guessing.
+        this.db.exec(`UPDATE output_versions
+          SET source = 'unverified_legacy'
+          WHERE version < COALESCE((SELECT current_version FROM outputs WHERE outputs.id = output_versions.output_id), 1)`)
+      }
+      const outputs = this.all('outputs')
+      if (!outputs.length) return
+      // Only migrate the current version explicitly recorded on `outputs` (exact attachment_id, path, sha256).
+      // Missing older versions (1 .. current_version - 1) stay pending until confirmed by user or backup.
+      const insert = this.db.prepare(`INSERT OR IGNORE INTO output_versions
+        (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'migrated_current')`)
+      for (const output of outputs) {
+        insert.run(randomUUID(), output.id, Number(output.current_version) || 1, output.attachment_id ?? null, output.file_name, output.path, output.sha256, output.updated_at || output.created_at)
+      }
+    })()
   }
   /** Recorded before a folder is moved; removed in the same transaction that commits the records. */
   private beginOperation(kind: string, payload: Record<string, string>) {
@@ -146,8 +271,36 @@ export class WorkPackService {
       if (settled) this.endOperation(operation.id)
     }
   }
+  private pruneEmptyDraftDirs(startDir: string, stopDir: string) {
+    let current = path.resolve(startDir)
+    const boundary = path.resolve(stopDir)
+    while (isSameOrInside(current, boundary)) {
+      if (!fs.existsSync(current)) break
+      try { fs.rmdirSync(current) }
+      catch { break }
+      if (current === boundary) break
+      current = path.dirname(current)
+    }
+  }
   private recover(kind: string, p: Record<string, string>): boolean {
     if (!folderPresent(p.root)) return false
+    if (kind === 'cleanup-edit-draft') {
+      const editingRoot = inside(p.root, path.join('.workpack', 'editing'))
+      const targetDir = path.resolve(p.draftDir)
+      if (!isSameOrInside(targetDir, editingRoot) || targetDir === editingRoot) return true
+      if (p.draftFile) {
+        const targetFile = path.resolve(p.draftFile)
+        if (isSameOrInside(targetFile, targetDir) && fs.existsSync(targetFile)) {
+          makeWritableSync(targetFile)
+          fs.unlinkSync(targetFile)
+        }
+        this.pruneEmptyDraftDirs(path.dirname(targetFile), targetDir)
+        return true
+      }
+      // Never recursively delete unknown files or subdirectories; only remove if already empty.
+      this.pruneEmptyDraftDirs(targetDir, targetDir)
+      return true
+    }
     if (kind === 'delete-event') {
       const kept = this.db.prepare('SELECT 1 FROM events WHERE id=?').get(p.eventId)
       if (!fs.existsSync(p.trash)) return true
@@ -190,7 +343,7 @@ export class WorkPackService {
       }
     })()
   }
-  close() { this.db.close() }
+  close() { this.outputCheck?.abort(); this.db.close() }
   projectFolders(): string[] { return (this.db.prepare('SELECT folder FROM projects').all() as Array<{ folder: string }>).map(row => real(row.folder)) }
   /** A recursive delete under `directory` must not reach a storage root or another project. */
   private assertNothingManagedInside(directory: string, ownProject: string) {
@@ -222,7 +375,7 @@ export class WorkPackService {
     try { return this.db.transaction(() => action(files, dirs))() }
     catch (error) {
       const failures: string[] = []
-      for (const file of files.reverse()) try { fs.unlinkSync(file) } catch { failures.push(file) }
+      for (const file of files.reverse()) try { makeWritableSync(file); fs.unlinkSync(file) } catch { failures.push(file) }
       for (const dir of dirs.reverse()) try { fs.rmdirSync(dir) } catch { failures.push(dir) }
       if (failures.length) throw new Error(`${error instanceof Error ? error.message : error}；部分临时文件清理失败，请检查：${failures.join('、')}`)
       throw error
@@ -237,12 +390,53 @@ export class WorkPackService {
     }
     return current
   }
-  private copy(source: string, targetDir: string, files: string[]): string {
+  private reservedProjectPaths(
+    projectId: string,
+    root: string,
+    exclude: { versionId?: string; outputId?: string; attachmentId?: string } = {}
+  ): Set<string> {
+    const reserved = new Set<string>()
+    const add = (relPath: unknown) => {
+      if (typeof relPath !== 'string' || !relPath) return
+      try { reserved.add(pathKey(inside(root, relPath))) } catch { /* Ignore invalid or legacy paths. */ }
+    }
+    const versionRows = this.db.prepare(
+      `SELECT v.id, v.attachment_id, v.path FROM output_versions v JOIN outputs o ON o.id = v.output_id WHERE o.project_id=? AND v.path != ''`
+    ).all(projectId) as Row[]
+    for (const row of versionRows) {
+      if (exclude.versionId && row.id === exclude.versionId) continue
+      if (exclude.attachmentId && row.attachment_id === exclude.attachmentId) continue
+      add(row.path)
+    }
+    const outputRows = this.db.prepare(
+      `SELECT id, attachment_id, path FROM outputs WHERE project_id=? AND path != ''`
+    ).all(projectId) as Row[]
+    for (const row of outputRows) {
+      if (exclude.outputId && row.id === exclude.outputId) continue
+      if (exclude.attachmentId && row.attachment_id === exclude.attachmentId) continue
+      add(row.path)
+    }
+    const attachmentRows = this.db.prepare(
+      `SELECT a.id, a.path FROM attachments a JOIN items i ON i.id = a.item_id JOIN events e ON e.id = i.event_id WHERE e.project_id=? AND a.path != ''`
+    ).all(projectId) as Row[]
+    for (const row of attachmentRows) {
+      if (exclude.attachmentId && row.id === exclude.attachmentId) continue
+      add(row.path)
+    }
+    return reserved
+  }
+  private copy(
+    source: string,
+    targetDir: string,
+    files: string[],
+    targetName = path.basename(source),
+    reservedPaths?: ReadonlySet<string>
+  ): string {
     if (!present(source)) throw new Error(`来源文件不存在：${path.basename(source)}`)
-    const original = safeFileName(path.basename(source))
+    const original = safeFileName(targetName)
     for (let n = 0; n < 10000; n++) {
       const target = path.join(targetDir, n ? numberedFileName(original, n) : original)
-      if (fs.existsSync(target)) continue
+      if (reservedPaths?.has(pathKey(target)) || fs.existsSync(target)) continue
       try { this.copyFile(source, target, fs.constants.COPYFILE_EXCL) }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
@@ -285,7 +479,7 @@ export class WorkPackService {
     for (const project of projects) for (const event of project.events) for (const item of event.items) {
       if (!item.attachments.some(a => a.exists)) for (const task of item.tasks ?? []) if (task.position === 0) task.done = false
     }
-    return { projects, templates: templates.map(template => ({ id: template.id, name: template.name, purpose: template.purpose, categoryId: template.categoryId, assets: template.assets })), categories: this.all('library_categories') as {id:string;name:string}[], pendingView: this.reconcilePendingView() }
+    return { projects, templates: templates.map(template => ({ id: template.id, name: template.name, purpose: template.purpose, categoryId: template.categoryId, assets: template.assets })), categories: this.all('library_categories') as {id:string;name:string}[], pendingView: this.reconcilePendingView(), editSessions: this.listEditSessions(), outputs: this.listOutputs() }
   }
   savePendingView(input: unknown): PendingViewState {
     const normalized = normalizePendingViewState(parsePendingViewState(input), this.pendingFilterIds())
@@ -440,6 +634,18 @@ export class WorkPackService {
             if (!isSameOrInside(current, oldDir)) continue
             this.db.prepare('UPDATE attachments SET path=? WHERE id=?').run(path.relative(root, inside(newDir, path.relative(oldDir, current))), attachment.id)
           }
+          const outputs = this.db.prepare('SELECT id, path FROM outputs WHERE event_id=?').all(data.id) as Row[]
+          for (const output of outputs) {
+            const current = path.resolve(root, output.path)
+            if (!isSameOrInside(current, oldDir)) continue
+            this.db.prepare('UPDATE outputs SET path=? WHERE id=?').run(path.relative(root, inside(newDir, path.relative(oldDir, current))), output.id)
+          }
+          const versions = this.db.prepare('SELECT v.id, v.path FROM output_versions v JOIN outputs o ON o.id=v.output_id WHERE o.event_id=?').all(data.id) as Row[]
+          for (const version of versions) {
+            const current = path.resolve(root, version.path)
+            if (!isSameOrInside(current, oldDir)) continue
+            this.db.prepare('UPDATE output_versions SET path=? WHERE id=?').run(path.relative(root, inside(newDir, path.relative(oldDir, current))), version.id)
+          }
         }
         this.db.prepare('UPDATE events SET name=?, date=?, owner=? WHERE id=?').run(data.name, data.date, data.owner, data.id)
         this.endMoves('move-event', data.id, newDir)
@@ -457,6 +663,7 @@ export class WorkPackService {
     const event = this.get('events', value), project = this.get('projects', event.project_id)
     let root: string | null = null
     try { root = this.root(project) } catch { /* Records can still be removed when the project folder is gone. */ }
+    const draftDirs = root ? this.draftDirectoriesFor('event_id', event.id, root) : []
     const eventsDir = root ? inside(root, '事项') : null
     const eventDir = eventsDir ? inside(eventsDir, `${event.date}_${event.id}`) : null
     const trash = eventDir ? inside(eventsDir!, `.deleting_${event.id}`) : null
@@ -483,6 +690,7 @@ export class WorkPackService {
       try { fs.rmSync(trash!, { recursive: true, force: true }); this.endOperation(operation!) }
       catch { /* The records are gone; the next launch removes the staged folder. */ }
     }
+    if (root) this.removeDraftDirectories(root, draftDirs)
     if (eventsDir && fs.existsSync(eventsDir) && !fs.readdirSync(eventsDir).length) fs.rmdirSync(eventsDir)
   }
   private hasFile(itemId: string, root: string) {
@@ -518,6 +726,7 @@ export class WorkPackService {
   }
   deleteItem(value: string) {
     const item = this.get('items', value)
+    // Removing a checklist item removes database records only; existing files and edit drafts on disk stay preserved.
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM items WHERE id=?').run(value)
       if (item.template_id) this.db.prepare(`DELETE FROM event_templates WHERE event_id=? AND template_id=?
@@ -529,9 +738,11 @@ export class WorkPackService {
   importAttachments(value: string, sources: string[]) {
     const { item, event, project } = this.projectForItem(value), root = this.root(project)
     this.atomic((files, dirs) => {
+      const reserved = this.reservedProjectPaths(project.id, root)
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
       for (const source of sources) {
-        const copied = this.copy(source, target, files)
+        const copied = this.copy(source, target, files, path.basename(source), reserved)
+        reserved.add(pathKey(copied))
         this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(randomUUID(), value, path.basename(source), path.relative(root, copied), new Date().toISOString())
       }
     })
@@ -543,13 +754,122 @@ export class WorkPackService {
     if (!/\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z)$/i.test(file)) throw new Error('此文件类型请在项目文件夹中确认后手动打开')
     return file
   }
+  private verifyAndCopyOutputRecovery(
+    projectId: string,
+    root: string,
+    event: Row,
+    item: Row,
+    versionNum: number,
+    existingPath: string,
+    expectedSha256: string,
+    source: string,
+    exclude: { versionId?: string; outputId?: string; attachmentId?: string },
+    onCopied: (baseName: string, relPath: string) => void
+  ) {
+    let currentVerified = false
+    try {
+      const existingFull = inside(root, existingPath)
+      if (present(existingFull)) {
+        if (!expectedSha256) {
+          currentVerified = true
+        } else {
+          const existingDigest = createHash('sha256').update(fs.readFileSync(existingFull)).digest('hex')
+          currentVerified = existingDigest === expectedSha256
+        }
+      }
+    } catch {
+      currentVerified = false
+    }
+    if (currentVerified) {
+      throw new Error(`${formatOutputVersion(versionNum)} 文件仍在。请选择「编辑新版本」修改内容。`)
+    }
+    if (!present(source)) throw new Error(`找不到所选文件 ${path.basename(source)}。请重新选择。`)
+    const originalRequired = `恢复 ${formatOutputVersion(versionNum)} 需要该版本的原件。要保存其他内容，请选择「编辑新版本」。`
+    if (!expectedSha256) throw new Error(originalRequired)
+
+    const sourceName = path.basename(source)
+    const versionName = path.basename(existingPath)
+    const targetName = path.extname(sourceName).toLowerCase() === path.extname(versionName).toLowerCase() ? sourceName : versionName
+    this.atomic((files, dirs) => {
+      const reserved = this.reservedProjectPaths(projectId, root, exclude)
+      const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
+      const copied = this.copy(source, target, files, targetName, reserved)
+      const copiedDigest = createHash('sha256').update(fs.readFileSync(copied)).digest('hex')
+      if (copiedDigest !== expectedSha256) throw new Error(originalRequired)
+      onCopied(path.basename(copied), path.relative(root, copied))
+    })
+  }
   relocateAttachment(value: string, source: string) {
     const a = this.get('attachments', value), { item, event, project } = this.projectForItem(a.item_id), root = this.root(project)
+    const versionRow = this.db.prepare('SELECT id, output_id, version, path, sha256 FROM output_versions WHERE attachment_id=? ORDER BY version DESC, rowid DESC LIMIT 1').get(value) as Row | undefined
+    const outputRow = this.db.prepare('SELECT id, current_version, path, sha256 FROM outputs WHERE attachment_id=? ORDER BY rowid DESC LIMIT 1').get(value) as Row | undefined
+    if (versionRow || outputRow) {
+      const versionNum = Number(versionRow?.version ?? outputRow?.current_version) || 1
+      const expectedSha256 = String(versionRow?.sha256 || outputRow?.sha256 || '')
+      const existingPath = String(versionRow?.path || outputRow?.path || a.path)
+      this.verifyAndCopyOutputRecovery(
+        project.id,
+        root,
+        event,
+        item,
+        versionNum,
+        existingPath,
+        expectedSha256,
+        source,
+        { versionId: versionRow?.id, outputId: outputRow?.id, attachmentId: value },
+        (baseName, relPath) => {
+          this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(baseName, relPath, value)
+          this.db.prepare('UPDATE output_versions SET file_name=?, path=? WHERE attachment_id=?').run(baseName, relPath, value)
+          this.db.prepare('UPDATE outputs SET file_name=?, path=?, updated_at=? WHERE attachment_id=?').run(baseName, relPath, new Date().toISOString(), value)
+        }
+      )
+      return
+    }
+    if (this.itemHasPendingOutputHistory(a.item_id)) {
+      let currentExists = false
+      try { currentExists = present(inside(root, a.path)) } catch { currentExists = false }
+      if (currentExists) {
+        throw new Error('请先确认此文件项的历史版本，再重新定位文件。')
+      }
+    }
     this.atomic((files, dirs) => {
+      const reserved = this.reservedProjectPaths(project.id, root, { attachmentId: value })
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
-      const copied = this.copy(source, target, files)
+      const copied = this.copy(source, target, files, path.basename(source), reserved)
       this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(path.basename(source), path.relative(root, copied), value)
     })
+  }
+  relocateOutputVersion(versionId: string, source: string) {
+    const versionRow = this.get('output_versions', versionId)
+    if (versionRow.source === 'missing_confirmed' || !versionRow.path) {
+      throw new Error('该历史版本已标记为缺少原件。')
+    }
+    const output = this.get('outputs', versionRow.output_id)
+    const { item, event, project } = this.projectForItem(output.item_id), root = this.root(project)
+    const versionNum = Number(versionRow.version) || 1
+    const expectedSha256 = String(versionRow.sha256 || '')
+    const isCurrent = Number(versionRow.version) === Number(output.current_version)
+      || Boolean(versionRow.attachment_id && output.attachment_id === versionRow.attachment_id)
+    this.verifyAndCopyOutputRecovery(
+      project.id,
+      root,
+      event,
+      item,
+      versionNum,
+      String(versionRow.path),
+      expectedSha256,
+      source,
+      { versionId, attachmentId: versionRow.attachment_id ?? undefined, outputId: isCurrent ? output.id : undefined },
+      (baseName, relPath) => {
+        this.db.prepare('UPDATE output_versions SET file_name=?, path=? WHERE id=?').run(baseName, relPath, versionId)
+        if (versionRow.attachment_id) {
+          this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(baseName, relPath, versionRow.attachment_id)
+        }
+        if (Number(versionRow.version) === Number(output.current_version) || (versionRow.attachment_id && output.attachment_id === versionRow.attachment_id)) {
+          this.db.prepare('UPDATE outputs SET file_name=?, path=?, updated_at=? WHERE id=?').run(baseName, relPath, new Date().toISOString(), output.id)
+        }
+      }
+    )
   }
   removeAttachment(value: string) {
     const attachment = this.get('attachments', value)
@@ -592,6 +912,7 @@ export class WorkPackService {
     const templates = data.templateIds.map(templateId => this.get('templates', templateId))
     const eventId = randomUUID()
     this.atomic((files, dirs) => {
+      const reserved = this.reservedProjectPaths(project.id, root)
       this.db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)').run(eventId, data.projectId, data.templateIds[0], '事项', data.name, data.date, data.owner)
       for (const template of templates) {
         this.db.prepare('INSERT INTO event_templates VALUES (?, ?)').run(eventId, template.id)
@@ -605,7 +926,8 @@ export class WorkPackService {
           const source = inside(this.templateRoot, asset.path)
           if (!present(source)) throw new Error(`模板文件已失效：${template.name}`)
           const target = this.mkdir(root, path.join('事项', `${data.date}_${eventId}`, itemId), dirs)
-          const copied = this.copy(source, target, files)
+          const copied = this.copy(source, target, files, path.basename(source), reserved)
+          reserved.add(pathKey(copied))
           this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(randomUUID(), itemId, path.basename(copied), path.relative(root, copied), new Date().toISOString())
         }
       }
@@ -638,5 +960,817 @@ export class WorkPackService {
     const task = this.get('document_tasks', value)
     if (task.position === 0) throw new Error('准备文件是默认待办')
     this.db.prepare('DELETE FROM document_tasks WHERE id=?').run(value)
+  }
+  editorPreference(): EditorPreference {
+    return parseEditorPreference(this.preference(EDITOR_PREFERENCE_KEY))
+  }
+  saveEditorPreference(input: unknown): EditorPreference {
+    const schema = z.object({
+      preferredEditorId: z.string().trim().min(1).max(64),
+      customEditorPath: z.string().trim().max(4096).refine(value => !value.includes('\0'), '编辑器路径无效')
+    })
+    const parsed = schema.parse(input)
+    if (parsed.customEditorPath && !path.isAbsolute(parsed.customEditorPath)) {
+      throw new Error('请选择编辑器程序的完整路径。')
+    }
+    const normalized = parseEditorPreference(parsed)
+    this.writePreference(EDITOR_PREFERENCE_KEY, serializeEditorPreference(normalized))
+    return normalized
+  }
+  private scanExtraDraftFiles(sessionDir: string, trackedName: string): string[] {
+    const found: string[] = []
+    const walk = (currentDir: string, prefix: string) => {
+      let entries: string[]
+      try { entries = fs.readdirSync(currentDir) } catch { return }
+      for (const entry of entries) {
+        const fullPath = path.join(currentDir, entry)
+        let stat: fs.Stats
+        try { stat = fs.lstatSync(fullPath) } catch { continue }
+        if (stat.isSymbolicLink()) continue
+        const relative = prefix ? `${prefix}/${entry}` : entry
+        if (stat.isDirectory()) {
+          walk(fullPath, relative)
+        } else if (
+          stat.isFile() &&
+          relative !== trackedName &&
+          !/^(?:~\$|\.~|\.~lock\.)/i.test(entry) &&
+          !/\.tmp$/i.test(entry)
+        ) {
+          found.push(relative)
+        }
+      }
+    }
+    walk(sessionDir, '')
+    return found.sort((a, b) => a.localeCompare(b, 'zh-CN'))
+  }
+  private mapEditSession(row: Row, projectFolder?: string): EditSession {
+    let fileExists = false
+    let draftFullPath = row.draft_path
+    let extraFiles: string[] = []
+    const folder = projectFolder ?? (() => {
+      try { return this.root(this.get('projects', row.project_id)) } catch { return null }
+    })()
+    if (folder) {
+      try {
+        draftFullPath = inside(folder, row.draft_path)
+        fileExists = present(draftFullPath)
+        const dir = path.dirname(draftFullPath)
+        if (folderPresent(dir)) {
+          extraFiles = this.scanExtraDraftFiles(dir, row.file_name)
+        }
+      } catch { fileExists = false }
+    }
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      eventId: row.event_id,
+      itemId: row.item_id,
+      sourceKind: row.source_kind === 'attachment' ? 'attachment' : row.source_kind === 'output' ? 'output' : 'template',
+      sourceId: row.source_id,
+      outputId: row.output_id ?? null,
+      fileName: row.file_name,
+      draftPath: row.draft_path,
+      draftFullPath,
+      editorId: row.editor_id,
+      initialSha256: row.initial_sha256,
+      currentSha256: row.current_sha256,
+      modified: row.current_sha256 !== row.initial_sha256,
+      locked: false,
+      fileExists,
+      extraFiles,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    }
+  }
+  private draftDirectoriesFor(column: 'event_id' | 'item_id', value: string, root: string): Array<{ dir: string; file: string }> {
+    const rows = this.db.prepare(`SELECT draft_path FROM edit_sessions WHERE ${column}=?`).all(value) as Array<{ draft_path: string }>
+    const entries: Array<{ dir: string; file: string }> = []
+    const editingRoot = inside(root, path.join('.workpack', 'editing'))
+    for (const row of rows) {
+      try {
+        const draftFile = inside(root, row.draft_path)
+        const draftDir = path.dirname(draftFile)
+        if (isSameOrInside(draftDir, editingRoot) && draftDir !== editingRoot) entries.push({ dir: draftDir, file: draftFile })
+      } catch { /* ignore invalid paths */ }
+    }
+    return entries
+  }
+  private removeDraftDirectories(root: string, drafts: Array<{ dir: string; file: string }>) {
+    for (const entry of drafts) {
+      if (!fs.existsSync(entry.dir)) continue
+      try {
+        if (fs.existsSync(entry.file)) { makeWritableSync(entry.file); fs.unlinkSync(entry.file) }
+        this.pruneEmptyDraftDirs(entry.dir, entry.dir)
+      } catch {
+        this.queueDraftCleanup(root, entry.dir, entry.file)
+      }
+    }
+  }
+  queueDraftCleanup(projectRoot: string, draftDir: string, draftFile?: string) {
+    const payload: Record<string, string> = { root: projectRoot, draftDir }
+    if (draftFile) payload.draftFile = draftFile
+    this.beginOperation('cleanup-edit-draft', payload)
+  }
+  listEditSessions(): EditSession[] {
+    const projectFolders = new Map<string, string>()
+    for (const project of this.all('projects')) {
+      try { projectFolders.set(project.id, this.root(project)) } catch { /* Offline project folder. */ }
+    }
+    return this.all('edit_sessions').map(row => this.mapEditSession(row, projectFolders.get(row.project_id)))
+  }
+  getEditSession(sessionId: string): EditSession {
+    return this.mapEditSession(this.get('edit_sessions', sessionId))
+  }
+  private mapVersionStatus(source: unknown): OutputVersionStatus {
+    if (source === 'unverified_legacy') return 'unverified'
+    if (source === 'missing_confirmed') return 'missing'
+    return 'confirmed'
+  }
+  private isManualHistoricalSource(source: unknown): boolean {
+    return source === 'unverified_legacy' || source === 'user_confirmed' || source === 'missing_confirmed'
+  }
+  async checkEventOutputContents(eventId: string | null): Promise<ProjectOutput[]> {
+    this.outputCheck?.abort()
+    this.outputCheck = null
+    if (!eventId) return []
+
+    const event = this.get('events', eventId)
+    const project = this.get('projects', event.project_id)
+    let folder: string
+    try { folder = this.root(project) } catch { return this.listOutputs(eventId) }
+    const records = this.db.prepare(`
+      SELECT path FROM outputs WHERE event_id=? AND sha256 != ''
+      UNION
+      SELECT v.path FROM output_versions v JOIN outputs o ON o.id=v.output_id
+        WHERE o.event_id=? AND v.path != '' AND v.sha256 != '' AND v.source NOT IN ('unverified_legacy', 'missing_confirmed')
+    `).all(eventId, eventId) as { path: string }[]
+    const controller = new AbortController()
+    this.outputCheck = controller
+    try {
+      for (const record of records) {
+        if (controller.signal.aborted) return []
+        try {
+          const file = inside(folder, record.path)
+          const key = pathKey(file)
+          const fingerprint = fileFingerprint(file)
+          if (!fingerprint || this.outputDigests.get(key)?.fingerprint === fingerprint) continue
+          const sha256 = await fileDigest(file, controller.signal)
+          if (!controller.signal.aborted && fileFingerprint(file) === fingerprint) {
+            this.outputDigests.set(key, { fingerprint, sha256 })
+          }
+        } catch { /* An unavailable or changing file can be checked on the next request. */ }
+      }
+      return controller.signal.aborted ? [] : this.listOutputs(eventId)
+    } finally {
+      if (this.outputCheck === controller) this.outputCheck = null
+    }
+  }
+  listOutputs(eventId?: string): ProjectOutput[] {
+    const outputs = eventId ? this.db.prepare('SELECT * FROM outputs WHERE event_id=? ORDER BY rowid').all(eventId) as Row[] : this.all('outputs')
+    const versionRows = eventId
+      ? this.db.prepare('SELECT v.* FROM output_versions v JOIN outputs o ON o.id=v.output_id WHERE o.event_id=? ORDER BY v.version, v.rowid').all(eventId) as Row[]
+      : this.db.prepare('SELECT * FROM output_versions ORDER BY version ASC, rowid ASC').all() as Row[]
+    const projectIds = new Set(outputs.map(output => output.project_id))
+    const projectFolders = new Map<string, string>()
+    for (const project of this.all('projects')) {
+      if (!projectIds.has(project.id)) continue
+      try { projectFolders.set(project.id, this.root(project)) } catch { /* Offline project folder. */ }
+    }
+    const fileStates = new Map<string, { exists: boolean; sha256?: string }>()
+    const fileState = (folder: string | undefined, relPath: string) => {
+      if (!folder || !relPath) return { exists: false }
+      const location = `${folder}\0${relPath}`
+      const prior = fileStates.get(location)
+      if (prior) return prior
+      let state: { exists: boolean; sha256?: string } = { exists: false }
+      try {
+        const file = inside(folder, relPath)
+        const fingerprint = fileFingerprint(file)
+        const cached = this.outputDigests.get(pathKey(file))
+        state = { exists: fingerprint !== null, sha256: cached?.fingerprint === fingerprint ? cached.sha256 : undefined }
+      } catch { /* Invalid paths are shown as missing. */ }
+      fileStates.set(location, state)
+      return state
+    }
+    const versionsByOutput = groupBy(versionRows, 'output_id')
+    return outputs.map(row => {
+      const folder = projectFolders.get(row.project_id)
+      const currentVersion = Number(row.current_version) || 1
+      const { exists, sha256: actualOutputSha } = fileState(folder, row.path)
+      const expectedOutputSha = String(row.sha256 || '').trim()
+      const contentMismatch = Boolean(actualOutputSha && expectedOutputSha && actualOutputSha !== expectedOutputSha)
+      const versions: OutputVersion[] = (versionsByOutput.get(row.id) ?? []).map(ver => {
+        const status = this.mapVersionStatus(ver.source)
+        const versionNum = Number(ver.version) || 1
+        const { exists: verExists, sha256: actualVerSha } = fileState(folder, ver.path)
+        const expectedVerSha = String(ver.sha256 || '').trim()
+        const verContentMismatch = status === 'confirmed' && Boolean(actualVerSha && expectedVerSha && actualVerSha !== expectedVerSha)
+        return {
+          id: ver.id,
+          outputId: ver.output_id,
+          version: versionNum,
+          attachmentId: ver.attachment_id ?? null,
+          fileName: ver.file_name,
+          path: ver.path,
+          sha256: ver.sha256,
+          exists: verExists,
+          contentMismatch: verContentMismatch,
+          status,
+          reversible: versionNum < currentVersion && this.isManualHistoricalSource(ver.source),
+          createdAt: ver.created_at
+        }
+      })
+      const recordedVersions = new Set(versions.map(ver => ver.version))
+      const pendingVersions: number[] = []
+      for (let version = 1; version < currentVersion; version++) {
+        if (!recordedVersions.has(version)) pendingVersions.push(version)
+      }
+      return {
+        id: row.id,
+        projectId: row.project_id,
+        eventId: row.event_id,
+        itemId: row.item_id,
+        attachmentId: row.attachment_id ?? null,
+        name: row.name,
+        fileName: row.file_name,
+        path: row.path,
+        sha256: row.sha256,
+        currentVersion,
+        exists,
+        contentMismatch,
+        versions,
+        pendingVersions,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at
+      }
+    })
+  }
+  itemHasPendingOutputHistory(itemId: string): boolean {
+    const outputs = this.db.prepare('SELECT id, current_version FROM outputs WHERE item_id=?').all(itemId) as Array<{ id: string; current_version: number }>
+    if (!outputs.length) return false
+    const versionsByOutput = groupBy(
+      this.db.prepare(`SELECT v.output_id, v.version, v.source
+        FROM output_versions v JOIN outputs o ON o.id = v.output_id
+        WHERE o.item_id=?`).all(itemId) as Row[],
+      'output_id'
+    )
+    for (const output of outputs) {
+      const currentVersion = Number(output.current_version) || 1
+      const rows = versionsByOutput.get(output.id) ?? []
+      if (rows.some(row => row.source === 'unverified_legacy')) return true
+      if (currentVersion > 1) {
+        const presentVersions = new Set(rows.map(row => Number(row.version)))
+        for (let version = 1; version < currentVersion; version++) {
+          if (!presentVersions.has(version)) return true
+        }
+      }
+    }
+    return false
+  }
+  attachmentNeedsReadOnlyPreview(attachmentId: string): boolean {
+    const attachment = this.get('attachments', attachmentId)
+    return this.itemHasPendingOutputHistory(attachment.item_id)
+  }
+  private diskDigestForRelativePath(projectFolder: string | undefined, relPath: string): string | null {
+    if (!projectFolder || !relPath) return null
+    try {
+      const fullPath = inside(projectFolder, relPath)
+      if (!present(fullPath)) return null
+      return createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex')
+    } catch {
+      return null
+    }
+  }
+  resolveOutputVersion(input: ResolveOutputVersionInput): void {
+    const parsed = z.discriminatedUnion('action', [
+      z.object({ action: z.literal('confirm'), versionId: id }),
+      z.object({ action: z.literal('unlink'), versionId: id }),
+      z.object({ action: z.literal('assign'), outputId: id, version: z.number().int().min(1).max(10000), attachmentId: id }),
+      z.object({ action: z.literal('dismiss'), outputId: id, version: z.number().int().min(1).max(10000) })
+    ]).parse(input)
+
+    if (parsed.action === 'confirm') {
+      const row = this.get('output_versions', parsed.versionId)
+      if (row.source !== 'unverified_legacy') return
+      const output = this.get('outputs', row.output_id)
+      const project = this.get('projects', output.project_id)
+      const fullPath = inside(this.root(project), row.path)
+      if (!present(fullPath)) throw new Error('找不到该版本的文件。请恢复文件或撤回关联。')
+      const actualDigest = createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex')
+      this.db.prepare(`UPDATE output_versions SET sha256=?, source='user_confirmed' WHERE id=?`).run(actualDigest, parsed.versionId)
+      return
+    }
+    if (parsed.action === 'unlink') {
+      const row = this.get('output_versions', parsed.versionId)
+      const output = this.get('outputs', row.output_id)
+      const currentVersion = Number(output.current_version) || 1
+      if (Number(row.version) >= currentVersion || !this.isManualHistoricalSource(row.source)) {
+        throw new Error('手动关联的历史版本和待核对的版本可撤回关联。')
+      }
+      this.db.prepare('DELETE FROM output_versions WHERE id=?').run(parsed.versionId)
+      return
+    }
+    if (parsed.action === 'dismiss') {
+      const output = this.get('outputs', parsed.outputId)
+      const currentVersion = Number(output.current_version) || 1
+      if (parsed.version >= currentVersion) throw new Error('请选择缺少记录的历史版本。')
+      const existing = this.db.prepare('SELECT id FROM output_versions WHERE output_id=? AND version=?').get(output.id, parsed.version)
+      if (existing) throw new Error(`${formatOutputVersion(parsed.version)} 已有记录。`)
+      this.db.prepare(`INSERT INTO output_versions
+        (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+        VALUES (?, ?, ?, NULL, '', '', '', ?, 'missing_confirmed')`)
+        .run(randomUUID(), output.id, parsed.version, new Date().toISOString())
+      return
+    }
+    // action === 'assign'
+    const output = this.get('outputs', parsed.outputId)
+    const currentVersion = Number(output.current_version) || 1
+    if (parsed.version >= currentVersion) throw new Error('请选择早于当前版本的版本。')
+    const existing = this.db.prepare('SELECT id FROM output_versions WHERE output_id=? AND version=?').get(output.id, parsed.version)
+    if (existing) throw new Error(`${formatOutputVersion(parsed.version)} 已有记录。请先撤回版本关联，再选择附件。`)
+    const attachment = this.get('attachments', parsed.attachmentId)
+    if (attachment.item_id !== output.item_id) throw new Error('请选择此文件项的附件。')
+    const claimed = this.db.prepare('SELECT id FROM output_versions WHERE attachment_id=? LIMIT 1').get(attachment.id)
+      ?? this.db.prepare('SELECT id FROM outputs WHERE attachment_id=? LIMIT 1').get(attachment.id)
+    if (claimed) throw new Error('该附件已有版本关联。请选择其他附件。')
+    const project = this.get('projects', output.project_id)
+    const fullPath = inside(this.root(project), attachment.path)
+    if (!present(fullPath)) throw new Error('找不到所选附件。请恢复文件或选择其他附件。')
+    const digest = createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex')
+    this.db.prepare(`INSERT INTO output_versions
+      (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'user_confirmed')`)
+      .run(randomUUID(), output.id, parsed.version, attachment.id, attachment.name, attachment.path, digest, attachment.created_at)
+  }
+  reconcileOutputHistoryFromBackup(backupFilePath: string): BackupReconcileResult {
+    if (!present(backupFilePath)) throw new Error('找不到备份文件。请重新选择。')
+    let backupDb: Database.Database
+    try {
+      backupDb = new Database(backupFilePath, { readonly: true, fileMustExist: true })
+    } catch {
+      throw new Error('无法读取备份。请选择 WorkPack 的 SQLite 备份。')
+    }
+    try {
+      const hasOutputs = backupDb.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='outputs'`).get()
+      if (!hasOutputs) throw new Error('备份缺少产出记录。请选择包含产出记录的 WorkPack 备份。')
+
+      const backupOutputs = backupDb.prepare('SELECT * FROM outputs').all() as Row[]
+      const backupOutputById = new Map<string, Row>()
+      const backupOutputByAttachment = new Map<string, Row>()
+      const provenFacts = new Map<string, Map<number, { attachmentId: string | null; fileName: string; path: string; sha256: string; createdAt: string }>>()
+
+      const addProven = (outputId: string, version: number, fact: { attachmentId: string | null; fileName: string; path: string; sha256: string; createdAt: string }) => {
+        let map = provenFacts.get(outputId)
+        if (!map) { map = new Map(); provenFacts.set(outputId, map) }
+        map.set(version, fact)
+      }
+
+      for (const bo of backupOutputs) {
+        backupOutputById.set(bo.id, bo)
+        if (bo.attachment_id) backupOutputByAttachment.set(bo.attachment_id, bo)
+        addProven(bo.id, Number(bo.current_version) || 1, {
+          attachmentId: bo.attachment_id ?? null,
+          fileName: bo.file_name,
+          path: bo.path,
+          sha256: bo.sha256,
+          createdAt: bo.updated_at || bo.created_at
+        })
+      }
+
+      const hasBackupVersions = backupDb.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='output_versions'`).get()
+      if (hasBackupVersions) {
+        const cols = backupDb.prepare('PRAGMA table_info(output_versions)').all() as Array<{ name: string }>
+        const hasSource = cols.some(c => c.name === 'source')
+        const rows = backupDb.prepare('SELECT * FROM output_versions').all() as Row[]
+        for (const bv of rows) {
+          const bo = backupOutputById.get(bv.output_id)
+          // Only trust immutable recorded/migrated_current facts in backup (not manual/unverified links).
+          const reliable = hasSource
+            ? (bv.source === 'recorded' || bv.source === 'migrated_current')
+            : Boolean(bo && Number(bv.version) === Number(bo.current_version))
+          if (!reliable) continue
+          addProven(bv.output_id, Number(bv.version) || 1, {
+            attachmentId: bv.attachment_id ?? null,
+            fileName: bv.file_name,
+            path: bv.path,
+            sha256: bv.sha256,
+            createdAt: bv.created_at
+          })
+        }
+      }
+
+      const hasBackupAttachments = backupDb.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='attachments'`).get()
+      const backupAttachmentsById = new Map<string, Row>()
+      if (hasBackupAttachments) {
+        for (const att of backupDb.prepare('SELECT * FROM attachments').all() as Row[]) {
+          backupAttachmentsById.set(att.id, att)
+        }
+      }
+
+      const projectFolders = new Map<string, string>()
+      for (const project of this.all('projects')) {
+        try { projectFolders.set(project.id, this.root(project)) } catch { /* Offline project folder. */ }
+      }
+
+      let confirmed = 0
+      let revoked = 0
+      let mismatched = 0
+      this.db.transaction(() => {
+        const liveOutputs = this.all('outputs')
+        const liveAttachments = new Map((this.all('attachments') as Row[]).map(att => [att.id, att]))
+        const liveAttachmentsByItem = groupBy(this.all('attachments') as Row[], 'item_id')
+
+        for (const liveOutput of liveOutputs) {
+          const currentVersion = Number(liveOutput.current_version) || 1
+          const projectFolder = projectFolders.get(liveOutput.project_id)
+          const facts = provenFacts.get(liveOutput.id)
+
+          // 1. Apply explicitly proven version facts from backup, strictly verifying live disk SHA-256!
+          if (facts) {
+            for (const [version, fact] of facts.entries()) {
+              if (version < 1 || version >= currentVersion) continue
+              const existing = this.db.prepare('SELECT * FROM output_versions WHERE output_id=? AND version=?').get(liveOutput.id, version) as Row | undefined
+              if (existing && !this.isManualHistoricalSource(existing.source)) continue
+
+              const expectedSha = String(fact.sha256 || '').trim()
+              const liveAtt = fact.attachmentId ? liveAttachments.get(fact.attachmentId) : undefined
+              let candidateAttId = liveAtt && liveAtt.item_id === liveOutput.item_id ? liveAtt.id : null
+              let candidatePath = liveAtt ? String(liveAtt.path) : String(fact.path || '')
+              let candidateFileName = liveAtt ? String(liveAtt.name) : String(fact.fileName || '')
+              let diskSha = this.diskDigestForRelativePath(projectFolder, candidatePath)
+              let hashVerified = Boolean(expectedSha && diskSha && diskSha === expectedSha)
+
+              // If the attachment was relocated to another file in an older version, also check if another
+              // unclaimed attachment on the same item or the original backup path still holds the exact SHA-256 bytes.
+              if (!hashVerified && expectedSha && projectFolder) {
+                for (const itemAtt of liveAttachmentsByItem.get(liveOutput.item_id) ?? []) {
+                  const claimed = this.db.prepare('SELECT id FROM output_versions WHERE attachment_id=? AND NOT (output_id=? AND version=?) LIMIT 1')
+                    .get(itemAtt.id, liveOutput.id, version)
+                    ?? this.db.prepare('SELECT id FROM outputs WHERE attachment_id=? LIMIT 1').get(itemAtt.id)
+                  if (claimed) continue
+                  const attSha = this.diskDigestForRelativePath(projectFolder, itemAtt.path)
+                  if (attSha === expectedSha) {
+                    candidateAttId = itemAtt.id
+                    candidatePath = itemAtt.path
+                    candidateFileName = itemAtt.name
+                    diskSha = attSha
+                    hashVerified = true
+                    break
+                  }
+                }
+                if (!hashVerified && fact.path && fact.path !== candidatePath) {
+                  const backupPathSha = this.diskDigestForRelativePath(projectFolder, fact.path)
+                  if (backupPathSha === expectedSha) {
+                    candidateAttId = null
+                    candidatePath = fact.path
+                    candidateFileName = fact.fileName
+                    diskSha = backupPathSha
+                    hashVerified = true
+                  }
+                }
+              }
+
+              if (!hashVerified) {
+                // Disk file is missing or its actual SHA-256 does NOT match the backup's proven V_k hash!
+                // Never mark a content-mismatched file as confirmed.
+                mismatched++
+                if (existing) {
+                  if (existing.attachment_id === candidateAttId && existing.path === candidatePath) {
+                    // Same attachment, but content on disk was replaced (e.g. legacy relocate) -> demote/keep unverified with actual disk hash.
+                    if (existing.source !== 'unverified_legacy' || (diskSha && existing.sha256 !== diskSha)) {
+                      this.db.prepare(`UPDATE output_versions SET sha256=?, source='unverified_legacy' WHERE id=?`)
+                        .run(diskSha || existing.sha256, existing.id)
+                      if (existing.source !== 'unverified_legacy') revoked++
+                    }
+                  } else {
+                    // Existing row pointed to a completely wrong attachment (e.g. user mis-picked or heuristic mis-linked) -> revoke it!
+                    this.db.prepare('DELETE FROM output_versions WHERE id=?').run(existing.id)
+                    revoked++
+                    if (candidateAttId && diskSha) {
+                      const claimedElsewhere = this.db.prepare('SELECT id FROM output_versions WHERE attachment_id=? LIMIT 1').get(candidateAttId)
+                      if (!claimedElsewhere) {
+                        this.db.prepare(`INSERT INTO output_versions
+                          (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unverified_legacy')`)
+                          .run(randomUUID(), liveOutput.id, version, candidateAttId, candidateFileName, candidatePath, diskSha, fact.createdAt)
+                      }
+                    }
+                  }
+                } else if (candidateAttId && diskSha) {
+                  const claimedElsewhere = this.db.prepare('SELECT id FROM output_versions WHERE attachment_id=? LIMIT 1').get(candidateAttId)
+                  if (!claimedElsewhere) {
+                    this.db.prepare(`INSERT INTO output_versions
+                      (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unverified_legacy')`)
+                      .run(randomUUID(), liveOutput.id, version, candidateAttId, candidateFileName, candidatePath, diskSha, fact.createdAt)
+                  }
+                }
+                continue
+              }
+
+              // `hashVerified === true`: live disk file's actual SHA-256 equals `expectedSha`!
+              // Free `candidateAttId` if a wrong manual/unverified row on another version slot was holding it.
+              if (candidateAttId) {
+                const conflicting = this.db.prepare(
+                  `SELECT id, source, version FROM output_versions WHERE attachment_id=? AND NOT (output_id=? AND version=?)`
+                ).all(candidateAttId, liveOutput.id, version) as Row[]
+                for (const conflict of conflicting) {
+                  if (this.isManualHistoricalSource(conflict.source)) {
+                    this.db.prepare('DELETE FROM output_versions WHERE id=?').run(conflict.id)
+                    revoked++
+                  }
+                }
+                const stillClaimed = this.db.prepare(
+                  `SELECT id FROM output_versions WHERE attachment_id=? AND NOT (output_id=? AND version=?) LIMIT 1`
+                ).get(candidateAttId, liveOutput.id, version)
+                if (stillClaimed) continue
+              }
+
+              if (existing) {
+                if (existing.attachment_id === candidateAttId && existing.path === candidatePath) {
+                  if (existing.source !== 'recorded' || existing.sha256 !== expectedSha) {
+                    this.db.prepare(`UPDATE output_versions SET file_name=?, path=?, sha256=?, source='recorded' WHERE id=?`)
+                      .run(candidateFileName, candidatePath, expectedSha, existing.id)
+                    if (existing.source === 'unverified_legacy') confirmed++
+                  }
+                } else {
+                  this.db.prepare('DELETE FROM output_versions WHERE id=?').run(existing.id)
+                  revoked++
+                  this.db.prepare(`INSERT INTO output_versions
+                    (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'recorded')`)
+                    .run(randomUUID(), liveOutput.id, version, candidateAttId, candidateFileName, candidatePath, expectedSha, fact.createdAt)
+                  confirmed++
+                }
+              } else {
+                this.db.prepare(`INSERT INTO output_versions
+                  (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'recorded')`)
+                  .run(randomUUID(), liveOutput.id, version, candidateAttId, candidateFileName, candidatePath, expectedSha, fact.createdAt)
+                confirmed++
+              }
+            }
+          }
+
+          // 2. Revoke any remaining manual/unverified historical rows definitively refuted by the backup.
+          const candidateRows = this.db.prepare(
+            `SELECT * FROM output_versions WHERE output_id=? AND version < ? AND source IN ('unverified_legacy', 'user_confirmed')`
+          ).all(liveOutput.id, currentVersion) as Row[]
+          const backupOutput = backupOutputById.get(liveOutput.id)
+          for (const row of candidateRows) {
+            if (!row.attachment_id) continue
+            let refuted = false
+            const ownerInBackup = backupOutputByAttachment.get(row.attachment_id)
+            if (ownerInBackup && ownerInBackup.id !== liveOutput.id) refuted = true
+            if (backupOutput) {
+              const backupVersion = Number(backupOutput.current_version) || 1
+              const rowVersion = Number(row.version) || 1
+              const backupAtt = backupAttachmentsById.get(row.attachment_id)
+              if (backupVersion === rowVersion && backupOutput.attachment_id && backupOutput.attachment_id !== row.attachment_id) {
+                refuted = true
+              } else if (backupAtt && backupAtt.created_at < backupOutput.created_at) {
+                refuted = true
+              } else if (backupVersion < rowVersion && backupAtt) {
+                refuted = true
+              }
+            }
+            if (refuted) {
+              this.db.prepare('DELETE FROM output_versions WHERE id=?').run(row.id)
+              revoked++
+            }
+          }
+        }
+      })()
+
+      const remainingPending = this.listOutputs().reduce(
+        (count, output) => count + output.pendingVersions.length + output.versions.filter(v => v.status === 'unverified').length,
+        0
+      )
+      return { confirmed, revoked, mismatched, remainingPending }
+    } finally {
+      backupDb.close()
+    }
+  }
+  private describeOutputFile(output: Row, version?: Row): OutputFileTarget {
+    if (version && (version.source === 'missing_confirmed' || !version.path)) {
+      throw new Error('该历史版本已标记为缺少原件。')
+    }
+    const record = version ?? output
+    const project = this.get('projects', output.project_id)
+    const sourceFile = inside(this.root(project), record.path)
+    if (!present(sourceFile)) throw new Error(`找不到${version ? '历史版本' : '产出'}文件。请检查项目文件夹。`)
+    if (!/\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z|rtf|odt|wps)$/i.test(sourceFile)) {
+      throw new Error('请在项目文件夹中核对并打开此文件。')
+    }
+    return {
+      sourceFile,
+      expectedSha256: version?.source === 'unverified_legacy' ? '' : String(record.sha256 || '').trim(),
+      version: Number(version?.version ?? output.current_version) || 1
+    }
+  }
+  outputFileTarget(outputId: string): OutputFileTarget {
+    return this.describeOutputFile(this.get('outputs', outputId))
+  }
+  outputVersionFileTarget(versionId: string): OutputFileTarget {
+    const version = this.get('output_versions', versionId)
+    return this.describeOutputFile(this.get('outputs', version.output_id), version)
+  }
+  verifyOutputCopy(target: OutputFileTarget, actualSha256: string) {
+    if (target.expectedSha256 && actualSha256 !== target.expectedSha256) {
+      this.outputDigests.delete(pathKey(target.sourceFile))
+      throw new Error(`${formatOutputVersion(target.version)} 文件内容与已登记记录不一致，请重新定位该版本的原件。`)
+    }
+  }
+  private checkedOutputPath(target: OutputFileTarget) {
+    if (target.expectedSha256) {
+      this.verifyOutputCopy(target, createHash('sha256').update(fs.readFileSync(target.sourceFile)).digest('hex'))
+    }
+    return target.sourceFile
+  }
+  outputPath(outputId: string) {
+    return this.checkedOutputPath(this.outputFileTarget(outputId))
+  }
+  outputVersionPath(versionId: string) {
+    return this.checkedOutputPath(this.outputVersionFileTarget(versionId))
+  }
+  resolveTemplateEditTarget(input: unknown): {
+    projectId: string
+    eventId: string
+    itemId: string
+    templateId: string
+    sourceFile: string
+    originalFileName: string
+    createdItem: boolean
+  } {
+    const data = z.object({
+      itemId: id.optional(),
+      eventId: id.optional(),
+      templateId: id.optional(),
+      editorId: z.string().trim().max(64).optional(),
+      fileName: z.string().trim().max(255).optional()
+    }).parse(input)
+
+    if (!folderPresent(this.templateRoot)) throw new Error('模板目录不可用。请连接磁盘，或在设置中选择位置。')
+
+    if (data.itemId) {
+      const { item, event, project } = this.projectForItem(data.itemId)
+      this.root(project)
+      const templateId = data.templateId ?? (item.template_id as string | null) ?? undefined
+      if (!templateId) throw new Error('此文件项暂无模板。请在文件库选择模板并新建草稿。')
+      const template = this.get('templates', templateId)
+      const asset = this.db.prepare('SELECT * FROM assets WHERE template_id=? ORDER BY rowid LIMIT 1').get(template.id) as Row | undefined
+      if (!asset) throw new Error(`请先在文件库为「${template.name}」导入模板文件。`)
+      const sourceFile = inside(this.templateRoot, asset.path, '模板')
+      if (!present(sourceFile)) throw new Error(`找不到「${template.name}」的模板文件。请在文件库重新导入。`)
+      return { projectId: project.id, eventId: event.id, itemId: item.id, templateId: template.id, sourceFile, originalFileName: asset.name, createdItem: false }
+    }
+
+    if (!data.eventId || !data.templateId) throw new Error('请选择事项和模板文件。')
+    const event = this.get('events', data.eventId)
+    const project = this.get('projects', event.project_id)
+    this.root(project)
+    const template = this.get('templates', data.templateId)
+    const asset = this.db.prepare('SELECT * FROM assets WHERE template_id=? ORDER BY rowid LIMIT 1').get(template.id) as Row | undefined
+    if (!asset) throw new Error(`请先在文件库为「${template.name}」导入模板文件。`)
+    const sourceFile = inside(this.templateRoot, asset.path, '模板')
+    if (!present(sourceFile)) throw new Error(`找不到「${template.name}」的模板文件。请在文件库重新导入。`)
+
+    const existing = this.db.prepare('SELECT id FROM items WHERE event_id=? AND template_id=? ORDER BY rowid LIMIT 1').get(event.id, template.id) as { id: string } | undefined
+    if (existing) {
+      return { projectId: project.id, eventId: event.id, itemId: existing.id, templateId: template.id, sourceFile, originalFileName: asset.name, createdItem: false }
+    }
+
+    const itemId = randomUUID()
+    const purpose = (this.db.prepare('SELECT purpose FROM library_meta WHERE template_id=?').get(template.id) as { purpose: string } | undefined)?.purpose ?? ''
+    this.db.transaction(() => {
+      this.db.prepare('INSERT OR IGNORE INTO event_templates VALUES (?, ?)').run(event.id, template.id)
+      this.db.prepare('INSERT INTO items (id, event_id, name, note, required, states, template_id) VALUES (?, ?, ?, ?, ?, ?, ?)').run(itemId, event.id, template.name, purpose, '[]', '{}', template.id)
+      this.db.prepare('INSERT INTO document_tasks VALUES (?, ?, ?, 0, 0)').run(randomUUID(), itemId, '准备文件')
+      if (!event.template_id) this.db.prepare('UPDATE events SET template_id=? WHERE id=?').run(template.id, event.id)
+    })()
+    return { projectId: project.id, eventId: event.id, itemId, templateId: template.id, sourceFile, originalFileName: asset.name, createdItem: true }
+  }
+  resolveAttachmentEditTarget(attachmentId: string): {
+    projectId: string
+    eventId: string
+    itemId: string
+    attachmentId: string
+    sourceFile: string
+    originalFileName: string
+  } {
+    const sourceFile = this.attachmentPath(attachmentId)
+    const attachment = this.get('attachments', attachmentId)
+    const { item, event, project } = this.projectForItem(attachment.item_id)
+    return { projectId: project.id, eventId: event.id, itemId: item.id, attachmentId: attachment.id, sourceFile, originalFileName: attachment.name }
+  }
+  resolveOutputEditTarget(outputId: string, versionId?: string): OutputFileTarget & {
+    projectId: string
+    eventId: string
+    itemId: string
+    outputId: string
+    originalFileName: string
+  } {
+    const output = this.get('outputs', outputId)
+    const version = versionId ? this.get('output_versions', versionId) : undefined
+    if (version && version.output_id !== output.id) throw new Error('所选历史版本不属于该产出文件。')
+    return {
+      ...this.describeOutputFile(output, version),
+      projectId: output.project_id,
+      eventId: output.event_id,
+      itemId: output.item_id,
+      outputId: output.id,
+      originalFileName: String(version?.file_name || output.file_name)
+    }
+  }
+  outputForAttachment(attachmentId: string): ProjectOutput | null {
+    const row = this.db.prepare('SELECT id FROM outputs WHERE attachment_id=? ORDER BY rowid DESC LIMIT 1').get(attachmentId) as { id: string } | undefined
+    if (!row) return null
+    return this.listOutputs().find(output => output.id === row.id) ?? null
+  }
+  outputVersionForAttachment(attachmentId: string): OutputVersion | null {
+    const row = this.db.prepare('SELECT id, output_id FROM output_versions WHERE attachment_id=? ORDER BY version DESC, rowid DESC LIMIT 1').get(attachmentId) as { id: string; output_id: string } | undefined
+    if (!row) return null
+    const output = this.listOutputs().find(entry => entry.id === row.output_id)
+    return output?.versions.find(ver => ver.id === row.id) ?? null
+  }
+  createEditSession(record: {
+    id: string
+    projectId: string
+    eventId: string
+    itemId: string
+    sourceKind: 'template' | 'attachment' | 'output'
+    sourceId: string
+    outputId?: string | null
+    fileName: string
+    draftPath: string
+    editorId: string
+    initialSha256: string
+  }): EditSession {
+    const now = new Date().toISOString()
+    this.db.prepare(`INSERT INTO edit_sessions
+      (id, project_id, event_id, item_id, source_kind, source_id, output_id, file_name, draft_path, editor_id, initial_sha256, current_sha256, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(record.id, record.projectId, record.eventId, record.itemId, record.sourceKind, record.sourceId, record.outputId ?? null, record.fileName, record.draftPath, record.editorId, record.initialSha256, record.initialSha256, now, now)
+    return this.getEditSession(record.id)
+  }
+  updateEditSessionDigest(sessionId: string, currentSha256: string): EditSession {
+    this.get('edit_sessions', sessionId)
+    this.db.prepare('UPDATE edit_sessions SET current_sha256=?, updated_at=? WHERE id=?').run(currentSha256, new Date().toISOString(), sessionId)
+    return this.getEditSession(sessionId)
+  }
+  updateEditSessionEditor(sessionId: string, editorId: string) {
+    this.get('edit_sessions', sessionId)
+    this.db.prepare('UPDATE edit_sessions SET editor_id=?, updated_at=? WHERE id=?').run(editorId, new Date().toISOString(), sessionId)
+  }
+  deleteEditSessionRecord(sessionId: string) {
+    this.db.prepare('DELETE FROM edit_sessions WHERE id=?').run(sessionId)
+  }
+  commitEditSession(sessionId: string, stagedFile: string, options: { completePrepTask?: boolean; sha256?: string } = {}) {
+    const session = this.get('edit_sessions', sessionId)
+    const { item, event, project } = this.projectForItem(session.item_id)
+    const root = this.root(project)
+    const now = new Date().toISOString()
+    const outputBaseName = path.parse(path.basename(stagedFile)).name.trim() || item.name
+    const digest = options.sha256 ?? session.current_sha256
+    this.atomic((files, dirs) => {
+      const reserved = this.reservedProjectPaths(project.id, root)
+      const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
+      const copied = this.copy(stagedFile, target, files, path.basename(stagedFile), reserved)
+      const relativePath = path.relative(root, copied)
+      const copiedFileName = path.basename(copied)
+      const attachmentId = randomUUID()
+      this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(attachmentId, item.id, copiedFileName, relativePath, now)
+
+      // Only create a new version of an existing output when explicitly bound via output_id;
+      // independent outputs with the same filename stay distinct records.
+      const existingOutput = session.output_id
+        ? (this.db.prepare('SELECT id, current_version FROM outputs WHERE id=? AND item_id=?').get(session.output_id, item.id) as { id: string; current_version: number } | undefined)
+        : undefined
+
+      if (existingOutput) {
+        const nextVersion = existingOutput.current_version + 1
+        this.db.prepare('UPDATE outputs SET attachment_id=?, file_name=?, path=?, sha256=?, current_version=?, updated_at=? WHERE id=?')
+          .run(attachmentId, copiedFileName, relativePath, digest, nextVersion, now, existingOutput.id)
+        this.db.prepare(`INSERT INTO output_versions
+          (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'recorded')`)
+          .run(randomUUID(), existingOutput.id, nextVersion, attachmentId, copiedFileName, relativePath, digest, now)
+      } else {
+        const outputId = randomUUID()
+        this.db.prepare(`INSERT INTO outputs
+          (id, project_id, event_id, item_id, attachment_id, name, file_name, path, sha256, current_version, source_kind, source_id, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`)
+          .run(outputId, project.id, event.id, item.id, attachmentId, outputBaseName, copiedFileName, relativePath, digest, session.source_kind, session.source_id, now, now)
+        this.db.prepare(`INSERT INTO output_versions
+          (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'recorded')`)
+          .run(randomUUID(), outputId, 1, attachmentId, copiedFileName, relativePath, digest, now)
+      }
+
+      if (options.completePrepTask) {
+        this.db.prepare('UPDATE document_tasks SET done=1 WHERE item_id=? AND position=0').run(item.id)
+      }
+      this.db.prepare('DELETE FROM edit_sessions WHERE id=?').run(sessionId)
+    })
   }
 }

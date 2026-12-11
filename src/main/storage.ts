@@ -1,10 +1,13 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { StorageChangeResult } from '../shared/model'
+import { fileDigest } from './file-digest'
 import { inside, isSameOrInside, libraryDatabaseFile, WorkPackService } from './service'
+
+export { fileDigest } from './file-digest'
 
 export type StorageKind = 'project' | 'template' | 'workspace'
 export interface StorageLocations { project: string; template: string; workspace: string }
@@ -21,12 +24,6 @@ function isDirectory(value: string) { try { return fs.statSync(value).isDirector
 function isFile(value: string) { try { return fs.statSync(value).isFile() } catch { return false } }
 const templateManifestSchema = z.object({ source: z.string(), publication: z.literal('link').optional(), files: z.array(z.object({ path: z.string(), sha256: z.string(), staging: z.string().optional() })) })
 type TemplateManifest = z.infer<typeof templateManifestSchema>
-/** Streams in fixed-size chunks so memory stays bounded and the main process keeps handling events however large a template is. */
-export async function fileDigest(file: string) {
-  const hash = createHash('sha256')
-  for await (const chunk of fs.createReadStream(file, { highWaterMark: 1 << 20 })) hash.update(chunk as Buffer)
-  return hash.digest('hex')
-}
 function createdDirectory(directory: string) {
   try { fs.mkdirSync(directory, { recursive: true }); return isDirectory(directory) } catch { return false }
 }

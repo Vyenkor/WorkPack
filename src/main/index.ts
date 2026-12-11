@@ -91,6 +91,13 @@ function registerIPC() {
   handle('openOutput', async value => { await editSessions.openOutputPreview(stringId.parse(value)) })
   handle('openOutputVersion', async value => { await editSessions.openOutputVersionPreview(stringId.parse(value)) })
   handle('relocateAttachment', async value => { stringId.parse(value); const files = await selectFiles(false); if (!files.length) return false; service.relocateAttachment(value, files[0]); return true })
+  handle('relocateOutputVersion', async value => {
+    stringId.parse(value)
+    const files = await selectFiles(false)
+    if (!files.length) return false
+    service.relocateOutputVersion(value, files[0])
+    return true
+  })
   handle('removeAttachment', value => service.removeAttachment(stringId.parse(value)))
   handle('saveLibraryCategory', value => service.saveLibraryCategory(value))
   handle('deleteLibraryCategory', value => service.deleteLibraryCategory(stringId.parse(value)))
@@ -122,6 +129,7 @@ function registerIPC() {
   }).parse(value)))
   handle('startOutputEdit', value => editSessions.startOutputEdit(z.object({
     outputId: stringId,
+    versionId: stringId.optional(),
     editorId: z.string().trim().max(64).optional()
   }).parse(value)))
   handle('reopenEditSession', value => editSessions.reopen(z.object({

@@ -998,6 +998,48 @@ describe('EditSessionManager', () => {
       expect(previewPath.startsWith(fixture.projectFolder)).toBe(false)
       expect(path.basename(path.dirname(previewPath))).toMatch(/^workpack-output-preview-/)
       expect(fs.readFileSync(previewPath, 'utf8')).toBe('KEPT-ON-DISK-V1-BYTES')
+
+      // Create another independent output to verify cross-output versionId rejection.
+      const otherS1 = await previewManager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, otherS1.draftPath), Buffer.from('OTHER-OUTPUT-V1'))
+      await previewManager.commit({ sessionId: otherS1.id })
+      const otherOutputId = service.snapshot().outputs.find(o => o.id !== outputId)!.id
+      await expect(previewManager.startOutputEdit({ outputId: otherOutputId, versionId: recoveredV1.id }))
+        .rejects.toThrow(/所选历史版本不属于该产出文件/)
+
+      // Starting a new version from recovered V1 uses V1's bytes (not V2's) and commits V3 cleanly.
+      const s3 = await previewManager.startOutputEdit({ outputId, versionId: recoveredV1.id })
+      const s3DraftFull = path.join(fixture.projectFolder, s3.draftPath)
+      expect(fs.readFileSync(s3DraftFull, 'utf8')).toBe('KEPT-ON-DISK-V1-BYTES')
+      fs.writeFileSync(s3DraftFull, Buffer.from('BRANCHED-FROM-V1-TO-V3'))
+      await previewManager.commit({ sessionId: s3.id })
+
+      const afterV3 = service.snapshot().outputs.find(o => o.id === outputId)!
+      expect(afterV3.currentVersion).toBe(3)
+      expect(afterV3.versions.map(v => v.version)).toEqual([1, 2, 3])
+      expect(fs.readFileSync(service.outputVersionPath(afterV3.versions[0].id), 'utf8')).toBe('KEPT-ON-DISK-V1-BYTES')
+      expect(fs.readFileSync(service.outputVersionPath(afterV3.versions[1].id), 'utf8')).toBe('LATEST-V2-BYTES')
+      expect(fs.readFileSync(service.outputVersionPath(afterV3.versions[2].id), 'utf8')).toBe('BRANCHED-FROM-V1-TO-V3')
+
+      // Relocating unattached V1: rejects while file exists, rejects wrong-content replacement, restores on exact bytes.
+      const wrongFile = path.join(root, 'wrong-v1.docx')
+      fs.writeFileSync(wrongFile, Buffer.from('WRONG-CONTENT'))
+      expect(() => service.relocateOutputVersion(recoveredV1.id, wrongFile)).toThrow(/Version 1 文件仍在/)
+
+      const v1DiskPath = service.outputVersionPath(recoveredV1.id)
+      const movedV1Backup = path.join(root, 'moved-v1-original.docx')
+      fs.renameSync(v1DiskPath, movedV1Backup)
+      expect(service.snapshot().outputs.find(o => o.id === outputId)!.versions.find(v => v.version === 1)!.exists).toBe(false)
+
+      expect(() => service.relocateOutputVersion(recoveredV1.id, wrongFile)).toThrow(/恢复 Version 1 需要该版本的原件/)
+      expect(service.snapshot().outputs.find(o => o.id === outputId)!.versions.find(v => v.version === 1)!.exists).toBe(false)
+
+      service.relocateOutputVersion(recoveredV1.id, movedV1Backup)
+      const relocatedV1 = service.snapshot().outputs.find(o => o.id === outputId)!.versions.find(v => v.version === 1)!
+      expect(relocatedV1.exists).toBe(true)
+      expect(relocatedV1.attachmentId).toBeNull()
+      const relocatedPreview = await previewManager.openOutputVersionPreview(relocatedV1.id)
+      expect(fs.readFileSync(relocatedPreview, 'utf8')).toBe('KEPT-ON-DISK-V1-BYTES')
     } finally {
       previewManager.close()
     }

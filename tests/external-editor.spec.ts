@@ -547,7 +547,8 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   // relocating it with a file of different content must be rejected so V1 cannot be replaced in-place.
   await historicalV1Row.getByRole('button', { name: /附件操作$/ }).click()
   await expect(drawer.getByRole('button', { name: '重新定位', exact: true })).toHaveCount(0)
-  await expect(drawer.getByRole('button', { name: '编辑新版本', exact: true })).toBeVisible()
+  await expect(drawer.getByRole('button', { name: '基于 Version 1 编辑新版本', exact: true })).toBeVisible()
+  await expect(drawer.getByRole('button', { name: '编辑新版本', exact: true })).toHaveCount(0)
   await page.keyboard.press('Escape')
 
   const eventDir = path.join(projectFolder, '事项', fs.readdirSync(path.join(projectFolder, '事项'))[0])
@@ -885,4 +886,78 @@ test('exposes and opens backup-recovered Version 1 directly by version even when
   expect(openedRecovered[0].startsWith(projectFolder)).toBe(false)
   expect(path.basename(path.dirname(openedRecovered[0]))).toMatch(/^workpack-output-preview-/)
   expect(fs.readFileSync(openedRecovered[0], 'utf8')).toBe(expectedV1Content)
+
+  // Editing from historical V1 must explicitly label and use V1 bytes (not V2 bytes), then commit as V3.
+  const outputBeforeV3 = (await page.evaluate(() => window.workpack.snapshot())).outputs[0]
+  const expectedV2Content = fs.readFileSync(path.join(projectFolder, outputBeforeV3.path), 'utf8')
+  expect(expectedV2Content).not.toBe(expectedV1Content)
+
+  await recoveredV1Row.getByRole('button', { name: /版本操作$/ }).click()
+  await expect(recoveredV1Row.getByRole('button', { name: '编辑新版本', exact: true })).toHaveCount(0)
+  await recoveredV1Row.getByRole('button', { name: '基于 Version 1 编辑新版本', exact: true }).click()
+
+  const v3Banner = recoveredDrawer.locator('.edit-session-banner')
+  await expect(v3Banner).toBeVisible()
+  await expect.poll(async () => {
+    await v3Banner.getByRole('button', { name: '刷新状态' }).click()
+    return await v3Banner.textContent()
+  }, { timeout: 5000 }).toContain('草稿已修改')
+  const v3Session = (await page.evaluate(() => window.workpack.snapshot())).editSessions[0]
+  expect(fs.readFileSync(path.join(projectFolder, v3Session.draftPath), 'utf8')).toBe(expectedV1Content + '\nEDITED-BY-EXTERNAL-WORD')
+
+  await v3Banner.getByRole('button', { name: '保存到项目' }).click()
+  await expect(v3Banner).toHaveCount(0)
+  await expect(outputsRegion.locator('.document-attachment', { hasText: 'Version 3' })).toBeVisible()
+  await expect(outputsRegion.locator('.document-attachment', { hasText: 'Version 2' })).toBeVisible()
+  await expect(outputsRegion.locator('.document-attachment', { hasText: 'Version 1' })).toBeVisible()
+
+  // Move unattached V1 file off disk: UI must offer 重新定位 (inline and menu), reject wrong bytes, and recover exact original.
+  const movedV1 = path.join(root, 'v1-original-moved.docx')
+  const differentFile = path.join(root, 'v1-wrong-content.docx')
+  fs.writeFileSync(differentFile, 'WRONG-V1-REPLACEMENT', 'utf8')
+  fs.renameSync(v1AbsPath, movedV1)
+
+  await page.reload()
+  await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).click()
+  await page.locator('.project-card-main', { hasText: '备份恢复版本项目F' }).click()
+  await page.getByRole('button', { name: /版本核对/ }).first().click()
+
+  const missingV1Row = page.getByRole('region', { name: '产出文件' }).locator('.document-attachment', { hasText: 'Version 1' })
+  await expect(missingV1Row.getByText('文件失效')).toBeVisible()
+  await expect(missingV1Row.getByRole('button', { name: '重新定位', exact: true })).toBeVisible()
+  await missingV1Row.getByRole('button', { name: /版本操作$/ }).click()
+  await expect(missingV1Row.locator('.action-menu-panel').getByRole('button', { name: '重新定位', exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await mockPicker(differentFile)
+  await missingV1Row.getByRole('button', { name: '重新定位', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('恢复 Version 1 需要该版本的原件')
+  await expect(missingV1Row.getByText('文件失效')).toBeVisible()
+
+  await mockPicker(movedV1)
+  await missingV1Row.getByRole('button', { name: '重新定位', exact: true }).click()
+  await expect(missingV1Row.getByText('文件失效')).toHaveCount(0)
+  await expect(missingV1Row.getByRole('button', { name: '打开', exact: true })).toBeVisible()
+
+  await application.evaluate(({ shell }) => {
+    const opened: string[] = []
+    ;(globalThis as Record<string, unknown>).__workpackOpenedRelocatedV1 = opened
+    Object.defineProperty(shell, 'openPath', {
+      configurable: true,
+      value: async (target: string) => {
+        opened.push(target)
+        return ''
+      }
+    })
+  })
+  await missingV1Row.getByRole('button', { name: '打开', exact: true }).click()
+  await expect.poll(async () =>
+    await application.evaluate(() => ((globalThis as Record<string, unknown>).__workpackOpenedRelocatedV1 as string[]).length),
+    { timeout: 5000 }
+  ).toBe(1)
+  const openedRelocated = await application.evaluate(() => (globalThis as Record<string, unknown>).__workpackOpenedRelocatedV1 as string[])
+  expect(openedRelocated[0].startsWith(projectFolder)).toBe(false)
+  expect(path.basename(path.dirname(openedRelocated[0]))).toMatch(/^workpack-output-preview-/)
+  expect(fs.readFileSync(openedRelocated[0], 'utf8')).toBe(expectedV1Content)
 })

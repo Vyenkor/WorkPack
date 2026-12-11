@@ -388,7 +388,7 @@ export class EditSessionManager {
 
   async startOutputEdit(input: StartOutputEditInput): Promise<EditSession> {
     await this.detector.resolve(input.editorId, this.service.editorPreference())
-    const resolved = this.service.resolveOutputEditTarget(input.outputId)
+    const resolved = this.service.resolveOutputEditTarget(input.outputId, input.versionId)
     return this.createAndLaunch({
       projectId: resolved.projectId,
       eventId: resolved.eventId,

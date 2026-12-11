@@ -40,7 +40,7 @@ export type ResolveOutputVersionInput =
 export interface BackupReconcileResult { confirmed: number; revoked: number; mismatched: number; remainingPending: number }
 export interface StartTemplateEditInput { itemId?: string; eventId?: string; templateId?: string; editorId?: string; fileName?: string }
 export interface StartAttachmentEditInput { attachmentId: string; editorId?: string }
-export interface StartOutputEditInput { outputId: string; editorId?: string }
+export interface StartOutputEditInput { outputId: string; versionId?: string; editorId?: string }
 export interface ReopenEditSessionInput { sessionId: string; editorId?: string }
 export interface CommitEditSessionInput { sessionId: string; selectedFile?: string; targetName?: string; completePrepTask?: boolean }
 export interface Snapshot { projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState; editSessions: EditSession[]; outputs: ProjectOutput[] }
@@ -71,6 +71,7 @@ export interface WorkPackAPI {
   openOutput(id: string): Promise<void>
   openOutputVersion(id: string): Promise<void>
   relocateAttachment(id: string): Promise<boolean>
+  relocateOutputVersion(id: string): Promise<boolean>
   removeAttachment(id: string): Promise<void>
   saveLibraryCategory(input: { id?: string; name: string }): Promise<void>
   deleteLibraryCategory(id: string): Promise<void>

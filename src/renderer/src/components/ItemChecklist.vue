@@ -24,10 +24,11 @@ const emit = defineEmits<{
   openOutput: [id: string]
   openOutputVersion: [versionId: string]
   relocate: [id: string]
+  relocateOutputVersion: [versionId: string]
   detach: [id: string]
   startTemplateEdit: [itemId: string, editorId?: string]
   startAttachmentEdit: [attachmentId: string, editorId?: string]
-  startOutputEdit: [outputId: string, editorId?: string]
+  startOutputEdit: [outputId: string, editorId?: string, versionId?: string]
   reopenSession: [sessionId: string, editorId?: string]
   refreshSession: [sessionId: string]
   commitSession: [sessionId: string, selectedFile?: string]
@@ -202,8 +203,30 @@ function openRow(row: ChecklistFileRow) {
   if (row.file) emit('open', row.file.id)
 }
 
+function relocateRow(row: ChecklistFileRow) {
+  if (row.info?.hasVersionRecord) {
+    emit('relocateOutputVersion', row.info.version.id)
+    return
+  }
+  if (row.file) emit('relocate', row.file.id)
+}
+
+function startOutputEditForRow(row: ChecklistFileRow, editorId?: string) {
+  if (!row.info) return
+  const versionId = row.info.hasVersionRecord ? row.info.version.id : undefined
+  emit('startOutputEdit', row.info.output.id, editorId, versionId)
+}
+
+function editOutputLabel(row: ChecklistFileRow, editorNameText?: string) {
+  if (!row.info || row.info.isCurrent) {
+    return editorNameText ? `用 ${editorNameText} 编辑新版本` : '编辑新版本'
+  }
+  const base = formatOutputVersion(row.info.version.version)
+  return editorNameText ? `用 ${editorNameText} 基于 ${base} 编辑新版本` : `基于 ${base} 编辑新版本`
+}
+
 function canEditOutput(row: ChecklistFileRow) {
-  return Boolean(row.exists && row.info && row.info.output.exists)
+  return Boolean(row.exists && row.info && (row.info.hasVersionRecord || row.info.output.exists))
 }
 
 function canEditAttachment(row: ChecklistFileRow) {
@@ -211,7 +234,8 @@ function canEditAttachment(row: ChecklistFileRow) {
 }
 
 function canRelocateRow(row: ChecklistFileRow, itemId: string) {
-  return Boolean(row.file && ((!row.info && !itemHasPendingHistory(itemId)) || !row.exists))
+  if (row.info) return !row.exists && (row.info.hasVersionRecord || Boolean(row.file))
+  return Boolean(row.file && (!itemHasPendingHistory(itemId) || !row.exists))
 }
 
 function hasRowMenuSecondaryActions(row: ChecklistFileRow, itemId: string) {
@@ -343,12 +367,12 @@ function toggle(id: string, event: Event) {
               <button class="attachment-name" :title="attachmentTitle(item.id, row)" :disabled="busy || !row.exists" @click="openRow(row)">{{ row.name }}</button>
               <span v-if="row.info" class="tag" :class="row.info.version.status === 'unverified' ? 'orange' : row.info.isCurrent ? 'green' : 'neutral'">{{ formatOutputVersion(row.info.version.version) }}</span>
               <span v-if="!row.exists" class="file-warning">文件失效</span>
-              <button v-if="!row.exists && row.file" class="link" :disabled="busy" @click="emit('relocate', row.file.id)">重新定位</button>
+              <button v-if="!row.exists && canRelocateRow(row, item.id)" class="link" :disabled="busy" @click="relocateRow(row)">重新定位</button>
               <button v-else-if="row.exists" class="button secondary small" :disabled="busy" @click="openRow(row)">打开</button>
               <ActionMenu v-if="hasRowMenu(row, item.id)" :label="row.file ? `${row.name}附件操作` : `${row.name}版本操作`" :disabled="busy">
                 <template v-if="canEditOutput(row)">
-                  <button @click="emit('startOutputEdit', row.info!.output.id)"><UiIcon name="edit" />编辑新版本</button>
-                  <button v-for="editor in specificEditors" :key="editor.id" @click="emit('startOutputEdit', row.info!.output.id, editor.id)"><UiIcon name="edit" />用 {{ editor.name }} 编辑新版本</button>
+                  <button @click="startOutputEditForRow(row)"><UiIcon name="edit" />{{ editOutputLabel(row) }}</button>
+                  <button v-for="editor in specificEditors" :key="editor.id" @click="startOutputEditForRow(row, editor.id)"><UiIcon name="edit" />{{ editOutputLabel(row, editor.name) }}</button>
                   <hr v-if="hasRowMenuSecondaryActions(row, item.id)">
                 </template>
                 <template v-else-if="canEditAttachment(row)">
@@ -357,7 +381,7 @@ function toggle(id: string, event: Event) {
                   <hr v-if="hasRowMenuSecondaryActions(row, item.id)">
                 </template>
                 <button v-if="row.info?.version.reversible" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: row.info.version.id })">撤回历史版本关联</button>
-                <button v-if="canRelocateRow(row, item.id)" @click="emit('relocate', row.file!.id)">重新定位</button>
+                <button v-if="canRelocateRow(row, item.id)" @click="relocateRow(row)">重新定位</button>
                 <button v-if="row.file" class="danger" @click="emit('detach', row.file.id)">移除附件</button>
               </ActionMenu>
             </div>

@@ -690,6 +690,32 @@ export class WorkPackService {
     if (!/\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z)$/i.test(file)) throw new Error('此文件类型请在项目文件夹中确认后手动打开')
     return file
   }
+  private verifyAndCopyOutputRecovery(
+    root: string,
+    event: Row,
+    item: Row,
+    versionNum: number,
+    existingPath: string,
+    expectedSha256: string,
+    source: string,
+    onCopied: (baseName: string, relPath: string) => void
+  ) {
+    let currentExists = false
+    try { currentExists = present(inside(root, existingPath)) } catch { currentExists = false }
+    if (currentExists) {
+      throw new Error(`${formatOutputVersion(versionNum)} 文件仍在。请选择「编辑新版本」修改内容。`)
+    }
+    if (!present(source)) throw new Error(`找不到所选文件 ${path.basename(source)}。请重新选择。`)
+    const sourceDigest = createHash('sha256').update(fs.readFileSync(source)).digest('hex')
+    if (!expectedSha256 || sourceDigest !== expectedSha256) {
+      throw new Error(`恢复 ${formatOutputVersion(versionNum)} 需要该版本的原件。要保存其他内容，请选择「编辑新版本」。`)
+    }
+    this.atomic((files, dirs) => {
+      const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
+      const copied = this.copy(source, target, files)
+      onCopied(path.basename(copied), path.relative(root, copied))
+    })
+  }
   relocateAttachment(value: string, source: string) {
     const a = this.get('attachments', value), { item, event, project } = this.projectForItem(a.item_id), root = this.root(project)
     const versionRow = this.db.prepare('SELECT id, output_id, version, path, sha256 FROM output_versions WHERE attachment_id=? ORDER BY version DESC, rowid DESC LIMIT 1').get(value) as Row | undefined
@@ -698,21 +724,7 @@ export class WorkPackService {
       const versionNum = Number(versionRow?.version ?? outputRow?.current_version) || 1
       const expectedSha256 = String(versionRow?.sha256 || outputRow?.sha256 || '')
       const existingPath = String(versionRow?.path || outputRow?.path || a.path)
-      let currentExists = false
-      try { currentExists = present(inside(root, existingPath)) } catch { currentExists = false }
-      if (currentExists) {
-        throw new Error(`${formatOutputVersion(versionNum)} 文件仍在。请选择「编辑新版本」修改内容。`)
-      }
-      if (!present(source)) throw new Error(`找不到所选文件 ${path.basename(source)}。请重新选择。`)
-      const sourceDigest = createHash('sha256').update(fs.readFileSync(source)).digest('hex')
-      if (!expectedSha256 || sourceDigest !== expectedSha256) {
-        throw new Error(`恢复 ${formatOutputVersion(versionNum)} 需要该版本的原件。要保存其他内容，请选择「编辑新版本」。`)
-      }
-      this.atomic((files, dirs) => {
-        const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
-        const copied = this.copy(source, target, files)
-        const relPath = path.relative(root, copied)
-        const baseName = path.basename(copied)
+      this.verifyAndCopyOutputRecovery(root, event, item, versionNum, existingPath, expectedSha256, source, (baseName, relPath) => {
         this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(baseName, relPath, value)
         this.db.prepare('UPDATE output_versions SET file_name=?, path=? WHERE attachment_id=?').run(baseName, relPath, value)
         this.db.prepare('UPDATE outputs SET file_name=?, path=?, updated_at=? WHERE attachment_id=?').run(baseName, relPath, new Date().toISOString(), value)
@@ -730,6 +742,25 @@ export class WorkPackService {
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
       const copied = this.copy(source, target, files)
       this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(path.basename(source), path.relative(root, copied), value)
+    })
+  }
+  relocateOutputVersion(versionId: string, source: string) {
+    const versionRow = this.get('output_versions', versionId)
+    if (versionRow.source === 'missing_confirmed' || !versionRow.path) {
+      throw new Error('该历史版本已标记为缺少原件。')
+    }
+    const output = this.get('outputs', versionRow.output_id)
+    const { item, event, project } = this.projectForItem(output.item_id), root = this.root(project)
+    const versionNum = Number(versionRow.version) || 1
+    const expectedSha256 = String(versionRow.sha256 || '')
+    this.verifyAndCopyOutputRecovery(root, event, item, versionNum, String(versionRow.path), expectedSha256, source, (baseName, relPath) => {
+      this.db.prepare('UPDATE output_versions SET file_name=?, path=? WHERE id=?').run(baseName, relPath, versionId)
+      if (versionRow.attachment_id) {
+        this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(baseName, relPath, versionRow.attachment_id)
+      }
+      if (Number(versionRow.version) === Number(output.current_version) || (versionRow.attachment_id && output.attachment_id === versionRow.attachment_id)) {
+        this.db.prepare('UPDATE outputs SET file_name=?, path=?, updated_at=? WHERE id=?').run(baseName, relPath, new Date().toISOString(), output.id)
+      }
     })
   }
   removeAttachment(value: string) {
@@ -1444,7 +1475,7 @@ export class WorkPackService {
     const { item, event, project } = this.projectForItem(attachment.item_id)
     return { projectId: project.id, eventId: event.id, itemId: item.id, attachmentId: attachment.id, sourceFile, originalFileName: attachment.name }
   }
-  resolveOutputEditTarget(outputId: string): {
+  resolveOutputEditTarget(outputId: string, versionId?: string): {
     projectId: string
     eventId: string
     itemId: string
@@ -1452,8 +1483,21 @@ export class WorkPackService {
     sourceFile: string
     originalFileName: string
   } {
-    const sourceFile = this.outputPath(outputId)
     const output = this.get('outputs', outputId)
+    if (versionId) {
+      const version = this.get('output_versions', versionId)
+      if (version.output_id !== output.id) throw new Error('所选历史版本不属于该产出文件。')
+      const sourceFile = this.outputVersionPath(versionId)
+      return {
+        projectId: output.project_id,
+        eventId: output.event_id,
+        itemId: output.item_id,
+        outputId: output.id,
+        sourceFile,
+        originalFileName: String(version.file_name || output.file_name)
+      }
+    }
+    const sourceFile = this.outputPath(outputId)
     return {
       projectId: output.project_id,
       eventId: output.event_id,

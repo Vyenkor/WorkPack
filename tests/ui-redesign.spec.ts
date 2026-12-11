@@ -66,7 +66,9 @@ test('Linear light empty pages, six dialogs and minimum desktop window', async (
   await page.keyboard.press('Shift+Tab'); await expect(page.locator('.modal-card button[type="submit"]')).toBeFocused()
   await page.keyboard.press('Escape')
   await addProject(); await page.screenshot({ path: info.outputPath('05-project.png'), scale: 'css' })
-  await page.getByRole('button', { name: '复制项目路径' }).click()
+  await expect(page.locator('.project-folder .path-field')).toHaveCount(0)
+  await expect(page.locator('.project-folder').getByRole('button', { name: '打开文件夹', exact: true })).toBeVisible()
+  await page.evaluate(() => window.workpack.copyPath('山职陶瓷展会'))
   await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toContain('山职陶瓷展会')
   const copied = await app.evaluate(({ clipboard }) => clipboard.readText())
   for (const invalid of ['', 'a'.repeat(32769), 'bad\0path']) {
@@ -99,7 +101,8 @@ test('Linear light empty pages, six dialogs and minimum desktop window', async (
   await page.keyboard.press('Escape'); await expect(queuedFile).toBeFocused()
   await nav('项目').click(); await page.screenshot({ path: info.outputPath('07-projects.png'), scale: 'css' })
   await settings(); await page.screenshot({ path: info.outputPath('08-settings.png'), scale: 'css' })
-  await page.getByText('查看迁移说明', { exact: true }).click(); await expect(page.locator('.migration-notice details')).toHaveAttribute('open', '')
+  await expect(page.locator('.migration-notice')).toBeVisible()
+  await expect(page.locator('.migration-notice details')).toHaveCount(0)
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
   for (const name of ['工作台', '项目', '待处理', '文件库']) {
     await nav(name).click()
@@ -372,7 +375,7 @@ test('missing files, cancelled pickers, category changes and relocation retain r
 test('legacy multi-file menus stay open while scrolling and keep keyboard focus', async ({}, info) => {
   await addTemplate()
   const template = (await page.evaluate(() => window.workpack.snapshot())).templates[0]
-  const files = Array.from({ length: 18 }, (_, i) => `历史模板-${i}-${'长文件名'.repeat(8)}.txt`)
+  const files = Array.from({ length: 32 }, (_, i) => `历史模板-${i}-${'长文件名'.repeat(8)}.txt`)
   for (const file of files) fs.writeFileSync(path.join(root, 'data', 'templates', file), '旧版模板')
   await app.evaluate(({ app }, { id, files, data }) => {
     const require = process.getBuiltinModule('module').createRequire(`${app.getAppPath()}/package.json`)
@@ -403,6 +406,15 @@ test('legacy multi-file menus stay open while scrolling and keep keyboard focus'
   await trigger.click(); await page.keyboard.press('Enter')
   await expect(page.getByRole('textbox', { name: '文件名称' })).toBeFocused()
   await page.keyboard.press('Escape'); await expect(trigger).toBeFocused()
+
+  await trigger.click()
+  await expect(panel).toBeVisible()
+  await trigger.evaluate(element => {
+    const view = element.closest('.view')!
+    view.scrollTop += element.getBoundingClientRect().bottom - view.getBoundingClientRect().top + 4
+  })
+  await expect.poll(() => trigger.evaluate(element => element.getBoundingClientRect().bottom)).toBeLessThan(44)
+  await expect(panel).toHaveCount(0)
 })
 
 test('saving locks the form, prevents duplicate submissions, and preserves failed edits', async () => {

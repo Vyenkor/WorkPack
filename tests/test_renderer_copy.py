@@ -79,10 +79,12 @@ class RendererCopyTest(unittest.TestCase):
             self.assertNotIn(phrase, APP)
 
     def test_workspace_move_explains_the_kept_database(self):
-        self.assertIn("workpack-v3.sqlite", APP)
-        self.assertIn("迁回原目录前", APP)
-        self.assertIn("-wal", APP)
-        self.assertIn("-shm", APP)
+        notice = APP.split('class="migration-notice"', 1)[1].split('</p>', 1)[0]
+        self.assertIn("工作空间数据迁移", notice)
+        self.assertIn("保留原数据", notice)
+        self.assertIn("备份并移走", notice)
+        for database_file in ("workpack-v3.sqlite", "-wal", "-shm"):
+            self.assertIn(database_file, notice)
 
     def test_keeps_operational_copy_and_short_actions(self):
         self.assertNotIn('每份文件都有独立的待办清单。', APP)

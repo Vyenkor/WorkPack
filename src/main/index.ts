@@ -12,6 +12,8 @@ let storage: StorageManager
 let editorDetector: EditorDetector
 let editSessions: EditSessionManager
 let window: BrowserWindow
+const MIN_WINDOW_WIDTH = 1050
+const MIN_WINDOW_HEIGHT = 700
 const stringId = z.string().uuid()
 // The test instance uses an isolated local database and never touches production data.
 if (process.env.WORKPACK_TEST_DATA) app.setPath('userData', path.resolve(process.env.WORKPACK_TEST_DATA))
@@ -21,6 +23,11 @@ function validRendererFrame(url: string) {
   if (!devURL) return url === pathToFileURL(rendererFile).href
   try { return new URL(url).origin === new URL(devURL).origin }
   catch { return false }
+}
+
+const EXTERNAL_LINKS: Record<'repo' | 'releases', string> = {
+  repo: 'https://github.com/Vyenkor/WorkPack',
+  releases: 'https://github.com/Vyenkor/WorkPack/releases/latest'
 }
 
 async function openWithSystem(file: string) {
@@ -63,6 +70,10 @@ function registerIPC() {
   handle('snapshot', () => service.snapshot())
   handle('checkEventOutputContents', value => service.checkEventOutputContents(stringId.nullable().parse(value)))
   handle('copyPath', value => { clipboard.writeText(z.string().min(1).max(32768).refine(text => !text.includes('\0')).parse(value)) })
+  handle('openExternalLink', async value => {
+    const kind = z.enum(['repo', 'releases']).parse(value)
+    await shell.openExternal(EXTERNAL_LINKS[kind])
+  })
   handle('savePendingView', value => service.savePendingView(value))
   handle('saveProject', input => service.saveProject(input))
   handle('deleteProject', value => { stringId.parse(value); service.deleteProject(value); editSessions?.pruneWatchers() })
@@ -123,6 +134,11 @@ function registerIPC() {
   handle('editorPreference', () => service.editorPreference())
   handle('saveEditorPreference', value => service.saveEditorPreference(value))
   handle('chooseCustomEditor', () => selectExecutable())
+  handle('openEditorFolder', async value => {
+    const editorId = z.string().trim().min(1).max(64).parse(value)
+    const executablePath = await editorDetector.resolveExecutablePath(editorId, service.editorPreference())
+    await openWithSystem(path.dirname(executablePath))
+  })
   handle('startTemplateEdit', value => editSessions.startTemplateEdit(value))
   handle('startAttachmentEdit', value => editSessions.startAttachmentEdit(z.object({
     attachmentId: stringId,
@@ -137,6 +153,7 @@ function registerIPC() {
     sessionId: stringId,
     editorId: z.string().trim().max(64).optional()
   }).parse(value)))
+  handle('openEditSessionFolder', value => openWithSystem(service.editSessionFolder(stringId.parse(value))))
   handle('refreshEditSession', value => editSessions.probe(stringId.parse(value)))
   handle('commitEditSession', value => editSessions.commit(z.object({
     sessionId: stringId,
@@ -194,9 +211,18 @@ if (!hasInstanceLock) {
       if (window && !window.isDestroyed()) window.webContents.send('workpack:edit-session-updated', session)
     })
     window = new BrowserWindow({
-      title: 'WorkPack', width: 1440, height: 960, minWidth: 1050, minHeight: 700,
+      title: 'WorkPack', width: 1440, height: 960, minWidth: MIN_WINDOW_WIDTH, minHeight: MIN_WINDOW_HEIGHT,
       icon: path.join(__dirname, '../renderer/icon.png'),
       backgroundColor: '#ededee', show: false,
+      roundedCorners: true,
+      titleBarStyle: 'hidden',
+      ...(process.platform !== 'darwin' ? {
+        titleBarOverlay: {
+          color: '#ededee',
+          symbolColor: '#222225',
+          height: 44
+        }
+      } : {}),
       webPreferences: { preload: path.join(__dirname, '../preload/index.js'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true }
     })
     window.removeMenu()
@@ -204,7 +230,9 @@ if (!hasInstanceLock) {
     window.webContents.on('will-navigate', event => event.preventDefault())
     window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     window.webContents.session.setPermissionCheckHandler(() => false)
-    window.on('focus', () => { void editSessions.probeAll() })
+    window.on('focus', () => {
+      void editSessions.probeAll()
+    })
     registerIPC()
     editSessions.restoreWatchers()
     window.once('ready-to-show', () => window.show())

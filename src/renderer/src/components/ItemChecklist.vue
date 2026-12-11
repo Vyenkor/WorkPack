@@ -30,6 +30,7 @@ const emit = defineEmits<{
   startAttachmentEdit: [attachmentId: string, editorId?: string]
   startOutputEdit: [outputId: string, editorId?: string, versionId?: string]
   reopenSession: [sessionId: string, editorId?: string]
+  openSessionFolder: [sessionId: string]
   refreshSession: [sessionId: string]
   commitSession: [sessionId: string, selectedFile?: string]
   discardSession: [sessionId: string]
@@ -257,10 +258,6 @@ function attachmentTitle(itemId: string, row: ChecklistFileRow) {
   return row.path
 }
 
-function editorName(editorId: string) {
-  return props.editors.find(editor => editor.id === editorId)?.name ?? '系统默认程序'
-}
-
 function sessionBadge(session: EditSession) {
   if (!session.fileExists && !session.extraFiles.length) return { label: '找不到草稿', tone: 'danger' }
   if (session.locked) return { label: '文档占用中', tone: 'orange' }
@@ -271,10 +268,10 @@ function sessionBadge(session: EditSession) {
 
 function sessionHint(session: EditSession) {
   if (!session.fileExists && !session.extraFiles.length) return '放弃草稿后可重新开始编辑。'
-  if (session.locked) return '按 Ctrl+S 保存后关闭文档，再保存到项目。'
+  if (session.locked) return '按 Ctrl+S 保存并关闭文档，再点「保存到项目」。'
   if (session.extraFiles.length) return '选择要保存的稿件。其余稿件会留在草稿目录。'
   if (session.modified) return session.outputId ? '保存后生成下一个版本。' : '可保存为项目产出。'
-  return '按 Ctrl+S 保存草稿后关闭文档。另存到其他位置的文件可在事项中上传。'
+  return '按 Ctrl+S 保存并关闭文档，再点「保存到项目」。'
 }
 
 function submitSession(session: EditSession) {
@@ -302,8 +299,16 @@ function toggle(id: string, event: Event) {
               <strong>{{ session.fileName }}</strong>
               <span class="tag" :class="sessionBadge(session).tone">{{ sessionBadge(session).label }}</span>
             </div>
-            <p class="edit-session-meta">{{ editorName(session.editorId) }} · {{ sessionHint(session) }}</p>
-            <p class="edit-session-path" :title="session.draftFullPath || session.draftPath">草稿路径 · {{ session.draftFullPath || session.draftPath }}</p>
+            <p class="edit-session-meta">{{ sessionHint(session) }}</p>
+            <div class="edit-session-folder">
+              <button
+                type="button"
+                class="link edit-session-folder-link"
+                :title="session.draftFullPath || session.draftPath"
+                :disabled="busy"
+                @click="emit('openSessionFolder', session.id)"
+              ><UiIcon name="project" />打开草稿文件夹</button>
+            </div>
             <div v-if="session.extraFiles.length" class="edit-session-picker">
               <label>
                 <span>选择要保存的稿件</span>

@@ -1081,6 +1081,20 @@ export class WorkPackService {
   getEditSession(sessionId: string): EditSession {
     return this.mapEditSession(this.get('edit_sessions', sessionId))
   }
+  editSessionFolder(sessionId: string): string {
+    const session = this.get('edit_sessions', sessionId)
+    const root = this.root(this.get('projects', session.project_id))
+    const draftFile = inside(root, session.draft_path)
+    const draftDir = path.dirname(draftFile)
+    const editingRoot = inside(root, path.join('.workpack', 'editing'))
+    if (!isSameOrInside(draftDir, editingRoot) || draftDir === editingRoot) {
+      throw new Error('草稿目录无效。')
+    }
+    if (!folderPresent(draftDir)) {
+      throw new Error('找不到草稿文件夹。请检查项目文件夹。')
+    }
+    return draftDir
+  }
   private mapVersionStatus(source: unknown): OutputVersionStatus {
     if (source === 'unverified_legacy') return 'unverified'
     if (source === 'missing_confirmed') return 'missing'

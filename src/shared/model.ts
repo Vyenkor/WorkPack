@@ -9,6 +9,7 @@ export interface Project { id: string; name: string; customer: string; contact: 
 export type EditorKind = 'system' | 'word' | 'wps' | 'onlyoffice' | 'libreoffice' | 'custom'
 export interface DetectedEditor { id: string; kind: EditorKind; name: string; executablePath: string | null; available: boolean; source: 'system' | 'registry' | 'path' | 'custom' }
 export interface EditorPreference { preferredEditorId: string; customEditorPath: string }
+export type ExternalLinkKind = 'repo' | 'releases'
 export type EditSourceKind = 'template' | 'attachment' | 'output'
 export interface EditSession {
   id: string; projectId: string; eventId: string; itemId: string
@@ -54,6 +55,7 @@ export interface WorkPackAPI {
   snapshot(): Promise<Snapshot>
   checkEventOutputContents(eventId: string | null): Promise<ProjectOutput[]>
   copyPath(value: string): Promise<void>
+  openExternalLink(kind: ExternalLinkKind): Promise<void>
   savePendingView(input: PendingViewState): Promise<PendingViewState>
   saveProject(input: ProjectInput): Promise<string>
   deleteProject(id: string): Promise<void>
@@ -88,10 +90,12 @@ export interface WorkPackAPI {
   editorPreference(): Promise<EditorPreference>
   saveEditorPreference(input: EditorPreference): Promise<EditorPreference>
   chooseCustomEditor(): Promise<string | null>
+  openEditorFolder(editorId: string): Promise<void>
   startTemplateEdit(input: StartTemplateEditInput): Promise<EditSession>
   startAttachmentEdit(input: StartAttachmentEditInput): Promise<EditSession>
   startOutputEdit(input: StartOutputEditInput): Promise<EditSession>
   reopenEditSession(input: ReopenEditSessionInput): Promise<EditSession>
+  openEditSessionFolder(sessionId: string): Promise<void>
   refreshEditSession(sessionId: string): Promise<EditSession>
   commitEditSession(input: CommitEditSessionInput): Promise<void>
   discardEditSession(sessionId: string): Promise<void>

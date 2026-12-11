@@ -285,6 +285,17 @@ export class EditorDetector {
     return editors[0]
   }
 
+  async resolveExecutablePath(editorId: string, preference?: EditorPreference): Promise<string> {
+    const requested = editorId.trim()
+    if (!requested || requested === 'system') throw new Error('系统默认程序没有固定安装目录。')
+    const editors = await this.detect(preference)
+    const exact = editors.find(editor => editor.id === requested)
+    if (!exact || !exact.available || !exact.executablePath || !this.validExecutable(exact.executablePath)) {
+      throw new Error(exact ? `找不到 ${exact.name} 的程序位置。` : '找不到该编辑器的程序位置。')
+    }
+    return exact.executablePath
+  }
+
   async launch(editor: DetectedEditor, filePath: string): Promise<void> {
     if (!filePath || filePath.includes('\0') || !this.isAbsoluteForPlatform(filePath)) throw new Error('文件路径无效。')
     if (!this.existsFile(filePath)) throw new Error('找不到要编辑的文件。请刷新后重试。')

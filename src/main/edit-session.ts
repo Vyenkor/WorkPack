@@ -112,12 +112,43 @@ export function normalizeDraftFileName(requested: string | undefined, fallbackOr
   return safeFileName(`${trimmed}${sourceExt}`)
 }
 
+async function ensureWritable(filePath: string): Promise<void> {
+  try {
+    const stat = await fs.promises.stat(filePath)
+    if ((stat.mode & 0o200) === 0) {
+      await fs.promises.chmod(filePath, (stat.mode & 0o777) | 0o200)
+    }
+  } catch {
+    /* Ignore chmod failures on filesystems without standard mode bits. */
+  }
+}
+
+async function isReadOnlyFile(filePath: string): Promise<boolean> {
+  try {
+    const stat = await fs.promises.stat(filePath)
+    return stat.isFile() && (stat.mode & 0o200) === 0
+  } catch {
+    return false
+  }
+}
+
 async function isFileWriteLocked(filePath: string): Promise<boolean> {
   try {
     const handle = await fs.promises.open(filePath, 'r+')
     await handle.close()
     return false
   } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    if (code === 'EBUSY') return true
+    if ((code === 'EACCES' || code === 'EPERM') && await isReadOnlyFile(filePath)) {
+      try {
+        const readHandle = await fs.promises.open(filePath, 'r')
+        await readHandle.close()
+        return false
+      } catch (readError) {
+        return isBusyError(readError)
+      }
+    }
     return isBusyError(error)
   }
 }
@@ -142,8 +173,10 @@ async function stageReadableCopy(source: string, destination: string): Promise<s
   for (let attempt = 0; attempt < DIGEST_RETRY_COUNT; attempt++) {
     try {
       await fs.promises.copyFile(source, destination, fs.constants.COPYFILE_EXCL)
+      await ensureWritable(destination)
       return await fileDigest(destination)
     } catch (error) {
+      await ensureWritable(destination)
       await fs.promises.rm(destination, { force: true }).catch(() => {})
       if (isBusyError(error)) {
         if (attempt + 1 < DIGEST_RETRY_COUNT) { await sleep(DIGEST_RETRY_DELAY_MS); continue }
@@ -279,6 +312,7 @@ export class EditSessionManager {
   private async removeHandledFileAndPruneEmpty(fileToRemove: string, sessionDir: string, projectRoot: string) {
     if (fs.existsSync(fileToRemove)) {
       try {
+        await ensureWritable(fileToRemove)
         await fs.promises.unlink(fileToRemove)
       } catch {
         this.service.queueDraftCleanup(projectRoot, sessionDir, fileToRemove)
@@ -317,8 +351,9 @@ export class EditSessionManager {
       await fs.promises.mkdir(editingRoot, { recursive: true })
       await fs.promises.mkdir(sessionDir, { recursive: false })
       createdDir = true
-      // Strictly read-only copy from template/attachment/output into the project's isolated draft folder.
+      // Copy from template/attachment/output into the project's isolated draft folder and ensure it is writable.
       await fs.promises.copyFile(params.sourceFile, draftFile, fs.constants.COPYFILE_EXCL)
+      await ensureWritable(draftFile)
       const initialSha256 = await fileDigest(draftFile)
       const session = this.service.createEditSession({
         id: sessionId,
@@ -447,6 +482,7 @@ export class EditSessionManager {
     if (!resolved || !filePresent(resolved.draftFile)) throw new Error('找不到草稿。放弃后可重新开始编辑。')
     const preference = this.service.editorPreference()
     const editor = await this.detector.resolve(input.editorId ?? current.editorId, preference)
+    await ensureWritable(resolved.draftFile)
     await this.detector.launch(editor, resolved.draftFile)
     if (editor.id !== current.editorId) this.service.updateEditSessionEditor(current.id, editor.id)
     this.ensureWatcher(current)

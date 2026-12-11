@@ -96,6 +96,16 @@ function groupBy(rows: Row[], key: string) {
 }
 function present(file: string) { try { return fs.statSync(file).isFile() } catch { return false } }
 function folderPresent(file: string) { try { return fs.statSync(file).isDirectory() } catch { return false } }
+function pathKey(filePath: string): string {
+  const resolved = path.resolve(filePath)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+function makeWritableSync(filePath: string) {
+  try {
+    const stat = fs.statSync(filePath)
+    if ((stat.mode & 0o200) === 0) fs.chmodSync(filePath, (stat.mode & 0o777) | 0o200)
+  } catch { /* Best-effort writable adjustment before deletion. */ }
+}
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
 
 /** All disk access is in the main process. Rollbacks only remove paths created by this operation. */
@@ -271,6 +281,7 @@ export class WorkPackService {
       if (p.draftFile) {
         const targetFile = path.resolve(p.draftFile)
         if (isSameOrInside(targetFile, targetDir) && fs.existsSync(targetFile)) {
+          makeWritableSync(targetFile)
           fs.unlinkSync(targetFile)
         }
         this.pruneEmptyDraftDirs(path.dirname(targetFile), targetDir)
@@ -354,7 +365,7 @@ export class WorkPackService {
     try { return this.db.transaction(() => action(files, dirs))() }
     catch (error) {
       const failures: string[] = []
-      for (const file of files.reverse()) try { fs.unlinkSync(file) } catch { failures.push(file) }
+      for (const file of files.reverse()) try { makeWritableSync(file); fs.unlinkSync(file) } catch { failures.push(file) }
       for (const dir of dirs.reverse()) try { fs.rmdirSync(dir) } catch { failures.push(dir) }
       if (failures.length) throw new Error(`${error instanceof Error ? error.message : error}；部分临时文件清理失败，请检查：${failures.join('、')}`)
       throw error
@@ -369,12 +380,53 @@ export class WorkPackService {
     }
     return current
   }
-  private copy(source: string, targetDir: string, files: string[], targetName = path.basename(source)): string {
+  private reservedProjectPaths(
+    projectId: string,
+    root: string,
+    exclude: { versionId?: string; outputId?: string; attachmentId?: string } = {}
+  ): Set<string> {
+    const reserved = new Set<string>()
+    const add = (relPath: unknown) => {
+      if (typeof relPath !== 'string' || !relPath) return
+      try { reserved.add(pathKey(inside(root, relPath))) } catch { /* Ignore invalid or legacy paths. */ }
+    }
+    const versionRows = this.db.prepare(
+      `SELECT v.id, v.attachment_id, v.path FROM output_versions v JOIN outputs o ON o.id = v.output_id WHERE o.project_id=? AND v.path != ''`
+    ).all(projectId) as Row[]
+    for (const row of versionRows) {
+      if (exclude.versionId && row.id === exclude.versionId) continue
+      if (exclude.attachmentId && row.attachment_id === exclude.attachmentId) continue
+      add(row.path)
+    }
+    const outputRows = this.db.prepare(
+      `SELECT id, attachment_id, path FROM outputs WHERE project_id=? AND path != ''`
+    ).all(projectId) as Row[]
+    for (const row of outputRows) {
+      if (exclude.outputId && row.id === exclude.outputId) continue
+      if (exclude.attachmentId && row.attachment_id === exclude.attachmentId) continue
+      add(row.path)
+    }
+    const attachmentRows = this.db.prepare(
+      `SELECT a.id, a.path FROM attachments a JOIN items i ON i.id = a.item_id JOIN events e ON e.id = i.event_id WHERE e.project_id=? AND a.path != ''`
+    ).all(projectId) as Row[]
+    for (const row of attachmentRows) {
+      if (exclude.attachmentId && row.id === exclude.attachmentId) continue
+      add(row.path)
+    }
+    return reserved
+  }
+  private copy(
+    source: string,
+    targetDir: string,
+    files: string[],
+    targetName = path.basename(source),
+    reservedPaths?: ReadonlySet<string>
+  ): string {
     if (!present(source)) throw new Error(`来源文件不存在：${path.basename(source)}`)
     const original = safeFileName(targetName)
     for (let n = 0; n < 10000; n++) {
       const target = path.join(targetDir, n ? numberedFileName(original, n) : original)
-      if (fs.existsSync(target)) continue
+      if (reservedPaths?.has(pathKey(target)) || fs.existsSync(target)) continue
       try { this.copyFile(source, target, fs.constants.COPYFILE_EXCL) }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
@@ -676,9 +728,11 @@ export class WorkPackService {
   importAttachments(value: string, sources: string[]) {
     const { item, event, project } = this.projectForItem(value), root = this.root(project)
     this.atomic((files, dirs) => {
+      const reserved = this.reservedProjectPaths(project.id, root)
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
       for (const source of sources) {
-        const copied = this.copy(source, target, files)
+        const copied = this.copy(source, target, files, path.basename(source), reserved)
+        reserved.add(pathKey(copied))
         this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(randomUUID(), value, path.basename(source), path.relative(root, copied), new Date().toISOString())
       }
     })
@@ -691,6 +745,7 @@ export class WorkPackService {
     return file
   }
   private verifyAndCopyOutputRecovery(
+    projectId: string,
     root: string,
     event: Row,
     item: Row,
@@ -698,11 +753,24 @@ export class WorkPackService {
     existingPath: string,
     expectedSha256: string,
     source: string,
+    exclude: { versionId?: string; outputId?: string; attachmentId?: string },
     onCopied: (baseName: string, relPath: string) => void
   ) {
-    let currentExists = false
-    try { currentExists = present(inside(root, existingPath)) } catch { currentExists = false }
-    if (currentExists) {
+    let currentVerified = false
+    try {
+      const existingFull = inside(root, existingPath)
+      if (present(existingFull)) {
+        if (!expectedSha256) {
+          currentVerified = true
+        } else {
+          const existingDigest = createHash('sha256').update(fs.readFileSync(existingFull)).digest('hex')
+          currentVerified = existingDigest === expectedSha256
+        }
+      }
+    } catch {
+      currentVerified = false
+    }
+    if (currentVerified) {
       throw new Error(`${formatOutputVersion(versionNum)} 文件仍在。请选择「编辑新版本」修改内容。`)
     }
     if (!present(source)) throw new Error(`找不到所选文件 ${path.basename(source)}。请重新选择。`)
@@ -713,8 +781,9 @@ export class WorkPackService {
     const versionName = path.basename(existingPath)
     const targetName = path.extname(sourceName).toLowerCase() === path.extname(versionName).toLowerCase() ? sourceName : versionName
     this.atomic((files, dirs) => {
+      const reserved = this.reservedProjectPaths(projectId, root, exclude)
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
-      const copied = this.copy(source, target, files, targetName)
+      const copied = this.copy(source, target, files, targetName, reserved)
       const copiedDigest = createHash('sha256').update(fs.readFileSync(copied)).digest('hex')
       if (copiedDigest !== expectedSha256) throw new Error(originalRequired)
       onCopied(path.basename(copied), path.relative(root, copied))
@@ -728,11 +797,22 @@ export class WorkPackService {
       const versionNum = Number(versionRow?.version ?? outputRow?.current_version) || 1
       const expectedSha256 = String(versionRow?.sha256 || outputRow?.sha256 || '')
       const existingPath = String(versionRow?.path || outputRow?.path || a.path)
-      this.verifyAndCopyOutputRecovery(root, event, item, versionNum, existingPath, expectedSha256, source, (baseName, relPath) => {
-        this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(baseName, relPath, value)
-        this.db.prepare('UPDATE output_versions SET file_name=?, path=? WHERE attachment_id=?').run(baseName, relPath, value)
-        this.db.prepare('UPDATE outputs SET file_name=?, path=?, updated_at=? WHERE attachment_id=?').run(baseName, relPath, new Date().toISOString(), value)
-      })
+      this.verifyAndCopyOutputRecovery(
+        project.id,
+        root,
+        event,
+        item,
+        versionNum,
+        existingPath,
+        expectedSha256,
+        source,
+        { versionId: versionRow?.id, outputId: outputRow?.id, attachmentId: value },
+        (baseName, relPath) => {
+          this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(baseName, relPath, value)
+          this.db.prepare('UPDATE output_versions SET file_name=?, path=? WHERE attachment_id=?').run(baseName, relPath, value)
+          this.db.prepare('UPDATE outputs SET file_name=?, path=?, updated_at=? WHERE attachment_id=?').run(baseName, relPath, new Date().toISOString(), value)
+        }
+      )
       return
     }
     if (this.itemHasPendingOutputHistory(a.item_id)) {
@@ -743,8 +823,9 @@ export class WorkPackService {
       }
     }
     this.atomic((files, dirs) => {
+      const reserved = this.reservedProjectPaths(project.id, root, { attachmentId: value })
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
-      const copied = this.copy(source, target, files)
+      const copied = this.copy(source, target, files, path.basename(source), reserved)
       this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(path.basename(source), path.relative(root, copied), value)
     })
   }
@@ -757,15 +838,28 @@ export class WorkPackService {
     const { item, event, project } = this.projectForItem(output.item_id), root = this.root(project)
     const versionNum = Number(versionRow.version) || 1
     const expectedSha256 = String(versionRow.sha256 || '')
-    this.verifyAndCopyOutputRecovery(root, event, item, versionNum, String(versionRow.path), expectedSha256, source, (baseName, relPath) => {
-      this.db.prepare('UPDATE output_versions SET file_name=?, path=? WHERE id=?').run(baseName, relPath, versionId)
-      if (versionRow.attachment_id) {
-        this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(baseName, relPath, versionRow.attachment_id)
+    const isCurrent = Number(versionRow.version) === Number(output.current_version)
+      || Boolean(versionRow.attachment_id && output.attachment_id === versionRow.attachment_id)
+    this.verifyAndCopyOutputRecovery(
+      project.id,
+      root,
+      event,
+      item,
+      versionNum,
+      String(versionRow.path),
+      expectedSha256,
+      source,
+      { versionId, attachmentId: versionRow.attachment_id ?? undefined, outputId: isCurrent ? output.id : undefined },
+      (baseName, relPath) => {
+        this.db.prepare('UPDATE output_versions SET file_name=?, path=? WHERE id=?').run(baseName, relPath, versionId)
+        if (versionRow.attachment_id) {
+          this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(baseName, relPath, versionRow.attachment_id)
+        }
+        if (Number(versionRow.version) === Number(output.current_version) || (versionRow.attachment_id && output.attachment_id === versionRow.attachment_id)) {
+          this.db.prepare('UPDATE outputs SET file_name=?, path=?, updated_at=? WHERE id=?').run(baseName, relPath, new Date().toISOString(), output.id)
+        }
       }
-      if (Number(versionRow.version) === Number(output.current_version) || (versionRow.attachment_id && output.attachment_id === versionRow.attachment_id)) {
-        this.db.prepare('UPDATE outputs SET file_name=?, path=?, updated_at=? WHERE id=?').run(baseName, relPath, new Date().toISOString(), output.id)
-      }
-    })
+    )
   }
   removeAttachment(value: string) {
     const attachment = this.get('attachments', value)
@@ -808,6 +902,7 @@ export class WorkPackService {
     const templates = data.templateIds.map(templateId => this.get('templates', templateId))
     const eventId = randomUUID()
     this.atomic((files, dirs) => {
+      const reserved = this.reservedProjectPaths(project.id, root)
       this.db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)').run(eventId, data.projectId, data.templateIds[0], '事项', data.name, data.date, data.owner)
       for (const template of templates) {
         this.db.prepare('INSERT INTO event_templates VALUES (?, ?)').run(eventId, template.id)
@@ -821,7 +916,8 @@ export class WorkPackService {
           const source = inside(this.templateRoot, asset.path)
           if (!present(source)) throw new Error(`模板文件已失效：${template.name}`)
           const target = this.mkdir(root, path.join('事项', `${data.date}_${eventId}`, itemId), dirs)
-          const copied = this.copy(source, target, files)
+          const copied = this.copy(source, target, files, path.basename(source), reserved)
+          reserved.add(pathKey(copied))
           this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(randomUUID(), itemId, path.basename(copied), path.relative(root, copied), new Date().toISOString())
         }
       }
@@ -953,7 +1049,7 @@ export class WorkPackService {
     for (const entry of drafts) {
       if (!fs.existsSync(entry.dir)) continue
       try {
-        if (fs.existsSync(entry.file)) fs.unlinkSync(entry.file)
+        if (fs.existsSync(entry.file)) { makeWritableSync(entry.file); fs.unlinkSync(entry.file) }
         this.pruneEmptyDraftDirs(entry.dir, entry.dir)
       } catch {
         this.queueDraftCleanup(root, entry.dir, entry.file)
@@ -988,6 +1084,14 @@ export class WorkPackService {
     for (const project of this.all('projects')) {
       try { projectFolders.set(project.id, this.root(project)) } catch { /* Offline project folder. */ }
     }
+    const digestCache = new Map<string, string | null>()
+    const diskDigest = (folder: string | undefined, relPath: string): string | null => {
+      if (!folder || !relPath) return null
+      let key: string
+      try { key = `${folder}\0${pathKey(inside(folder, relPath))}` } catch { return null }
+      if (!digestCache.has(key)) digestCache.set(key, this.diskDigestForRelativePath(folder, relPath))
+      return digestCache.get(key) ?? null
+    }
     const versionsByOutput = groupBy(this.db.prepare('SELECT * FROM output_versions ORDER BY version ASC, rowid ASC').all() as Row[], 'output_id')
     return this.all('outputs').map(row => {
       const folder = projectFolders.get(row.project_id)
@@ -996,6 +1100,9 @@ export class WorkPackService {
       if (folder) {
         try { exists = present(inside(folder, row.path)) } catch { exists = false }
       }
+      const expectedOutputSha = String(row.sha256 || '').trim()
+      const actualOutputSha = exists && expectedOutputSha ? diskDigest(folder, row.path) : null
+      const contentMismatch = Boolean(actualOutputSha && actualOutputSha !== expectedOutputSha)
       const versions: OutputVersion[] = (versionsByOutput.get(row.id) ?? []).map(ver => {
         const status = this.mapVersionStatus(ver.source)
         const versionNum = Number(ver.version) || 1
@@ -1003,6 +1110,11 @@ export class WorkPackService {
         if (folder && ver.path) {
           try { verExists = present(inside(folder, ver.path)) } catch { verExists = false }
         }
+        const expectedVerSha = String(ver.sha256 || '').trim()
+        const actualVerSha = verExists && expectedVerSha && ver.source !== 'unverified_legacy'
+          ? diskDigest(folder, ver.path)
+          : null
+        const verContentMismatch = Boolean(actualVerSha && actualVerSha !== expectedVerSha)
         return {
           id: ver.id,
           outputId: ver.output_id,
@@ -1012,6 +1124,7 @@ export class WorkPackService {
           path: ver.path,
           sha256: ver.sha256,
           exists: verExists,
+          contentMismatch: verContentMismatch,
           status,
           reversible: versionNum < currentVersion && this.isManualHistoricalSource(ver.source),
           createdAt: ver.created_at
@@ -1034,6 +1147,7 @@ export class WorkPackService {
         sha256: row.sha256,
         currentVersion,
         exists,
+        contentMismatch,
         versions,
         pendingVersions,
         createdAt: row.created_at,
@@ -1395,17 +1509,31 @@ export class WorkPackService {
     if (!/\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z|rtf|odt|wps)$/i.test(file)) {
       throw new Error('请在项目文件夹中核对并打开此文件。')
     }
+    const expectedSha = String(output.sha256 || '').trim()
+    if (expectedSha) {
+      const actualSha = createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+      if (actualSha !== expectedSha) {
+        throw new Error(`${formatOutputVersion(Number(output.current_version) || 1)} 文件内容与已登记记录不一致，请重新定位该版本的原件。`)
+      }
+    }
     return file
   }
   outputVersionPath(versionId: string) {
     const version = this.get('output_versions', versionId)
-    if (!version.path) throw new Error('该历史版本已标记为缺少原件。')
+    if (version.source === 'missing_confirmed' || !version.path) throw new Error('该历史版本已标记为缺少原件。')
     const output = this.get('outputs', version.output_id)
     const project = this.get('projects', output.project_id)
     const file = inside(this.root(project), version.path)
     if (!present(file)) throw new Error('找不到历史版本文件。请检查项目文件夹。')
     if (!/\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z|rtf|odt|wps)$/i.test(file)) {
       throw new Error('请在项目文件夹中核对并打开此文件。')
+    }
+    const expectedSha = String(version.sha256 || '').trim()
+    if (expectedSha && version.source !== 'unverified_legacy') {
+      const actualSha = createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+      if (actualSha !== expectedSha) {
+        throw new Error(`${formatOutputVersion(Number(version.version) || 1)} 文件内容与已登记记录不一致，请重新定位该版本的原件。`)
+      }
     }
     return file
   }
@@ -1562,8 +1690,9 @@ export class WorkPackService {
     const outputBaseName = path.parse(path.basename(stagedFile)).name.trim() || item.name
     const digest = options.sha256 ?? session.current_sha256
     this.atomic((files, dirs) => {
+      const reserved = this.reservedProjectPaths(project.id, root)
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
-      const copied = this.copy(stagedFile, target, files)
+      const copied = this.copy(stagedFile, target, files, path.basename(stagedFile), reserved)
       const relativePath = path.relative(root, copied)
       const copiedFileName = path.basename(copied)
       const attachmentId = randomUUID()

@@ -961,4 +961,68 @@ test('exposes and opens backup-recovered Version 1 directly by version even when
   expect(openedRelocated[0].startsWith(projectFolder)).toBe(false)
   expect(path.basename(path.dirname(openedRelocated[0]))).toMatch(/^workpack-output-preview-/)
   expect(fs.readFileSync(openedRelocated[0], 'utf8')).toBe(expectedV1Content)
+
+  // Overwriting V1's registered disk path with V3's bytes must surface mismatch warning and relocate entry in UI.
+  const beforeTamperOutput = (await page.evaluate(() => window.workpack.snapshot())).outputs[0]
+  const currentV1Version = beforeTamperOutput.versions.find(v => v.version === 1)!
+  const currentV3Version = beforeTamperOutput.versions.find(v => v.version === beforeTamperOutput.currentVersion)!
+  expect(currentV1Version.contentMismatch).toBe(false)
+  const relocatedV1AbsPath = path.join(projectFolder, currentV1Version.path)
+  const v3AbsPath = path.join(projectFolder, currentV3Version.path)
+  fs.copyFileSync(v3AbsPath, relocatedV1AbsPath)
+
+  // Stale drawer: clicking 打开 fails with mismatch toast and refreshes row to show 内容不一致 + 重新定位.
+  await missingV1Row.getByRole('button', { name: '打开', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('文件内容与已登记记录不一致')
+  await expect(missingV1Row.getByText('内容不一致')).toBeVisible()
+  await expect(missingV1Row.getByRole('button', { name: '重新定位', exact: true })).toBeVisible()
+  await missingV1Row.getByRole('button', { name: /版本操作$/ }).click()
+  await expect(missingV1Row.locator('.action-menu-panel').getByRole('button', { name: '重新定位', exact: true })).toBeVisible()
+  await expect(missingV1Row.locator('.action-menu-panel').getByRole('button', { name: '基于 Version 1 编辑新版本', exact: true })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+
+  // Reload and reopen drawer: mismatch warning and relocate actions appear immediately; filename click shows mismatch error.
+  await page.reload()
+  await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).click()
+  await page.locator('.project-card-main', { hasText: '备份恢复版本项目F' }).click()
+  await page.getByRole('button', { name: /版本核对/ }).first().click()
+
+  const mismatchedV1Row = page.getByRole('region', { name: '产出文件' }).locator('.document-attachment', { hasText: 'Version 1' })
+  await expect(mismatchedV1Row.getByText('内容不一致')).toBeVisible()
+  await expect(mismatchedV1Row.getByRole('button', { name: '重新定位', exact: true })).toBeVisible()
+  await mismatchedV1Row.getByRole('button', { name: v1FileName, exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('文件内容与已登记记录不一致')
+
+  await mockPicker(differentFile)
+  await mismatchedV1Row.getByRole('button', { name: '重新定位', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('恢复 Version 1 需要该版本的原件')
+  await expect(mismatchedV1Row.getByText('内容不一致')).toBeVisible()
+
+  await mockPicker(movedV1)
+  await mismatchedV1Row.getByRole('button', { name: '重新定位', exact: true }).click()
+  await expect(mismatchedV1Row.getByText('内容不一致')).toHaveCount(0)
+  await expect(mismatchedV1Row.getByRole('button', { name: '打开', exact: true })).toBeVisible()
+  expect(fs.readFileSync(relocatedV1AbsPath, 'utf8')).toBe(fs.readFileSync(v3AbsPath, 'utf8'))
+
+  await application.evaluate(({ shell }) => {
+    const opened: string[] = []
+    ;(globalThis as Record<string, unknown>).__workpackOpenedMismatchRecoveredV1 = opened
+    Object.defineProperty(shell, 'openPath', {
+      configurable: true,
+      value: async (target: string) => {
+        opened.push(target)
+        return ''
+      }
+    })
+  })
+  await mismatchedV1Row.getByRole('button', { name: '打开', exact: true }).click()
+  await expect.poll(async () =>
+    await application.evaluate(() => ((globalThis as Record<string, unknown>).__workpackOpenedMismatchRecoveredV1 as string[]).length),
+    { timeout: 5000 }
+  ).toBe(1)
+  const openedAfterMismatchRecovery = await application.evaluate(() => (globalThis as Record<string, unknown>).__workpackOpenedMismatchRecoveredV1 as string[])
+  expect(openedAfterMismatchRecovery[0].startsWith(projectFolder)).toBe(false)
+  expect(path.basename(path.dirname(openedAfterMismatchRecovery[0]))).toMatch(/^workpack-output-preview-/)
+  expect(fs.readFileSync(openedAfterMismatchRecovery[0], 'utf8')).toBe(expectedV1Content)
 })

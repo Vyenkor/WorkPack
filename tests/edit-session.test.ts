@@ -1063,4 +1063,169 @@ describe('EditSessionManager', () => {
       previewManager.close()
     }
   })
+
+  it('reserves missing historical version paths against new commits/uploads and enforces SHA-256 on version open and recovery', async () => {
+    const fixture = makeFixture()
+    const opened: string[] = []
+    const detector = new EditorDetector({
+      openWithSystem: async filePath => { opened.push(filePath) }
+    })
+    const manager = new EditSessionManager(service, detector)
+    try {
+      // 1. Save V1 and branch V1 -> V2 so they occupy distinct project paths.
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('OUTPUT-V1-BYTES'))
+      await manager.commit({ sessionId: s1.id })
+
+      const afterV1 = service.snapshot().outputs[0]
+      const s2 = await manager.startOutputEdit({ outputId: afterV1.id })
+      fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('OUTPUT-V2-BYTES'))
+      await manager.commit({ sessionId: s2.id })
+
+      const afterV2 = service.snapshot().outputs.find(o => o.id === afterV1.id)!
+      const v1 = afterV2.versions.find(v => v.version === 1)!
+      const v2 = afterV2.versions.find(v => v.version === 2)!
+      const v2OriginalFullPath = path.join(fixture.projectFolder, v2.path)
+      expect(v2.path).not.toBe(v1.path)
+
+      // 2. Move V2 out of the project directory (keeping its filename) while keeping V1 intact.
+      const movedOutDir = path.join(root, 'moved-out')
+      fs.mkdirSync(movedOutDir, { recursive: true })
+      const movedV2 = path.join(movedOutDir, path.basename(v2OriginalFullPath))
+      fs.renameSync(v2OriginalFullPath, movedV2)
+      expect(fs.existsSync(v2OriginalFullPath)).toBe(false)
+      expect(service.snapshot().outputs.find(o => o.id === afterV1.id)!.versions.find(v => v.version === 2)!.exists).toBe(false)
+
+      // 3. Branch from V1 -> commit V3; must NOT reuse V2's missing registered path.
+      const s3 = await manager.startOutputEdit({ outputId: afterV1.id, versionId: v1.id })
+      const s3DraftFull = path.join(fixture.projectFolder, s3.draftPath)
+      expect(fs.readFileSync(s3DraftFull, 'utf8')).toBe('OUTPUT-V1-BYTES')
+      fs.writeFileSync(s3DraftFull, Buffer.from('OUTPUT-V3-FROM-V1-BYTES'))
+      await manager.commit({ sessionId: s3.id })
+
+      const afterV3 = service.snapshot().outputs.find(o => o.id === afterV1.id)!
+      const v3 = afterV3.versions.find(v => v.version === 3)!
+      expect(v3.path).not.toBe(v2.path)
+      expect(afterV3.versions.find(v => v.version === 2)!.exists).toBe(false)
+      expect(afterV3.versions.find(v => v.version === 2)!.path).toBe(v2.path)
+      expect(fs.readFileSync(service.outputVersionPath(v1.id), 'utf8')).toBe('OUTPUT-V1-BYTES')
+      expect(fs.readFileSync(service.outputVersionPath(v3.id), 'utf8')).toBe('OUTPUT-V3-FROM-V1-BYTES')
+
+      // 4. While V2 is still missing, new independent commits and manual uploads must also skip V2's path.
+      const sOther = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, sOther.draftPath), Buffer.from('INDEPENDENT-OUTPUT-BYTES'))
+      await manager.commit({ sessionId: sOther.id })
+      const otherOutput = service.snapshot().outputs.find(o => o.id !== afterV1.id)!
+      expect(otherOutput.path).not.toBe(v2.path)
+
+      const uploadDir = path.join(root, 'upload-collision')
+      fs.mkdirSync(uploadDir, { recursive: true })
+      const uploadFile = path.join(uploadDir, path.basename(v2.path))
+      fs.writeFileSync(uploadFile, Buffer.from('UPLOADED-FILE-BYTES'))
+      service.importAttachments(fixture.itemId, [uploadFile])
+      const updatedItem = service.snapshot().projects[0].events[0].items[0]
+      const uploadedAtt = updatedItem.attachments.find(a => a.name === path.basename(v2.path) && a.id !== v2.attachmentId)
+      expect(uploadedAtt).toBeDefined()
+      expect(uploadedAtt!.path).not.toBe(v2.path)
+      expect(fs.existsSync(v2OriginalFullPath)).toBe(false)
+
+      // 5. Relocate V2 back to its original path cleanly.
+      service.relocateOutputVersion(v2.id, movedV2)
+      const relocatedV2 = service.snapshot().outputs.find(o => o.id === afterV1.id)!.versions.find(v => v.version === 2)!
+      expect(relocatedV2.exists).toBe(true)
+      expect(relocatedV2.contentMismatch).toBe(false)
+      expect(relocatedV2.path).toBe(v2.path)
+      const v2Preview = await manager.openOutputVersionPreview(v2.id)
+      expect(fs.readFileSync(v2Preview, 'utf8')).toBe('OUTPUT-V2-BYTES')
+
+      // 6. Overwrite V2 on disk with mismatched bytes: snapshot reports contentMismatch and open/branch reject with SHA mismatch.
+      fs.writeFileSync(v2OriginalFullPath, Buffer.from('TAMPERED-V2-BYTES'))
+      const tamperedOutput = service.snapshot().outputs.find(o => o.id === afterV1.id)!
+      const tamperedV2 = tamperedOutput.versions.find(v => v.version === 2)!
+      expect(tamperedV2.exists).toBe(true)
+      expect(tamperedV2.contentMismatch).toBe(true)
+      expect(tamperedOutput.versions.find(v => v.version === 1)!.contentMismatch).toBe(false)
+      expect(tamperedOutput.versions.find(v => v.version === 3)!.contentMismatch).toBe(false)
+      expect(() => service.outputVersionPath(v2.id)).toThrow(/文件内容与已登记记录不一致/)
+      await expect(manager.openOutputVersionPreview(v2.id)).rejects.toThrow(/文件内容与已登记记录不一致/)
+      await expect(manager.startOutputEdit({ outputId: afterV1.id, versionId: v2.id })).rejects.toThrow(/文件内容与已登记记录不一致/)
+
+      // Temporarily overwrite current V3 on disk: snapshot, outputPath, and openOutputPreview also detect mismatch.
+      const v3FullPath = path.join(fixture.projectFolder, v3.path)
+      fs.writeFileSync(v3FullPath, Buffer.from('TAMPERED-V3-BYTES'))
+      const tamperedV3Output = service.snapshot().outputs.find(o => o.id === afterV1.id)!
+      expect(tamperedV3Output.contentMismatch).toBe(true)
+      expect(tamperedV3Output.versions.find(v => v.version === 3)!.contentMismatch).toBe(true)
+      expect(() => service.outputPath(afterV1.id)).toThrow(/文件内容与已登记记录不一致/)
+      await expect(manager.openOutputPreview(afterV1.id)).rejects.toThrow(/文件内容与已登记记录不一致/)
+      fs.writeFileSync(v3FullPath, Buffer.from('OUTPUT-V3-FROM-V1-BYTES'))
+
+      // 7. Relocating V2 even while tampered bytes occupy V2's old path must succeed onto a clean path without touching tampered file.
+      service.relocateOutputVersion(v2.id, movedV2)
+      const recoveredV2 = service.snapshot().outputs.find(o => o.id === afterV1.id)!.versions.find(v => v.version === 2)!
+      expect(recoveredV2.exists).toBe(true)
+      expect(recoveredV2.contentMismatch).toBe(false)
+      expect(recoveredV2.path).not.toBe(v2.path)
+      expect(fs.readFileSync(v2OriginalFullPath, 'utf8')).toBe('TAMPERED-V2-BYTES')
+      const recoveredPreview = await manager.openOutputVersionPreview(v2.id)
+      expect(fs.readFileSync(recoveredPreview, 'utf8')).toBe('OUTPUT-V2-BYTES')
+    } finally {
+      manager.close()
+    }
+  })
+
+  it('allows editing and committing from read-only sources and read-only drafts when not locked', async () => {
+    const fixture = makeFixture()
+    const originalTemplateHash = await fileDigest(fixture.templateAssetPath)
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    const readOnlyPathsToRestore: string[] = []
+    try {
+      // 1. Mark template original read-only (0o444).
+      fs.chmodSync(fixture.templateAssetPath, 0o444)
+      readOnlyPathsToRestore.push(fixture.templateAssetPath)
+      expect((fs.statSync(fixture.templateAssetPath).mode & 0o200) === 0).toBe(true)
+
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      const draft1Full = path.join(fixture.projectFolder, s1.draftPath)
+      // Draft must be made writable while template original stays read-only & untouched.
+      expect((fs.statSync(draft1Full).mode & 0o200) !== 0).toBe(true)
+      expect((fs.statSync(fixture.templateAssetPath).mode & 0o200) === 0).toBe(true)
+      expect(await fileDigest(fixture.templateAssetPath)).toBe(originalTemplateHash)
+
+      const probeInitial = await manager.probe(s1.id)
+      expect(probeInitial.locked).toBe(false)
+
+      fs.writeFileSync(draft1Full, Buffer.from('EDITED-FROM-READONLY-TEMPLATE'))
+      const probeModified = await manager.probe(s1.id)
+      expect(probeModified.locked).toBe(false)
+      expect(probeModified.modified).toBe(true)
+
+      await manager.commit({ sessionId: s1.id, completePrepTask: true })
+      const output1 = service.snapshot().outputs[0]
+      expect(fs.readFileSync(service.outputPath(output1.id), 'utf8')).toBe('EDITED-FROM-READONLY-TEMPLATE')
+
+      // 2. Even if an edited draft itself has read-only mode (0o444) with no lock file, probe() and commit() must succeed.
+      const s2 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      const draft2Full = path.join(fixture.projectFolder, s2.draftPath)
+      fs.writeFileSync(draft2Full, Buffer.from('EDITED-READONLY-DRAFT-BYTES'))
+      fs.chmodSync(draft2Full, 0o444)
+      readOnlyPathsToRestore.push(draft2Full)
+
+      const probeReadOnlyDraft = await manager.probe(s2.id)
+      expect(probeReadOnlyDraft.locked).toBe(false)
+      expect(probeReadOnlyDraft.modified).toBe(true)
+
+      await manager.commit({ sessionId: s2.id, completePrepTask: true })
+      expect(fs.existsSync(path.dirname(draft2Full))).toBe(false)
+      const output2 = service.snapshot().outputs.find(o => o.id !== output1.id)!
+      expect(fs.readFileSync(service.outputPath(output2.id), 'utf8')).toBe('EDITED-READONLY-DRAFT-BYTES')
+      expect((fs.statSync(service.outputPath(output2.id)).mode & 0o200) !== 0).toBe(true)
+    } finally {
+      for (const filePath of readOnlyPathsToRestore) {
+        try { if (fs.existsSync(filePath)) fs.chmodSync(filePath, 0o666) } catch { /* ignore */ }
+      }
+      manager.close()
+    }
+  })
 })

@@ -105,6 +105,7 @@ type ChecklistFileRow = {
   name: string
   path: string
   exists: boolean
+  contentMismatch: boolean
   file: Item['attachments'][number] | null
   info: {
     output: ProjectOutput
@@ -135,6 +136,7 @@ function attachmentGroups(item: Item) {
         name: file ? file.name : versionDisplayName(version.fileName, version.path, formatOutputVersion(version.version)),
         path: file ? file.path : version.path,
         exists: version.exists,
+        contentMismatch: version.contentMismatch,
         file,
         info: {
           output,
@@ -152,6 +154,7 @@ function attachmentGroups(item: Item) {
         name: file ? file.name : versionDisplayName(output.fileName, output.path, output.name),
         path: file ? file.path : output.path,
         exists: output.exists,
+        contentMismatch: output.contentMismatch,
         file,
         info: {
           output,
@@ -164,6 +167,7 @@ function attachmentGroups(item: Item) {
             path: output.path,
             sha256: output.sha256,
             exists: output.exists,
+            contentMismatch: output.contentMismatch,
             status: 'confirmed',
             reversible: false,
             createdAt: output.updatedAt
@@ -183,6 +187,7 @@ function attachmentGroups(item: Item) {
       name: file.name,
       path: file.path,
       exists: file.exists,
+      contentMismatch: false,
       file,
       info: null
     })
@@ -226,7 +231,7 @@ function editOutputLabel(row: ChecklistFileRow, editorNameText?: string) {
 }
 
 function canEditOutput(row: ChecklistFileRow) {
-  return Boolean(row.exists && row.info && (row.info.hasVersionRecord || row.info.output.exists))
+  return Boolean(row.exists && !row.contentMismatch && row.info && (row.info.hasVersionRecord || row.info.output.exists))
 }
 
 function canEditAttachment(row: ChecklistFileRow) {
@@ -234,7 +239,7 @@ function canEditAttachment(row: ChecklistFileRow) {
 }
 
 function canRelocateRow(row: ChecklistFileRow, itemId: string) {
-  if (row.info) return !row.exists && (row.info.hasVersionRecord || Boolean(row.file))
+  if (row.info) return (!row.exists || row.contentMismatch) && (row.info.hasVersionRecord || Boolean(row.file))
   return Boolean(row.file && (!itemHasPendingHistory(itemId) || !row.exists))
 }
 
@@ -247,7 +252,7 @@ function hasRowMenu(row: ChecklistFileRow, itemId: string) {
 }
 
 function attachmentTitle(itemId: string, row: ChecklistFileRow) {
-  if (row.info) return '打开只读副本'
+  if (row.info) return row.contentMismatch ? '文件内容与已登记记录不一致，请重新定位原件' : '打开只读副本'
   if (itemHasPendingHistory(itemId)) return '打开只读副本。要修改文件，请选择「编辑副本」。'
   return row.path
 }
@@ -367,7 +372,8 @@ function toggle(id: string, event: Event) {
               <button class="attachment-name" :title="attachmentTitle(item.id, row)" :disabled="busy || !row.exists" @click="openRow(row)">{{ row.name }}</button>
               <span v-if="row.info" class="tag" :class="row.info.version.status === 'unverified' ? 'orange' : row.info.isCurrent ? 'green' : 'neutral'">{{ formatOutputVersion(row.info.version.version) }}</span>
               <span v-if="!row.exists" class="file-warning">文件失效</span>
-              <button v-if="!row.exists && canRelocateRow(row, item.id)" class="link" :disabled="busy" @click="relocateRow(row)">重新定位</button>
+              <span v-else-if="row.contentMismatch" class="file-warning">内容不一致</span>
+              <button v-if="(!row.exists || row.contentMismatch) && canRelocateRow(row, item.id)" class="link" :disabled="busy" @click="relocateRow(row)">重新定位</button>
               <button v-else-if="row.exists" class="button secondary small" :disabled="busy" @click="openRow(row)">打开</button>
               <ActionMenu v-if="hasRowMenu(row, item.id)" :label="row.file ? `${row.name}附件操作` : `${row.name}版本操作`" :disabled="busy">
                 <template v-if="canEditOutput(row)">

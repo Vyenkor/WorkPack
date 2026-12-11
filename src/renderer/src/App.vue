@@ -747,7 +747,9 @@ async function startAttachmentEdit(attachmentId: string, editorId?: string) {
   await run(() => window.workpack.startAttachmentEdit({ attachmentId, editorId }), '已打开附件副本')
 }
 async function startOutputEdit(outputId: string, editorId?: string, versionId?: string) {
-  return await run(() => window.workpack.startOutputEdit({ outputId, versionId, editorId }), '已打开新版本草稿')
+  const session = await run(() => window.workpack.startOutputEdit({ outputId, versionId, editorId }), '已打开新版本草稿')
+  if (session === false) await refresh(false)
+  return session
 }
 async function editOutputNewVersion(row: OutputLibraryRow) {
   const session = await startOutputEdit(row.id)

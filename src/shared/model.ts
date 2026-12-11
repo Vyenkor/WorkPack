@@ -21,11 +21,11 @@ export interface EditSession {
 export type OutputVersionStatus = 'confirmed' | 'unverified' | 'missing'
 export interface OutputVersion {
   id: string; outputId: string; version: number; attachmentId: string | null
-  fileName: string; path: string; sha256: string; exists: boolean; status: OutputVersionStatus; reversible: boolean; createdAt: string
+  fileName: string; path: string; sha256: string; exists: boolean; contentMismatch: boolean; status: OutputVersionStatus; reversible: boolean; createdAt: string
 }
 export interface ProjectOutput {
   id: string; projectId: string; eventId: string; itemId: string; attachmentId: string | null
-  name: string; fileName: string; path: string; sha256: string; currentVersion: number; exists: boolean
+  name: string; fileName: string; path: string; sha256: string; currentVersion: number; exists: boolean; contentMismatch: boolean
   versions: OutputVersion[]; pendingVersions: number[]
   createdAt: string; updatedAt: string
 }

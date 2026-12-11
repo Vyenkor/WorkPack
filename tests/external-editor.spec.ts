@@ -911,8 +911,8 @@ test('exposes and opens backup-recovered Version 1 directly by version even when
   await expect(outputsRegion.locator('.document-attachment', { hasText: 'Version 2' })).toBeVisible()
   await expect(outputsRegion.locator('.document-attachment', { hasText: 'Version 1' })).toBeVisible()
 
-  // Move unattached V1 file off disk: UI must offer 重新定位 (inline and menu), reject wrong bytes, and recover exact original.
-  const movedV1 = path.join(root, 'v1-original-moved.docx')
+  // Recover unattached V1 from a .bak copy without changing the stored document format.
+  const movedV1 = path.join(root, 'v1-original-moved.docx.bak')
   const differentFile = path.join(root, 'v1-wrong-content.docx')
   fs.writeFileSync(differentFile, 'WRONG-V1-REPLACEMENT', 'utf8')
   fs.renameSync(v1AbsPath, movedV1)
@@ -938,6 +938,7 @@ test('exposes and opens backup-recovered Version 1 directly by version even when
   await mockPicker(movedV1)
   await missingV1Row.getByRole('button', { name: '重新定位', exact: true }).click()
   await expect(missingV1Row.getByText('文件失效')).toHaveCount(0)
+  await expect(missingV1Row.getByRole('button', { name: v1FileName, exact: true })).toBeVisible()
   await expect(missingV1Row.getByRole('button', { name: '打开', exact: true })).toBeVisible()
 
   await application.evaluate(({ shell }) => {

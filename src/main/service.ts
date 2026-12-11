@@ -369,9 +369,9 @@ export class WorkPackService {
     }
     return current
   }
-  private copy(source: string, targetDir: string, files: string[]): string {
+  private copy(source: string, targetDir: string, files: string[], targetName = path.basename(source)): string {
     if (!present(source)) throw new Error(`来源文件不存在：${path.basename(source)}`)
-    const original = safeFileName(path.basename(source))
+    const original = safeFileName(targetName)
     for (let n = 0; n < 10000; n++) {
       const target = path.join(targetDir, n ? numberedFileName(original, n) : original)
       if (fs.existsSync(target)) continue
@@ -706,13 +706,17 @@ export class WorkPackService {
       throw new Error(`${formatOutputVersion(versionNum)} 文件仍在。请选择「编辑新版本」修改内容。`)
     }
     if (!present(source)) throw new Error(`找不到所选文件 ${path.basename(source)}。请重新选择。`)
-    const sourceDigest = createHash('sha256').update(fs.readFileSync(source)).digest('hex')
-    if (!expectedSha256 || sourceDigest !== expectedSha256) {
-      throw new Error(`恢复 ${formatOutputVersion(versionNum)} 需要该版本的原件。要保存其他内容，请选择「编辑新版本」。`)
-    }
+    const originalRequired = `恢复 ${formatOutputVersion(versionNum)} 需要该版本的原件。要保存其他内容，请选择「编辑新版本」。`
+    if (!expectedSha256) throw new Error(originalRequired)
+
+    const sourceName = path.basename(source)
+    const versionName = path.basename(existingPath)
+    const targetName = path.extname(sourceName).toLowerCase() === path.extname(versionName).toLowerCase() ? sourceName : versionName
     this.atomic((files, dirs) => {
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
-      const copied = this.copy(source, target, files)
+      const copied = this.copy(source, target, files, targetName)
+      const copiedDigest = createHash('sha256').update(fs.readFileSync(copied)).digest('hex')
+      if (copiedDigest !== expectedSha256) throw new Error(originalRequired)
       onCopied(path.basename(copied), path.relative(root, copied))
     })
   }

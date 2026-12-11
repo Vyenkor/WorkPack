@@ -922,6 +922,7 @@ describe('EditSessionManager', () => {
       expect(recoveredV1.version).toBe(1)
       expect(recoveredV1.sha256).toBe(v1Hash)
       const recoveredPath = service.outputVersionPath(recoveredV1.id)
+      expect(path.basename(recoveredPath)).toBe(path.basename(backupExactV1))
       expect(await fileDigest(recoveredPath)).toBe(v1Hash)
       expect(fs.readFileSync(recoveredPath, 'utf8')).toBe('IMMUTABLE-V1-BYTES')
     } finally {
@@ -1027,17 +1028,35 @@ describe('EditSessionManager', () => {
       expect(() => service.relocateOutputVersion(recoveredV1.id, wrongFile)).toThrow(/Version 1 文件仍在/)
 
       const v1DiskPath = service.outputVersionPath(recoveredV1.id)
-      const movedV1Backup = path.join(root, 'moved-v1-original.docx')
+      const movedV1Backup = path.join(root, 'moved-v1-original.docx.bak')
       fs.renameSync(v1DiskPath, movedV1Backup)
       expect(service.snapshot().outputs.find(o => o.id === outputId)!.versions.find(v => v.version === 1)!.exists).toBe(false)
 
+      const beforeFailedRecovery = service.snapshot().outputs
+      const versionDir = path.dirname(v1DiskPath)
+      const filesBeforeFailedRecovery = fs.readdirSync(versionDir)
       expect(() => service.relocateOutputVersion(recoveredV1.id, wrongFile)).toThrow(/恢复 Version 1 需要该版本的原件/)
-      expect(service.snapshot().outputs.find(o => o.id === outputId)!.versions.find(v => v.version === 1)!.exists).toBe(false)
+
+      const changingBackup = path.join(root, 'changing-v1.docx')
+      fs.copyFileSync(movedV1Backup, changingBackup)
+      const copy = vi.spyOn(service, 'copyFile').mockImplementationOnce((source, destination, mode) => {
+        fs.writeFileSync(source, 'CHANGED-BEFORE-COPY')
+        fs.copyFileSync(source, destination, mode)
+      })
+      try {
+        expect(() => service.relocateOutputVersion(recoveredV1.id, changingBackup)).toThrow(/恢复 Version 1 需要该版本的原件/)
+      } finally {
+        copy.mockRestore()
+      }
+      expect(service.snapshot().outputs).toEqual(beforeFailedRecovery)
+      expect(fs.readdirSync(versionDir)).toEqual(filesBeforeFailedRecovery)
 
       service.relocateOutputVersion(recoveredV1.id, movedV1Backup)
       const relocatedV1 = service.snapshot().outputs.find(o => o.id === outputId)!.versions.find(v => v.version === 1)!
       expect(relocatedV1.exists).toBe(true)
       expect(relocatedV1.attachmentId).toBeNull()
+      expect(relocatedV1.fileName).toBe(path.basename(v1DiskPath))
+      expect(await fileDigest(service.outputVersionPath(relocatedV1.id))).toBe(relocatedV1.sha256)
       const relocatedPreview = await previewManager.openOutputVersionPreview(relocatedV1.id)
       expect(fs.readFileSync(relocatedPreview, 'utf8')).toBe('KEPT-ON-DISK-V1-BYTES')
     } finally {

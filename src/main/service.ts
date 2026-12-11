@@ -26,6 +26,7 @@ import {
   type Snapshot,
   type Template
 } from '../shared/model'
+import { fileDigest } from './file-digest'
 
 const name = z.string().trim().min(1, '名称不能为空').max(100)
 const text = z.string().max(4000)
@@ -100,6 +101,12 @@ function pathKey(filePath: string): string {
   const resolved = path.resolve(filePath)
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
+function fileFingerprint(file: string): string | null {
+  try {
+    const stat = fs.statSync(file, { bigint: true })
+    return stat.isFile() ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : null
+  } catch { return null }
+}
 function makeWritableSync(filePath: string) {
   try {
     const stat = fs.statSync(filePath)
@@ -107,6 +114,7 @@ function makeWritableSync(filePath: string) {
   } catch { /* Best-effort writable adjustment before deletion. */ }
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
+export type OutputFileTarget = { sourceFile: string; expectedSha256: string; version: number }
 
 /** All disk access is in the main process. Rollbacks only remove paths created by this operation. */
 export class WorkPackService {
@@ -114,6 +122,8 @@ export class WorkPackService {
   templateRoot: string
   projectRoot?: string
   templateMoveInProgress = false
+  private readonly outputDigests = new Map<string, { fingerprint: string; sha256: string }>()
+  private outputCheck: AbortController | null = null
   constructor(readonly dataDirectory: string, readonly copyFile = fs.copyFileSync, locations: { templateRoot?: string; projectRoot?: string; databaseMustExist?: boolean } = {}) {
     if (!locations.databaseMustExist) fs.mkdirSync(dataDirectory, { recursive: true })
     this.templateRoot = locations.templateRoot ?? path.join(dataDirectory, 'templates')
@@ -333,7 +343,7 @@ export class WorkPackService {
       }
     })()
   }
-  close() { this.db.close() }
+  close() { this.outputCheck?.abort(); this.db.close() }
   projectFolders(): string[] { return (this.db.prepare('SELECT folder FROM projects').all() as Array<{ folder: string }>).map(row => real(row.folder)) }
   /** A recursive delete under `directory` must not reach a storage root or another project. */
   private assertNothingManagedInside(directory: string, ownProject: string) {
@@ -1079,42 +1089,82 @@ export class WorkPackService {
   private isManualHistoricalSource(source: unknown): boolean {
     return source === 'unverified_legacy' || source === 'user_confirmed' || source === 'missing_confirmed'
   }
-  listOutputs(): ProjectOutput[] {
+  async checkEventOutputContents(eventId: string | null): Promise<ProjectOutput[]> {
+    this.outputCheck?.abort()
+    this.outputCheck = null
+    if (!eventId) return []
+
+    const event = this.get('events', eventId)
+    const project = this.get('projects', event.project_id)
+    let folder: string
+    try { folder = this.root(project) } catch { return this.listOutputs(eventId) }
+    const records = this.db.prepare(`
+      SELECT path FROM outputs WHERE event_id=? AND sha256 != ''
+      UNION
+      SELECT v.path FROM output_versions v JOIN outputs o ON o.id=v.output_id
+        WHERE o.event_id=? AND v.path != '' AND v.sha256 != '' AND v.source NOT IN ('unverified_legacy', 'missing_confirmed')
+    `).all(eventId, eventId) as { path: string }[]
+    const controller = new AbortController()
+    this.outputCheck = controller
+    try {
+      for (const record of records) {
+        if (controller.signal.aborted) return []
+        try {
+          const file = inside(folder, record.path)
+          const key = pathKey(file)
+          const fingerprint = fileFingerprint(file)
+          if (!fingerprint || this.outputDigests.get(key)?.fingerprint === fingerprint) continue
+          const sha256 = await fileDigest(file, controller.signal)
+          if (!controller.signal.aborted && fileFingerprint(file) === fingerprint) {
+            this.outputDigests.set(key, { fingerprint, sha256 })
+          }
+        } catch { /* An unavailable or changing file can be checked on the next request. */ }
+      }
+      return controller.signal.aborted ? [] : this.listOutputs(eventId)
+    } finally {
+      if (this.outputCheck === controller) this.outputCheck = null
+    }
+  }
+  listOutputs(eventId?: string): ProjectOutput[] {
+    const outputs = eventId ? this.db.prepare('SELECT * FROM outputs WHERE event_id=? ORDER BY rowid').all(eventId) as Row[] : this.all('outputs')
+    const versionRows = eventId
+      ? this.db.prepare('SELECT v.* FROM output_versions v JOIN outputs o ON o.id=v.output_id WHERE o.event_id=? ORDER BY v.version, v.rowid').all(eventId) as Row[]
+      : this.db.prepare('SELECT * FROM output_versions ORDER BY version ASC, rowid ASC').all() as Row[]
+    const projectIds = new Set(outputs.map(output => output.project_id))
     const projectFolders = new Map<string, string>()
     for (const project of this.all('projects')) {
+      if (!projectIds.has(project.id)) continue
       try { projectFolders.set(project.id, this.root(project)) } catch { /* Offline project folder. */ }
     }
-    const digestCache = new Map<string, string | null>()
-    const diskDigest = (folder: string | undefined, relPath: string): string | null => {
-      if (!folder || !relPath) return null
-      let key: string
-      try { key = `${folder}\0${pathKey(inside(folder, relPath))}` } catch { return null }
-      if (!digestCache.has(key)) digestCache.set(key, this.diskDigestForRelativePath(folder, relPath))
-      return digestCache.get(key) ?? null
+    const fileStates = new Map<string, { exists: boolean; sha256?: string }>()
+    const fileState = (folder: string | undefined, relPath: string) => {
+      if (!folder || !relPath) return { exists: false }
+      const location = `${folder}\0${relPath}`
+      const prior = fileStates.get(location)
+      if (prior) return prior
+      let state: { exists: boolean; sha256?: string } = { exists: false }
+      try {
+        const file = inside(folder, relPath)
+        const fingerprint = fileFingerprint(file)
+        const cached = this.outputDigests.get(pathKey(file))
+        state = { exists: fingerprint !== null, sha256: cached?.fingerprint === fingerprint ? cached.sha256 : undefined }
+      } catch { /* Invalid paths are shown as missing. */ }
+      fileStates.set(location, state)
+      return state
     }
-    const versionsByOutput = groupBy(this.db.prepare('SELECT * FROM output_versions ORDER BY version ASC, rowid ASC').all() as Row[], 'output_id')
-    return this.all('outputs').map(row => {
+    const versionsByOutput = groupBy(versionRows, 'output_id')
+    return outputs.map(row => {
       const folder = projectFolders.get(row.project_id)
       const currentVersion = Number(row.current_version) || 1
-      let exists = false
-      if (folder) {
-        try { exists = present(inside(folder, row.path)) } catch { exists = false }
-      }
+      const { exists, sha256: actualOutputSha } = fileState(folder, row.path)
       const expectedOutputSha = String(row.sha256 || '').trim()
-      const actualOutputSha = exists && expectedOutputSha ? diskDigest(folder, row.path) : null
-      const contentMismatch = Boolean(actualOutputSha && actualOutputSha !== expectedOutputSha)
+      const contentMismatch = Boolean(actualOutputSha && expectedOutputSha && actualOutputSha !== expectedOutputSha)
       const versions: OutputVersion[] = (versionsByOutput.get(row.id) ?? []).map(ver => {
         const status = this.mapVersionStatus(ver.source)
         const versionNum = Number(ver.version) || 1
-        let verExists = false
-        if (folder && ver.path) {
-          try { verExists = present(inside(folder, ver.path)) } catch { verExists = false }
-        }
+        const { exists: verExists, sha256: actualVerSha } = fileState(folder, ver.path)
         const expectedVerSha = String(ver.sha256 || '').trim()
-        const actualVerSha = verExists && expectedVerSha && ver.source !== 'unverified_legacy'
-          ? diskDigest(folder, ver.path)
-          : null
-        const verContentMismatch = Boolean(actualVerSha && actualVerSha !== expectedVerSha)
+        const verContentMismatch = status === 'confirmed' && Boolean(actualVerSha && expectedVerSha && actualVerSha !== expectedVerSha)
         return {
           id: ver.id,
           outputId: ver.output_id,
@@ -1501,41 +1551,47 @@ export class WorkPackService {
       backupDb.close()
     }
   }
-  outputPath(value: string) {
-    const output = this.get('outputs', value)
+  private describeOutputFile(output: Row, version?: Row): OutputFileTarget {
+    if (version && (version.source === 'missing_confirmed' || !version.path)) {
+      throw new Error('该历史版本已标记为缺少原件。')
+    }
+    const record = version ?? output
     const project = this.get('projects', output.project_id)
-    const file = inside(this.root(project), output.path)
-    if (!present(file)) throw new Error('找不到产出文件。请检查项目文件夹。')
-    if (!/\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z|rtf|odt|wps)$/i.test(file)) {
+    const sourceFile = inside(this.root(project), record.path)
+    if (!present(sourceFile)) throw new Error(`找不到${version ? '历史版本' : '产出'}文件。请检查项目文件夹。`)
+    if (!/\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z|rtf|odt|wps)$/i.test(sourceFile)) {
       throw new Error('请在项目文件夹中核对并打开此文件。')
     }
-    const expectedSha = String(output.sha256 || '').trim()
-    if (expectedSha) {
-      const actualSha = createHash('sha256').update(fs.readFileSync(file)).digest('hex')
-      if (actualSha !== expectedSha) {
-        throw new Error(`${formatOutputVersion(Number(output.current_version) || 1)} 文件内容与已登记记录不一致，请重新定位该版本的原件。`)
-      }
+    return {
+      sourceFile,
+      expectedSha256: version?.source === 'unverified_legacy' ? '' : String(record.sha256 || '').trim(),
+      version: Number(version?.version ?? output.current_version) || 1
     }
-    return file
+  }
+  outputFileTarget(outputId: string): OutputFileTarget {
+    return this.describeOutputFile(this.get('outputs', outputId))
+  }
+  outputVersionFileTarget(versionId: string): OutputFileTarget {
+    const version = this.get('output_versions', versionId)
+    return this.describeOutputFile(this.get('outputs', version.output_id), version)
+  }
+  verifyOutputCopy(target: OutputFileTarget, actualSha256: string) {
+    if (target.expectedSha256 && actualSha256 !== target.expectedSha256) {
+      this.outputDigests.delete(pathKey(target.sourceFile))
+      throw new Error(`${formatOutputVersion(target.version)} 文件内容与已登记记录不一致，请重新定位该版本的原件。`)
+    }
+  }
+  private checkedOutputPath(target: OutputFileTarget) {
+    if (target.expectedSha256) {
+      this.verifyOutputCopy(target, createHash('sha256').update(fs.readFileSync(target.sourceFile)).digest('hex'))
+    }
+    return target.sourceFile
+  }
+  outputPath(outputId: string) {
+    return this.checkedOutputPath(this.outputFileTarget(outputId))
   }
   outputVersionPath(versionId: string) {
-    const version = this.get('output_versions', versionId)
-    if (version.source === 'missing_confirmed' || !version.path) throw new Error('该历史版本已标记为缺少原件。')
-    const output = this.get('outputs', version.output_id)
-    const project = this.get('projects', output.project_id)
-    const file = inside(this.root(project), version.path)
-    if (!present(file)) throw new Error('找不到历史版本文件。请检查项目文件夹。')
-    if (!/\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z|rtf|odt|wps)$/i.test(file)) {
-      throw new Error('请在项目文件夹中核对并打开此文件。')
-    }
-    const expectedSha = String(version.sha256 || '').trim()
-    if (expectedSha && version.source !== 'unverified_legacy') {
-      const actualSha = createHash('sha256').update(fs.readFileSync(file)).digest('hex')
-      if (actualSha !== expectedSha) {
-        throw new Error(`${formatOutputVersion(Number(version.version) || 1)} 文件内容与已登记记录不一致，请重新定位该版本的原件。`)
-      }
-    }
-    return file
+    return this.checkedOutputPath(this.outputVersionFileTarget(versionId))
   }
   resolveTemplateEditTarget(input: unknown): {
     projectId: string
@@ -1607,36 +1663,23 @@ export class WorkPackService {
     const { item, event, project } = this.projectForItem(attachment.item_id)
     return { projectId: project.id, eventId: event.id, itemId: item.id, attachmentId: attachment.id, sourceFile, originalFileName: attachment.name }
   }
-  resolveOutputEditTarget(outputId: string, versionId?: string): {
+  resolveOutputEditTarget(outputId: string, versionId?: string): OutputFileTarget & {
     projectId: string
     eventId: string
     itemId: string
     outputId: string
-    sourceFile: string
     originalFileName: string
   } {
     const output = this.get('outputs', outputId)
-    if (versionId) {
-      const version = this.get('output_versions', versionId)
-      if (version.output_id !== output.id) throw new Error('所选历史版本不属于该产出文件。')
-      const sourceFile = this.outputVersionPath(versionId)
-      return {
-        projectId: output.project_id,
-        eventId: output.event_id,
-        itemId: output.item_id,
-        outputId: output.id,
-        sourceFile,
-        originalFileName: String(version.file_name || output.file_name)
-      }
-    }
-    const sourceFile = this.outputPath(outputId)
+    const version = versionId ? this.get('output_versions', versionId) : undefined
+    if (version && version.output_id !== output.id) throw new Error('所选历史版本不属于该产出文件。')
     return {
+      ...this.describeOutputFile(output, version),
       projectId: output.project_id,
       eventId: output.event_id,
       itemId: output.item_id,
       outputId: output.id,
-      sourceFile,
-      originalFileName: output.file_name
+      originalFileName: String(version?.file_name || output.file_name)
     }
   }
   outputForAttachment(attachmentId: string): ProjectOutput | null {

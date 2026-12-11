@@ -61,6 +61,7 @@ function registerIPC() {
     return result.canceled ? null : result.filePaths[0]
   }
   handle('snapshot', () => service.snapshot())
+  handle('checkEventOutputContents', value => service.checkEventOutputContents(stringId.nullable().parse(value)))
   handle('copyPath', value => { clipboard.writeText(z.string().min(1).max(32768).refine(text => !text.includes('\0')).parse(value)) })
   handle('savePendingView', value => service.savePendingView(value))
   handle('saveProject', input => service.saveProject(input))

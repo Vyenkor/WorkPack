@@ -11,8 +11,8 @@ import type {
   StartTemplateEditInput
 } from '../shared/model'
 import { EditorDetector } from './editor-detector'
-import { inside, isSameOrInside, safeFileName, type WorkPackService } from './service'
-import { fileDigest } from './storage'
+import { fileDigest } from './file-digest'
+import { inside, isSameOrInside, safeFileName, type OutputFileTarget, type WorkPackService } from './service'
 
 const WATCH_DEBOUNCE_MS = 600
 const DIGEST_RETRY_COUNT = 3
@@ -333,6 +333,7 @@ export class EditSessionManager {
     fileName: string
     editorId?: string
     cleanupItemOnFailure?: boolean
+    outputTarget?: OutputFileTarget
   }): Promise<EditSession> {
     const sessionId = randomUUID()
     let sessionDir: string | null = null
@@ -355,6 +356,7 @@ export class EditSessionManager {
       await fs.promises.copyFile(params.sourceFile, draftFile, fs.constants.COPYFILE_EXCL)
       await ensureWritable(draftFile)
       const initialSha256 = await fileDigest(draftFile)
+      if (params.outputTarget) this.service.verifyOutputCopy(params.outputTarget, initialSha256)
       const session = this.service.createEditSession({
         id: sessionId,
         projectId: params.projectId,
@@ -433,15 +435,17 @@ export class EditSessionManager {
       outputId: resolved.outputId,
       sourceFile: resolved.sourceFile,
       fileName: resolved.originalFileName,
-      editorId: input.editorId
+      editorId: input.editorId,
+      outputTarget: resolved
     })
   }
 
-  private async openReadOnlyPreview(sourceFile: string): Promise<string> {
+  private async openReadOnlyPreview(sourceFile: string, outputTarget?: OutputFileTarget): Promise<string> {
     const previewDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-output-preview-'))
     const previewFile = path.join(previewDir, safeFileName(path.basename(sourceFile)))
     try {
       await fs.promises.copyFile(sourceFile, previewFile, fs.constants.COPYFILE_EXCL)
+      if (outputTarget?.expectedSha256) this.service.verifyOutputCopy(outputTarget, await fileDigest(previewFile))
       await fs.promises.chmod(previewFile, 0o444).catch(() => { /* Best-effort read-only flag. */ })
       this.previewDirs.add(previewDir)
       const systemEditor = await this.detector.resolve('system')
@@ -458,14 +462,16 @@ export class EditSessionManager {
    * Opens a registered output's current version via an isolated read-only preview copy.
    */
   async openOutputPreview(outputId: string): Promise<string> {
-    return this.openReadOnlyPreview(this.service.outputPath(outputId))
+    const target = this.service.outputFileTarget(outputId)
+    return this.openReadOnlyPreview(target.sourceFile, target)
   }
 
   /**
    * Opens any registered output version (historical V1 or current V2+) via an isolated read-only preview copy.
    */
   async openOutputVersionPreview(versionId: string): Promise<string> {
-    return this.openReadOnlyPreview(this.service.outputVersionPath(versionId))
+    const target = this.service.outputVersionFileTarget(versionId)
+    return this.openReadOnlyPreview(target.sourceFile, target)
   }
 
   /**

@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EditSessionManager, isEditorLockFileName, normalizeDraftFileName } from '../src/main/edit-session'
 import { EditorDetector } from '../src/main/editor-detector'
@@ -1138,8 +1139,9 @@ describe('EditSessionManager', () => {
       const v2Preview = await manager.openOutputVersionPreview(v2.id)
       expect(fs.readFileSync(v2Preview, 'utf8')).toBe('OUTPUT-V2-BYTES')
 
-      // 6. Overwrite V2 on disk with mismatched bytes: snapshot reports contentMismatch and open/branch reject with SHA mismatch.
+      // 6. The current matter check reports the mismatch; open and edit also verify it independently.
       fs.writeFileSync(v2OriginalFullPath, Buffer.from('TAMPERED-V2-BYTES'))
+      await service.checkEventOutputContents(fixture.eventId)
       const tamperedOutput = service.snapshot().outputs.find(o => o.id === afterV1.id)!
       const tamperedV2 = tamperedOutput.versions.find(v => v.version === 2)!
       expect(tamperedV2.exists).toBe(true)
@@ -1150,9 +1152,10 @@ describe('EditSessionManager', () => {
       await expect(manager.openOutputVersionPreview(v2.id)).rejects.toThrow(/文件内容与已登记记录不一致/)
       await expect(manager.startOutputEdit({ outputId: afterV1.id, versionId: v2.id })).rejects.toThrow(/文件内容与已登记记录不一致/)
 
-      // Temporarily overwrite current V3 on disk: snapshot, outputPath, and openOutputPreview also detect mismatch.
+      // The same checks apply to the current version.
       const v3FullPath = path.join(fixture.projectFolder, v3.path)
       fs.writeFileSync(v3FullPath, Buffer.from('TAMPERED-V3-BYTES'))
+      await service.checkEventOutputContents(fixture.eventId)
       const tamperedV3Output = service.snapshot().outputs.find(o => o.id === afterV1.id)!
       expect(tamperedV3Output.contentMismatch).toBe(true)
       expect(tamperedV3Output.versions.find(v => v.version === 3)!.contentMismatch).toBe(true)
@@ -1169,8 +1172,75 @@ describe('EditSessionManager', () => {
       expect(fs.readFileSync(v2OriginalFullPath, 'utf8')).toBe('TAMPERED-V2-BYTES')
       const recoveredPreview = await manager.openOutputVersionPreview(v2.id)
       expect(fs.readFileSync(recoveredPreview, 'utf8')).toBe('OUTPUT-V2-BYTES')
+
+      // A good source and cached digest cannot authorize a different copy.
+      await service.checkEventOutputContents(fixture.eventId)
+      const copyFile = fs.promises.copyFile
+      const changedCopy = async (source: Parameters<typeof copyFile>[0], destination: Parameters<typeof copyFile>[1], mode?: number) => {
+        await copyFile(source, destination, mode)
+        await fs.promises.writeFile(destination, 'CONTENTS-CHANGED-DURING-COPY')
+      }
+      const copy = vi.spyOn(fs.promises, 'copyFile').mockImplementationOnce(changedCopy).mockImplementationOnce(changedCopy)
+      const launchCount = opened.length
+      try {
+        await expect(manager.openOutputVersionPreview(v2.id)).rejects.toThrow(/文件内容与已登记记录不一致/)
+        await expect(manager.startOutputEdit({ outputId: afterV1.id, versionId: v2.id })).rejects.toThrow(/文件内容与已登记记录不一致/)
+        expect(copy).toHaveBeenCalledTimes(2)
+      } finally {
+        copy.mockRestore()
+      }
+      expect(opened).toHaveLength(launchCount)
+      expect(service.listEditSessions()).toHaveLength(0)
+      expect(fs.readFileSync(service.outputVersionPath(v2.id), 'utf8')).toBe('OUTPUT-V2-BYTES')
     } finally {
       manager.close()
+    }
+  })
+
+  it('reads no output contents on snapshot, checks only the selected matter, and rechecks changed files', async () => {
+    const fixture = makeFixture()
+    service.createLibraryEvent({ projectId: fixture.projectId, templateIds: [fixture.templateId], name: '其他事项', date: '2026-12-10', owner: '张三' })
+    const staged = path.join(root, '产出.docx')
+    fs.writeFileSync(staged, 'ORIGINAL')
+    const sha256 = await fileDigest(staged)
+    for (const event of service.snapshot().projects[0].events) {
+      const id = randomUUID()
+      service.createEditSession({ id, projectId: fixture.projectId, eventId: event.id, itemId: event.items[0].id, sourceKind: 'template', sourceId: fixture.templateId, fileName: '产出.docx', draftPath: '产出.docx', editorId: 'system', initialSha256: '' })
+      service.commitEditSession(id, staged, { sha256 })
+    }
+
+    const outputs = service.snapshot().outputs
+    const output = outputs.find(record => record.eventId === fixture.eventId)!
+    const fullPath = path.join(fixture.projectFolder, output.path)
+    const read = vi.spyOn(fs, 'readFileSync')
+    const stream = vi.spyOn(fs, 'createReadStream')
+    try {
+      expect(service.snapshot().outputs).toHaveLength(2)
+      for (const record of outputs) expect(read).not.toHaveBeenCalledWith(path.join(fixture.projectFolder, record.path))
+      expect(stream).not.toHaveBeenCalled()
+
+      const checked = await service.checkEventOutputContents(fixture.eventId)
+      expect(checked.map(record => record.id)).toEqual([output.id])
+      expect(checked[0].contentMismatch).toBe(false)
+      expect(stream.mock.calls.map(([file]) => file)).toEqual([fullPath])
+
+      await service.checkEventOutputContents(fixture.eventId)
+      expect(stream).toHaveBeenCalledTimes(1)
+
+      fs.writeFileSync(fullPath, 'REPLACED-CONTENT')
+      const canceled = service.checkEventOutputContents(fixture.eventId)
+      await service.checkEventOutputContents(null)
+      expect(await canceled).toEqual([])
+      expect(service.snapshot().outputs.find(record => record.id === output.id)!.contentMismatch).toBe(false)
+
+      const rechecked = await service.checkEventOutputContents(fixture.eventId)
+      expect(rechecked[0].contentMismatch).toBe(true)
+      expect(rechecked[0].versions[0].contentMismatch).toBe(true)
+      expect(service.snapshot().outputs.find(record => record.id === output.id)!.contentMismatch).toBe(true)
+      expect(stream.mock.calls.every(([file]) => file === fullPath)).toBe(true)
+    } finally {
+      stream.mockRestore()
+      read.mockRestore()
     }
   })
 

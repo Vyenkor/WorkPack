@@ -970,6 +970,8 @@ test('exposes and opens backup-recovered Version 1 directly by version even when
   const relocatedV1AbsPath = path.join(projectFolder, currentV1Version.path)
   const v3AbsPath = path.join(projectFolder, currentV3Version.path)
   fs.copyFileSync(v3AbsPath, relocatedV1AbsPath)
+  const unverifiedSnapshot = await page.evaluate(() => window.workpack.snapshot())
+  expect(unverifiedSnapshot.outputs[0].versions.find(v => v.id === currentV1Version.id)?.contentMismatch).toBe(false)
 
   // Stale drawer: clicking 打开 fails with mismatch toast and refreshes row to show 内容不一致 + 重新定位.
   await missingV1Row.getByRole('button', { name: '打开', exact: true }).click()
@@ -981,7 +983,7 @@ test('exposes and opens backup-recovered Version 1 directly by version even when
   await expect(missingV1Row.locator('.action-menu-panel').getByRole('button', { name: '基于 Version 1 编辑新版本', exact: true })).toHaveCount(0)
   await page.keyboard.press('Escape')
 
-  // Reload and reopen drawer: mismatch warning and relocate actions appear immediately; filename click shows mismatch error.
+  // Reopening the drawer checks its versions in the background and surfaces relocation.
   await page.reload()
   await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
   await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).click()

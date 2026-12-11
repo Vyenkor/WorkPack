@@ -69,6 +69,7 @@ export interface WorkPackAPI {
   importAttachments(id: string): Promise<boolean>
   openAttachment(id: string): Promise<void>
   openOutput(id: string): Promise<void>
+  openOutputVersion(id: string): Promise<void>
   relocateAttachment(id: string): Promise<boolean>
   removeAttachment(id: string): Promise<void>
   saveLibraryCategory(input: { id?: string; name: string }): Promise<void>

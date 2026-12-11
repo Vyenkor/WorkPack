@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive } from 'vue'
-import { formatOutputVersion, type DetectedEditor, type EditSession, type Item, type ProjectOutput, type ResolveOutputVersionInput, type Template } from '../../../shared/model'
+import { formatOutputVersion, type DetectedEditor, type EditSession, type Item, type OutputVersion, type ProjectOutput, type ResolveOutputVersionInput, type Template } from '../../../shared/model'
 import UiIcon from './UiIcon.vue'
 import ActionMenu from './ActionMenu.vue'
 
@@ -21,6 +21,8 @@ const emit = defineEmits<{
   remove: [item: Item]
   upload: [id: string]
   open: [id: string]
+  openOutput: [id: string]
+  openOutputVersion: [versionId: string]
   relocate: [id: string]
   detach: [id: string]
   startTemplateEdit: [itemId: string, editorId?: string]
@@ -97,57 +99,133 @@ function assignPendingVersion(outputId: string, version: number) {
   pendingAssignments[key] = ''
 }
 
-function outputVersionForAttachment(attachmentId: string) {
-  for (const output of props.outputs) {
-    const version = output.versions.find(entry => entry.attachmentId === attachmentId)
-    if (version) {
-      return {
-        output,
-        version,
-        isCurrent: output.attachmentId === attachmentId && version.version === output.currentVersion
-      }
-    }
-    if (output.attachmentId === attachmentId) {
-      return {
-        output,
-        version: {
-          id: output.id,
-          outputId: output.id,
-          version: output.currentVersion,
-          attachmentId: output.attachmentId,
-          fileName: output.fileName,
-          path: output.path,
-          sha256: output.sha256,
-          exists: output.exists,
-          status: 'confirmed' as const,
-          reversible: false,
-          createdAt: output.updatedAt
-        },
-        isCurrent: true
-      }
-    }
-  }
-  return null
+type ChecklistFileRow = {
+  key: string
+  name: string
+  path: string
+  exists: boolean
+  file: Item['attachments'][number] | null
+  info: {
+    output: ProjectOutput
+    version: OutputVersion
+    hasVersionRecord: boolean
+    isCurrent: boolean
+  } | null
+}
+
+function versionDisplayName(fileName: string, filePath: string, fallback: string) {
+  return fileName || filePath.split(/[\\/]/).pop() || fallback
 }
 
 function attachmentGroups(item: Item) {
-  const attachments = []
-  const outputs = []
-  for (const file of item.attachments) {
-    const info = outputVersionForAttachment(file.id)
-    if (info) outputs.push({ file, info })
-    else attachments.push({ file, info: null })
+  const attachmentsById = new Map(item.attachments.map(file => [file.id, file]))
+  const matchedAttachmentIds = new Set<string>()
+  const outputs: ChecklistFileRow[] = []
+
+  for (const output of itemOutputs(item.id)) {
+    let hasCurrentVersionRow = false
+    for (const version of output.versions) {
+      if (version.status === 'missing') continue
+      if (version.version === output.currentVersion) hasCurrentVersionRow = true
+      const file = version.attachmentId ? (attachmentsById.get(version.attachmentId) ?? null) : null
+      if (file) matchedAttachmentIds.add(file.id)
+      outputs.push({
+        key: `version:${version.id}`,
+        name: file ? file.name : versionDisplayName(version.fileName, version.path, formatOutputVersion(version.version)),
+        path: file ? file.path : version.path,
+        exists: version.exists,
+        file,
+        info: {
+          output,
+          version,
+          hasVersionRecord: true,
+          isCurrent: version.version === output.currentVersion
+        }
+      })
+    }
+    if (!hasCurrentVersionRow) {
+      const file = output.attachmentId ? (attachmentsById.get(output.attachmentId) ?? null) : null
+      if (file) matchedAttachmentIds.add(file.id)
+      outputs.push({
+        key: `output:${output.id}`,
+        name: file ? file.name : versionDisplayName(output.fileName, output.path, output.name),
+        path: file ? file.path : output.path,
+        exists: output.exists,
+        file,
+        info: {
+          output,
+          version: {
+            id: output.id,
+            outputId: output.id,
+            version: output.currentVersion,
+            attachmentId: output.attachmentId,
+            fileName: output.fileName,
+            path: output.path,
+            sha256: output.sha256,
+            exists: output.exists,
+            status: 'confirmed',
+            reversible: false,
+            createdAt: output.updatedAt
+          },
+          hasVersionRecord: false,
+          isCurrent: true
+        }
+      })
+    }
   }
+
+  const attachments: ChecklistFileRow[] = []
+  for (const file of item.attachments) {
+    if (matchedAttachmentIds.has(file.id)) continue
+    attachments.push({
+      key: `attachment:${file.id}`,
+      name: file.name,
+      path: file.path,
+      exists: file.exists,
+      file,
+      info: null
+    })
+  }
+
   return [
     { id: 'attachments', title: '附件', rows: attachments, visible: attachments.length > 0 || item.attachments.length === 0 },
     { id: 'outputs', title: '产出文件', rows: outputs, visible: outputs.length > 0 || itemHasPendingHistory(item.id) }
   ].filter(group => group.visible)
 }
 
-function attachmentTitle(itemId: string, file: Item['attachments'][number], isOutput: boolean) {
-  if (isOutput) return '打开只读副本'
+function openRow(row: ChecklistFileRow) {
+  if (row.info) {
+    if (row.info.hasVersionRecord) emit('openOutputVersion', row.info.version.id)
+    else emit('openOutput', row.info.output.id)
+    return
+  }
+  if (row.file) emit('open', row.file.id)
+}
+
+function canEditOutput(row: ChecklistFileRow) {
+  return Boolean(row.exists && row.info && row.info.output.exists)
+}
+
+function canEditAttachment(row: ChecklistFileRow) {
+  return Boolean(row.file && row.exists && !row.info)
+}
+
+function canRelocateRow(row: ChecklistFileRow, itemId: string) {
+  return Boolean(row.file && ((!row.info && !itemHasPendingHistory(itemId)) || !row.exists))
+}
+
+function hasRowMenuSecondaryActions(row: ChecklistFileRow, itemId: string) {
+  return Boolean(row.info?.version.reversible || canRelocateRow(row, itemId) || row.file)
+}
+
+function hasRowMenu(row: ChecklistFileRow, itemId: string) {
+  return Boolean(canEditOutput(row) || canEditAttachment(row) || hasRowMenuSecondaryActions(row, itemId))
+}
+
+function attachmentTitle(itemId: string, row: ChecklistFileRow) {
+  if (row.info) return '打开只读副本'
   if (itemHasPendingHistory(itemId)) return '打开只读副本。要修改文件，请选择「编辑副本」。'
-  return file.path
+  return row.path
 }
 
 function editorName(editorId: string) {
@@ -260,27 +338,27 @@ function toggle(id: string, event: Event) {
             </div>
           </div>
           <div class="document-attachments">
-            <div v-for="{ file, info } in group.rows" :key="file.id" class="document-attachment">
+            <div v-for="row in group.rows" :key="row.key" class="document-attachment">
               <UiIcon name="file" />
-              <button class="attachment-name" :title="attachmentTitle(item.id, file, !!info)" :disabled="busy || !file.exists" @click="emit('open', file.id)">{{ file.name }}</button>
-              <span v-if="info" class="tag" :class="info.version.status === 'unverified' ? 'orange' : info.isCurrent ? 'green' : 'neutral'">{{ formatOutputVersion(info.version.version) }}</span>
-              <span v-if="!file.exists" class="file-warning">文件失效</span>
-              <button v-if="!file.exists" class="link" :disabled="busy" @click="emit('relocate', file.id)">重新定位</button>
-              <button v-else class="button secondary small" :disabled="busy" @click="emit('open', file.id)">打开</button>
-              <ActionMenu :label="`${file.name}附件操作`" :disabled="busy">
-                <template v-if="file.exists && info">
-                  <button @click="emit('startOutputEdit', info.output.id)"><UiIcon name="edit" />编辑新版本</button>
-                  <button v-for="editor in specificEditors" :key="editor.id" @click="emit('startOutputEdit', info.output.id, editor.id)"><UiIcon name="edit" />用 {{ editor.name }} 编辑新版本</button>
-                  <hr>
+              <button class="attachment-name" :title="attachmentTitle(item.id, row)" :disabled="busy || !row.exists" @click="openRow(row)">{{ row.name }}</button>
+              <span v-if="row.info" class="tag" :class="row.info.version.status === 'unverified' ? 'orange' : row.info.isCurrent ? 'green' : 'neutral'">{{ formatOutputVersion(row.info.version.version) }}</span>
+              <span v-if="!row.exists" class="file-warning">文件失效</span>
+              <button v-if="!row.exists && row.file" class="link" :disabled="busy" @click="emit('relocate', row.file.id)">重新定位</button>
+              <button v-else-if="row.exists" class="button secondary small" :disabled="busy" @click="openRow(row)">打开</button>
+              <ActionMenu v-if="hasRowMenu(row, item.id)" :label="row.file ? `${row.name}附件操作` : `${row.name}版本操作`" :disabled="busy">
+                <template v-if="canEditOutput(row)">
+                  <button @click="emit('startOutputEdit', row.info!.output.id)"><UiIcon name="edit" />编辑新版本</button>
+                  <button v-for="editor in specificEditors" :key="editor.id" @click="emit('startOutputEdit', row.info!.output.id, editor.id)"><UiIcon name="edit" />用 {{ editor.name }} 编辑新版本</button>
+                  <hr v-if="hasRowMenuSecondaryActions(row, item.id)">
                 </template>
-                <template v-else-if="file.exists">
-                  <button @click="emit('startAttachmentEdit', file.id)"><UiIcon name="edit" />编辑副本</button>
-                  <button v-for="editor in specificEditors" :key="editor.id" @click="emit('startAttachmentEdit', file.id, editor.id)"><UiIcon name="edit" />用 {{ editor.name }} 编辑副本</button>
-                  <hr>
+                <template v-else-if="canEditAttachment(row)">
+                  <button @click="emit('startAttachmentEdit', row.file!.id)"><UiIcon name="edit" />编辑副本</button>
+                  <button v-for="editor in specificEditors" :key="editor.id" @click="emit('startAttachmentEdit', row.file!.id, editor.id)"><UiIcon name="edit" />用 {{ editor.name }} 编辑副本</button>
+                  <hr v-if="hasRowMenuSecondaryActions(row, item.id)">
                 </template>
-                <button v-if="info?.version.reversible" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: info.version.id })">撤回历史版本关联</button>
-                <button v-if="(!info && !itemHasPendingHistory(item.id)) || !file.exists" @click="emit('relocate', file.id)">重新定位</button>
-                <button class="danger" @click="emit('detach', file.id)">移除附件</button>
+                <button v-if="row.info?.version.reversible" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: row.info.version.id })">撤回历史版本关联</button>
+                <button v-if="canRelocateRow(row, item.id)" @click="emit('relocate', row.file!.id)">重新定位</button>
+                <button v-if="row.file" class="danger" @click="emit('detach', row.file.id)">移除附件</button>
               </ActionMenu>
             </div>
             <div v-if="group.id === 'attachments' && !group.rows.length" class="document-attachment">

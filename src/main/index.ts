@@ -89,6 +89,7 @@ function registerIPC() {
     await openWithSystem(service.attachmentPath(attachmentId))
   })
   handle('openOutput', async value => { await editSessions.openOutputPreview(stringId.parse(value)) })
+  handle('openOutputVersion', async value => { await editSessions.openOutputVersionPreview(stringId.parse(value)) })
   handle('relocateAttachment', async value => { stringId.parse(value); const files = await selectFiles(false); if (!files.length) return false; service.relocateAttachment(value, files[0]); return true })
   handle('removeAttachment', value => service.removeAttachment(stringId.parse(value)))
   handle('saveLibraryCategory', value => service.saveLibraryCategory(value))

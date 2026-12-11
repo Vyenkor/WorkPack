@@ -928,4 +928,78 @@ describe('EditSessionManager', () => {
       manager.close()
     }
   })
+
+  it('recovers unattached V1 from original backup path and opens isolated preview by versionId', async () => {
+    const fixture = makeFixture()
+    const opened: string[] = []
+    const detector = new EditorDetector({
+      openWithSystem: async target => {
+        opened.push(target)
+      }
+    })
+    const manager = new EditSessionManager(service, detector)
+    const v1BackupPath = path.join(root, 'backup-v1-unattached.sqlite')
+    let outputId = ''
+    let v1AttachmentId = ''
+    let originalV1Sha = ''
+    let originalV1FileName = ''
+    try {
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('KEPT-ON-DISK-V1-BYTES'))
+      await manager.commit({ sessionId: s1.id })
+
+      const afterV1 = service.snapshot().outputs[0]
+      outputId = afterV1.id
+      v1AttachmentId = afterV1.attachmentId!
+      originalV1Sha = afterV1.sha256
+      originalV1FileName = afterV1.fileName
+      service.backupDatabase(v1BackupPath)
+
+      const s2 = await manager.startOutputEdit({ outputId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('LATEST-V2-BYTES'))
+      await manager.commit({ sessionId: s2.id })
+    } finally {
+      manager.close()
+    }
+
+    const Database = (await import('better-sqlite3')).default
+    const stripDb = new Database(v1BackupPath)
+    stripDb.exec('DROP TABLE output_versions')
+    stripDb.close()
+
+    // Keep the original V1 file intact on disk, while pointing v1AttachmentId to another file.
+    const itemDir = path.join(fixture.projectFolder, '事项', fs.readdirSync(path.join(fixture.projectFolder, '事项'))[0], fixture.itemId)
+    const otherFile = path.join(itemDir, '另一份文件.docx')
+    fs.writeFileSync(otherFile, Buffer.from('OTHER-ATTACHMENT-BYTES'))
+    const otherRelPath = path.relative(fixture.projectFolder, otherFile)
+    service.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run('另一份文件.docx', otherRelPath, v1AttachmentId)
+    service.db.exec('DROP TABLE output_versions')
+    service.close()
+
+    service = new WorkPackService(dataDir, undefined, { projectRoot })
+    expect(service.snapshot().outputs[0].pendingVersions).toEqual([1])
+
+    const report = service.reconcileOutputHistoryFromBackup(v1BackupPath)
+    expect(report).toEqual({ confirmed: 1, revoked: 0, mismatched: 0, remainingPending: 0 })
+
+    const recoveredOutput = service.snapshot().outputs.find(o => o.id === outputId)!
+    const recoveredV1 = recoveredOutput.versions.find(v => v.version === 1)!
+    expect(recoveredV1.attachmentId).toBeNull()
+    expect(recoveredV1.status).toBe('confirmed')
+    expect(recoveredV1.exists).toBe(true)
+    expect(recoveredV1.fileName).toBe(originalV1FileName)
+    expect(recoveredV1.sha256).toBe(originalV1Sha)
+    expect(service.outputVersionForAttachment(v1AttachmentId)).toBeNull()
+
+    const previewManager = new EditSessionManager(service, detector)
+    try {
+      const previewPath = await previewManager.openOutputVersionPreview(recoveredV1.id)
+      expect(opened).toContain(previewPath)
+      expect(previewPath.startsWith(fixture.projectFolder)).toBe(false)
+      expect(path.basename(path.dirname(previewPath))).toMatch(/^workpack-output-preview-/)
+      expect(fs.readFileSync(previewPath, 'utf8')).toBe('KEPT-ON-DISK-V1-BYTES')
+    } finally {
+      previewManager.close()
+    }
+  })
 })

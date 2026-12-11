@@ -25,6 +25,7 @@ const api: WorkPackAPI = {
   importAttachments: id => call('importAttachments', id),
   openAttachment: id => call('openAttachment', id),
   openOutput: id => call('openOutput', id),
+  openOutputVersion: id => call('openOutputVersion', id),
   relocateAttachment: id => call('relocateAttachment', id),
   removeAttachment: id => call('removeAttachment', id),
   saveLibraryCategory: input => call('saveLibraryCategory', input),

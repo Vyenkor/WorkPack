@@ -519,7 +519,15 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   })
 
   await historicalV1Row.getByRole('button', { name: '打开', exact: true }).click()
+  await expect.poll(async () =>
+    await application.evaluate(() => ((globalThis as Record<string, unknown>).__workpackOpenedPaths as string[]).length),
+    { timeout: 5000 }
+  ).toBe(1)
   await currentV2Row.getByRole('button', { name: '打开', exact: true }).click()
+  await expect.poll(async () =>
+    await application.evaluate(() => ((globalThis as Record<string, unknown>).__workpackOpenedPaths as string[]).length),
+    { timeout: 5000 }
+  ).toBe(2)
 
   const openedPaths = await application.evaluate(() => (globalThis as Record<string, unknown>).__workpackOpenedPaths as string[])
   expect(openedPaths).toHaveLength(2)
@@ -677,6 +685,10 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   const projectFolder = path.join(projectsDir, '旧库升级项目E')
   const unconfirmedV1Row = reopenedDrawer.locator('.document-attachment', { hasText: v1AttName }).first()
   await unconfirmedV1Row.getByRole('button', { name: '打开', exact: true }).click()
+  await expect.poll(async () =>
+    await application.evaluate(() => ((globalThis as Record<string, unknown>).__workpackOpenedLegacy as string[]).length),
+    { timeout: 5000 }
+  ).toBe(1)
   const openedLegacy = await application.evaluate(() => (globalThis as Record<string, unknown>).__workpackOpenedLegacy as string[])
   expect(openedLegacy).toHaveLength(1)
   expect(openedLegacy[0].startsWith(projectFolder)).toBe(false)
@@ -703,4 +715,174 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   await expect(historyBanner).toHaveCount(0)
   await expect(reopenedDrawer.locator('.document-attachment', { hasText: 'Version 1' })).toContainText(v1AttName)
   await expect(reopenedDrawer.locator('.document-attachment', { hasText: 'Version 2' })).toHaveCount(1)
+})
+
+test('exposes and opens backup-recovered Version 1 directly by version even when its original attachment was relocated elsewhere', async () => {
+  const projectsDir = path.join(root, 'projects')
+  fs.mkdirSync(projectsDir, { recursive: true })
+  const sourceDoc = path.join(root, '评审方案模板.docx')
+  fs.writeFileSync(sourceDoc, 'BACKUP-RECOVER-V1-BASE', 'utf8')
+
+  await mockPicker(projectsDir)
+  await page.getByRole('button', { name: '我的工作空间' }).click()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.locator('.storage-row').first().getByRole('button', { name: '更改位置' }).click()
+  await page.getByRole('tab', { name: '文档编辑器' }).click()
+  await mockPicker(mockEditorPath)
+  await page.getByRole('button', { name: '选择程序' }).click()
+
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  await nav.getByRole('button', { name: '文件库' }).click()
+  await page.getByRole('button', { name: '添加文件模板' }).click()
+  await page.getByRole('textbox', { name: '文件名称' }).fill('评审方案')
+  await page.locator('.modal-card button[type="submit"]').click()
+  await mockPicker(sourceDoc)
+  await page.locator('.library-table tbody tr').first().getByRole('button', { name: /操作$/ }).click()
+  await page.getByRole('button', { name: '导入模板', exact: true }).click()
+
+  await nav.getByRole('button', { name: '项目', exact: true }).click()
+  await page.getByRole('button', { name: '新建项目' }).first().click()
+  await page.getByRole('textbox', { name: '项目名称' }).fill('备份恢复版本项目F')
+  await page.getByRole('textbox', { name: '客户名称' }).fill('晨光客户')
+  await page.getByRole('textbox', { name: '负责人' }).fill('孙九')
+  await page.locator('.modal-card button[type="submit"]').click()
+  await page.getByRole('button', { name: '新建事项' }).first().click()
+  await page.getByRole('textbox', { name: '事项名称' }).fill('版本核对')
+  await page.locator('.template-check input').first().check()
+  await page.locator('.modal-card button[type="submit"]').click()
+
+  const drawer = page.locator('.event-drawer')
+  const banner = drawer.locator('.edit-session-banner')
+
+  // Create V1 and save a pre-upgrade style backup at V1.
+  await drawer.getByRole('button', { name: '用模板编辑' }).click()
+  await expect.poll(async () => {
+    await banner.getByRole('button', { name: '刷新状态' }).click()
+    return await banner.textContent()
+  }, { timeout: 5000 }).toContain('草稿已修改')
+  await banner.getByRole('button', { name: '保存到项目' }).click()
+  await expect(banner).toHaveCount(0)
+
+  const snapshotAtV1 = await page.evaluate(() => window.workpack.snapshot())
+  const v1Output = snapshotAtV1.outputs[0]
+  const v1AttId = v1Output.attachmentId!
+  const v1FileName = v1Output.fileName
+  const dbPath = path.join(root, 'data', 'workpack-v3.sqlite')
+  const v1BackupPath = path.join(root, 'v1-backup.sqlite')
+  await application.close()
+
+  // Snapshot the DB at V1 without output_versions to simulate a true legacy backup.
+  execFileSync(electronExecutable, [
+    '-e',
+    `const Database = require('better-sqlite3');
+     const db = new Database(${JSON.stringify(dbPath)});
+     db.pragma('wal_checkpoint(TRUNCATE)');
+     db.close();`
+  ], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'pipe' })
+  fs.copyFileSync(dbPath, v1BackupPath)
+  execFileSync(electronExecutable, [
+    '-e',
+    `const Database = require('better-sqlite3');
+     const db = new Database(${JSON.stringify(v1BackupPath)});
+     db.exec('DROP TABLE output_versions');
+     db.close();`
+  ], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'pipe' })
+
+  // Reopen app and publish V2.
+  application = await _electron.launch({
+    executablePath: electronExecutable,
+    args: ['.'],
+    env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') }
+  })
+  page = await application.firstWindow()
+  await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).click()
+  await page.locator('.project-card-main', { hasText: '备份恢复版本项目F' }).click()
+  await page.getByRole('button', { name: /版本核对/ }).first().click()
+
+  const v2Drawer = page.locator('.event-drawer')
+  const v2Banner = v2Drawer.locator('.edit-session-banner')
+  const v1Row = v2Drawer.locator('.document-attachment', { hasText: 'Version 1' })
+  await v1Row.getByRole('button', { name: /附件操作$/ }).click()
+  await v2Drawer.getByRole('button', { name: '编辑新版本', exact: true }).click()
+  await expect.poll(async () => {
+    await v2Banner.getByRole('button', { name: '刷新状态' }).click()
+    return await v2Banner.textContent()
+  }, { timeout: 5000 }).toContain('草稿已修改')
+  await v2Banner.getByRole('button', { name: '保存到项目' }).click()
+  await expect(v2Banner).toHaveCount(0)
+  await application.close()
+
+  // Keep original V1 on disk at its original path, redirect v1AttId to another file, and drop output_versions.
+  const projectFolder = path.join(projectsDir, '备份恢复版本项目F')
+  const v1AbsPath = path.join(projectFolder, v1Output.path)
+  const expectedV1Content = fs.readFileSync(v1AbsPath, 'utf8')
+  const otherFile = path.join(path.dirname(v1AbsPath), '已改指的其他文件.docx')
+  fs.writeFileSync(otherFile, 'OTHER-RELOCATED-FILE-CONTENT', 'utf8')
+  const otherRelPath = path.relative(projectFolder, otherFile)
+  execFileSync(electronExecutable, [
+    '-e',
+    `const Database = require('better-sqlite3');
+     const db = new Database(${JSON.stringify(dbPath)});
+     db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run('已改指的其他文件.docx', ${JSON.stringify(otherRelPath)}, ${JSON.stringify(v1AttId)});
+     db.exec('DROP TABLE output_versions');
+     db.close();`
+  ], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'pipe' })
+
+  // Reopen app: V1 is pending, then reconcile from V1 backup.
+  application = await _electron.launch({
+    executablePath: electronExecutable,
+    args: ['.'],
+    env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') }
+  })
+  page = await application.firstWindow()
+  await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).click()
+  await page.locator('.project-card-main', { hasText: '备份恢复版本项目F' }).click()
+  await page.getByRole('button', { name: /版本核对/ }).first().click()
+
+  const recoveredDrawer = page.locator('.event-drawer')
+  const historyBanner = recoveredDrawer.locator('.output-history-banner')
+  await expect(historyBanner).toBeVisible()
+  await expect(historyBanner).toContainText('待确认 Version 1')
+
+  await mockPicker(v1BackupPath)
+  await historyBanner.getByRole('button', { name: '用备份核对', exact: true }).click()
+
+  await expect(page.getByRole('status')).toContainText('确认 1 条')
+  await expect(historyBanner).toHaveCount(0)
+
+  const attachmentsRegion = recoveredDrawer.getByRole('region', { name: '附件', exact: true })
+  const outputsRegion = recoveredDrawer.getByRole('region', { name: '产出文件' })
+  await expect(attachmentsRegion).toContainText('已改指的其他文件.docx')
+  await expect(attachmentsRegion.getByText('Version 1', { exact: true })).toHaveCount(0)
+
+  const recoveredV1Row = outputsRegion.locator('.document-attachment', { hasText: 'Version 1' })
+  const currentV2Row = outputsRegion.locator('.document-attachment', { hasText: 'Version 2' })
+  await expect(recoveredV1Row).toBeVisible()
+  await expect(recoveredV1Row).toContainText(v1FileName)
+  await expect(currentV2Row).toBeVisible()
+
+  await application.evaluate(({ shell }) => {
+    const opened: string[] = []
+    ;(globalThis as Record<string, unknown>).__workpackOpenedRecoveredV1 = opened
+    Object.defineProperty(shell, 'openPath', {
+      configurable: true,
+      value: async (target: string) => {
+        opened.push(target)
+        return ''
+      }
+    })
+  })
+
+  await recoveredV1Row.getByRole('button', { name: '打开', exact: true }).click()
+  await expect.poll(async () =>
+    await application.evaluate(() => ((globalThis as Record<string, unknown>).__workpackOpenedRecoveredV1 as string[]).length),
+    { timeout: 5000 }
+  ).toBe(1)
+
+  const openedRecovered = await application.evaluate(() => (globalThis as Record<string, unknown>).__workpackOpenedRecoveredV1 as string[])
+  expect(openedRecovered[0].startsWith(projectFolder)).toBe(false)
+  expect(path.basename(path.dirname(openedRecovered[0]))).toMatch(/^workpack-output-preview-/)
+  expect(fs.readFileSync(openedRecovered[0], 'utf8')).toBe(expectedV1Content)
 })

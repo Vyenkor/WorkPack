@@ -101,8 +101,10 @@ small { font-size: var(--font-body-sm); }
 .sidebar-tools button { -webkit-app-region: no-drag; app-region: no-drag; }
 .sidebar-tools .sidebar-toggle { margin-right: auto; }
 .sidebar-tools button:disabled { background: transparent; opacity: .45; }
-.sidebar-collapsed .sidebar-tools { width: 116px; }
-.sidebar-collapsed .topbar { padding-left: 116px; }
+.sidebar-collapsed { --collapsed-sidebar-tools-width: 116px; }
+.sidebar-collapsed .sidebar-tools { width: var(--collapsed-sidebar-tools-width); }
+/* End the tool strip before the top bar's native drag region begins. */
+.sidebar-collapsed .topbar { margin-left: var(--collapsed-sidebar-tools-width); }
 .sidebar-collapsed .view { margin-left: var(--spacing-xs); }
 .app-footer { position: absolute; inset: auto 0 0; height: var(--footer-height); display: flex; align-items: center; padding: 0 var(--spacing-lg); }
 .footer-emblem { display: block; width: 18px; height: 17px; overflow: hidden; }

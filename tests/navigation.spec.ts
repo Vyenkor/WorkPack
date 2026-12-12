@@ -3,6 +3,9 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { promisify } from 'node:util'
+
+const runPowerShell = promisify(execFile)
 
 let app: ElectronApplication
 let page: Page
@@ -161,6 +164,7 @@ test('integrated title bar keeps drag regions, clear control spacing, and zero o
   expect(regions.topbarActions).toBe('no-drag')
   expect(regions.sidebarToggle).toBe('no-drag')
 
+  const hwnd = process.platform === 'win32' ? await nativeWindowHandle() : null
   async function verifyTopbarGeometry(label: string) {
     const metrics = await page.evaluate(() => {
       const overlayApi = (navigator as unknown as {
@@ -169,8 +173,14 @@ test('integrated title bar keeps drag regions, clear control spacing, and zero o
       const overlayRect = overlayApi?.visible ? overlayApi.getTitlebarAreaRect() : null
       const searchBox = document.querySelector('.global-search')!.getBoundingClientRect()
       const breadcrumbBox = document.querySelector('.breadcrumb')!.getBoundingClientRect()
+      const toolCenters = Array.from(document.querySelectorAll('.sidebar-tools button'), button => {
+        const box = button.getBoundingClientRect()
+        return box.left + box.width / 2
+      })
       return {
         innerWidth,
+        devicePixelRatio,
+        toolCenters,
         overlayVisible: Boolean(overlayApi?.visible),
         overlay: overlayRect ? { x: overlayRect.x, y: overlayRect.y, width: overlayRect.width, height: overlayRect.height } : null,
         searchBox: { x: searchBox.x, y: searchBox.y, width: searchBox.width, height: searchBox.height },
@@ -180,11 +190,32 @@ test('integrated title bar keeps drag regions, clear control spacing, and zero o
     expect(metrics.searchBox.y, label).toBeGreaterThanOrEqual(0)
     expect(metrics.searchBox.y + metrics.searchBox.height, label).toBeLessThanOrEqual(44)
     expect(metrics.searchBox.x, label).toBeGreaterThanOrEqual(metrics.breadcrumbBox.x)
-    if (process.platform === 'win32') expect(metrics.overlayVisible, label).toBe(true)
+    if (hwnd !== null) expect(metrics.overlayVisible, label).toBe(true)
     if (metrics.overlayVisible && metrics.overlay) {
       expect(metrics.overlay.height, label).toBe(44)
       expect(metrics.overlay.width, label).toBeLessThan(metrics.innerWidth)
       expect(metrics.searchBox.x + metrics.searchBox.width, label).toBeLessThanOrEqual(metrics.overlay.x + metrics.overlay.width - 16)
+      if (hwnd !== null) {
+        const [toggleX, backX, forwardX] = metrics.toolCenters
+        const gap = metrics.innerWidth - metrics.overlay.x - metrics.overlay.width
+        const centerY = metrics.overlay.y + metrics.overlay.height / 2
+        const point = (x: number) => ({
+          x: Math.round(x * metrics.devicePixelRatio),
+          y: Math.round(centerY * metrics.devicePixelRatio)
+        })
+        expect(await inspectWin32HitTests(hwnd, {
+          toggle: point(toggleX), back: point(backX), forward: point(forwardX),
+          drag: point(metrics.searchBox.x - 32),
+          search: point(metrics.searchBox.x + metrics.searchBox.width / 2),
+          minimize: point(metrics.innerWidth - gap * 5 / 6),
+          maximizeOrRestore: point(metrics.innerWidth - gap / 2),
+          close: point(metrics.innerWidth - gap / 6)
+        }), label).toEqual({
+          // WM_NCHITTEST returns HTCLIENT for WebContents and distinct codes for window controls.
+          toggle: 1, back: 1, forward: 1, drag: 2, search: 1,
+          minimize: 8, maximizeOrRestore: 9, close: 20
+        })
+      }
     } else {
       expect(metrics.searchBox.x + metrics.searchBox.width, label).toBeLessThanOrEqual(metrics.innerWidth - 16)
     }
@@ -206,14 +237,58 @@ test('integrated title bar keeps drag regions, clear control spacing, and zero o
   // Maximized state.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].maximize())
   await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())).toBe(true)
-  await verifyTopbarGeometry('maximized')
+  await verifyTopbarGeometry('maximized-expanded')
   await searchInput.click()
   await searchInput.fill('最大化搜索')
   await expect(searchInput).toHaveValue('最大化搜索')
   await searchInput.fill('')
   await page.screenshot({ path: info.outputPath('titlebar-maximized.png'), scale: 'css' })
+  await tools().getByRole('button', { name: '折叠侧栏' }).click()
+  await verifyTopbarGeometry('maximized-collapsed')
+  await tools().getByRole('button', { name: '展开侧栏' }).click()
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].unmaximize())
 })
+
+async function nativeWindowHandle() {
+  return app.evaluate(({ BrowserWindow }) => {
+    const handle = BrowserWindow.getAllWindows()[0].getNativeWindowHandle()
+    return handle.length >= 8 ? Number(handle.readBigUInt64LE(0)) : handle.readUInt32LE(0)
+  })
+}
+
+async function inspectWin32HitTests(hwnd: number, points: Record<string, { x: number; y: number }>) {
+  const ps = `
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class WindowHitTest {
+  [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint ms, out IntPtr result);
+}
+"@
+[WindowHitTest]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
+$hwnd = [IntPtr]${hwnd}
+$points = '${JSON.stringify(points)}' | ConvertFrom-Json
+$origin = New-Object WindowHitTest+Point
+if (-not [WindowHitTest]::ClientToScreen($hwnd, [ref]$origin)) { throw 'ClientToScreen failed' }
+$results = [ordered]@{}
+foreach ($point in $points.PSObject.Properties) {
+  $x = $origin.X + $point.Value.x
+  $y = $origin.Y + $point.Value.y
+  $position = ($x -band 65535) -bor (($y -band 65535) -shl 16)
+  $hit = [IntPtr]::Zero
+  if ([WindowHitTest]::SendMessageTimeout($hwnd, 0x84, [IntPtr]::Zero, [IntPtr]$position, 2, 2000, [ref]$hit) -eq [IntPtr]::Zero) {
+    throw ('WM_NCHITTEST failed for ' + $point.Name)
+  }
+  $results[$point.Name] = $hit.ToInt32()
+}
+$results | ConvertTo-Json -Compress
+`
+  const { stdout } = await runPowerShell('powershell', ['-NoProfile', '-Command', ps], { encoding: 'utf8', timeout: 15_000 })
+  return JSON.parse(stdout) as Record<string, number>
+}
 
 async function inspectWin32WindowRgnType(hwnd: number) {
   const ps = `
@@ -257,10 +332,7 @@ test('main window keeps native shadow without custom SetWindowRgn or companion w
   await expect(page.locator('.window-resize-handle')).toHaveCount(0)
 
   if (process.platform === 'win32') {
-    const hwnd = await app.evaluate(({ BrowserWindow }) => {
-      const buf = BrowserWindow.getAllWindows()[0].getNativeWindowHandle()
-      return buf.length >= 8 ? Number(buf.readBigUInt64LE(0)) : buf.readUInt32LE(0)
-    })
+    const hwnd = await nativeWindowHandle()
 
     expect(await inspectWin32WindowRgnType(hwnd)).toBe(0)
 

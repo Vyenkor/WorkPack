@@ -389,7 +389,7 @@ small { font-size: var(--font-body-sm); }
 .output-history-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--spacing-xs); padding-top: var(--spacing-xs); border-top: 1px solid var(--color-hairline); font-size: var(--font-body-sm); }
 .output-history-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-xs); }
 .output-history-actions select { max-width: 240px; min-height: 30px; font-size: var(--font-caption); }
-.modal-backdrop { position: fixed; inset: 0; z-index: 80; background: var(--color-overlay); display: grid; place-items: center; padding: var(--topbar-height) var(--spacing-lg) var(--spacing-lg); -webkit-app-region: no-drag; app-region: no-drag; }
+.modal-backdrop { position: fixed; inset: var(--topbar-height) 0 0; z-index: 80; background: var(--color-overlay); display: grid; place-items: center; padding: 0 var(--spacing-lg) var(--spacing-lg); -webkit-app-region: no-drag; app-region: no-drag; }
 .modal-backdrop.news-backdrop { background: var(--news-backdrop); backdrop-filter: blur(14px) saturate(135%); -webkit-backdrop-filter: blur(14px) saturate(135%); }
 .modal-card { width: 600px; max-width: 100%; max-height: calc(100vh - var(--topbar-height) - 24px); overflow-y: auto; border: 1px solid var(--color-hairline); border-radius: var(--radius-xl); background: var(--color-surface); box-shadow: var(--floating-shadow); padding: var(--spacing-xl); }
 .modal-card.news-modal { width: 660px; max-width: calc(100vw - 48px); max-height: min(80vh, 720px); padding: 0; border-radius: 16px; background: var(--news-surface); border: 1px solid var(--news-border); box-shadow: var(--news-shadow); display: flex; flex-direction: column; overflow: hidden; }

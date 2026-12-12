@@ -98,10 +98,10 @@ const releaseHistory = [
     date: '2026年11月5日',
     summary: '文件库重构与安全存储迁移',
     items: [
-      '将流程重构为文件库和事项自定义待办。',
+      '文件库集中管理模板，事项支持自定义待办。',
       '新增工作空间存储设置与安全迁移能力。',
       '卸载时可选清理默认工作空间记录，并在工作空间菜单展示本次更新内容。',
-      '清理旧流程残留并修复高危依赖。'
+      '清理旧版功能残留，修复依赖中的高危漏洞。'
     ]
   },
   {
@@ -353,6 +353,11 @@ function markModalClean() { modalBaseline.value = JSON.stringify(currentModalDat
 function clearToast() {
   if (toastTimer) clearTimeout(toastTimer)
   toast.value.visible = false
+}
+function dismissError() {
+  clearToast()
+  if (modal.value) focusModal()
+  else if (drawerOpen.value) focusDrawer()
 }
 function confirmDiscardUnsaved() { return window.confirm('有未保存修改，关闭？') }
 function requestCloseModal() {
@@ -1215,7 +1220,7 @@ onBeforeUnmount(() => {
       <div v-if="toast.visible" class="toast" :class="toast.tone" :role="toast.tone === 'error' ? 'alert' : 'status'">
         <UiIcon :name="toast.tone === 'success' ? 'check' : 'error'" />
         <span class="toast-message">{{ toast.message }}</span>
-        <button v-if="toast.tone === 'error'" class="toast-close" aria-label="关闭错误提示" @click="clearToast"><UiIcon name="close" /></button>
+        <button v-if="toast.tone === 'error'" class="toast-close" aria-label="关闭错误提示" @click="dismissError"><UiIcon name="close" /></button>
       </div>
     </Teleport>
   </div>

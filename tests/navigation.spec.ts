@@ -241,6 +241,15 @@ test('integrated title bar keeps drag regions, clear control spacing, and zero o
   // Minimum window size (1050x700), both expanded and collapsed sidebar.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
   await verifyTopbarGeometry('min-width-expanded')
+  await page.getByRole('button', { name: '新建项目', exact: true }).first().click()
+  const projectDialog = page.getByRole('dialog', { name: '新建项目' })
+  await expect(projectDialog).toBeVisible()
+  await verifyTopbarGeometry('min-width-modal')
+  const searchBox = (await page.locator('.global-search').boundingBox())!
+  await page.mouse.click(searchBox.x - 32, searchBox.y + searchBox.height / 2)
+  await expect(projectDialog).toBeVisible()
+  await page.locator('.modal-backdrop').click({ position: { x: 8, y: 8 } })
+  await expect(projectDialog).toHaveCount(0)
   const searchInput = page.getByRole('searchbox', { name: '搜索项目或任意内容' })
   await searchInput.click()
   await searchInput.fill('测试搜索')

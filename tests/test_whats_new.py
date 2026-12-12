@@ -8,6 +8,11 @@ STYLE = (ROOT / "src" / "renderer" / "src" / "style.css").read_text(encoding="ut
 
 
 class WhatsNewTest(unittest.TestCase):
+    def test_release_history_avoids_retired_installer_terms(self):
+        history = APP.split('const releaseHistory = [', 1)[1].split('] as const', 1)[0]
+        self.assertIn("v0.2.0", history)
+        self.assertNotIn("流程", history)
+
     def test_workspace_menu_keeps_release_changes_in_news(self):
         menu = APP.split('id="workspace-menu"', 1)[1].split('</aside>', 1)[0]
         self.assertIn('openNewsModal', menu)

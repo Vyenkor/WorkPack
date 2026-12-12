@@ -49,7 +49,8 @@ class RendererCopyTest(unittest.TestCase):
         self.assertIn("clearToast()\n  view.value = next", APP)
         self.assertIn('@click="requestCloseModal"', APP)
         self.assertNotIn('@click="modal = null"', APP)
-        self.assertIn("@click=\"clearToast\"", APP)
+        self.assertIn('aria-label="关闭错误提示" @click="dismissError"', APP)
+        self.assertIn("function dismissError() {\n  clearToast()", APP)
 
     def test_removes_redundant_page_and_card_copy(self):
         redundant = [

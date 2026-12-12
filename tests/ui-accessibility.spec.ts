@@ -66,6 +66,10 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     const newsModal = page.locator('.modal-card.news-modal')
     await expect(newsBackdrop).toBeVisible()
     await expect(newsModal).toBeVisible()
+    const titleBar = (await page.locator('.topbar').boundingBox())!
+    expect((await newsBackdrop.boundingBox())!.y).toBeCloseTo(titleBar.y + titleBar.height, 2)
+    await page.mouse.click(titleBar.x + 80, titleBar.y + titleBar.height / 2)
+    await expect(newsModal).toBeVisible()
     await expect(newsModal.getByRole('heading', { name: '更新动态' })).toBeVisible()
     await expect(newsModal.getByText('v0.3.1', { exact: true })).toHaveCount(1)
     const backdropFilter = await newsBackdrop.evaluate(el => getComputedStyle(el).backdropFilter)

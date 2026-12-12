@@ -923,7 +923,7 @@ onBeforeUnmount(() => {
     </nav>
     <aside v-show="!sidebarCollapsed" id="workspace-sidebar" class="sidebar" :inert="drawerOpen || Boolean(modal)">
       <div class="workspace-control" @focusout="workspaceFocusOut">
-        <button ref="workspaceTrigger" type="button" class="workspace-switch" aria-controls="workspace-menu" :aria-expanded="workspaceMenu" @click="toggleWorkspaceMenu" @keydown.esc.stop.prevent="closeWorkspaceMenu"><span class="workspace-name">我的工作空间</span><UiIcon name="chevron-down" /></button>
+        <button ref="workspaceTrigger" type="button" class="workspace-switch" aria-controls="workspace-menu" :aria-expanded="workspaceMenu" @click="toggleWorkspaceMenu" @keydown.esc.stop.prevent="closeWorkspaceMenu"><span class="workspace-name">我的工作空间</span><UiIcon name="chevrons-up-down" /></button>
         <div v-if="workspaceMenu" id="workspace-menu" class="workspace-popover" @click.stop @keydown.esc.stop.prevent="workspaceEscape">
           <button type="button" @click="openNewsModal"><UiIcon name="news" /><span>News</span></button>
           <button type="button" @click="go('settings')"><UiIcon name="settings" /><span>设置</span></button>
@@ -1210,7 +1210,7 @@ onBeforeUnmount(() => {
       </template>
       <div ref="modalFeedback" class="modal-feedback"></div>
     </section></div>
-    <footer class="app-footer" aria-hidden="true"><span class="footer-emblem"><img :src="workpackLogo" alt=""></span></footer>
+    <footer class="app-footer" aria-hidden="true"><span class="footer-emblem"><img :src="workpackLogo" width="433" height="120" alt=""></span></footer>
     <Teleport :to="modalFeedback ?? 'body'" :disabled="!modalFeedback || toast.tone !== 'error'">
       <div v-if="toast.visible" class="toast" :class="toast.tone" :role="toast.tone === 'error' ? 'alert' : 'status'">
         <UiIcon :name="toast.tone === 'success' ? 'check' : 'error'" />

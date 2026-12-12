@@ -49,6 +49,17 @@ test('toolbar stays available when collapsed and follows page navigation branche
   const expandedPanel = (await page.locator('.view').boundingBox())!
   const expandedFooter = (await page.locator('.app-footer').boundingBox())!
   expect(expandedPanel.y + expandedPanel.height).toBe(expandedFooter.y)
+  await expect(page.locator('.footer-emblem')).toBeVisible()
+  await expect(page.locator('.footer-emblem img')).toBeVisible()
+  await expect.poll(() => page.locator('.footer-emblem img').evaluate(img => (img as HTMLImageElement).complete && (img as HTMLImageElement).naturalWidth > 0)).toBe(true)
+  const expandedSidebar = (await page.locator('.sidebar').boundingBox())!
+  const expandedEmblem = (await page.locator('.footer-emblem').boundingBox())!
+  const expandedLogoImg = (await page.locator('.footer-emblem img').boundingBox())!
+  expect(expandedEmblem.x - expandedFooter.x).toBe(24)
+  expect(Math.abs(expandedEmblem.y + expandedEmblem.height / 2 - expandedFooter.y - expandedFooter.height / 2)).toBeLessThan(1)
+  expect(Math.abs(expandedEmblem.width - expandedLogoImg.width)).toBeLessThan(1)
+  expect(expandedEmblem.width).toBeGreaterThan(expandedEmblem.height * 3)
+  expect(expandedEmblem.x + expandedEmblem.width).toBeLessThan(expandedSidebar.x + expandedSidebar.width)
 
   await nav('项目').click()
   await page.getByRole('searchbox', { name: '搜索项目', exact: true }).fill('保留筛选')
@@ -90,7 +101,11 @@ test('toolbar stays available when collapsed and follows page navigation branche
     await expect(page.locator('.footer-emblem')).toBeVisible()
     const footer = (await page.locator('.app-footer').boundingBox())!
     const emblem = (await page.locator('.footer-emblem').boundingBox())!
+    const logoImg = (await page.locator('.footer-emblem img').boundingBox())!
+    expect(emblem.x - footer.x).toBe(24)
     expect(Math.abs(emblem.y + emblem.height / 2 - footer.y - footer.height / 2)).toBeLessThan(1)
+    expect(emblem.width).toBeCloseTo(24, 0)
+    expect(emblem.width).toBeLessThan(logoImg.width / 2)
   }
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
   await back().click()
@@ -102,6 +117,8 @@ test('toolbar stays available when collapsed and follows page navigation branche
   await expect(page.locator('.sidebar')).toBeVisible()
   await expect(tools().locator('.sidebar-toggle svg')).toHaveAttribute('data-icon', 'sidebar')
   await expect(nav('待处理')).toHaveAttribute('aria-current', 'page')
+  const restoredEmblem = (await page.locator('.footer-emblem').boundingBox())!
+  expect(Math.abs(restoredEmblem.width - expandedEmblem.width)).toBeLessThan(1)
   await page.screenshot({ path: info.outputPath('expanded.png'), scale: 'css' })
 })
 

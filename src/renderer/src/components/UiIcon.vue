@@ -1,5 +1,5 @@
 <script setup lang="ts">
-defineProps<{ name: 'inbox' | 'cube' | 'library' | 'project' | 'clock' | 'event' | 'back' | 'forward' | 'sidebar' | 'sidebar-collapsed' | 'check' | 'plus' | 'search' | 'file' | 'info' | 'warning' | 'error' | 'close' | 'settings' | 'chevron-down' | 'more' | 'copy' | 'edit' | 'arrow' | 'upload' | 'news' | 'external' }>()
+defineProps<{ name: 'inbox' | 'cube' | 'library' | 'project' | 'clock' | 'event' | 'back' | 'forward' | 'sidebar' | 'sidebar-collapsed' | 'check' | 'plus' | 'search' | 'file' | 'info' | 'warning' | 'error' | 'close' | 'settings' | 'chevron-down' | 'chevrons-up-down' | 'more' | 'copy' | 'edit' | 'arrow' | 'upload' | 'news' | 'external' }>()
 </script>
 
 <template>
@@ -61,6 +61,9 @@ defineProps<{ name: 'inbox' | 'cube' | 'library' | 'project' | 'clock' | 'event'
     </template>
     <template v-else-if="name === 'chevron-down'">
       <path d="m6 9 6 6 6-6" />
+    </template>
+    <template v-else-if="name === 'chevrons-up-down'">
+      <path d="m7.5 9.5 4.5-4.5 4.5 4.5M7.5 14.5 12 19l4.5-4.5" />
     </template>
     <template v-else-if="name === 'check'">
       <path d="m4.5 12 5 5 10-10" />

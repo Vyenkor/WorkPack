@@ -49,7 +49,7 @@ export interface StorageLocations { project: string; template: string; workspace
 export interface StorageChangeResult { locations: StorageLocations; unavailable: (keyof StorageLocations)[]; warning?: string }
 export interface ProjectInput { id?: string; name: string; customer: string; contact: string; owner: string; note: string }
 export interface EventInput { projectId: string; templateIds: string[]; name: string; date: string; owner: string }
-export interface EventUpdateInput { id: string; projectId: string; name: string; date: string; owner: string }
+export interface EventUpdateInput { id: string; projectId: string; name: string; date: string; owner: string; addTemplateIds?: string[] }
 export interface ItemInput { id?: string; eventId: string; name: string; note: string }
 export interface WorkPackAPI {
   snapshot(): Promise<Snapshot>

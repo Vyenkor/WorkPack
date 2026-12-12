@@ -232,10 +232,15 @@ const modal = ref<ModalName>(null)
 const toast = ref({ visible: false, message: '', tone: 'success' as 'success' | 'error' })
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 const modalCard = ref<HTMLElement | null>(null)
+const modalFeedback = ref<HTMLElement | null>(null)
 const modalBaseline = ref('')
 
 const projectForm = reactive({ id: '', name: '', customer: '', contact: '', owner: '', note: '', directoryPath: '' })
 const eventForm = reactive({ id: '', projectId: '', templateIds: [] as string[], name: '', date: localDateInput(), owner: '' })
+const linkedEventTemplates = computed(() => {
+  const project = snapshot.value.projects.find(project => project.id === eventForm.projectId)
+  return new Set(project?.events.find(event => event.id === eventForm.id)?.templateIds)
+})
 const templateForm = reactive({ id: '', name: '', purpose: '', categoryId: '' })
 const categoryForm = reactive({ id: '', name: '' })
 const taskForm = reactive({ itemId: '', name: '' })
@@ -450,6 +455,7 @@ function showToast(message: string, tone: 'success' | 'error' = 'success') {
   if (toastTimer) clearTimeout(toastTimer)
   toast.value = { visible: true, message, tone }
   if (tone === 'success') toastTimer = setTimeout(() => { toast.value.visible = false }, 3000)
+  else if (modal.value) nextTick(() => modalFeedback.value?.scrollIntoView({ block: 'nearest' }))
 }
 function formatDate(date: string) {
   const value = new Date(`${date}T00:00:00`)
@@ -566,7 +572,10 @@ function openEventModal(project = activeProject.value, event?: BusinessEvent) { 
 async function saveEvent() {
   if (!eventForm.name.trim() || (!eventForm.id && !eventForm.templateIds.length) || !eventForm.owner.trim()) { showToast('请填写事项名称、选择文件并填写经办人', 'error'); return }
   const saved = eventForm.id
-    ? await run(() => window.workpack.updateEvent({ id: eventForm.id, projectId: eventForm.projectId, name: eventForm.name, date: eventForm.date, owner: eventForm.owner }), '已保存')
+    ? await run(() => window.workpack.updateEvent({
+        id: eventForm.id, projectId: eventForm.projectId, name: eventForm.name, date: eventForm.date, owner: eventForm.owner,
+        addTemplateIds: eventForm.templateIds.filter(id => !linkedEventTemplates.value.has(id))
+      }), '已保存')
     : await run(() => window.workpack.createLibraryEvent({ projectId: eventForm.projectId, templateIds: [...eventForm.templateIds], name: eventForm.name, date: eventForm.date, owner: eventForm.owner }), '已保存')
   if (!saved) return
   modal.value = null
@@ -1080,7 +1089,35 @@ onBeforeUnmount(() => {
     <div v-if="modal" class="modal-backdrop" :class="{ 'news-backdrop': modal === 'news' }" @click.self="requestCloseModal"><section aria-labelledby="modal-title" ref="modalCard" class="modal-card" :class="{ 'modal-wide': modal === 'event' || modal === 'item', 'news-modal': modal === 'news' }" role="dialog" aria-modal="true" tabindex="-1" @keydown="handleModalKeydown">
       <template v-if="modal === 'project'"><div class="modal-heading"><div><h2 id="modal-title">{{ projectForm.id ? '编辑项目' : '新建项目' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveProject"><fieldset class="form-grid" :disabled="busy"><label>项目名称<input v-model="projectForm.name" required maxlength="100"></label><label>客户名称<input v-model="projectForm.customer" required maxlength="100"></label><label>负责人<input v-model="projectForm.owner" required maxlength="100"></label><label>联系方式<input v-model="projectForm.contact" maxlength="4000"></label><label class="full-width">项目备注<textarea v-model="projectForm.note" rows="3" maxlength="4000"></textarea></label><div class="full-width folder-picker"><div><span class="form-label">项目存储位置</span><span class="selected-path" :title="storageLocations.project">{{ projectForm.id ? projectForm.directoryPath : storageLocations.project }}</span></div></div><div class="modal-actions"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">{{ busy ? '保存中…' : '保存' }}</button></div></fieldset></form></template>
 
-      <template v-else-if="modal === 'event'"><div class="modal-heading"><div><h2 id="modal-title">{{ eventForm.id ? '编辑业务事项' : '新建业务事项' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveEvent"><fieldset class="form-grid" :disabled="busy"><label class="full-width">事项名称<input v-model="eventForm.name" required maxlength="100"></label><fieldset class="full-width"><legend>需要的模板文件</legend><div class="template-checks"><label v-for="file in snapshot.templates" :key="file.id" class="template-check"><input v-model="eventForm.templateIds" type="checkbox" :value="file.id" :disabled="Boolean(eventForm.id)"><span class="template-icon"><UiIcon name="file" /></span><span><strong>{{ file.name }}</strong><small v-if="file.purpose">{{ file.purpose }}</small></span></label><span v-if="!snapshot.templates.length" class="form-help">请先在文件库添加模板。</span></div></fieldset><label>日期<input v-model="eventForm.date" required type="date"></label><label>经办人<input v-model="eventForm.owner" required maxlength="100"></label><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">{{ busy ? '保存中…' : eventForm.id ? '保存' : '创建' }}</button></div></fieldset></form></template>
+      <template v-else-if="modal === 'event'">
+        <div class="modal-heading">
+          <h2 id="modal-title">{{ eventForm.id ? '编辑业务事项' : '新建业务事项' }}</h2>
+          <button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button>
+        </div>
+        <form @submit.prevent="saveEvent">
+          <fieldset class="form-grid" :disabled="busy">
+            <label class="full-width">事项名称<input v-model="eventForm.name" required maxlength="100"></label>
+            <fieldset class="full-width">
+              <legend>{{ eventForm.id ? '模板文件' : '需要的模板文件' }}</legend>
+              <p v-if="eventForm.id && snapshot.templates.length" class="form-help template-help">勾选需要补加的模板。已加入的文件项在事项清单中管理。</p>
+              <div class="template-checks">
+                <label v-for="file in snapshot.templates" :key="file.id" class="template-check">
+                  <input v-model="eventForm.templateIds" type="checkbox" :value="file.id" :disabled="linkedEventTemplates.has(file.id)">
+                  <span class="template-icon"><UiIcon name="file" /></span>
+                  <span><strong>{{ file.name }}</strong><small v-if="file.purpose">{{ file.purpose }}</small></span>
+                </label>
+                <span v-if="!snapshot.templates.length" class="form-help">请先在文件库添加模板。</span>
+              </div>
+            </fieldset>
+            <label>日期<input v-model="eventForm.date" required type="date"></label>
+            <label>经办人<input v-model="eventForm.owner" required maxlength="100"></label>
+            <div class="modal-actions full-width">
+              <button type="button" class="button secondary" @click="requestCloseModal">取消</button>
+              <button type="submit" class="button primary" :disabled="busy">{{ busy ? '保存中…' : eventForm.id ? '保存' : '创建' }}</button>
+            </div>
+          </fieldset>
+        </form>
+      </template>
 
       <template v-else-if="modal === 'template'"><div class="modal-heading"><div><h2 id="modal-title">{{ templateForm.id ? '编辑文件模板' : '添加文件模板' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveTemplate"><fieldset class="form-grid" :disabled="busy"><label class="full-width">文件名称<input v-model="templateForm.name" required maxlength="100"></label><label class="full-width">用途说明<textarea v-model="templateForm.purpose" rows="3" maxlength="4000"></textarea></label><label class="full-width">分类<select v-model="templateForm.categoryId"><option value="">未分类</option><option v-for="category in snapshot.categories ?? []" :key="category.id" :value="category.id">{{ category.name }}</option></select></label><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">保存</button></div></fieldset></form></template>
       <template v-else-if="modal === 'category'"><div class="modal-heading"><div><h2 id="modal-title">{{ categoryForm.id ? '编辑分类' : '新建分类' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveCategory"><fieldset class="form-grid" :disabled="busy"><label class="full-width">分类名称<input v-model="categoryForm.name" required maxlength="100"></label><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">保存</button></div></fieldset></form></template>
@@ -1171,8 +1208,15 @@ onBeforeUnmount(() => {
           </section>
         </div>
       </template>
+      <div ref="modalFeedback" class="modal-feedback"></div>
     </section></div>
     <footer class="app-footer" aria-hidden="true"><span class="footer-emblem"><img :src="workpackLogo" alt=""></span></footer>
-    <div v-if="toast.visible" class="toast" :class="toast.tone" :role="toast.tone === 'error' ? 'alert' : 'status'"><span><UiIcon :name="toast.tone === 'success' ? 'check' : 'error'" /></span>{{ toast.message }}<button v-if="toast.tone === 'error'" class="toast-close" aria-label="关闭错误提示" @click="clearToast"><UiIcon name="close" /></button></div>
+    <Teleport :to="modalFeedback ?? 'body'" :disabled="!modalFeedback || toast.tone !== 'error'">
+      <div v-if="toast.visible" class="toast" :class="toast.tone" :role="toast.tone === 'error' ? 'alert' : 'status'">
+        <UiIcon :name="toast.tone === 'success' ? 'check' : 'error'" />
+        <span class="toast-message">{{ toast.message }}</span>
+        <button v-if="toast.tone === 'error'" class="toast-close" aria-label="关闭错误提示" @click="clearToast"><UiIcon name="close" /></button>
+      </div>
+    </Teleport>
   </div>
 </template>

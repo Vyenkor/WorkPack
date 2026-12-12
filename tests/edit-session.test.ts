@@ -73,6 +73,7 @@ describe('EditSessionManager', () => {
       const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
       expect(launchedFiles[0]).toBe(draftFullPath)
       expect(session.draftFullPath).toBe(draftFullPath)
+      expect(service.editSessionFolder(session.id)).toBe(path.dirname(draftFullPath))
       expect(launchedFiles[0]).not.toBe(fixture.templateAssetPath)
       expect(session.modified).toBe(false)
 
@@ -142,6 +143,25 @@ describe('EditSessionManager', () => {
 
       // Template original remains byte-for-byte identical.
       expect(await fileDigest(fixture.templateAssetPath)).toBe(originalTemplateHash)
+
+      // Missing draft folder raises a clear error instead of returning a broken path.
+      const missingSession = service.createEditSession({
+        id: '00000000-0000-4000-8000-000000000099',
+        projectId: fixture.projectId,
+        eventId: fixture.eventId,
+        itemId: fixture.itemId,
+        sourceKind: 'template',
+        sourceId: fixture.templateId,
+        fileName: 'missing.docx',
+        draftPath: path.join('.workpack', 'editing', 'missing-session-dir', 'missing.docx'),
+        editorId: 'system',
+        initialSha256: originalTemplateHash
+      })
+      try {
+        expect(() => service.editSessionFolder(missingSession.id)).toThrow(/找不到草稿文件夹/)
+      } finally {
+        service.deleteEditSessionRecord(missingSession.id)
+      }
     } finally {
       manager.close()
     }

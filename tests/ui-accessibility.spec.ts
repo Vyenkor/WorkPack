@@ -35,14 +35,23 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
       await expect(icon).toHaveAttribute('aria-hidden', 'true')
       await expect(icon).toHaveCSS('width', '16px')
     }
+    await expect(page.locator('.workspace-avatar')).toHaveCount(0)
     const workspace = page.getByRole('button', { name: '我的工作空间' })
+    await expect(workspace).toHaveCSS('font-size', '13px')
+    await expect(workspace.locator('.workspace-name')).toHaveCSS('font-weight', '500')
+    await expect(workspace.locator('svg')).toHaveAttribute('data-icon', 'chevrons-up-down')
+    await expect(workspace).toHaveCSS('background-color', 'rgb(248, 248, 249)')
+    await expect(workspace).toHaveCSS('border-top-style', 'none')
+    await expect(workspace).not.toHaveCSS('box-shadow', 'none')
+    await expect(nav).toHaveCSS('border-top-style', 'solid')
+    expect(await nav.evaluate(el => parseFloat(getComputedStyle(el).borderTopWidth))).toBeGreaterThan(0)
     await workspace.click()
     await expect(workspace).toHaveAttribute('aria-expanded', 'true')
     await expect(page.locator('.workspace-popover > button')).toHaveCount(2)
-    await expect(page.getByRole('heading', { name: '最近更新' })).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: '更新动态' })).toHaveCount(0)
     const compactMenu = (await page.locator('.workspace-popover').boundingBox())!
     const triggerBox = (await workspace.boundingBox())!
-    expect(compactMenu.x + compactMenu.width).toBeCloseTo(triggerBox.x + triggerBox.width, 3)
+    expect(compactMenu.x).toBeCloseTo(triggerBox.x, 3)
     expect(compactMenu.y).toBeCloseTo(triggerBox.y + triggerBox.height + 4, 3)
     expect(compactMenu.width).toBe(184)
     expect(compactMenu.height).toBeLessThanOrEqual(80)
@@ -51,42 +60,87 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     const news = page.getByRole('button', { name: 'News', exact: true })
     await expect(news).toBeFocused()
     await page.keyboard.press('Enter')
-    await expect(page.getByRole('heading', { name: '最近更新' })).toBeVisible()
-    await expect(page.getByRole('button', { name: '返回工作空间菜单' })).toBeFocused()
-    await expect(page.locator('.whats-new li')).toHaveCount(4)
+    await expect(workspace).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.locator('.workspace-popover')).toHaveCount(0)
+    const newsBackdrop = page.locator('.modal-backdrop.news-backdrop')
+    const newsModal = page.locator('.modal-card.news-modal')
+    await expect(newsBackdrop).toBeVisible()
+    await expect(newsModal).toBeVisible()
+    const titleBar = (await page.locator('.topbar').boundingBox())!
+    expect((await newsBackdrop.boundingBox())!.y).toBeCloseTo(titleBar.y + titleBar.height, 2)
+    await page.mouse.click(titleBar.x + 80, titleBar.y + titleBar.height / 2)
+    await expect(newsModal).toBeVisible()
+    await expect(newsModal.getByRole('heading', { name: '更新动态' })).toBeVisible()
+    await expect(newsModal.getByText('v0.3.1', { exact: true })).toHaveCount(1)
+    const backdropFilter = await newsBackdrop.evaluate(el => getComputedStyle(el).backdropFilter)
+    expect(backdropFilter).toContain('blur(')
+    await expect(newsModal.locator('.whats-new li')).toHaveCount(4)
+    const historyItems = newsModal.locator('.news-history .news-release')
+    await expect(historyItems).toHaveCount(5)
+    const latestHistory = historyItems.first()
+    await expect(latestHistory).not.toHaveAttribute('open', '')
+    await latestHistory.locator('summary').click()
+    await expect(latestHistory).toHaveAttribute('open', '')
+    await expect(latestHistory.locator('.news-release-items')).toContainText('模板迁移支持中断后重试')
+    await latestHistory.locator('summary').click()
+    await expect(latestHistory).not.toHaveAttribute('open', '')
+    const repoBtn = newsModal.getByRole('button', { name: '前往仓库', exact: true })
+    const releaseBtn = newsModal.getByRole('button', { name: '查看最新版', exact: true })
+    await expect(repoBtn).toBeVisible()
+    await expect(releaseBtn).toBeVisible()
+    await application.evaluate(({ shell }) => {
+      const opened: string[] = []
+      ;(globalThis as Record<string, unknown>).__workpackOpenedExternalUrls = opened
+      ;(globalThis as Record<string, unknown>).__workpackOrigOpenExternalDesc = Object.getOwnPropertyDescriptor(shell, 'openExternal')
+      Object.defineProperty(shell, 'openExternal', {
+        configurable: true,
+        value: async (url: string) => {
+          opened.push(url)
+        }
+      })
+    })
+    try {
+      await repoBtn.click()
+      await releaseBtn.click()
+      await expect.poll(async () =>
+        await application.evaluate(() => ((globalThis as Record<string, unknown>).__workpackOpenedExternalUrls as string[]).length),
+        { timeout: 5000 }
+      ).toBe(2)
+      const openedUrls = await application.evaluate(() => (globalThis as Record<string, unknown>).__workpackOpenedExternalUrls as string[])
+      expect(openedUrls).toEqual([
+        'https://github.com/Vyenkor/WorkPack',
+        'https://github.com/Vyenkor/WorkPack/releases/latest'
+      ])
+    } finally {
+      await application.evaluate(({ shell }) => {
+        const desc = (globalThis as Record<string, unknown>).__workpackOrigOpenExternalDesc as PropertyDescriptor | undefined
+        if (desc) Object.defineProperty(shell, 'openExternal', desc)
+      })
+    }
     await page.screenshot({ path: info.outputPath('workspace-news.png'), scale: 'css' })
     await page.keyboard.press('Escape')
-    await expect(news).toBeFocused()
-    await expect(workspace).toHaveAttribute('aria-expanded', 'true')
-    await news.click()
-    await page.getByRole('button', { name: '返回工作空间菜单' }).click()
-    await expect(news).toBeFocused()
-    await page.keyboard.press('Escape')
+    await expect(newsModal).toHaveCount(0)
     await expect(workspace).toBeFocused()
     await expect(workspace).toHaveAttribute('aria-expanded', 'false')
     await workspace.click()
-    await news.click()
+    await expect(news).toBeVisible()
     await page.getByRole('searchbox', { name: '搜索项目或任意内容' }).click()
     await expect(workspace).toHaveAttribute('aria-expanded', 'false')
     await workspace.click()
     await expect(news).toBeVisible()
-    await expect(page.getByRole('heading', { name: '最近更新' })).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: '更新动态' })).toHaveCount(0)
     await page.getByRole('button', { name: '设置', exact: true }).click()
     await expect(page.getByRole('heading', { name: '设置' })).toBeVisible()
     await expect(page.locator('.storage-row')).toHaveCount(3)
     const migrationNotice = page.locator('.migration-notice')
     const noticeBox = (await migrationNotice.boundingBox())!
-    expect(noticeBox.width).toBeCloseTo(720, 3)
-    expect(noticeBox.height).toBeLessThanOrEqual(94)
+    const storageRowBox = (await page.locator('.storage-row').first().boundingBox())!
+    expect(noticeBox.width).toBeCloseTo(storageRowBox.width, 3)
+    expect(noticeBox.height).toBeLessThanOrEqual(68)
     await expect(migrationNotice.locator('strong')).toHaveCSS('font-size', '13px')
     await expect(migrationNotice.locator('p').first()).toHaveCSS('font-size', '12px')
-    const migrationDetails = migrationNotice.locator('details p')
-    await expect(migrationDetails).toBeHidden()
-    await migrationNotice.locator('summary').click()
-    await expect(migrationDetails).toBeVisible()
-    await expect(migrationDetails).toContainText('workpack-v3.sqlite')
-    await migrationNotice.locator('summary').click()
-    await expect(migrationDetails).toBeHidden()
+    await expect(migrationNotice.locator('details')).toHaveCount(0)
+    await expect(migrationNotice).not.toContainText('查看迁移说明')
     await page.screenshot({ path: info.outputPath('compact-migration-notice.png'), scale: 'css' })
     const popoverShadow = await page.locator('.workspace-popover').count()
     expect(popoverShadow).toBe(0)
@@ -106,18 +160,20 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
       await application.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size as [number, number]), [width, height])
       await workspace.click()
       const trigger = (await workspace.boundingBox())!
-      for (const level of ['menu', 'news']) {
-        if (level === 'news') await news.click()
-        const popup = (await page.locator('.workspace-popover').boundingBox())!
-        if (level === 'menu') expect(popup.x + popup.width).toBeCloseTo(trigger.x + trigger.width, 3)
-        else expect(popup.x).toBeCloseTo(trigger.x, 3)
-        expect(popup.y).toBeCloseTo(trigger.y + trigger.height + 4, 3)
-        expect(popup.x).toBeGreaterThanOrEqual(0)
-        expect(popup.x + popup.width).toBeLessThan(width)
-        expect(popup.y + popup.height).toBeLessThan(height)
-      }
+      const popup = (await page.locator('.workspace-popover').boundingBox())!
+      expect(popup.x).toBeCloseTo(trigger.x, 3)
+      expect(popup.y).toBeCloseTo(trigger.y + trigger.height + 4, 3)
+      expect(popup.x).toBeGreaterThanOrEqual(0)
+      expect(popup.x + popup.width).toBeLessThan(width)
+      expect(popup.y + popup.height).toBeLessThan(height)
+      await news.click()
+      const modalBox = (await page.locator('.modal-card.news-modal').boundingBox())!
+      expect(modalBox.x).toBeGreaterThanOrEqual(0)
+      expect(modalBox.x + modalBox.width).toBeLessThanOrEqual(width)
+      expect(modalBox.y).toBeGreaterThanOrEqual(0)
+      expect(modalBox.y + modalBox.height).toBeLessThanOrEqual(height)
       await page.keyboard.press('Escape')
-      await page.keyboard.press('Escape')
+      await expect(page.locator('.news-modal')).toHaveCount(0)
     }
   } finally { await application.close(); fs.rmSync(root, { recursive: true, force: true }) }
 })

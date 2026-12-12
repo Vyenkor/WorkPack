@@ -8,16 +8,27 @@ STYLE = (ROOT / "src" / "renderer" / "src" / "style.css").read_text(encoding="ut
 
 
 class WhatsNewTest(unittest.TestCase):
+    def test_release_history_avoids_retired_installer_terms(self):
+        history = APP.split('const releaseHistory = [', 1)[1].split('] as const', 1)[0]
+        self.assertIn("v0.2.0", history)
+        self.assertNotIn("流程", history)
+
     def test_workspace_menu_keeps_release_changes_in_news(self):
         menu = APP.split('id="workspace-menu"', 1)[1].split('</aside>', 1)[0]
-        self.assertIn('v-if="!workspaceNews"', menu)
+        self.assertIn('openNewsModal', menu)
         self.assertIn('<span>News</span>', menu)
-        self.assertIn('v-else class="whats-new"', menu)
-        self.assertIn("最近更新", menu)
-        for item in ("模板迁移支持中断后重试", "工作空间丢失时可重新定位", "修复文件进度与待办状态", "加快列表加载与文件操作"):
-            self.assertIn(f"<li>{item}</li>", menu)
-        self.assertEqual(menu.count("<li>"), 4)
         self.assertIn('go(\'settings\')', menu)
+
+        news_modal = APP.split('v-else-if="modal === \'news\'"', 1)[1].split('</template>', 1)[0]
+        self.assertIn("更新动态", news_modal)
+        self.assertIn("https://github.com/Vyenkor/WorkPack", news_modal)
+        self.assertIn("https://github.com/Vyenkor/WorkPack/releases/latest", news_modal)
+        self.assertIn("本次更新", news_modal)
+        whats_new = news_modal.split('class="news-section whats-new"', 1)[1].split('</section>', 1)[0]
+        self.assertEqual(whats_new.count("<li>"), 4)
+        self.assertIn("历史版本", news_modal)
+        self.assertIn("news-release", news_modal)
+        self.assertIn("releaseHistory", news_modal)
 
     def test_popup_uses_existing_floating_surface_tokens(self):
         self.assertIn(".workspace-popover", STYLE)

@@ -33,7 +33,8 @@ const text = z.string().max(4000)
 const id = z.string().uuid()
 const projectSchema = z.object({ id: id.optional(), name, customer: name, contact: text, owner: name, note: text })
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => { const date = new Date(value); return !isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value }, '日期无效')
-const eventUpdateSchema = z.object({ id, projectId: id, name, date: dateSchema, owner: name })
+const distinctTemplateIds = z.array(id).max(100).refine(ids => new Set(ids).size === ids.length)
+const eventUpdateSchema = z.object({ id, projectId: id, name, date: dateSchema, owner: name, addTemplateIds: distinctTemplateIds.optional() })
 const itemSchema = z.object({ id: id.optional(), eventId: id, name, note: text })
 type Row = Record<string, any>
 
@@ -614,6 +615,10 @@ export class WorkPackService {
     const data = eventUpdateSchema.parse(input), event = this.get('events', data.id)
     if (event.project_id !== data.projectId) throw new Error('事项所属项目不能修改')
     const project = this.get('projects', data.projectId), root = this.root(project)
+    const linked = this.db.prepare('SELECT 1 FROM event_templates WHERE event_id=? AND template_id=?')
+    const templates = (data.addTemplateIds ?? [])
+      .filter(templateId => !linked.get(event.id, templateId))
+      .map(templateId => this.get('templates', templateId))
     const oldDir = inside(root, path.join('事项', `${event.date}_${event.id}`))
     const newDir = inside(root, path.join('事项', `${data.date}_${event.id}`))
     // The folder can already carry the new date when an earlier save stopped before its records were written.
@@ -626,7 +631,7 @@ export class WorkPackService {
         fs.renameSync(oldDir, newDir)
         renamed = true
       }
-      this.db.transaction(() => {
+      this.atomic((files, dirs) => {
         if (renamed || movedEarlier) {
           const attachments = this.db.prepare('SELECT a.* FROM attachments a JOIN items i ON i.id=a.item_id WHERE i.event_id=?').all(data.id) as Row[]
           for (const attachment of attachments) {
@@ -648,8 +653,12 @@ export class WorkPackService {
           }
         }
         this.db.prepare('UPDATE events SET name=?, date=?, owner=? WHERE id=?').run(data.name, data.date, data.owner, data.id)
+        if (templates.length) {
+          this.addEventTemplateItems({ id: data.id, date: data.date, projectId: data.projectId }, root, templates, files, dirs)
+          this.db.prepare("UPDATE events SET template_id=? WHERE id=? AND template_id=''").run(templates[0].id, data.id)
+        }
         this.endMoves('move-event', data.id, newDir)
-      })()
+      })
     } catch (error) {
       if (renamed) {
         try { fs.renameSync(newDir, oldDir) }
@@ -907,32 +916,34 @@ export class WorkPackService {
     }
   }
   createLibraryEvent(input: unknown) {
-    const data = z.object({ projectId: id, templateIds: z.array(id).min(1).max(100).refine(ids => new Set(ids).size === ids.length), name, date: dateSchema, owner: name }).parse(input)
+    const data = z.object({ projectId: id, templateIds: distinctTemplateIds.refine(ids => ids.length > 0), name, date: dateSchema, owner: name }).parse(input)
     const project = this.get('projects', data.projectId), root = this.root(project)
     const templates = data.templateIds.map(templateId => this.get('templates', templateId))
     const eventId = randomUUID()
     this.atomic((files, dirs) => {
-      const reserved = this.reservedProjectPaths(project.id, root)
       this.db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)').run(eventId, data.projectId, data.templateIds[0], '事项', data.name, data.date, data.owner)
-      for (const template of templates) {
-        this.db.prepare('INSERT INTO event_templates VALUES (?, ?)').run(eventId, template.id)
-        const itemId = randomUUID()
-        const purpose = (this.db.prepare('SELECT purpose FROM library_meta WHERE template_id=?').get(template.id) as {purpose:string}|undefined)?.purpose ?? ''
-        this.db.prepare('INSERT INTO items (id, event_id, name, note, required, states, template_id) VALUES (?, ?, ?, ?, ?, ?, ?)').run(itemId, eventId, template.name, purpose, '[]', '{}', template.id)
-        const taskId = randomUUID()
-        this.db.prepare('INSERT INTO document_tasks VALUES (?, ?, ?, 0, 0)').run(taskId, itemId, '准备文件')
-        const asset = this.db.prepare('SELECT * FROM assets WHERE template_id=? ORDER BY rowid LIMIT 1').get(template.id) as Row | undefined
-        if (asset) {
-          const source = inside(this.templateRoot, asset.path)
-          if (!present(source)) throw new Error(`模板文件已失效：${template.name}`)
-          const target = this.mkdir(root, path.join('事项', `${data.date}_${eventId}`, itemId), dirs)
-          const copied = this.copy(source, target, files, path.basename(source), reserved)
-          reserved.add(pathKey(copied))
-          this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(randomUUID(), itemId, path.basename(copied), path.relative(root, copied), new Date().toISOString())
-        }
-      }
+      this.addEventTemplateItems({ id: eventId, date: data.date, projectId: data.projectId }, root, templates, files, dirs)
     })
     return eventId
+  }
+  private addEventTemplateItems(event: Pick<BusinessEvent, 'id' | 'date' | 'projectId'>, root: string, templates: Row[], files: string[], dirs: string[]) {
+    const reserved = this.reservedProjectPaths(event.projectId, root)
+    for (const template of templates) {
+      this.db.prepare('INSERT INTO event_templates VALUES (?, ?)').run(event.id, template.id)
+      const itemId = randomUUID()
+      const purpose = (this.db.prepare('SELECT purpose FROM library_meta WHERE template_id=?').get(template.id) as { purpose: string } | undefined)?.purpose ?? ''
+      this.db.prepare('INSERT INTO items (id, event_id, name, note, required, states, template_id) VALUES (?, ?, ?, ?, ?, ?, ?)').run(itemId, event.id, template.name, purpose, '[]', '{}', template.id)
+      this.db.prepare('INSERT INTO document_tasks VALUES (?, ?, ?, 0, 0)').run(randomUUID(), itemId, '准备文件')
+      const asset = this.db.prepare('SELECT * FROM assets WHERE template_id=? ORDER BY rowid LIMIT 1').get(template.id) as Row | undefined
+      if (asset) {
+        const source = inside(this.templateRoot, asset.path)
+        if (!present(source)) throw new Error(`模板文件已失效：${template.name}`)
+        const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, itemId), dirs)
+        const copied = this.copy(source, target, files, path.basename(source), reserved)
+        reserved.add(pathKey(copied))
+        this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(randomUUID(), itemId, path.basename(copied), path.relative(root, copied), new Date().toISOString())
+      }
+    }
   }
   saveDocumentTask(input: unknown) {
     const data = z.object({ id: id.optional(), itemId: id, name }).parse(input)
@@ -1080,6 +1091,20 @@ export class WorkPackService {
   }
   getEditSession(sessionId: string): EditSession {
     return this.mapEditSession(this.get('edit_sessions', sessionId))
+  }
+  editSessionFolder(sessionId: string): string {
+    const session = this.get('edit_sessions', sessionId)
+    const root = this.root(this.get('projects', session.project_id))
+    const draftFile = inside(root, session.draft_path)
+    const draftDir = path.dirname(draftFile)
+    const editingRoot = inside(root, path.join('.workpack', 'editing'))
+    if (!isSameOrInside(draftDir, editingRoot) || draftDir === editingRoot) {
+      throw new Error('草稿目录无效。')
+    }
+    if (!folderPresent(draftDir)) {
+      throw new Error('找不到草稿文件夹。请检查项目文件夹。')
+    }
+    return draftDir
   }
   private mapVersionStatus(source: unknown): OutputVersionStatus {
     if (source === 'unverified_legacy') return 'unverified'

@@ -83,6 +83,17 @@ async function mockPicker(selectedPath: string) {
   }, selectedPath)
 }
 
+async function waitForDraftModified(banner: ReturnType<Page['locator']>) {
+  await expect(banner).toBeVisible()
+  await expect.poll(async () => {
+    const current = (await banner.textContent()) ?? ''
+    if (current.includes('草稿已修改')) return current
+    const refreshButton = banner.getByRole('button', { name: '刷新状态' })
+    if (await refreshButton.isEnabled()) await refreshButton.click()
+    return (await banner.textContent()) ?? ''
+  }, { timeout: 10000 }).toContain('草稿已修改')
+}
+
 test('configures custom external editor, edits template copy in project folder, registers searchable output, and preserves template original', async () => {
   const projectsDir = path.join(root, 'projects')
   fs.mkdirSync(projectsDir, { recursive: true })
@@ -98,9 +109,52 @@ test('configures custom external editor, edits template copy in project folder, 
 
   await page.getByRole('tab', { name: '文档编辑器' }).click()
   await expect(page.getByRole('heading', { name: '默认文档编辑器' })).toBeVisible()
+  const editorStates = await page.locator('.editor-list .editor-option').evaluateAll(items =>
+    items.map(item => !item.classList.contains('unavailable'))
+  )
+  const firstUnavailableIndex = editorStates.indexOf(false)
+  if (firstUnavailableIndex !== -1) {
+    expect(editorStates.slice(firstUnavailableIndex).every(available => !available)).toBe(true)
+  }
+  const detectBox = (await page.getByRole('button', { name: '重新检测', exact: true }).boundingBox())!
+  const pickBox = (await page.getByRole('button', { name: '选择程序', exact: true }).boundingBox())!
+  const customFieldBox = (await page.locator('.editor-custom-row .path-field').boundingBox())!
+  expect(Math.abs(detectBox.height - pickBox.height)).toBeLessThanOrEqual(1)
+  expect(Math.abs(customFieldBox.height - pickBox.height)).toBeLessThanOrEqual(1)
+  await expect(page.locator('.editor-custom-row .path-field')).toHaveCSS('background-color', 'rgb(248, 248, 249)')
   await mockPicker(mockEditorPath)
   await page.getByRole('button', { name: '选择程序' }).click()
-  await expect(page.locator('.editor-list')).toContainText(mockEditorPath)
+  await expect(page.locator('.editor-list')).not.toContainText(mockEditorPath)
+  await expect(page.locator('.editor-custom-row')).toContainText(mockEditorPath)
+
+  const customOption = page.locator('.editor-option', { hasText: '自定义编辑器' })
+  await expect(customOption.getByRole('button', { name: '打开所在文件夹', exact: true })).toBeVisible()
+  await application.evaluate(({ shell }) => {
+    const opened: string[] = []
+    ;(globalThis as Record<string, unknown>).__workpackOpenedEditorFolders = opened
+    ;(globalThis as Record<string, unknown>).__workpackOrigEditorOpenPathDesc = Object.getOwnPropertyDescriptor(shell, 'openPath')
+    Object.defineProperty(shell, 'openPath', {
+      configurable: true,
+      value: async (target: string) => {
+        opened.push(target)
+        return ''
+      }
+    })
+  })
+  try {
+    await customOption.getByRole('button', { name: '打开所在文件夹', exact: true }).click()
+    await expect.poll(async () =>
+      await application.evaluate(() => ((globalThis as Record<string, unknown>).__workpackOpenedEditorFolders as string[]).length),
+      { timeout: 5000 }
+    ).toBe(1)
+    const openedEditorFolders = await application.evaluate(() => (globalThis as Record<string, unknown>).__workpackOpenedEditorFolders as string[])
+    expect(openedEditorFolders).toEqual([path.dirname(mockEditorPath)])
+  } finally {
+    await application.evaluate(({ shell }) => {
+      const descriptor = (globalThis as Record<string, unknown>).__workpackOrigEditorOpenPathDesc as PropertyDescriptor | undefined
+      if (descriptor) Object.defineProperty(shell, 'openPath', descriptor)
+    })
+  }
 
   // 2. Add a template and import the .docx original.
   const nav = page.getByRole('navigation', { name: '主导航' })
@@ -136,21 +190,50 @@ test('configures custom external editor, edits template copy in project folder, 
 
   const banner = drawer.locator('.edit-session-banner')
   await expect(banner).toBeVisible()
-  await expect(banner).toContainText('草稿路径')
-  await expect.poll(async () => {
-    await banner.getByRole('button', { name: '刷新状态' }).click()
-    return await banner.textContent()
-  }, { timeout: 5000 }).toContain('草稿已修改')
+  await expect(banner).not.toContainText('系统默认程序')
+  await expect(banner).not.toContainText('草稿路径')
+  await expect(banner.getByRole('button', { name: '打开草稿文件夹', exact: true })).toBeVisible()
+  await waitForDraftModified(banner)
 
-  // Simulate Word lock file while open: commit must fail and preserve banner + unchecked task.
+  // Clicking 打开草稿文件夹 opens the session directory via system explorer/openPath.
   const projectFolder = path.join(projectsDir, '外部编辑项目')
   const editingDir = path.join(projectFolder, '.workpack', 'editing')
   const sessionFolder = path.join(editingDir, fs.readdirSync(editingDir)[0])
+  await application.evaluate(({ shell }) => {
+    const opened: string[] = []
+    ;(globalThis as Record<string, unknown>).__workpackOpenedDraftFolders = opened
+    ;(globalThis as Record<string, unknown>).__workpackOrigOpenPathDescriptor = Object.getOwnPropertyDescriptor(shell, 'openPath')
+    Object.defineProperty(shell, 'openPath', {
+      configurable: true,
+      value: async (target: string) => {
+        opened.push(target)
+        return ''
+      }
+    })
+  })
+  try {
+    await banner.getByRole('button', { name: '打开草稿文件夹', exact: true }).click()
+    await expect.poll(async () =>
+      await application.evaluate(() => ((globalThis as Record<string, unknown>).__workpackOpenedDraftFolders as string[]).length),
+      { timeout: 5000 }
+    ).toBe(1)
+    const openedFolders = await application.evaluate(() => (globalThis as Record<string, unknown>).__workpackOpenedDraftFolders as string[])
+    expect(openedFolders).toEqual([sessionFolder])
+  } finally {
+    await application.evaluate(({ shell }) => {
+      const descriptor = (globalThis as Record<string, unknown>).__workpackOrigOpenPathDescriptor as PropertyDescriptor | undefined
+      if (descriptor) Object.defineProperty(shell, 'openPath', descriptor)
+    })
+  }
+
+  // Simulate Word lock file while open: commit must fail and preserve banner + unchecked task.
   const lockFile = path.join(sessionFolder, '~$交付方案模板.docx')
   fs.writeFileSync(lockFile, 'lock')
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(page.getByRole('alert')).toContainText('文档占用中')
   await expect(banner).toBeVisible()
+  await expect(banner).toContainText('按 Ctrl+S 保存并关闭文档，再点「保存到项目」。')
+  await expect(banner).not.toContainText('系统默认程序')
   await expect(drawer.locator('.document-task input').first()).not.toBeChecked()
 
   // Remove lock and commit successfully.
@@ -211,9 +294,11 @@ test('starts controlled template editing from File Library, enforces source form
   await page.getByRole('button', { name: '我的工作空间' }).click()
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.locator('.storage-row').first().getByRole('button', { name: '更改位置' }).click()
+  await expect(page.locator('.storage-row').first()).toContainText(projectsDir)
   await page.getByRole('tab', { name: '文档编辑器' }).click()
   await mockPicker(mockEditorPath)
   await page.getByRole('button', { name: '选择程序' }).click()
+  await expect(page.locator('.editor-custom-row')).toContainText(mockEditorPath)
 
   const nav = page.getByRole('navigation', { name: '主导航' })
   await nav.getByRole('button', { name: '文件库' }).click()
@@ -256,10 +341,7 @@ test('starts controlled template editing from File Library, enforces source form
   await expect(drawer).toBeVisible()
   const banner = drawer.locator('.edit-session-banner')
   await expect(banner).toContainText('蓝海现场验收表.docx')
-  await expect.poll(async () => {
-    await banner.getByRole('button', { name: '刷新状态' }).click()
-    return await banner.textContent()
-  }, { timeout: 5000 }).toContain('草稿已修改')
+  await waitForDraftModified(banner)
 
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
@@ -310,9 +392,11 @@ test('handles secondary Save-As selection without deleting copies, keeps same-na
   await page.getByRole('button', { name: '我的工作空间' }).click()
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.locator('.storage-row').first().getByRole('button', { name: '更改位置' }).click()
+  await expect(page.locator('.storage-row').first()).toContainText(projectsDir)
   await page.getByRole('tab', { name: '文档编辑器' }).click()
   await mockPicker(mockEditorPath)
   await page.getByRole('button', { name: '选择程序' }).click()
+  await expect(page.locator('.editor-custom-row')).toContainText(mockEditorPath)
 
   const nav = page.getByRole('navigation', { name: '主导航' })
   await nav.getByRole('button', { name: '文件库' }).click()
@@ -341,10 +425,7 @@ test('handles secondary Save-As selection without deleting copies, keeps same-na
   // 1. First template edit: mock editor modifies original draft, then user also Save-As a newer copy in the same draft folder.
   await drawer.getByRole('button', { name: '用模板编辑' }).click()
   const banner = drawer.locator('.edit-session-banner')
-  await expect.poll(async () => {
-    await banner.getByRole('button', { name: '刷新状态' }).click()
-    return await banner.textContent()
-  }, { timeout: 5000 }).toContain('草稿已修改')
+  await waitForDraftModified(banner)
 
   const sessionDir = path.join(editingDir, fs.readdirSync(editingDir)[0])
   const originalDraft = path.join(sessionDir, '合同模板.docx')
@@ -368,10 +449,7 @@ test('handles secondary Save-As selection without deleting copies, keeps same-na
   // 2. Create two independent same-name outputs from the same template -> must create two separate V1 outputs.
   for (let round = 0; round < 2; round++) {
     await drawer.getByRole('button', { name: '用模板编辑' }).click()
-    await expect.poll(async () => {
-      await banner.getByRole('button', { name: '刷新状态' }).click()
-      return await banner.textContent()
-    }, { timeout: 5000 }).toContain('草稿已修改')
+    await waitForDraftModified(banner)
     await banner.getByRole('button', { name: '保存到项目' }).click()
     await expect(banner).toHaveCount(0)
   }
@@ -389,10 +467,7 @@ test('handles secondary Save-As selection without deleting copies, keeps same-na
   // 3. Click 编辑新版本 on the first output -> only that output bumps to V2.
   await outputTable.nth(0).getByRole('button', { name: '编辑新版本' }).click()
   await expect(drawer).toBeVisible()
-  await expect.poll(async () => {
-    await banner.getByRole('button', { name: '刷新状态' }).click()
-    return await banner.textContent()
-  }, { timeout: 5000 }).toContain('草稿已修改')
+  await waitForDraftModified(banner)
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
 
@@ -415,9 +490,11 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   await page.getByRole('button', { name: '我的工作空间' }).click()
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.locator('.storage-row').first().getByRole('button', { name: '更改位置' }).click()
+  await expect(page.locator('.storage-row').first()).toContainText(projectsDir)
   await page.getByRole('tab', { name: '文档编辑器' }).click()
   await mockPicker(mockEditorPath)
   await page.getByRole('button', { name: '选择程序' }).click()
+  await expect(page.locator('.editor-custom-row')).toContainText(mockEditorPath)
 
   const nav = page.getByRole('navigation', { name: '主导航' })
   await nav.getByRole('button', { name: '文件库' }).click()
@@ -446,10 +523,7 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
 
   // 1. Subfolder Save-As during edit: commit original must preserve nested Save-As file byte-for-byte.
   await drawer.getByRole('button', { name: '用模板编辑' }).click()
-  await expect.poll(async () => {
-    await banner.getByRole('button', { name: '刷新状态' }).click()
-    return await banner.textContent()
-  }, { timeout: 5000 }).toContain('草稿已修改')
+  await waitForDraftModified(banner)
 
   const firstSessionDir = path.join(editingDir, fs.readdirSync(editingDir)[0])
   const nestedCommitSaveAs = path.join(firstSessionDir, '最终稿', '最新协议.docx')
@@ -492,11 +566,7 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   await expect(v1Row).toBeVisible()
   await v1Row.getByRole('button', { name: /附件操作$/ }).click()
   await drawer.getByRole('button', { name: '编辑新版本', exact: true }).click()
-  await expect(banner).toBeVisible()
-  await expect.poll(async () => {
-    await banner.getByRole('button', { name: '刷新状态' }).click()
-    return await banner.textContent()
-  }, { timeout: 5000 }).toContain('草稿已修改')
+  await waitForDraftModified(banner)
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
 
@@ -591,9 +661,11 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   await page.getByRole('button', { name: '我的工作空间' }).click()
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.locator('.storage-row').first().getByRole('button', { name: '更改位置' }).click()
+  await expect(page.locator('.storage-row').first()).toContainText(projectsDir)
   await page.getByRole('tab', { name: '文档编辑器' }).click()
   await mockPicker(mockEditorPath)
   await page.getByRole('button', { name: '选择程序' }).click()
+  await expect(page.locator('.editor-custom-row')).toContainText(mockEditorPath)
 
   const nav = page.getByRole('navigation', { name: '主导航' })
   await nav.getByRole('button', { name: '文件库' }).click()
@@ -620,10 +692,7 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
 
   // Create V1, upload an ordinary same-name attachment, then create V2.
   await drawer.getByRole('button', { name: '用模板编辑' }).click()
-  await expect.poll(async () => {
-    await banner.getByRole('button', { name: '刷新状态' }).click()
-    return await banner.textContent()
-  }, { timeout: 5000 }).toContain('草稿已修改')
+  await waitForDraftModified(banner)
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
 
@@ -635,10 +704,7 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   const v1Row = drawer.locator('.document-attachment', { hasText: 'Version 1' })
   await v1Row.getByRole('button', { name: /附件操作$/ }).click()
   await drawer.getByRole('button', { name: '编辑新版本', exact: true }).click()
-  await expect.poll(async () => {
-    await banner.getByRole('button', { name: '刷新状态' }).click()
-    return await banner.textContent()
-  }, { timeout: 5000 }).toContain('草稿已修改')
+  await waitForDraftModified(banner)
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
 
@@ -728,9 +794,11 @@ test('exposes and opens backup-recovered Version 1 directly by version even when
   await page.getByRole('button', { name: '我的工作空间' }).click()
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.locator('.storage-row').first().getByRole('button', { name: '更改位置' }).click()
+  await expect(page.locator('.storage-row').first()).toContainText(projectsDir)
   await page.getByRole('tab', { name: '文档编辑器' }).click()
   await mockPicker(mockEditorPath)
   await page.getByRole('button', { name: '选择程序' }).click()
+  await expect(page.locator('.editor-custom-row')).toContainText(mockEditorPath)
 
   const nav = page.getByRole('navigation', { name: '主导航' })
   await nav.getByRole('button', { name: '文件库' }).click()
@@ -757,10 +825,7 @@ test('exposes and opens backup-recovered Version 1 directly by version even when
 
   // Create V1 and save a pre-upgrade style backup at V1.
   await drawer.getByRole('button', { name: '用模板编辑' }).click()
-  await expect.poll(async () => {
-    await banner.getByRole('button', { name: '刷新状态' }).click()
-    return await banner.textContent()
-  }, { timeout: 5000 }).toContain('草稿已修改')
+  await waitForDraftModified(banner)
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
 
@@ -806,10 +871,7 @@ test('exposes and opens backup-recovered Version 1 directly by version even when
   const v1Row = v2Drawer.locator('.document-attachment', { hasText: 'Version 1' })
   await v1Row.getByRole('button', { name: /附件操作$/ }).click()
   await v2Drawer.getByRole('button', { name: '编辑新版本', exact: true }).click()
-  await expect.poll(async () => {
-    await v2Banner.getByRole('button', { name: '刷新状态' }).click()
-    return await v2Banner.textContent()
-  }, { timeout: 5000 }).toContain('草稿已修改')
+  await waitForDraftModified(v2Banner)
   await v2Banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(v2Banner).toHaveCount(0)
   await application.close()
@@ -897,11 +959,7 @@ test('exposes and opens backup-recovered Version 1 directly by version even when
   await recoveredV1Row.getByRole('button', { name: '基于 Version 1 编辑新版本', exact: true }).click()
 
   const v3Banner = recoveredDrawer.locator('.edit-session-banner')
-  await expect(v3Banner).toBeVisible()
-  await expect.poll(async () => {
-    await v3Banner.getByRole('button', { name: '刷新状态' }).click()
-    return await v3Banner.textContent()
-  }, { timeout: 5000 }).toContain('草稿已修改')
+  await waitForDraftModified(v3Banner)
   const v3Session = (await page.evaluate(() => window.workpack.snapshot())).editSessions[0]
   expect(fs.readFileSync(path.join(projectFolder, v3Session.draftPath), 'utf8')).toBe(expectedV1Content + '\nEDITED-BY-EXTERNAL-WORD')
 

@@ -88,4 +88,20 @@ HKEY_CURRENT_USER\\Software\\Kingsoft\\Office\\6.0\\Common
     expect(fallback.id).toBe('system')
     await expect(detector.resolve('wps', { preferredEditorId: 'system', customEditorPath: '' })).rejects.toThrow(/WPS Office 文字 不可用/)
   })
+
+  it('resolves valid editor executable paths for opening containing folder and rejects system or unavailable editors', async () => {
+    const onlyofficeExe = 'C:\\Program Files\\ONLYOFFICE\\DesktopEditors\\DesktopEditors.exe'
+    const customExe = 'D:\\Tools\\MyEditor.exe'
+    const detector = new EditorDetector({
+      platform: 'win32',
+      env: { ProgramFiles: 'C:\\Program Files' },
+      existsFile: value => value === onlyofficeExe || value === customExe,
+      queryRegistry: async () => null
+    })
+
+    await expect(detector.resolveExecutablePath('onlyoffice')).resolves.toBe(onlyofficeExe)
+    await expect(detector.resolveExecutablePath('custom', { preferredEditorId: 'custom', customEditorPath: customExe })).resolves.toBe(customExe)
+    await expect(detector.resolveExecutablePath('system')).rejects.toThrow(/系统默认程序没有固定安装目录/)
+    await expect(detector.resolveExecutablePath('wps')).rejects.toThrow(/找不到 WPS Office 文字 的程序位置/)
+  })
 })

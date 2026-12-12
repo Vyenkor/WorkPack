@@ -23,6 +23,7 @@ import {
   type DetectedEditor,
   type EditSession,
   type EditorPreference,
+  type ExternalLinkKind,
   type PendingFilterQuery,
   type PendingGroupBy,
   type PendingViewState,
@@ -38,7 +39,7 @@ import {
 type MainView = 'home' | 'projects' | 'pending' | 'templates' | 'project' | 'settings'
 type SettingsTab = 'storage' | 'editors'
 type PageLocation = { view: MainView; projectId: string | null }
-type ModalName = 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | null
+type ModalName = 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | null
 
 const emptySnapshot = (): Snapshot => ({ projects: [], templates: [], categories: [], pendingView: { filter: defaultPendingFilter(), groupBy: 'project' }, editSessions: [], outputs: [] })
 const snapshot = ref<Snapshot>(emptySnapshot())
@@ -46,28 +47,81 @@ const view = ref<MainView>('home')
 const settingsTabs = [{ id: 'storage', label: '存储' }, { id: 'editors', label: '文档编辑器' }] as const
 const settingsTab = ref<SettingsTab>('storage')
 const editors = ref<DetectedEditor[]>([{ id: 'system', kind: 'system', name: '系统默认程序', executablePath: null, available: true, source: 'system' }])
+const sortedEditors = computed(() => [
+  ...editors.value.filter(editor => editor.available),
+  ...editors.value.filter(editor => !editor.available)
+])
 const editorPreference = ref<EditorPreference>(defaultEditorPreference())
 const sidebarCollapsed = ref(false)
 const workspaceMenu = ref(false)
-const workspaceNews = ref(false)
 const workspaceTrigger = ref<HTMLButtonElement | null>(null)
-const newsTrigger = ref<HTMLButtonElement | null>(null)
-const newsBack = ref<HTMLButtonElement | null>(null)
-let changingWorkspaceNews = false
-function toggleWorkspaceMenu() { workspaceNews.value = false; workspaceMenu.value = !workspaceMenu.value }
+function toggleWorkspaceMenu() { workspaceMenu.value = !workspaceMenu.value }
 function closeWorkspaceMenu() { workspaceMenu.value = false; workspaceTrigger.value?.focus() }
-async function showWorkspaceNews(show: boolean) {
-  changingWorkspaceNews = true
-  workspaceNews.value = show
-  await nextTick()
-  const target = show ? newsBack.value : newsTrigger.value
-  target?.focus()
-  changingWorkspaceNews = false
-}
-function workspaceEscape() { if (workspaceNews.value) void showWorkspaceNews(false); else closeWorkspaceMenu() }
+function workspaceEscape() { closeWorkspaceMenu() }
 function workspaceFocusOut(event: FocusEvent) {
-  if (!changingWorkspaceNews && !(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) workspaceMenu.value = false
+  if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) workspaceMenu.value = false
 }
+function openNewsModal() {
+  workspaceMenu.value = false
+  clearToast()
+  modal.value = 'news'
+  modalBaseline.value = ''
+}
+async function openExternalLink(kind: ExternalLinkKind) {
+  await run(() => window.workpack.openExternalLink(kind), undefined, { readOnly: true })
+}
+const releaseHistory = [
+  {
+    version: 'v0.3.1',
+    date: '2026年11月8日',
+    summary: '迁移重试与本机记录容错',
+    items: [
+      '模板迁移支持中断后重试，保护已有文件，并改善大文件迁移时的响应。',
+      '工作空间数据丢失时可重新定位；项目和模板目录离线时仍可查看本机记录。',
+      '项目改名、事项改期和删除中断后可恢复，修正进度筛选、待办勾选、日期与空事项搜索。',
+      '优化列表加载、文件操作和菜单响应，修复长文件名、大小写改名及卸载清理问题。'
+    ]
+  },
+  {
+    version: 'v0.3.0',
+    date: '2026年11月7日',
+    summary: '浅色工作区与导航重整',
+    items: [
+      '全新浅色工作区、紧凑侧栏与统一中英文字体，支持折叠侧栏与历史前进/返回（Alt+← / Alt+→）。',
+      '工作空间菜单新增 News 与设置；程序、任务栏及安装卸载图标统一，窗口标题精简为 WorkPack。',
+      '工作台集中展示待处理文件与最近项目，点击即可打开事项抽屉；文件库支持搜索和分类筛选。',
+      '修复上传期间误关抽屉、筛选偏好连续保存、分类下拉 Esc 关闭顺序等交互问题。'
+    ]
+  },
+  {
+    version: 'v0.2.0',
+    date: '2026年11月5日',
+    summary: '文件库重构与安全存储迁移',
+    items: [
+      '文件库集中管理模板，事项支持自定义待办。',
+      '新增工作空间存储设置与安全迁移能力。',
+      '卸载时可选清理默认工作空间记录，并在工作空间菜单展示本次更新内容。',
+      '清理旧版功能残留，修复依赖中的高危漏洞。'
+    ]
+  },
+  {
+    version: 'v0.1.1',
+    date: '2026年11月4日',
+    summary: '安装包瘦身与卸载目录清理',
+    items: [
+      '安装包瘦身，卸载登记补上安装位置，卸载时自动删除变空的上级目录。'
+    ]
+  },
+  {
+    version: 'v0.1.0',
+    date: '2026年11月4日',
+    summary: '首个正式版本发布',
+    items: [
+      '提供项目、事项抽屉、待处理筛选分组与 Windows 标准安装包（可选安装目录、桌面快捷方式与卸载器）。',
+      '建立桌面端界面规范与图标体系，确立导航、顶栏和主内容三块一级工作区布局。'
+    ]
+  }
+] as const
 const storageLocations = ref<StorageLocations>({ project: '', template: '', workspace: '' })
 const storageNotice = ref('')
 const unavailableStorage = ref<(keyof StorageLocations)[]>([])
@@ -123,7 +177,6 @@ const filteredLibrary = computed(() => snapshot.value.templates.filter(file =>
 const selectedCategory = computed(() => snapshot.value.categories.find(category => category.id === libraryCategory.value))
 function categoryName(id: string | null) { return snapshot.value.categories.find(category => category.id === id)?.name ?? '未分类' }
 function templateStatus(file: Template) { return !file.assets.length ? '未导入' : file.assets.every(asset => asset.exists) ? '可用' : '失效' }
-function shortPath(value: string) { const separator = value.includes('\\') ? '\\' : '/'; const parts = value.split(/[\\/]/); return parts.length > 3 ? `…${separator}${parts.slice(-3).join(separator)}` : value }
 async function copyPath(value: string) {
   try { await window.workpack.copyPath(value); showToast('路径已复制') }
   catch { showToast('无法复制路径，请重试', 'error') }
@@ -179,10 +232,15 @@ const modal = ref<ModalName>(null)
 const toast = ref({ visible: false, message: '', tone: 'success' as 'success' | 'error' })
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 const modalCard = ref<HTMLElement | null>(null)
+const modalFeedback = ref<HTMLElement | null>(null)
 const modalBaseline = ref('')
 
 const projectForm = reactive({ id: '', name: '', customer: '', contact: '', owner: '', note: '', directoryPath: '' })
 const eventForm = reactive({ id: '', projectId: '', templateIds: [] as string[], name: '', date: localDateInput(), owner: '' })
+const linkedEventTemplates = computed(() => {
+  const project = snapshot.value.projects.find(project => project.id === eventForm.projectId)
+  return new Set(project?.events.find(event => event.id === eventForm.id)?.templateIds)
+})
 const templateForm = reactive({ id: '', name: '', purpose: '', categoryId: '' })
 const categoryForm = reactive({ id: '', name: '' })
 const taskForm = reactive({ itemId: '', name: '' })
@@ -296,6 +354,11 @@ function clearToast() {
   if (toastTimer) clearTimeout(toastTimer)
   toast.value.visible = false
 }
+function dismissError() {
+  clearToast()
+  if (modal.value) focusModal()
+  else if (drawerOpen.value) focusDrawer()
+}
 function confirmDiscardUnsaved() { return window.confirm('有未保存修改，关闭？') }
 function requestCloseModal() {
   if (busy.value) return
@@ -304,7 +367,7 @@ function requestCloseModal() {
   modal.value = null
 }
 function focusableElements(root: HTMLElement | null) {
-  return Array.from(root?.querySelectorAll<HTMLElement>('button:enabled, input:enabled, textarea:enabled, select:enabled, [tabindex]:not([tabindex="-1"])') ?? [])
+  return Array.from(root?.querySelectorAll<HTMLElement>('button:enabled, input:enabled, textarea:enabled, select:enabled, summary, [tabindex]:not([tabindex="-1"])') ?? [])
 }
 function trapTab(event: KeyboardEvent, root: HTMLElement | null) {
   const elements = focusableElements(root)
@@ -397,6 +460,7 @@ function showToast(message: string, tone: 'success' | 'error' = 'success') {
   if (toastTimer) clearTimeout(toastTimer)
   toast.value = { visible: true, message, tone }
   if (tone === 'success') toastTimer = setTimeout(() => { toast.value.visible = false }, 3000)
+  else if (modal.value) nextTick(() => modalFeedback.value?.scrollIntoView({ block: 'nearest' }))
 }
 function formatDate(date: string) {
   const value = new Date(`${date}T00:00:00`)
@@ -513,7 +577,10 @@ function openEventModal(project = activeProject.value, event?: BusinessEvent) { 
 async function saveEvent() {
   if (!eventForm.name.trim() || (!eventForm.id && !eventForm.templateIds.length) || !eventForm.owner.trim()) { showToast('请填写事项名称、选择文件并填写经办人', 'error'); return }
   const saved = eventForm.id
-    ? await run(() => window.workpack.updateEvent({ id: eventForm.id, projectId: eventForm.projectId, name: eventForm.name, date: eventForm.date, owner: eventForm.owner }), '已保存')
+    ? await run(() => window.workpack.updateEvent({
+        id: eventForm.id, projectId: eventForm.projectId, name: eventForm.name, date: eventForm.date, owner: eventForm.owner,
+        addTemplateIds: eventForm.templateIds.filter(id => !linkedEventTemplates.value.has(id))
+      }), '已保存')
     : await run(() => window.workpack.createLibraryEvent({ projectId: eventForm.projectId, templateIds: [...eventForm.templateIds], name: eventForm.name, date: eventForm.date, owner: eventForm.owner }), '已保存')
   if (!saved) return
   modal.value = null
@@ -688,6 +755,10 @@ async function clearCustomEditor() {
   }
 }
 
+async function openEditorFolder(editorId: string) {
+  await run(() => window.workpack.openEditorFolder(editorId), undefined, { readOnly: true })
+}
+
 function upsertEditSession(session: EditSession) {
   const index = snapshot.value.editSessions.findIndex(entry => entry.id === session.id)
   if (index >= 0) snapshot.value.editSessions[index] = session
@@ -761,6 +832,9 @@ async function editOutputNewVersion(row: OutputLibraryRow) {
 async function reopenEditSession(sessionId: string, editorId?: string) {
   await run(() => window.workpack.reopenEditSession({ sessionId, editorId }), undefined, { readOnly: true })
 }
+async function openEditSessionFolder(sessionId: string) {
+  await run(() => window.workpack.openEditSessionFolder(sessionId), undefined, { readOnly: true })
+}
 async function refreshEditSession(sessionId: string) {
   const updated = await run(() => window.workpack.refreshEditSession(sessionId), undefined, { readOnly: true })
   if (updated && typeof updated === 'object') upsertEditSession(updated)
@@ -796,7 +870,9 @@ let unsubscribeEditSession: (() => void) | null = null
 watch(modal, value => {
   if (value) {
     const active = document.activeElement as HTMLElement | null
-    modalOrigin = active?.closest('.action-menu')?.querySelector<HTMLButtonElement>('.menu-trigger') ?? active
+    modalOrigin = active?.closest('.action-menu')?.querySelector<HTMLButtonElement>('.menu-trigger')
+      ?? active?.closest('.workspace-control')?.querySelector<HTMLButtonElement>('.workspace-switch')
+      ?? active
     focusModal()
   }
   else {
@@ -846,23 +922,16 @@ onBeforeUnmount(() => {
 <template>
   <div class="app-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
     <nav class="sidebar-tools" aria-label="页面导航" :inert="drawerOpen || Boolean(modal)">
-      <button class="icon-button sidebar-toggle" type="button" :aria-label="sidebarCollapsed ? '展开侧栏' : '折叠侧栏'" :title="sidebarCollapsed ? '展开侧栏' : '折叠侧栏'" aria-controls="workspace-sidebar" :aria-expanded="!sidebarCollapsed" @click="toggleSidebar"><UiIcon name="sidebar" /></button>
+      <button class="icon-button sidebar-toggle" type="button" :aria-label="sidebarCollapsed ? '展开侧栏' : '折叠侧栏'" :title="sidebarCollapsed ? '展开侧栏' : '折叠侧栏'" aria-controls="workspace-sidebar" :aria-expanded="!sidebarCollapsed" @click="toggleSidebar"><UiIcon :name="sidebarCollapsed ? 'sidebar-collapsed' : 'sidebar'" /></button>
       <button class="icon-button" type="button" aria-label="返回上一步" title="返回上一步（Alt+←）" :disabled="previousPageIndex < 0 || busy || loading" @click="travelPage(-1)"><UiIcon name="back" /></button>
       <button class="icon-button" type="button" aria-label="前进一步" title="前进一步（Alt+→）" :disabled="nextPageIndex < 0 || busy || loading" @click="travelPage(1)"><UiIcon name="forward" /></button>
     </nav>
     <aside v-show="!sidebarCollapsed" id="workspace-sidebar" class="sidebar" :inert="drawerOpen || Boolean(modal)">
       <div class="workspace-control" @focusout="workspaceFocusOut">
-        <button ref="workspaceTrigger" type="button" class="workspace-switch" aria-controls="workspace-menu" :aria-expanded="workspaceMenu" @click="toggleWorkspaceMenu" @keydown.esc.stop.prevent="closeWorkspaceMenu"><span class="workspace-avatar">W</span><span>我的工作空间</span><UiIcon name="chevron-down" /></button>
-        <div v-if="workspaceMenu" id="workspace-menu" class="workspace-popover" :class="{ 'news-view': workspaceNews }" @click.stop @keydown.esc.stop.prevent="workspaceEscape">
-          <template v-if="!workspaceNews">
-            <button ref="newsTrigger" type="button" @click="showWorkspaceNews(true)"><UiIcon name="file" /><span>News</span><UiIcon name="forward" class="submenu-arrow" /></button>
-            <button type="button" @click="go('settings')"><UiIcon name="settings" />设置</button>
-          </template>
-          <section v-else class="whats-new" aria-label="最近更新">
-            <div class="news-heading"><button ref="newsBack" type="button" class="icon-button" aria-label="返回工作空间菜单" @click="showWorkspaceNews(false)"><UiIcon name="back" /></button><h3>最近更新</h3></div>
-            <time datetime="2026-11-08">2026年11月8日</time>
-            <ul><li>模板迁移支持中断后重试</li><li>工作空间丢失时可重新定位</li><li>修复文件进度与待办状态</li><li>加快列表加载与文件操作</li></ul>
-          </section>
+        <button ref="workspaceTrigger" type="button" class="workspace-switch" aria-controls="workspace-menu" :aria-expanded="workspaceMenu" @click="toggleWorkspaceMenu" @keydown.esc.stop.prevent="closeWorkspaceMenu"><span class="workspace-name">我的工作空间</span><UiIcon name="chevrons-up-down" /></button>
+        <div v-if="workspaceMenu" id="workspace-menu" class="workspace-popover" @click.stop @keydown.esc.stop.prevent="workspaceEscape">
+          <button type="button" @click="openNewsModal"><UiIcon name="news" /><span>News</span></button>
+          <button type="button" @click="go('settings')"><UiIcon name="settings" /><span>设置</span></button>
         </div>
       </div>
       <nav class="nav" aria-label="主导航">
@@ -961,30 +1030,37 @@ onBeforeUnmount(() => {
                 @click="settingsTab = tab.id">{{ tab.label }}</button>
             </div>
             <div v-if="settingsTab === 'storage'" id="settings-panel-storage" role="tabpanel" aria-labelledby="settings-tab-storage" class="settings-content"><div v-if="storageNotice" class="warning-banner" role="status"><UiIcon name="warning" /><span>{{ storageNotice }}</span></div><div v-for="location in storageKinds" :key="location.key" class="storage-row"><h2>{{ location.label }}<span v-if="unavailableStorage.includes(location.key)" class="availability warning"><i></i>当前不可用</span></h2><div class="storage-control"><div class="path-field"><span :title="storageLocations[location.key]">{{ storageLocations[location.key] }}</span><button class="icon-button" :aria-label="`复制${location.label}`" :disabled="!storageLocations[location.key]" @click="copyPath(storageLocations[location.key])"><UiIcon name="copy" /></button></div><button class="button secondary" :disabled="busy" @click="chooseStorage(location.key)">更改位置</button></div></div>
-              <div class="migration-notice"><UiIcon name="info" /><div><strong>更换位置前请留意</strong><p>更换后，原目录仍会保留数据文件。迁回原目录前，需要先处理旧数据文件。</p><details><summary>查看迁移说明<UiIcon name="back" /></summary><p>更换位置后会保留原目录中的 workpack-v3.sqlite。迁回原目录前，请先备份并移走该文件及同名的 -wal、-shm 文件，再选择原目录。</p></details></div></div>
+              <div class="migration-notice"><UiIcon name="info" /><div><strong>工作空间数据迁移</strong><p>迁移会保留原数据。迁回前，请先备份并移走原目录中的 workpack-v3.sqlite 及同名的 -wal、-shm 文件。</p></div></div>
             </div>
             <div v-else id="settings-panel-editors" role="tabpanel" aria-labelledby="settings-tab-editors" class="settings-content">
               <div class="editor-settings-header">
                 <h2>默认文档编辑器</h2>
-                <button class="button secondary small" :disabled="busy" @click="loadEditors(true)">重新检测</button>
+                <button class="button secondary" :disabled="busy" @click="loadEditors(true)">重新检测</button>
               </div>
               <div class="editor-list" role="radiogroup" aria-label="选择默认文档编辑器">
-                <label v-for="editor in editors" :key="editor.id" class="editor-option" :class="{ selected: editorPreference.preferredEditorId === editor.id, unavailable: !editor.available }">
-                  <input type="radio" name="preferred-editor" :value="editor.id" :checked="editorPreference.preferredEditorId === editor.id" :disabled="busy || !editor.available" @change="selectPreferredEditor(editor.id)">
-                  <div class="editor-option-main">
+                <div v-for="editor in sortedEditors" :key="editor.id" class="editor-option" :class="{ selected: editorPreference.preferredEditorId === editor.id, unavailable: !editor.available }">
+                  <label class="editor-option-select">
+                    <input type="radio" name="preferred-editor" :value="editor.id" :checked="editorPreference.preferredEditorId === editor.id" :disabled="busy || !editor.available" @change="selectPreferredEditor(editor.id)">
                     <div class="editor-option-title">
                       <strong>{{ editor.name }}</strong>
                       <span class="availability" :class="{ ok: editor.available, warning: !editor.available }"><i></i>{{ editor.kind === 'system' ? '按文件类型打开' : editor.available ? '可用' : '未检测到' }}</span>
                     </div>
-                    <span v-if="editor.executablePath" class="editor-option-path" :title="editor.executablePath">{{ editor.executablePath }}</span>
-                  </div>
-                </label>
+                  </label>
+                  <button
+                    v-if="editor.available && editor.executablePath"
+                    type="button"
+                    class="link editor-option-folder"
+                    :title="editor.executablePath"
+                    :disabled="busy"
+                    @click="openEditorFolder(editor.id)"
+                  ><UiIcon name="project" />打开所在文件夹</button>
+                </div>
               </div>
               <div class="editor-custom-row">
                 <h2>自定义编辑器</h2>
                 <div class="storage-control">
                   <div class="path-field">
-                    <span :title="editorPreference.customEditorPath || '未选择编辑器程序'">{{ editorPreference.customEditorPath || '未选择编辑器程序' }}</span>
+                    <span :class="{ 'is-placeholder': !editorPreference.customEditorPath }" :title="editorPreference.customEditorPath || '未选择编辑器程序'">{{ editorPreference.customEditorPath || '未选择编辑器程序' }}</span>
                     <button v-if="editorPreference.customEditorPath" class="icon-button" aria-label="复制自定义编辑器路径" @click="copyPath(editorPreference.customEditorPath)"><UiIcon name="copy" /></button>
                   </div>
                   <button class="button secondary" :disabled="busy" @click="chooseCustomEditor">选择程序</button>
@@ -1000,7 +1076,7 @@ onBeforeUnmount(() => {
             <div v-if="!activeProject.folderExists" class="warning-banner"><UiIcon name="warning" /><span>项目目录不可用</span><button class="button secondary small" @click="relocateProject(activeProject)">重新定位</button></div>
             <div class="project-overview-grid"><article><span>整体资料进度</span><strong>{{ projectProgress(activeProject).percent }}%</strong><div class="progress-track"><i :style="{ width: `${projectProgress(activeProject).percent}%` }"></i></div></article><article><span>文件清单</span><strong>{{ activeProject.events.reduce((total, event) => total + event.items.length, 0) }} 个</strong></article><article><span>业务事项</span><strong>{{ activeProject.events.length }} 个</strong></article></div>
             <div class="project-body"><div class="event-list-section" tabindex="-1"><div class="section-heading"><div class="title-with-count"><h2>业务事项</h2><span class="count-badge">{{ activeProject.events.length }}</span></div><button class="button primary" @click="openEventModal(activeProject)"><UiIcon name="plus" />新建事项</button></div><div v-if="!activeProject.events.length" class="empty"><UiIcon name="event" class="empty-icon" /><h3>从第一件事项开始</h3></div><div v-else class="event-cards"><article v-for="event in activeProject.events" :key="event.id" class="event-card" tabindex="0" role="button" @click="openEvent(activeProject, event)" @keydown.enter.prevent="openEvent(activeProject, event)" @keydown.space.prevent="openEvent(activeProject, event)"><div class="event-card-head"><UiIcon name="event" /><h3>{{ event.name }}</h3><span class="tag" :class="eventPending(event) || !event.items.length ? 'orange' : 'green'">{{ eventPending(event) || !event.items.length ? '未完成' : '已完成' }}</span></div><div class="event-card-meta"><span>{{ formatDate(event.date) }}</span><span>{{ event.owner }}</span><span>{{ event.items.length }} 个文件</span></div><div class="progress-meta"><div class="progress-track"><i :style="{ width: `${eventProgress(event).percent}%` }"></i></div><strong>{{ eventProgress(event).percent }}%</strong></div></article></div></div>
-              <aside class="project-folder"><div class="section-heading"><h2>项目文件夹</h2></div><div class="folder-name"><UiIcon name="project" /><strong>{{ activeProject.name }}</strong></div><span class="availability" :class="activeProject.folderExists ? 'ok' : 'warning'"><i></i>{{ activeProject.folderExists ? '目录可访问' : '目录不可用' }}</span><div class="path-field"><span :title="activeProject.folder">{{ shortPath(activeProject.folder) }}</span><button class="icon-button" aria-label="复制项目路径" @click="copyPath(activeProject.folder)"><UiIcon name="copy" /></button></div><button class="button secondary" @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button></aside>
+              <aside class="project-folder"><div class="section-heading"><h2>项目文件夹</h2></div><div class="folder-name"><UiIcon name="project" /><strong>{{ activeProject.name }}</strong></div><span class="availability" :class="activeProject.folderExists ? 'ok' : 'warning'"><i></i>{{ activeProject.folderExists ? '目录可访问' : '目录不可用' }}</span><button class="button secondary" :title="activeProject.folder" @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button></aside>
             </div>
           </section>
 
@@ -1011,14 +1087,42 @@ onBeforeUnmount(() => {
 
     <div v-if="drawerOpen && activeProject && activeEvent" ref="drawerCard" class="event-drawer" role="dialog" aria-modal="true" aria-labelledby="event-drawer-title" :aria-hidden="modal ? 'true' : undefined" tabindex="-1" @keydown="handleDrawerKeydown">
       <div class="event-detail">
-        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p>{{ formatDate(activeEvent.date) }} · {{ activeEvent.owner }}</p></div><div class="event-progress-large"><strong>{{ eventProgress(activeEvent).percent }}%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><div class="checklist-heading"><div><h3>文件清单</h3></div><div class="heading-actions"><button class="button primary small" @click="openItemModal(activeEvent)"><UiIcon name="plus" />添加文件项</button></div></div><ItemChecklist :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @upload="importAttachments" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
+        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p>{{ formatDate(activeEvent.date) }} · {{ activeEvent.owner }}</p></div><div class="event-progress-large"><strong>{{ eventProgress(activeEvent).percent }}%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><div class="checklist-heading"><div><h3>文件清单</h3></div><div class="heading-actions"><button class="button primary small" @click="openItemModal(activeEvent)"><UiIcon name="plus" />添加文件项</button></div></div><ItemChecklist :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @upload="importAttachments" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
       </div>
     </div>
 
-    <div v-if="modal" class="modal-backdrop" @click.self="requestCloseModal"><section aria-labelledby="modal-title" ref="modalCard" class="modal-card" :class="{ 'modal-wide': modal === 'event' || modal === 'item' }" role="dialog" aria-modal="true" tabindex="-1" @keydown="handleModalKeydown">
+    <div v-if="modal" class="modal-backdrop" :class="{ 'news-backdrop': modal === 'news' }" @click.self="requestCloseModal"><section aria-labelledby="modal-title" ref="modalCard" class="modal-card" :class="{ 'modal-wide': modal === 'event' || modal === 'item', 'news-modal': modal === 'news' }" role="dialog" aria-modal="true" tabindex="-1" @keydown="handleModalKeydown">
       <template v-if="modal === 'project'"><div class="modal-heading"><div><h2 id="modal-title">{{ projectForm.id ? '编辑项目' : '新建项目' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveProject"><fieldset class="form-grid" :disabled="busy"><label>项目名称<input v-model="projectForm.name" required maxlength="100"></label><label>客户名称<input v-model="projectForm.customer" required maxlength="100"></label><label>负责人<input v-model="projectForm.owner" required maxlength="100"></label><label>联系方式<input v-model="projectForm.contact" maxlength="4000"></label><label class="full-width">项目备注<textarea v-model="projectForm.note" rows="3" maxlength="4000"></textarea></label><div class="full-width folder-picker"><div><span class="form-label">项目存储位置</span><span class="selected-path" :title="storageLocations.project">{{ projectForm.id ? projectForm.directoryPath : storageLocations.project }}</span></div></div><div class="modal-actions"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">{{ busy ? '保存中…' : '保存' }}</button></div></fieldset></form></template>
 
-      <template v-else-if="modal === 'event'"><div class="modal-heading"><div><h2 id="modal-title">{{ eventForm.id ? '编辑业务事项' : '新建业务事项' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveEvent"><fieldset class="form-grid" :disabled="busy"><label class="full-width">事项名称<input v-model="eventForm.name" required maxlength="100"></label><fieldset class="full-width"><legend>需要的模板文件</legend><div class="template-checks"><label v-for="file in snapshot.templates" :key="file.id" class="template-check"><input v-model="eventForm.templateIds" type="checkbox" :value="file.id" :disabled="Boolean(eventForm.id)"><span class="template-icon"><UiIcon name="file" /></span><span><strong>{{ file.name }}</strong><small v-if="file.purpose">{{ file.purpose }}</small></span></label><span v-if="!snapshot.templates.length" class="form-help">请先在文件库添加模板。</span></div></fieldset><label>日期<input v-model="eventForm.date" required type="date"></label><label>经办人<input v-model="eventForm.owner" required maxlength="100"></label><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">{{ busy ? '保存中…' : eventForm.id ? '保存' : '创建' }}</button></div></fieldset></form></template>
+      <template v-else-if="modal === 'event'">
+        <div class="modal-heading">
+          <h2 id="modal-title">{{ eventForm.id ? '编辑业务事项' : '新建业务事项' }}</h2>
+          <button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button>
+        </div>
+        <form @submit.prevent="saveEvent">
+          <fieldset class="form-grid" :disabled="busy">
+            <label class="full-width">事项名称<input v-model="eventForm.name" required maxlength="100"></label>
+            <fieldset class="full-width">
+              <legend>{{ eventForm.id ? '模板文件' : '需要的模板文件' }}</legend>
+              <p v-if="eventForm.id && snapshot.templates.length" class="form-help template-help">勾选需要补加的模板。已加入的文件项在事项清单中管理。</p>
+              <div class="template-checks">
+                <label v-for="file in snapshot.templates" :key="file.id" class="template-check">
+                  <input v-model="eventForm.templateIds" type="checkbox" :value="file.id" :disabled="linkedEventTemplates.has(file.id)">
+                  <span class="template-icon"><UiIcon name="file" /></span>
+                  <span><strong>{{ file.name }}</strong><small v-if="file.purpose">{{ file.purpose }}</small></span>
+                </label>
+                <span v-if="!snapshot.templates.length" class="form-help">请先在文件库添加模板。</span>
+              </div>
+            </fieldset>
+            <label>日期<input v-model="eventForm.date" required type="date"></label>
+            <label>经办人<input v-model="eventForm.owner" required maxlength="100"></label>
+            <div class="modal-actions full-width">
+              <button type="button" class="button secondary" @click="requestCloseModal">取消</button>
+              <button type="submit" class="button primary" :disabled="busy">{{ busy ? '保存中…' : eventForm.id ? '保存' : '创建' }}</button>
+            </div>
+          </fieldset>
+        </form>
+      </template>
 
       <template v-else-if="modal === 'template'"><div class="modal-heading"><div><h2 id="modal-title">{{ templateForm.id ? '编辑文件模板' : '添加文件模板' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveTemplate"><fieldset class="form-grid" :disabled="busy"><label class="full-width">文件名称<input v-model="templateForm.name" required maxlength="100"></label><label class="full-width">用途说明<textarea v-model="templateForm.purpose" rows="3" maxlength="4000"></textarea></label><label class="full-width">分类<select v-model="templateForm.categoryId"><option value="">未分类</option><option v-for="category in snapshot.categories ?? []" :key="category.id" :value="category.id">{{ category.name }}</option></select></label><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">保存</button></div></fieldset></form></template>
       <template v-else-if="modal === 'category'"><div class="modal-heading"><div><h2 id="modal-title">{{ categoryForm.id ? '编辑分类' : '新建分类' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveCategory"><fieldset class="form-grid" :disabled="busy"><label class="full-width">分类名称<input v-model="categoryForm.name" required maxlength="100"></label><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">保存</button></div></fieldset></form></template>
@@ -1027,8 +1131,97 @@ onBeforeUnmount(() => {
       <template v-else-if="modal === 'item'"><div class="modal-heading"><div><h2 id="modal-title">{{ itemForm.id ? '编辑清单项' : '添加文件项' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveItem"><fieldset class="form-grid" :disabled="busy"><label class="full-width">文件名称<input v-model="itemForm.name" required maxlength="100"></label><label class="full-width">文件说明<textarea v-model="itemForm.note" rows="3" maxlength="4000"></textarea></label><div class="modal-actions"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">{{ busy ? '保存中…' : '保存' }}</button></div></fieldset></form></template>
 
       <template v-else-if="modal === 'templateEdit'"><div class="modal-heading"><div><h2 id="modal-title">用模板新建草稿</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="submitTemplateEditModal"><fieldset class="form-grid" :disabled="busy"><label class="full-width">模板名称<input :value="templateEditForm.templateName" readonly></label><label>项目<select v-model="templateEditForm.projectId" required><option v-for="project in templateEditProjects" :key="project.id" :value="project.id">{{ project.name }}</option></select></label><label>事项<select v-model="templateEditForm.eventId" required><option v-for="event in templateEditEvents" :key="event.id" :value="event.id">{{ event.name }}（{{ event.date }}）</option></select></label><label>编辑器<select v-model="templateEditForm.editorId"><option v-for="editor in availableEditors" :key="editor.id" :value="editor.id">{{ editor.name }}</option></select></label><label>产出文件名<input v-model="templateEditForm.fileName" maxlength="255" placeholder="默认使用模板文件名"></label><p class="full-width form-help">重命名时请保留原扩展名。</p><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">{{ busy ? '打开中…' : '创建并打开草稿' }}</button></div></fieldset></form></template>
+
+      <template v-else-if="modal === 'news'">
+        <div class="news-modal-head">
+          <div class="news-modal-title">
+            <UiIcon name="news" />
+            <h2 id="modal-title">更新动态</h2>
+          </div>
+          <button type="button" class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button>
+        </div>
+        <div class="news-modal-body">
+          <section class="news-section" aria-label="项目与下载">
+            <div class="news-section-head">
+              <h3>项目与下载</h3>
+            </div>
+            <div class="news-card">
+              <div class="news-link-row">
+                <div class="news-link-meta">
+                  <strong>GitHub 仓库</strong>
+                  <span>https://github.com/Vyenkor/WorkPack</span>
+                </div>
+                <button type="button" class="button secondary small" :disabled="busy" @click="openExternalLink('repo')"><UiIcon name="external" />前往仓库</button>
+              </div>
+              <div class="news-link-row">
+                <div class="news-link-meta">
+                  <strong>最新版本</strong>
+                  <span>https://github.com/Vyenkor/WorkPack/releases/latest</span>
+                </div>
+                <button type="button" class="button primary small" :disabled="busy" @click="openExternalLink('releases')"><UiIcon name="external" />查看最新版</button>
+              </div>
+            </div>
+          </section>
+          <section class="news-section whats-new" aria-label="本次更新">
+            <div class="news-section-head">
+              <h3>本次更新</h3>
+              <time datetime="2026-12-11">2026年12月11日</time>
+            </div>
+            <div class="news-card">
+              <ul>
+                <li>
+                  <strong>外部文档编辑与草稿保护</strong>
+                  <p>支持调用本机 Word、WPS、ONLYOFFICE 或自定义程序编辑项目草稿，自动识别占用与另存件，并可一键打开草稿文件夹。</p>
+                </li>
+                <li>
+                  <strong>产出文件库与版本追踪</strong>
+                  <p>保存草稿自动登记为可筛选的项目产出，支持在文件库按项目、事项和文件名检索并直达打开。</p>
+                </li>
+                <li>
+                  <strong>历史版本保护与原件找回</strong>
+                  <p>已登记版本以隔离只读副本打开，支持基于历史版本编辑新版本、人工误关联撤回以及按校验值从备份找回原件。</p>
+                </li>
+                <li>
+                  <strong>界面与路径交互精简</strong>
+                  <p>优化草稿卡片、编辑器设置与更新动态弹窗排版，去掉冗长路径文本，提供直达文件夹入口。</p>
+                </li>
+              </ul>
+            </div>
+          </section>
+          <section class="news-section news-history" aria-label="历史版本">
+            <div class="news-section-head">
+              <h3>历史版本</h3>
+              <span>共 {{ releaseHistory.length }} 个版本</span>
+            </div>
+            <div class="news-card">
+              <details v-for="release in releaseHistory" :key="release.version" class="news-release">
+                <summary class="news-release-summary">
+                  <span class="news-release-title">
+                    <span class="tag neutral">{{ release.version }}</span>
+                    <strong>{{ release.summary }}</strong>
+                  </span>
+                  <span class="news-release-meta">
+                    <time>{{ release.date }}</time>
+                    <UiIcon name="chevron-down" class="news-release-chevron" />
+                  </span>
+                </summary>
+                <ul class="news-release-items">
+                  <li v-for="(item, index) in release.items" :key="index">{{ item }}</li>
+                </ul>
+              </details>
+            </div>
+          </section>
+        </div>
+      </template>
+      <div ref="modalFeedback" class="modal-feedback"></div>
     </section></div>
-    <footer class="app-footer" aria-hidden="true"><span class="footer-emblem"><img :src="workpackLogo" alt=""></span></footer>
-    <div v-if="toast.visible" class="toast" :class="toast.tone" :role="toast.tone === 'error' ? 'alert' : 'status'"><span><UiIcon :name="toast.tone === 'success' ? 'check' : 'error'" /></span>{{ toast.message }}<button v-if="toast.tone === 'error'" class="toast-close" aria-label="关闭错误提示" @click="clearToast"><UiIcon name="close" /></button></div>
+    <footer class="app-footer" aria-hidden="true"><span class="footer-emblem"><img :src="workpackLogo" width="433" height="120" alt=""></span></footer>
+    <Teleport :to="modalFeedback ?? 'body'" :disabled="!modalFeedback || toast.tone !== 'error'">
+      <div v-if="toast.visible" class="toast" :class="toast.tone" :role="toast.tone === 'error' ? 'alert' : 'status'">
+        <UiIcon :name="toast.tone === 'success' ? 'check' : 'error'" />
+        <span class="toast-message">{{ toast.message }}</span>
+        <button v-if="toast.tone === 'error'" class="toast-close" aria-label="关闭错误提示" @click="dismissError"><UiIcon name="close" /></button>
+      </div>
+    </Teleport>
   </div>
 </template>

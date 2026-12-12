@@ -19,7 +19,7 @@ test.afterEach(async () => {
   if (root && path.basename(root).startsWith('workpack-ui-')) fs.rmSync(root, { recursive: true, force: true })
 })
 
-async function createEvent() {
+async function createEvent(extraTemplates: string[] = []) {
   const projects = path.join(root, 'projects')
   fs.mkdirSync(projects)
   await application.evaluate(({ dialog }, folder) => {
@@ -31,12 +31,15 @@ async function createEvent() {
   await expect(page.locator('.storage-row').first()).toContainText(projects)
 
   const nav = page.getByRole('navigation', { name: '主导航' })
+  await page.evaluate(async names => {
+    for (const name of names) await window.workpack.saveLibraryFile({ name, purpose: '核对资料', categoryId: null })
+  }, extraTemplates)
   await nav.getByRole('button', { name: '文件库' }).click()
   await page.getByRole('button', { name: '添加文件模板' }).click()
   await page.getByRole('textbox', { name: '文件名称' }).fill('发货清单')
   await page.getByRole('textbox', { name: '用途说明' }).fill('核对货物')
   await page.locator('.modal-card button[type="submit"]').click()
-  await expect(page.locator('.library-table tbody tr')).toHaveCount(1)
+  await expect(page.locator('.library-table tbody tr')).toHaveCount(1 + extraTemplates.length)
 
   await nav.getByRole('button', { name: '项目', exact: true }).click()
   await page.getByRole('button', { name: '新建项目' }).first().click()
@@ -47,7 +50,7 @@ async function createEvent() {
   await expect(page.locator('.project-detail h1')).toHaveText('抽屉项目')
   await page.getByRole('button', { name: '新建事项' }).first().click()
   await page.getByRole('textbox', { name: '事项名称' }).fill('第一批')
-  await page.locator('.template-check input').first().check()
+  await page.getByRole('checkbox', { name: /发货清单/ }).check()
   await page.locator('.modal-card button[type="submit"]').click()
 }
 
@@ -73,6 +76,56 @@ test('event drawer shows an independent checklist and keeps the project page', a
   await page.locator('.pending-row').click()
   await expect(drawer).toBeVisible()
   await expect(page.locator('.content-shell h1')).toHaveText('待处理')
+})
+
+test('a matter can add a missed template and rename by mouse, including after a long save error', async () => {
+  await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
+  await createEvent(['签收表', ...Array.from({ length: 12 }, (_, i) => `备选模板 ${i + 1}`)])
+  await page.getByRole('button', { name: '返回事项' }).click()
+  await page.locator('.event-card').click()
+
+  const drawer = page.locator('.event-drawer')
+  await drawer.locator('.event-actions').getByRole('button', { name: '编辑', exact: true }).click()
+  const modal = page.getByRole('dialog', { name: '编辑业务事项' })
+  const name = modal.getByRole('textbox', { name: '事项名称' })
+  const existing = modal.getByRole('checkbox', { name: /发货清单/ })
+  const added = modal.getByRole('checkbox', { name: /签收表/ })
+  await expect(existing).toBeChecked()
+  await expect(existing).toBeDisabled()
+  await added.click()
+  await expect(added).toBeChecked()
+  await name.click()
+  await expect(name).toBeFocused()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('第二批交付')
+  await expect(name).toHaveValue('第二批交付')
+
+  await application.evaluate(({ ipcMain }) => {
+    const channel = 'workpack:updateEvent'
+    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...args: unknown[]) => unknown> })._invokeHandlers
+    const original = handlers.get(channel)!
+    ipcMain.removeHandler(channel)
+    ipcMain.handleOnce(channel, () => {
+      ipcMain.handle(channel, original)
+      return { ok: false, error: '事项文件暂时无法访问，请检查文件位置后重试。'.repeat(8) }
+    })
+  })
+  const save = modal.getByRole('button', { name: '保存', exact: true })
+  await save.click()
+  await expect(modal.getByRole('alert')).toContainText('事项文件暂时无法访问')
+  await expect(name).toHaveValue('第二批交付')
+  await expect(added).toBeChecked()
+  await modal.getByRole('button', { name: '取消', exact: true }).click({ trial: true })
+  await modal.getByRole('button', { name: '关闭错误提示' }).click()
+  await expect(modal.getByRole('alert')).toHaveCount(0)
+  await expect(name).toBeFocused()
+  await save.click()
+  await expect(modal).toHaveCount(0)
+  await expect(drawer.locator('#event-drawer-title')).toHaveText('第二批交付')
+  await expect(drawer.locator('.document-card')).toHaveCount(2)
+  await expect(drawer.locator('.document-card').filter({ hasText: '签收表' })).toContainText('准备文件')
+  await page.getByRole('button', { name: '返回事项' }).click()
+  await expect(page.locator('.event-card')).toContainText('第二批交付')
 })
 
 test('a matter remains editable after its last template item is removed', async () => {

@@ -50,6 +50,53 @@ describe('file library and event checklists', () => {
     } finally { service.close(); fs.rmSync(root, { recursive: true, force: true }) }
   })
 
+  it('adds missed templates when editing a matter and rolls back file copies and date changes on failure', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-library-'))
+    const projects = path.join(root, 'projects')
+    fs.mkdirSync(projects)
+    const service = new WorkPackService(path.join(root, 'data'), undefined, { projectRoot: projects })
+    try {
+      const names = ['原模板', '补选模板', '失效模板']
+      for (const name of names) service.saveLibraryFile({ name, purpose: '核对货物' })
+      const templates = service.snapshot().templates
+      const [original, added, broken] = names.map(name => templates.find(template => template.name === name)!)
+      for (const template of [original, added, broken]) {
+        const source = path.join(root, `${template.name}.docx`)
+        fs.writeFileSync(source, template.name)
+        service.importLibraryFile(template.id, [source])
+      }
+      const projectId = service.saveProject({ name: '项目甲', customer: '客户', contact: '', owner: '张三', note: '' })
+      const eventId = service.createLibraryEvent({ projectId, templateIds: [original.id], name: '发货', date: '2026-11-04', owner: '张三' })
+      const getEvent = () => service.snapshot().projects[0].events[0]
+      const originalItem = getEvent().items[0]
+      service.setDocumentTaskDone({ id: originalItem.tasks[0].id, done: true })
+      const folder = service.projectPath(projectId)
+      const previousDir = path.join(folder, '事项', `2026-11-04_${eventId}`)
+      const newDir = path.join(folder, '事项', `2026-11-05_${eventId}`)
+      const brokenAsset = service.snapshot().templates.find(template => template.id === broken.id)!.assets[0]
+      fs.unlinkSync(path.join(service.templateRoot, brokenAsset.path))
+      const update = { id: eventId, projectId, name: '补齐后的发货', owner: '李四', date: '2026-11-05' }
+      expect(() => service.updateEvent({ ...update, addTemplateIds: [added.id, broken.id] })).toThrow('模板文件已失效：失效模板')
+      expect(getEvent()).toMatchObject({ name: '发货', date: '2026-11-04', templateIds: [original.id] })
+      expect(fs.existsSync(newDir)).toBe(false)
+      expect(fs.readdirSync(previousDir)).toEqual([originalItem.id])
+
+      service.updateEvent({ ...update, addTemplateIds: [added.id] })
+      service.updateEvent({ ...update, addTemplateIds: [added.id] })
+      const updated = getEvent()
+      expect(updated).toMatchObject({ name: update.name, date: update.date, owner: update.owner, templateIds: [original.id, added.id] })
+      expect(updated.items).toHaveLength(2)
+      expect(updated.items[0]).toMatchObject({ id: originalItem.id, tasks: [{ id: originalItem.tasks[0].id, done: true }] })
+      expect(updated.items[1]).toMatchObject({ templateId: added.id, tasks: [{ name: '准备文件', done: false }] })
+      expect(fs.existsSync(previousDir)).toBe(false)
+      for (const item of updated.items) {
+        const copy = path.join(folder, item.attachments[0].path)
+        expect(path.dirname(path.dirname(copy))).toBe(newDir)
+        expect(fs.readFileSync(copy, 'utf8')).toBe(item.name)
+      }
+    } finally { service.close(); fs.rmSync(root, { recursive: true, force: true }) }
+  })
+
   it('releases a library file after its last matter item is removed and keeps the default task name fixed', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-library-'))
     const data = path.join(root, 'data'), projects = path.join(root, 'projects')

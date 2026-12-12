@@ -1,5 +1,5 @@
 <script setup lang="ts">
-defineProps<{ name: 'inbox' | 'cube' | 'library' | 'project' | 'clock' | 'event' | 'back' | 'forward' | 'sidebar' | 'check' | 'plus' | 'search' | 'file' | 'info' | 'warning' | 'error' | 'close' | 'settings' | 'chevron-down' | 'more' | 'copy' | 'edit' | 'arrow' | 'upload' }>()
+defineProps<{ name: 'inbox' | 'cube' | 'library' | 'project' | 'clock' | 'event' | 'back' | 'forward' | 'sidebar' | 'sidebar-collapsed' | 'check' | 'plus' | 'search' | 'file' | 'info' | 'warning' | 'error' | 'close' | 'settings' | 'chevron-down' | 'chevrons-up-down' | 'more' | 'copy' | 'edit' | 'arrow' | 'upload' | 'news' | 'external' }>()
 </script>
 
 <template>
@@ -40,13 +40,30 @@ defineProps<{ name: 'inbox' | 'cube' | 'library' | 'project' | 'clock' | 'event'
       <path d="m9.5 5.5 6.5 6.5-6.5 6.5" />
     </template>
     <template v-else-if="name === 'sidebar'">
-      <rect x="3" y="4.5" width="18" height="15" rx="3" /><path d="M9 4.5v15" />
+      <rect x="3" y="4.5" width="18" height="15" rx="3.5" />
+      <rect x="6" y="7.5" width="4.5" height="9" rx="1.1" fill="currentColor" stroke="none" />
+    </template>
+    <template v-else-if="name === 'sidebar-collapsed'">
+      <rect x="3" y="4.5" width="18" height="15" rx="3.5" />
+      <path d="M7.25 8v8" stroke-width="1.9" />
     </template>
     <template v-else-if="name === 'settings'">
-      <circle cx="12" cy="12" r="3" /><path d="M12 2.8v2M12 19.2v2M4.04 4.04l1.42 1.42m13.08 13.08 1.42 1.42M2.8 12h2m14.4 0h2M4.04 19.96l1.42-1.42M18.54 5.46l1.42-1.42" />
+      <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z" />
+      <circle cx="12" cy="12" r="3" />
+    </template>
+    <template v-else-if="name === 'news'">
+      <circle cx="12" cy="12" r="9" />
+      <ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(-45 12 12)" />
+      <path d="M5.64 5.64 18.36 18.36" />
+    </template>
+    <template v-else-if="name === 'external'">
+      <path d="M14 4h6v6M10 14 20 4M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5" />
     </template>
     <template v-else-if="name === 'chevron-down'">
       <path d="m6 9 6 6 6-6" />
+    </template>
+    <template v-else-if="name === 'chevrons-up-down'">
+      <path d="m7.5 9.5 4.5-4.5 4.5 4.5M7.5 14.5 12 19l4.5-4.5" />
     </template>
     <template v-else-if="name === 'check'">
       <path d="m4.5 12 5 5 10-10" />

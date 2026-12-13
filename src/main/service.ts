@@ -53,7 +53,10 @@ export function safeFileName(value: string): string {
 }
 /** `name (n).ext`, shortening the name rather than the extension so the result stays a valid file name. */
 export function numberedFileName(original: string, n: number): string {
-  const { name: stem, ext } = path.parse(original), suffix = ` (${n})`
+  return suffixedFileName(original, ` (${n})`)
+}
+export function suffixedFileName(original: string, suffix: string): string {
+  const { name: stem, ext } = path.parse(original)
   const room = maxFileName - suffix.length - ext.length
   if (room < 1) throw new Error('文件扩展名过长，无法生成不重名的文件名')
   const chars = Array.from(stem)
@@ -1602,7 +1605,7 @@ export class WorkPackService {
   private archiveLocator(output: Row, version: Row): ArchiveLocator {
     return { projectId: output.project_id, outputId: output.id, version: version.version, commit: version.git_commit, sha256: version.sha256 }
   }
-  outputRestoreTarget(versionId: string) {
+  savedOutputVersion(versionId: string) {
     const version = this.get('output_versions', versionId)
     const output = this.get('outputs', version.output_id)
     if (this.mapVersionStatus(version.source) !== 'confirmed' || !version.sha256) throw new Error('请先核对该版本的原件。')

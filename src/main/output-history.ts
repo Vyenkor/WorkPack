@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
-import { fileFingerprint, inside, type OutputFileTarget, type WorkPackService } from './service'
+import { fileFingerprint, inside, safeFileName, suffixedFileName, type OutputFileTarget, type WorkPackService } from './service'
 
 type Head = { head: string | null; pending: string | null }
 type Save = {
@@ -62,16 +62,49 @@ export class OutputHistory {
     if (manifest.sha256 !== target.expectedSha256) throw new Error('历史文件与版本记录不一致。')
   }
 
-  async restore(versionId: string) {
-    const { target, projectId, itemId, outputId, name } = this.service.outputRestoreTarget(versionId)
-    const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-restore-'))
+  private async withVerifiedCopy<T>(target: OutputFileTarget, name: string, use: (staged: string) => Promise<T>) {
+    const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-version-'))
     try {
       const staged = path.join(directory, name)
       await this.copy(target, staged)
       const sha256 = await sha256File(staged)
       this.service.verifyOutputCopy(target, sha256)
-      return await this.save(staged, { projectId, itemId, outputId, sha256 })
+      return await use(staged)
     } finally { await fs.promises.rm(directory, { recursive: true, force: true }) }
+  }
+
+  async restore(versionId: string) {
+    const { target, projectId, itemId, outputId, name } = this.service.savedOutputVersion(versionId)
+    return this.withVerifiedCopy(target, name, staged => this.save(staged, {
+      projectId, itemId, outputId, sha256: target.expectedSha256
+    }))
+  }
+
+  async exportVersion(versionId: string, choose: (suggested: string) => Promise<string | undefined>) {
+    const { target, name, projectId } = this.service.savedOutputVersion(versionId)
+    const selected = await choose(suffixedFileName(name, `_V${target.version}`))
+    if (!selected) return false
+    const ext = path.extname(name)
+    const file = path.basename(selected)
+    const exportName = safeFileName(path.extname(file) ? file : file + ext)
+    if (path.extname(exportName).toLowerCase() !== ext.toLowerCase()) {
+      throw new Error(`请保留原文件的 ${ext} 扩展名。`)
+    }
+    const parent = await fs.promises.realpath(path.dirname(selected))
+    if (parent.split(path.sep).some(part => part.toLowerCase() === '.workpack')) {
+      throw new Error('请选择项目内部数据目录以外的位置。')
+    }
+    const destination = path.join(parent, exportName)
+    return this.withVerifiedCopy(target, name, async staged => {
+      if (this.service.pathIsReserved(projectId, destination)) throw new Error('该路径已登记为项目文件，请更换文件名或位置。')
+      try {
+        await fs.promises.copyFile(staged, destination, fs.constants.COPYFILE_EXCL)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('已存在同名文件，请更换文件名或位置。')
+        throw error
+      }
+      return true
+    })
   }
 
   save(staged: string, input: Save) {

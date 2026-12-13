@@ -554,6 +554,72 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     }
   })
 
+  it('exports an exact saved version with no change to history, the current file, drafts or the Git ref', async () => {
+    const fixture = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const draft = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      const bytes = Buffer.from([0xff, 0, 13, 10, 128])
+      fs.writeFileSync(draft.draftFullPath, bytes)
+      await manager.commit({ sessionId: draft.id, targetName: '货物签收单.docx' })
+      const first = service.listOutputs()[0]
+      const second = await manager.startOutputEdit({ outputId: first.id })
+      fs.writeFileSync(second.draftFullPath, 'saved V2')
+      await manager.commit({ sessionId: second.id })
+      const currentFile = service.outputPath(first.id)
+      fs.writeFileSync(currentFile, 'outside changes')
+      const before = service.listOutputs()
+      const [v1, v2] = before[0].versions
+      const store = await GitOutputStore.open(developmentGit(), fixture.projectFolder, fixture.projectId, false)
+      const head = await store.head()
+      const choose = vi.fn(async (_name: string) => undefined)
+      expect(await manager.history.exportVersion(v1.id, choose)).toBe(false)
+      expect(choose).toHaveBeenCalledWith('货物签收单_V1.docx')
+      const copy = path.join(root, '发给客户.docx')
+      expect(await manager.history.exportVersion(v1.id, async () => path.join(root, '发给客户'))).toBe(true)
+      expect(fs.readFileSync(copy)).toEqual(bytes)
+      await expect(manager.history.exportVersion(v2.id, async () => copy)).rejects.toThrow(/同名/)
+      expect(fs.readFileSync(copy)).toEqual(bytes)
+      await expect(manager.history.exportVersion(v1.id, async () => currentFile)).rejects.toThrow(/项目文件/)
+      await expect(manager.history.exportVersion(v1.id, async () => copy + '.pdf')).rejects.toThrow(/扩展名/)
+      await expect(manager.history.exportVersion(v1.id, async () => path.join(store.repository, 'copy.docx'))).rejects.toThrow(/目录/)
+      const saved = path.join(root, '第二版.docx')
+      await manager.history.exportVersion(v2.id, async () => saved)
+      expect(fs.readFileSync(saved, 'utf8')).toBe('saved V2')
+      expect(fs.readFileSync(currentFile, 'utf8')).toBe('outside changes')
+      expect(await store.head()).toBe(head)
+      expect(service.listOutputs()).toEqual(before)
+      expect(service.listEditSessions()).toHaveLength(0)
+      service.db.prepare('UPDATE output_versions SET sha256=? WHERE id=?').run('0'.repeat(64), v1.id)
+      const invalid = path.join(root, '失败.docx')
+      await expect(manager.history.exportVersion(v1.id, async () => invalid)).rejects.toThrow(/不一致/)
+      expect(fs.existsSync(invalid)).toBe(false)
+    } finally { manager.close() }
+  })
+
+  it('exports verified legacy files and rejects changed or unconfirmed bytes before releasing a copy', async () => {
+    const fixture = makeFixture()
+    const manager = legacyManager(new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(session.draftFullPath, 'legacy')
+      await manager.commit({ sessionId: session.id })
+      const output = service.listOutputs()[0]
+      const id = output.versions[0].id
+      const file = path.join(root, '原件.docx')
+      await manager.history.exportVersion(id, async () => file)
+      expect(fs.readFileSync(file, 'utf8')).toBe('legacy')
+      fs.writeFileSync(service.outputPath(output.id), 'changed')
+      const invalid = path.join(root, '不应导出.docx')
+      const choose = vi.fn(async () => invalid)
+      await expect(manager.history.exportVersion(id, choose)).rejects.toThrow(/不一致/)
+      service.db.prepare("UPDATE output_versions SET source='unverified_legacy' WHERE id=?").run(id)
+      await expect(manager.history.exportVersion(id, choose)).rejects.toThrow(/核对/)
+      expect(choose).toHaveBeenCalledTimes(1)
+      expect(fs.existsSync(invalid)).toBe(false)
+    } finally { manager.close() }
+  })
+
   it('restores archived bytes after restart and project rename without overwriting edits or touching the user repository', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })

@@ -24,6 +24,7 @@ const emit = defineEmits<{
   open: [id: string]
   openOutput: [id: string]
   openOutputVersion: [versionId: string]
+  exportOutputVersion: [versionId: string]
   restoreOutputVersion: [version: OutputVersion]
   relocate: [id: string]
   relocateOutputVersion: [versionId: string]
@@ -247,15 +248,18 @@ function canRelocateRow(row: ChecklistFileRow, itemId: string) {
   return Boolean(row.file && (!itemHasPendingHistory(itemId) || !row.exists))
 }
 
-function canRestore(row: ChecklistFileRow) {
+function canExport(row: ChecklistFileRow) {
   const info = row.info
   if (!info?.hasVersionRecord || info.version.status !== 'confirmed') return false
-  if (info.isCurrent) return info.version.archived && (!row.exists || row.contentMismatch)
-  return row.exists && !row.contentMismatch
+  return (info.isCurrent && info.version.archived) || (row.exists && !row.contentMismatch)
+}
+
+function canRestore(row: ChecklistFileRow) {
+  return canExport(row) && (!row.info?.isCurrent || !row.exists || row.contentMismatch)
 }
 
 function hasRowMenuSecondaryActions(row: ChecklistFileRow, itemId: string) {
-  return Boolean(canRestore(row) || row.info?.version.reversible || canRelocateRow(row, itemId) || row.file)
+  return Boolean(canExport(row) || row.info?.version.reversible || canRelocateRow(row, itemId) || row.file)
 }
 
 function hasRowMenu(row: ChecklistFileRow, itemId: string) {
@@ -402,6 +406,7 @@ function toggle(id: string, event: Event) {
                   <button v-for="editor in specificEditors" :key="editor.id" @click="emit('startAttachmentEdit', row.file!.id, editor.id)"><UiIcon name="edit" />用 {{ editor.name }} 编辑副本</button>
                   <hr v-if="hasRowMenuSecondaryActions(row, item.id)">
                 </template>
+                <button v-if="row.info && canExport(row)" @click="emit('exportOutputVersion', row.info.version.id)">导出此版本</button>
                 <button v-if="row.info && canRestore(row)" @click="emit('restoreOutputVersion', row.info.version)">恢复为新版本</button>
                 <button v-if="row.info?.version.reversible" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: row.info.version.id })">撤回历史版本关联</button>
                 <button v-if="canRelocateRow(row, item.id)" @click="relocateRow(row)">重新定位</button>

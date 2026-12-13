@@ -104,6 +104,14 @@ function registerIPC() {
   handle('openOutput', async value => { await editSessions.openOutputPreview(stringId.parse(value)) })
   handle('restoreOutputVersion', value => editSessions.history.restore(stringId.parse(value)))
   handle('openOutputVersion', async value => { await editSessions.openOutputVersionPreview(stringId.parse(value)) })
+  handle('exportOutputVersion', value => editSessions.history.exportVersion(stringId.parse(value), async defaultPath => {
+    const extension = path.extname(defaultPath).slice(1)
+    const result = await dialog.showSaveDialog(window, {
+      title: '导出此版本', defaultPath,
+      filters: extension ? [{ name: `${extension.toUpperCase()} 文件`, extensions: [extension] }] : undefined
+    })
+    return result.canceled ? undefined : result.filePath
+  }))
   handle('relocateAttachment', async value => { stringId.parse(value); const files = await selectFiles(false); if (!files.length) return false; service.relocateAttachment(value, files[0]); return true })
   handle('relocateOutputVersion', async value => {
     stringId.parse(value)

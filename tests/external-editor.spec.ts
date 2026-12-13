@@ -613,14 +613,43 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   expect(v2PreviewText).toContain('BASE-AGREEMENT-TEMPLATE')
   expect(v2PreviewText.length).toBeGreaterThan(v1PreviewText.length)
 
-  // Archived V1 is still available. Current V2 supports exact-file relocation.
-  // relocating it with a file of different content must be rejected so V1 cannot be replaced in-place.
-  await historicalV1Row.getByRole('button', { name: /版本操作$/ }).click()
-  await expect(drawer.getByRole('button', { name: '重新定位', exact: true })).toHaveCount(0)
-  await expect(drawer.getByRole('button', { name: '基于 Version 1 编辑新版本', exact: true })).toBeVisible()
-  await expect(drawer.getByRole('button', { name: '编辑新版本', exact: true })).toHaveCount(0)
+  // Export V1 twice through the actual IPC, first cancelling, then selecting a new path.
+  const destination = path.join(root, '客户副本.docx')
+  const beforeExport = await page.evaluate(async () => (await window.workpack.snapshot()).outputs)
+  await application.evaluate(({ dialog }, filePath) => {
+    const calls: string[] = []
+    ;(globalThis as Record<string, unknown>).__savePaths = calls
+    Object.defineProperty(dialog, 'showSaveDialog', {
+      configurable: true,
+      value: async (_owner: unknown, options: { defaultPath: string }) => {
+        calls.push(options.defaultPath)
+        return { canceled: calls.length === 1, filePath }
+      }
+    })
+  }, destination)
+  for (const cancel of [true, false]) {
+    const menu = historicalV1Row.getByRole('button', { name: /版本操作$/ })
+    await menu.click()
+    await expect(drawer.getByRole('button', { name: '重新定位', exact: true })).toHaveCount(0)
+    await expect(drawer.getByRole('button', { name: '基于 Version 1 编辑新版本', exact: true })).toBeVisible()
+    await expect(drawer.getByRole('button', { name: '编辑新版本', exact: true })).toHaveCount(0)
+    await historicalV1Row.getByRole('button', { name: '导出此版本' }).click()
+    await expect(menu).toBeEnabled()
+    if (cancel) {
+      await expect(page.getByText('已导出此版本')).toHaveCount(0)
+      expect(fs.existsSync(destination)).toBe(false)
+    }
+  }
+  await expect(page.getByRole('status')).toContainText('已导出此版本')
+  const suggested = await application.evaluate(() => (globalThis as Record<string, unknown>).__savePaths as string[])
+  expect(suggested).toEqual([expect.stringMatching(/_V1[.]docx$/), suggested[0]])
+  expect(fs.readFileSync(destination, 'utf8')).toBe(v1PreviewText)
+  expect(await page.evaluate(async () => (await window.workpack.snapshot()).outputs)).toEqual(beforeExport)
+  await currentV2Row.getByRole('button', { name: /附件操作$/ }).click()
+  await expect(currentV2Row.getByRole('button', { name: '导出此版本' })).toBeVisible()
   await page.keyboard.press('Escape')
 
+  // Current V2 supports exact-file relocation.
   const eventDir = path.join(projectFolder, '事项', fs.readdirSync(path.join(projectFolder, '事项'))[0])
   const itemDir = path.join(eventDir, fs.readdirSync(eventDir)[0])
   expect(fs.existsSync(path.join(itemDir, (await historicalV1Row.locator('.attachment-name').textContent())!.trim()))).toBe(false)

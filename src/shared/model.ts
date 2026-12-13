@@ -74,6 +74,7 @@ export interface WorkPackAPI {
   openAttachment(id: string): Promise<void>
   openOutput(id: string): Promise<void>
   openOutputVersion(id: string): Promise<void>
+  exportOutputVersion(id: string): Promise<boolean>
   restoreOutputVersion(id: string): Promise<number>
   relocateAttachment(id: string): Promise<boolean>
   relocateOutputVersion(id: string): Promise<boolean>

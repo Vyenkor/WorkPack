@@ -597,6 +597,33 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally { manager.close() }
   })
 
+  it('reserves both existing and missing output paths when the project root has an alias', async () => {
+    const fixture = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    const projectPath = vi.spyOn(service, 'projectPath')
+    try {
+      const draft = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(draft.draftFullPath, 'first')
+      await manager.commit({ sessionId: draft.id })
+      const first = service.listOutputs()[0]
+      const next = await manager.startOutputEdit({ outputId: first.id })
+      fs.writeFileSync(next.draftFullPath, 'current')
+      await manager.commit({ sessionId: next.id })
+      const current = service.outputPath(first.id)
+
+      // Model a persisted short root even on volumes without Windows 8.3 names.
+      const alias = path.join(root, 'PROJEC~1')
+      fs.symlinkSync(fixture.projectFolder, alias, 'junction')
+      projectPath.mockReturnValue(alias)
+      const exportFirst = () => manager.history.exportVersion(first.versions[0].id, async () => current)
+      await expect.soft(exportFirst()).rejects.toThrow(/项目文件/)
+      expect(fs.readFileSync(current, 'utf8')).toBe('current')
+      fs.unlinkSync(current)
+      await expect(exportFirst()).rejects.toThrow(/项目文件/)
+      expect(fs.existsSync(current)).toBe(false)
+    } finally { projectPath.mockRestore(); manager.close() }
+  })
+
   it('exports verified legacy files and rejects changed or unconfirmed bytes before releasing a copy', async () => {
     const fixture = makeFixture()
     const manager = legacyManager(new EditorDetector({ openWithSystem: async () => {} }))

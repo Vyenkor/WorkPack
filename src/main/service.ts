@@ -1795,7 +1795,11 @@ export class WorkPackService {
     this.db.prepare('DELETE FROM edit_sessions WHERE id=?').run(sessionId)
   }
   pathIsReserved(projectId: string, file: string) {
-    return this.reservedProjectPaths(projectId, this.projectPath(projectId)).has(pathKey(file))
+    // Expand Windows 8.3 aliases on both sides. Resolve only directories so
+    // a missing file still reserves its name.
+    const root = fs.realpathSync.native(this.projectPath(projectId))
+    const parent = fs.realpathSync.native(path.dirname(file))
+    return this.reservedProjectPaths(projectId, root).has(pathKey(path.join(parent, path.basename(file))))
   }
   recordOutput(stagedFile: string, input: {
     sessionId?: string; itemId: string; projectId: string; outputId: string; version: number

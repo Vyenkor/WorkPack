@@ -112,6 +112,15 @@ export function fileFingerprint(file: string): string | null {
     return stat.isFile() ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : null
   } catch { return null }
 }
+function unlinkUnchangedCopy(file: string, expected: string | null): boolean {
+  if (!expected || fileFingerprint(file) !== expected) {
+    // A failed fingerprint can also mean an inaccessible or replaced file.
+    return !fs.lstatSync(file, { throwIfNoEntry: false })
+  }
+  try { fs.unlinkSync(file) }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+  return true
+}
 function makeWritableSync(filePath: string) {
   try {
     const stat = fs.statSync(filePath)
@@ -1815,20 +1824,16 @@ export class WorkPackService {
       !this.reservedProjectPaths(projectId, root, { attachmentId: previous.attachmentId }).has(pathKey(file))
     if (!canRelease()) return
     const remove = this.db.prepare('DELETE FROM attachments WHERE id=? AND item_id=? AND path=?')
-    if (previous.fingerprint) {
-      if (fileFingerprint(file) !== previous.fingerprint) return
-      try { fs.unlinkSync(file) }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
-    } else if (fs.lstatSync(file, { throwIfNoEntry: false })) return
+    if (!unlinkUnchangedCopy(file, previous.fingerprint)) return
 
     // Both paths stay registered until cleanup succeeds. If the numbered
     // copy is locked, it remains visible as an ordinary attachment.
-    if (!replacement?.fingerprint || path.dirname(previous.path) !== path.dirname(replacement.path)) {
+    const numbered = replacement && inside(root, replacement.path)
+    if (!replacement?.fingerprint || !numbered || path.dirname(previous.path) !== path.dirname(replacement.path) ||
+      fileFingerprint(numbered) !== replacement.fingerprint) {
       remove.run(previous.attachmentId, itemId, previous.path)
       return
     }
-    const numbered = inside(root, replacement.path)
-    if (fileFingerprint(numbered) !== replacement.fingerprint) return
     try {
       // rename can overwrite a file created after unlink. Copy exclusively,
       // outside the SQLite transaction, and keep independent bytes on a lock.
@@ -1851,8 +1856,7 @@ export class WorkPackService {
       this.db.prepare('UPDATE outputs SET file_name=?, path=? WHERE attachment_id=?').run(name, previous.path, replacement.attachmentId)
       this.db.prepare('UPDATE output_versions SET file_name=?, path=? WHERE attachment_id=?').run(name, previous.path, replacement.attachmentId)
     })()
-    if (fileFingerprint(numbered) !== replacement.fingerprint) return
-    fs.unlinkSync(numbered)
+    if (!unlinkUnchangedCopy(numbered, replacement.fingerprint)) return
     remove.run(previous.attachmentId, itemId, replacement.path)
   }
   recordOutput(stagedFile: string, input: {

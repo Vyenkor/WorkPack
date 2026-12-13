@@ -576,7 +576,13 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally { link.mockRestore(); manager.close() }
   })
 
-  it.each(['locked original', 'recreated original', 'locked numbered copy'])('keeps files visible during cleanup with a %s', async scenario => {
+  it.each([
+    { scenario: 'locked original', original: 'first', copy: 'second' },
+    { scenario: 'recreated original', original: 'external', copy: 'second' },
+    { scenario: 'locked numbered copy', original: 'second', copy: 'second' },
+    { scenario: 'modified numbered copy', original: null, copy: 'external edit' },
+    { scenario: 'deleted numbered copy', original: 'second', copy: null }
+  ])('keeps attachment records consistent during cleanup with a $scenario', async ({ scenario, original, copy }) => {
     const fixture = makeFixture()
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
     const unlink = fs.unlinkSync
@@ -594,15 +600,24 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
         if ((scenario === 'locked original' && target === file) || (scenario === 'locked numbered copy' && target === numbered)) {
           throw Object.assign(new Error('busy'), { code: 'EBUSY' })
         }
+        // Simulate another process deleting the file just before our unlink.
+        if (target === numbered && scenario === 'deleted numbered copy') unlink(numbered)
         unlink(target)
         if (target === file && scenario === 'recreated original') fs.writeFileSync(file, 'external', { flag: 'wx' })
+        if (target === file && scenario === 'modified numbered copy') fs.writeFileSync(numbered, 'external edit')
       })
       await manager.commit({ sessionId: next.id })
-      const promoted = scenario === 'locked numbered copy'
-      expect(service.outputPath(first.id)).toBe(promoted ? file : numbered)
-      expect(fs.readFileSync(numbered, 'utf8')).toBe('second')
-      expect(fs.readFileSync(file, 'utf8')).toBe(promoted ? 'second' : scenario === 'locked original' ? 'first' : 'external')
-      if (scenario !== 'recreated original') expect(service.attachmentPath(first.attachmentId!)).toBe(promoted ? numbered : file)
+      const promoted = original === 'second'
+      if (scenario === 'modified numbered copy') expect(() => service.outputPath(first.id)).toThrow(/内容与已登记记录不一致/)
+      else expect(service.outputPath(first.id)).toBe(promoted ? file : numbered)
+      const contents = (target: string) => fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null
+      expect(contents(file)).toBe(original)
+      expect(contents(numbered)).toBe(copy)
+      if (scenario.startsWith('locked')) {
+        expect(service.attachmentPath(first.attachmentId!)).toBe(promoted ? numbered : file)
+      } else {
+        expect(service.db.prepare('SELECT id FROM attachments WHERE id=?').get(first.attachmentId)).toBeUndefined()
+      }
     } finally { mock.mockRestore(); manager.close() }
   })
 

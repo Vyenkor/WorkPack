@@ -61,8 +61,8 @@ test.afterAll(() => {
 test.beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-editor-e2e-'))
   application = await _electron.launch({
-    executablePath: electronExecutable,
-    args: ['.'],
+    executablePath: process.env.WORKPACK_INSTALLED_EXE || electronExecutable,
+    args: process.env.WORKPACK_INSTALLED_EXE ? [] : ['.'],
     env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') }
   })
   page = await application.firstWindow()
@@ -71,7 +71,7 @@ test.beforeEach(async () => {
 
 test.afterEach(async () => {
   await application?.close()
-  if (root && path.basename(root).startsWith('workpack-editor-e2e-')) fs.rmSync(root, { recursive: true, force: true })
+  if (root && path.basename(root).startsWith('workpack-editor-e2e-')) await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3 })
 })
 
 async function mockPicker(selectedPath: string) {
@@ -262,6 +262,9 @@ test('configures custom external editor, edits template copy in project folder, 
   await expect(outputPanel).toContainText('星辰客户')
   await expect(outputPanel).toContainText('方案编制')
   await expect(outputPanel).toContainText('Version 1')
+  const actions = outputPanel.locator('.inline-actions')
+  await expect(actions.getByRole('button', { name: '查看事项' })).toBeInViewport({ ratio: 1 })
+  expect(await actions.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
   await outputPanel.getByRole('combobox', { name: '项目' }).selectOption({ label: '外部编辑项目' })
   await outputPanel.getByRole('combobox', { name: '客户' }).selectOption({ label: '星辰客户' })
   await outputPanel.getByRole('combobox', { name: '事项' }).selectOption({ label: '方案编制' })
@@ -613,41 +616,99 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   expect(v2PreviewText).toContain('BASE-AGREEMENT-TEMPLATE')
   expect(v2PreviewText.length).toBeGreaterThan(v1PreviewText.length)
 
-  // 4. Healthy historical V1 must not offer 重新定位 in its menu; even if V1 goes missing on disk,
-  // relocating it with a file of different content must be rejected so V1 cannot be replaced in-place.
-  await historicalV1Row.getByRole('button', { name: /附件操作$/ }).click()
-  await expect(drawer.getByRole('button', { name: '重新定位', exact: true })).toHaveCount(0)
-  await expect(drawer.getByRole('button', { name: '基于 Version 1 编辑新版本', exact: true })).toBeVisible()
-  await expect(drawer.getByRole('button', { name: '编辑新版本', exact: true })).toHaveCount(0)
+  // Export V1 twice through the actual IPC, first cancelling, then selecting a new path.
+  const destination = path.join(root, '客户副本.docx')
+  const beforeExport = await page.evaluate(async () => (await window.workpack.snapshot()).outputs)
+  await application.evaluate(({ dialog }, filePath) => {
+    const calls: string[] = []
+    ;(globalThis as Record<string, unknown>).__savePaths = calls
+    Object.defineProperty(dialog, 'showSaveDialog', {
+      configurable: true,
+      value: async (_owner: unknown, options: { defaultPath: string }) => {
+        calls.push(options.defaultPath)
+        return { canceled: calls.length === 1, filePath }
+      }
+    })
+  }, destination)
+  for (const cancel of [true, false]) {
+    const menu = historicalV1Row.getByRole('button', { name: /版本操作$/ })
+    await menu.click()
+    await expect(drawer.getByRole('button', { name: '重新定位', exact: true })).toHaveCount(0)
+    await expect(drawer.getByRole('button', { name: '基于 Version 1 编辑新版本', exact: true })).toBeVisible()
+    await expect(drawer.getByRole('button', { name: '编辑新版本', exact: true })).toHaveCount(0)
+    await historicalV1Row.getByRole('button', { name: '导出此版本' }).click()
+    await expect(menu).toBeEnabled()
+    if (cancel) {
+      await expect(page.getByText('已导出此版本')).toHaveCount(0)
+      expect(fs.existsSync(destination)).toBe(false)
+    }
+  }
+  await expect(page.getByRole('status')).toContainText('已导出此版本')
+  const suggested = await application.evaluate(() => (globalThis as Record<string, unknown>).__savePaths as string[])
+  expect(suggested).toEqual([expect.stringMatching(/_V1[.]docx$/), suggested[0]])
+  expect(fs.readFileSync(destination, 'utf8')).toBe(v1PreviewText)
+  expect(await page.evaluate(async () => (await window.workpack.snapshot()).outputs)).toEqual(beforeExport)
+  await currentV2Row.getByRole('button', { name: /附件操作$/ }).click()
+  await expect(currentV2Row.getByRole('button', { name: '导出此版本' })).toBeVisible()
   await page.keyboard.press('Escape')
 
+  // Current V2 supports exact-file relocation.
   const eventDir = path.join(projectFolder, '事项', fs.readdirSync(path.join(projectFolder, '事项'))[0])
   const itemDir = path.join(eventDir, fs.readdirSync(eventDir)[0])
-  const v1DiskFileName = (await historicalV1Row.locator('.attachment-name').textContent())!.trim()
-  const v1DiskPath = path.join(itemDir, v1DiskFileName)
-  const v1ExactBackup = path.join(root, '协议模板-v1原件备份.docx')
+  const v2DiskFileName = (await currentV2Row.locator('.attachment-name').textContent())!.trim()
+  await expect(historicalV1Row.locator('.attachment-name')).toHaveText(v2DiskFileName)
+  const v2DiskPath = path.join(itemDir, v2DiskFileName)
+  expect(fs.readFileSync(v2DiskPath, 'utf8')).toBe(v2PreviewText)
+  const v2ExactBackup = path.join(root, '协议模板-v2原件备份.docx')
   const differentReplacement = path.join(root, '被篡改的新文件.docx')
-  fs.copyFileSync(v1DiskPath, v1ExactBackup)
+  fs.copyFileSync(v2DiskPath, v2ExactBackup)
   fs.writeFileSync(differentReplacement, 'TAMPERED-REPLACEMENT-CONTENT', 'utf8')
-  fs.unlinkSync(v1DiskPath)
-
-  // Reload app to refresh missing file state and reopen the matter drawer.
-  await page.reload()
-  await nav.getByRole('button', { name: '项目', exact: true }).click()
-  await page.locator('.project-card-main', { hasText: '保护历史版本项目D' }).click()
-  await page.getByRole('button', { name: /协议签署/ }).first().click()
-  await expect(drawer).toBeVisible()
-  const missingV1Row = drawer.locator('.document-attachment', { hasText: 'Version 1' })
-  await expect(missingV1Row).toContainText('文件失效')
+  const reopenDrawer = async () => {
+    await page.reload()
+    await nav.getByRole('button', { name: '项目', exact: true }).click()
+    await page.locator('.project-card-main', { hasText: '保护历史版本项目D' }).click()
+    await page.getByRole('button', { name: /协议签署/ }).first().click()
+    await expect(drawer).toBeVisible()
+  }
+  const repository = path.join(projectFolder, '.workpack', 'outputs-repo')
+  fs.renameSync(repository, repository + '-offline')
+  try {
+    await reopenDrawer()
+    await expect(historicalV1Row).toContainText('请恢复项目版本库')
+    await expect(currentV2Row).toContainText('请恢复项目版本库')
+    await expect(currentV2Row.getByRole('button', { name: '打开', exact: true })).toBeEnabled()
+    await currentV2Row.getByRole('button', { name: /附件操作$/ }).click()
+    await expect(currentV2Row.getByRole('button', { name: '导出此版本' })).toHaveCount(0)
+    fs.unlinkSync(v2DiskPath)
+    await reopenDrawer()
+    await expect(currentV2Row).toContainText('请恢复项目版本库')
+    await currentV2Row.getByRole('button', { name: /附件操作$/ }).click()
+    await expect(currentV2Row.getByRole('button', { name: '导出此版本' })).toHaveCount(0)
+    await expect(currentV2Row.getByRole('button', { name: '恢复为新版本' })).toHaveCount(0)
+  } finally { fs.renameSync(repository + '-offline', repository) }
+  await reopenDrawer()
+  const missingV2Row = drawer.locator('.document-attachment', { hasText: 'Version 2' })
+  await expect(missingV2Row).toContainText('文件失效')
 
   await mockPicker(differentReplacement)
-  await missingV1Row.getByRole('button', { name: '重新定位', exact: true }).click()
-  await expect(page.getByRole('alert')).toContainText('恢复 Version 1 需要该版本的原件')
-  await expect(missingV1Row).toContainText('文件失效')
+  await missingV2Row.getByRole('button', { name: '重新定位', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('恢复 Version 2 需要该版本的原件')
+  await expect(missingV2Row).toContainText('文件失效')
 
-  await mockPicker(v1ExactBackup)
-  await missingV1Row.getByRole('button', { name: '重新定位', exact: true }).click()
-  await expect(missingV1Row).not.toContainText('文件失效')
+  await mockPicker(v2ExactBackup)
+  await missingV2Row.getByRole('button', { name: '重新定位', exact: true }).click()
+  await expect(missingV2Row).not.toContainText('文件失效')
+
+  const historical = drawer.locator('.document-attachment', { hasText: 'Version 1' })
+  await historical.getByRole('button', { name: /版本操作$/ }).click()
+  page.once('dialog', dialog => dialog.accept())
+  await historical.getByRole('button', { name: '恢复为新版本' }).click()
+  await expect(drawer.locator('.document-attachment', { hasText: 'Version 3' })).toBeVisible()
+  const restored = (await page.evaluate(() => window.workpack.snapshot())).outputs[0]
+  expect(restored.versions.map(row => row.version)).toEqual([1, 2, 3])
+  expect(fs.readFileSync(path.join(projectFolder, restored.path), 'utf8')).toBe(v1PreviewText)
+  expect(restored.versions[1].sha256).not.toBe(restored.sha256)
+
 })
 
 test('keeps unknown legacy versions pending without guessing, protects attachments via isolated preview, and allows user confirmation', async () => {
@@ -696,6 +757,12 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
 
+  // Simulate a current file created before Git snapshots were introduced.
+  execFileSync(electronExecutable, ['-e', `
+    const db = new (require('better-sqlite3'))(${JSON.stringify(path.join(root, 'data', 'workpack-v3.sqlite'))});
+    db.exec('UPDATE output_versions SET git_commit=NULL, git_name=NULL');
+    db.close();
+  `], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } })
   fs.writeFileSync(ordinaryUpload, 'ORDINARY-SAME-NAME-UPLOAD', 'utf8')
   await mockPicker(ordinaryUpload)
   await drawer.locator('.document-task-area').getByRole('button', { name: '上传', exact: true }).click()
@@ -842,6 +909,7 @@ test('exposes and opens backup-recovered Version 1 directly by version even when
     '-e',
     `const Database = require('better-sqlite3');
      const db = new Database(${JSON.stringify(dbPath)});
+     db.exec('UPDATE output_versions SET git_commit=NULL, git_name=NULL');
      db.pragma('wal_checkpoint(TRUNCATE)');
      db.close();`
   ], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'pipe' })

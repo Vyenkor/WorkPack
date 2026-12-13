@@ -21,6 +21,8 @@ export interface EditSession {
 }
 export type OutputVersionStatus = 'confirmed' | 'unverified' | 'missing'
 export interface OutputVersion {
+  archived?: boolean
+  archiveMissing?: boolean
   id: string; outputId: string; version: number; attachmentId: string | null
   fileName: string; path: string; sha256: string; exists: boolean; contentMismatch: boolean; status: OutputVersionStatus; reversible: boolean; createdAt: string
 }
@@ -73,6 +75,8 @@ export interface WorkPackAPI {
   openAttachment(id: string): Promise<void>
   openOutput(id: string): Promise<void>
   openOutputVersion(id: string): Promise<void>
+  exportOutputVersion(id: string): Promise<boolean>
+  restoreOutputVersion(id: string): Promise<number>
   relocateAttachment(id: string): Promise<boolean>
   relocateOutputVersion(id: string): Promise<boolean>
   removeAttachment(id: string): Promise<void>

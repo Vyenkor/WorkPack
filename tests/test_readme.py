@@ -61,7 +61,8 @@ class ReadmeTest(unittest.TestCase):
         self.assertIn("prefers-color-scheme: dark", README)
         self.assertIn("docs/assets/workpack-logo-on-light.png", README)
         self.assertTrue((ROOT / "docs" / "assets" / "workpack-logo-on-light.png").is_file())
-        for name in ("workbench.png", "projects.png", "pending.png", "project-drawer.png", "library.png"):
+        for name in ("workbench.png", "projects.png", "pending.png", "project-drawer.png", "library.png",
+                     "output-versions.png", "output-library.png"):
             with self.subTest(name=name):
                 self.assertIn(f"docs/assets/{name}", README)
                 png = (ROOT / "docs/assets" / name).read_bytes()

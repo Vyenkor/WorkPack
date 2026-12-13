@@ -1,0 +1,173 @@
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
+import { fileFingerprint, inside, safeFileName, suffixedFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
+
+type Head = { head: string | null; pending: string | null }
+type Save = {
+  projectId: string; itemId: string; outputId: string | null; sessionId?: string
+  sha256: string; completePrepTask?: boolean; draft?: { file: string; fingerprint: string }
+}
+type Previous = {
+  id: string; version: number; git_commit: string | null; attachment_id: string | null
+  path: string; sha256: string; git_name: string | null
+}
+
+export function developmentGit() {
+  return new ManagedGit(process.platform === 'win32'
+    ? path.resolve('.workpack-test/runtime/mingit/cmd/git.exe') : '/usr/bin/git')
+}
+
+// SQLite is the commit point. An interrupted publication leaves the draft and the
+// prior current file intact. Only rewind a ref that still equals our pending commit.
+export class OutputHistory {
+  private readonly queues = new Map<string, Promise<unknown>>()
+  constructor(private readonly service: WorkPackService, private readonly git: ManagedGit) {}
+
+  private async serial<T>(projectId: string, task: () => Promise<T>): Promise<T> {
+    const prior = this.queues.get(projectId) ?? Promise.resolve()
+    const next = prior.then(task, task)
+    this.queues.set(projectId, next)
+    try { return await next }
+    finally { if (this.queues.get(projectId) === next) this.queues.delete(projectId) }
+  }
+
+  private async repository(projectId: string) {
+    const db = this.service.db
+    const state = db.prepare('SELECT head, pending FROM output_git_heads WHERE project_id=?').get(projectId) as Head | undefined
+    const head = state?.head ?? null
+    const store = await GitOutputStore.open(this.git, this.service.projectPath(projectId), projectId, !state)
+    const actual = await store.head()
+    if (state?.pending && actual === state.pending) await store.rollback(actual, head)
+    else if (actual !== head) throw new Error('项目版本库与工作空间记录不一致，请恢复配套的项目文件夹和工作空间。')
+    if (state?.pending) db.prepare('UPDATE output_git_heads SET pending=NULL WHERE project_id=? AND pending=?').run(projectId, state.pending)
+    return { store, head }
+  }
+
+  async recover() {
+    const pending = this.service.db.prepare('SELECT project_id FROM output_git_heads WHERE pending IS NOT NULL').all() as { project_id: string }[]
+    for (const row of pending) {
+      try { await this.serial(row.project_id, () => this.repository(row.project_id)) }
+      catch { /* Offline projects retry the same recovery on their next save. */ }
+    }
+  }
+
+  private openArchive(entry: ArchiveLocator) {
+    return GitOutputStore.open(this.git, this.service.projectPath(entry.projectId), entry.projectId, false)
+  }
+
+  async copy(target: OutputFileTarget, destination: string, opened?: GitOutputStore) {
+    const entry = target.archive
+    if (!entry) return fs.promises.copyFile(target.sourceFile, destination, fs.constants.COPYFILE_EXCL)
+    const store = opened ?? await this.openArchive(entry)
+    const manifest = await store.export(entry.commit, entry, destination)
+    if (manifest.sha256 !== target.expectedSha256) throw new Error('历史文件与版本记录不一致。')
+  }
+
+  private async withVerifiedCopy<T>(target: OutputFileTarget, name: string, use: (staged: string) => Promise<T>, opened?: GitOutputStore) {
+    const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-version-'))
+    try {
+      const staged = path.join(directory, name)
+      await this.copy(target, staged, opened)
+      const sha256 = await sha256File(staged)
+      this.service.verifyOutputCopy(target, sha256)
+      return await use(staged)
+    } finally { await fs.promises.rm(directory, { recursive: true, force: true }) }
+  }
+
+  async restore(versionId: string) {
+    const { target, projectId, itemId, outputId, name } = this.service.savedOutputVersion(versionId)
+    return this.withVerifiedCopy(target, name, staged => this.save(staged, {
+      projectId, itemId, outputId, sha256: target.expectedSha256
+    }))
+  }
+
+  async exportVersion(versionId: string, choose: (suggested: string) => Promise<string | undefined>) {
+    const { target, name } = this.service.savedOutputVersion(versionId)
+    const store = target.archive && await this.openArchive(target.archive)
+    const selected = await choose(suffixedFileName(name, `_V${target.version}`))
+    if (!selected) return false
+    const ext = path.extname(name)
+    const file = path.basename(selected)
+    const exportName = safeFileName(path.extname(file) ? file : file + ext)
+    if (path.extname(exportName).toLowerCase() !== ext.toLowerCase()) {
+      throw new Error(`请保留原文件的 ${ext} 扩展名。`)
+    }
+    const parent = await fs.promises.realpath(path.dirname(selected))
+    if (parent.split(path.sep).some(part => part.toLowerCase() === '.workpack')) {
+      throw new Error('请选择项目内部数据目录以外的位置。')
+    }
+    const destination = path.join(parent, exportName)
+    return this.withVerifiedCopy(target, name, async staged => {
+      if (await this.service.exportPathIsReserved(destination)) throw new Error('该路径已登记为项目文件，请更换文件名或位置。')
+      try {
+        await fs.promises.copyFile(staged, destination, fs.constants.COPYFILE_EXCL)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('已存在同名文件，请更换文件名或位置。')
+        throw error
+      }
+      return true
+    }, store)
+  }
+
+  save(staged: string, input: Save) {
+    return this.serial(input.projectId, async () => {
+      const { projectId, itemId, sha256 } = input
+      const db = this.service.db
+      if (input.sessionId) this.service.getEditSession(input.sessionId)
+      const outputId = input.outputId ?? randomUUID()
+      const previous = db.prepare(`SELECT v.* FROM outputs o JOIN output_versions v
+        ON o.id=v.output_id AND v.version=o.current_version WHERE o.id=? AND o.item_id=? AND o.project_id=?`)
+        .get(outputId, itemId, projectId) as Previous | undefined
+      if (input.outputId && !previous) throw new Error('找不到当前产出版本，请刷新后重试。')
+      const { store, head } = await this.repository(projectId)
+      const version = (previous?.version ?? 0) + 1
+      const fingerprint = fileFingerprint(staged)
+      const prepared = await store.prepare(staged, {
+        projectId, outputId, version, sha256, operationId: randomUUID(),
+        originalName: path.basename(staged), format: path.extname(staged)
+      }, head)
+      await store.verify(prepared)
+      if (previous?.git_commit) {
+        await store.checkVersion(previous.git_commit, { outputId, version: previous.version, sha256: previous.sha256 })
+      }
+      const claimed = db.prepare(`INSERT INTO output_git_heads (project_id, head, pending) VALUES (?, ?, ?)
+        ON CONFLICT(project_id) DO UPDATE SET pending=excluded.pending
+        WHERE head IS excluded.head AND pending IS NULL`).run(projectId, head, prepared.commit)
+      if (!claimed.changes) throw new Error('项目正在保存其他版本，请稍后重试。')
+      let current: OutputCopy
+      try {
+        await store.publish(prepared)
+        if (!fingerprint || fileFingerprint(staged) !== fingerprint ||
+          (input.draft && fileFingerprint(input.draft.file) !== input.draft.fingerprint)) {
+          throw new Error('保存期间稿件已变化，请确认后重新保存。')
+        }
+        current = this.service.recordOutput(staged, { ...input, outputId, version, prepared })
+      } catch (error) {
+        await this.repository(projectId).catch(() => { /* The journal remains for recovery. */ })
+        throw error
+      }
+      if (previous?.git_commit && previous.attachment_id) {
+        const requested = path.basename(staged)
+        const reuseName = requested === previous.git_name || requested === path.basename(previous.path)
+        await this.retire(projectId, itemId, previous, reuseName && requested !== path.basename(current.path) ? current : undefined)
+          .catch(() => { /* Keep an inaccessible or locked file registered as a copy. */ })
+      }
+      return version
+    })
+  }
+
+  private async retire(projectId: string, itemId: string, previous: Previous, replacement?: OutputCopy) {
+    const root = this.service.projectPath(projectId)
+    const file = inside(root, previous.path)
+    // Never remove a legacy file, an ordinary attachment, or a user's changed copy.
+    if (!previous.attachment_id || path.basename(path.dirname(file)) !== itemId) return
+    const before = fileFingerprint(file)
+    if (before && await sha256File(file) !== previous.sha256) return
+    await this.service.retireOutputFile(projectId, itemId, {
+      attachmentId: previous.attachment_id, path: previous.path, fingerprint: before
+    }, replacement)
+  }
+}

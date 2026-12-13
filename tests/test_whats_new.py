@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import unittest
 
@@ -8,6 +9,14 @@ STYLE = (ROOT / "src" / "renderer" / "src" / "style.css").read_text(encoding="ut
 
 
 class WhatsNewTest(unittest.TestCase):
+    def test_latest_news_matches_package_version(self):
+        version = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
+        lock = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))
+        self.assertEqual(version, lock["version"])
+        self.assertEqual(version, lock["packages"][""]["version"])
+        current = APP.split('class="news-section whats-new"', 1)[1].split('</section>', 1)[0]
+        self.assertIn(f"v{version} · ", current)
+
     def test_release_history_avoids_retired_installer_terms(self):
         history = APP.split('const releaseHistory = [', 1)[1].split('] as const', 1)[0]
         self.assertIn("v0.2.0", history)

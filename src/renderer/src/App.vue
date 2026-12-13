@@ -30,6 +30,7 @@ import {
   type BusinessEvent,
   type Item,
   type Project,
+  type OutputVersion,
   type ResolveOutputVersionInput,
   type Snapshot,
   type StorageLocations,
@@ -606,7 +607,7 @@ function openCategoryModal(category?: {id:string;name:string}) { Object.assign(c
 async function saveCategory() { const result=await run(() => window.workpack.saveLibraryCategory({id:categoryForm.id || undefined,name:categoryForm.name}),'已保存'); if(result) modal.value=null }
 async function deleteCategory(category:{id:string;name:string}) { if(window.confirm(`删除分类“${category.name}”？其中的文件会保留。`)) { const result = await run(() => window.workpack.deleteLibraryCategory(category.id),'已删除'); if (result) libraryCategory.value = null } }
 async function deleteProject(project: Project) {
-  const confirmed = window.confirm(`“${project.name}”的事项、清单及附件记录将被删除。项目文件夹和实际文件会保留。`)
+  const confirmed = window.confirm(`“${project.name}”的事项、清单及附件记录将被删除。项目文件夹和实际文件会保留。${historyRemovalNotice('projectId', project.id)}`)
   if (!confirmed) return
   const removed = await run(() => window.workpack.deleteProject(project.id), '已删除，文件夹已保留')
   if (removed) go('projects')
@@ -637,12 +638,15 @@ async function toggleTask(id:string,done:boolean,control:HTMLElement) {
   if (saved === false) await refresh(false)
 }
 async function removeTask(id:string) { await run(() => window.workpack.deleteDocumentTask(id),'已删除') }
+function historyRemovalNotice(key: 'itemId' | 'eventId' | 'projectId', id: string) {
+  return snapshot.value.outputs.some(output => output[key] === id) ? '删除后将无法在应用中查看或恢复这些产出版本。' : ''
+}
 async function removeItem(item: Item) {
   const draftCount = snapshot.value.editSessions.filter(session => session.itemId === item.id).length
   const message = draftCount
     ? `删除文件项「${item.name}」？附件关联和 ${draftCount} 份草稿记录会移除。附件和草稿文件仍保存在项目文件夹中。`
     : `删除文件项「${item.name}」？附件关联会一并移除。`
-  if (!window.confirm(message)) return
+  if (!window.confirm(message + historyRemovalNotice('itemId', item.id))) return
   await run(() => window.workpack.deleteItem(item.id), '已删除')
 }
 async function removeEvent(event: BusinessEvent) {
@@ -650,7 +654,7 @@ async function removeEvent(event: BusinessEvent) {
   const message = hasDrafts
     ? `删除事项「${event.name}」？此事项的清单、工作副本、附件和草稿将一并删除。`
     : `删除事项「${event.name}」？此事项的清单、工作副本和附件将一并删除。`
-  if (!window.confirm(message)) return
+  if (!window.confirm(message + historyRemovalNotice('eventId', event.id))) return
   const removed = await run(() => window.workpack.deleteEvent(event.id), '已删除')
   if (removed) closeDrawer(true)
 }
@@ -670,6 +674,14 @@ function locateOutput(row: OutputLibraryRow) {
   if (project && event) openEvent(project, event, { projectPage: true })
 }
 async function relocateAttachment(id: string) { await run(() => window.workpack.relocateAttachment(id), '已重新关联') }
+async function exportOutputVersion(id: string) {
+  await run(() => window.workpack.exportOutputVersion(id), '已导出此版本', { readOnly: true })
+}
+async function restoreOutputVersion(version: OutputVersion) {
+  if (!window.confirm(`将「${version.fileName}」的 ${formatOutputVersion(version.version)} 恢复为新版本？已保存的版本都会保留。`)) return
+  const number = await run(() => window.workpack.restoreOutputVersion(version.id))
+  if (typeof number === 'number') showToast(`已恢复为 ${formatOutputVersion(number)}`)
+}
 async function relocateOutputVersion(id: string) { await run(() => window.workpack.relocateOutputVersion(id), '已重新关联') }
 async function removeAttachment(id: string) { if (window.confirm('移除附件记录？原文件不会删除。')) await run(() => window.workpack.removeAttachment(id), '已移除') }
 async function openProjectFolder(project: Project) { await run(() => window.workpack.openProject(project.id), undefined, { readOnly: true }) }
@@ -839,8 +851,13 @@ async function refreshEditSession(sessionId: string) {
   const updated = await run(() => window.workpack.refreshEditSession(sessionId), undefined, { readOnly: true })
   if (updated && typeof updated === 'object') upsertEditSession(updated)
 }
+const savingSessionId = ref<string | null>(null)
 async function commitEditSession(sessionId: string, selectedFile?: string) {
-  await run(() => window.workpack.commitEditSession({ sessionId, selectedFile, completePrepTask: true }), '已保存为项目产出')
+  if (busy.value) return
+  savingSessionId.value = sessionId
+  try {
+    await run(() => window.workpack.commitEditSession({ sessionId, selectedFile, completePrepTask: true }), '已保存为项目产出')
+  } finally { savingSessionId.value = null }
 }
 async function discardEditSession(sessionId: string) {
   if (!window.confirm('放弃这份草稿？当前草稿将删除，另存件会保留。')) return
@@ -1087,7 +1104,7 @@ onBeforeUnmount(() => {
 
     <div v-if="drawerOpen && activeProject && activeEvent" ref="drawerCard" class="event-drawer" role="dialog" aria-modal="true" aria-labelledby="event-drawer-title" :aria-hidden="modal ? 'true' : undefined" tabindex="-1" @keydown="handleDrawerKeydown">
       <div class="event-detail">
-        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p>{{ formatDate(activeEvent.date) }} · {{ activeEvent.owner }}</p></div><div class="event-progress-large"><strong>{{ eventProgress(activeEvent).percent }}%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><div class="checklist-heading"><div><h3>文件清单</h3></div><div class="heading-actions"><button class="button primary small" @click="openItemModal(activeEvent)"><UiIcon name="plus" />添加文件项</button></div></div><ItemChecklist :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @upload="importAttachments" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
+        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p>{{ formatDate(activeEvent.date) }} · {{ activeEvent.owner }}</p></div><div class="event-progress-large"><strong>{{ eventProgress(activeEvent).percent }}%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><div class="checklist-heading"><div><h3>文件清单</h3></div><div class="heading-actions"><button class="button primary small" @click="openItemModal(activeEvent)"><UiIcon name="plus" />添加文件项</button></div></div><ItemChecklist :saving-session-id="savingSessionId" :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @upload="importAttachments" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
       </div>
     </div>
 
@@ -1165,25 +1182,25 @@ onBeforeUnmount(() => {
           <section class="news-section whats-new" aria-label="本次更新">
             <div class="news-section-head">
               <h3>本次更新</h3>
-              <time datetime="2026-12-11">2026年12月11日</time>
+              <time datetime="2026-12-13">v0.4.0 · 2026年12月13日</time>
             </div>
             <div class="news-card">
               <ul>
                 <li>
-                  <strong>外部文档编辑与草稿保护</strong>
-                  <p>支持调用本机 Word、WPS、ONLYOFFICE 或自定义程序编辑项目草稿，自动识别占用与另存件，并可一键打开草稿文件夹。</p>
+                  <strong>用熟悉的编辑器写草稿</strong>
+                  <p>在事项里选择「用模板编辑」，用 Word、WPS 或 ONLYOFFICE 修改草稿。保存并关闭文档后，点「保存到项目」，模板原件保持不变。</p>
                 </li>
                 <li>
-                  <strong>产出文件库与版本追踪</strong>
-                  <p>保存草稿自动登记为可筛选的项目产出，支持在文件库按项目、事项和文件名检索并直达打开。</p>
+                  <strong>从文件库找回项目文档</strong>
+                  <p>在「产出文件」中按项目、客户或事项筛选文档，查看当前版本，或回到对应事项继续编辑。</p>
                 </li>
                 <li>
-                  <strong>历史版本保护与原件找回</strong>
-                  <p>已登记版本以隔离只读副本打开，支持基于历史版本编辑新版本、人工误关联撤回以及按校验值从备份找回原件。</p>
+                  <strong>单独导出任一版</strong>
+                  <p>打开版本旁的「···」，选择「导出此版本」。副本默认带版本号，当前文件和历史记录都保持不变。</p>
                 </li>
                 <li>
-                  <strong>界面与路径交互精简</strong>
-                  <p>优化草稿卡片、编辑器设置与更新动态弹窗排版，去掉冗长路径文本，提供直达文件夹入口。</p>
+                  <strong>从旧稿继续改，或直接恢复</strong>
+                  <p>最新版保留在事项文件夹，历史版本保存在项目内。旧稿可以只读查看、接着编辑，或「恢复为新版本」，中间各版都会保留。</p>
                 </li>
               </ul>
             </div>

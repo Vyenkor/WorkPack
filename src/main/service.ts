@@ -1,3 +1,4 @@
+import type { PreparedOutput } from './git-output-store'
 import Database from 'better-sqlite3'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -52,7 +53,10 @@ export function safeFileName(value: string): string {
 }
 /** `name (n).ext`, shortening the name rather than the extension so the result stays a valid file name. */
 export function numberedFileName(original: string, n: number): string {
-  const { name: stem, ext } = path.parse(original), suffix = ` (${n})`
+  return suffixedFileName(original, ` (${n})`)
+}
+export function suffixedFileName(original: string, suffix: string): string {
+  const { name: stem, ext } = path.parse(original)
   const room = maxFileName - suffix.length - ext.length
   if (room < 1) throw new Error('文件扩展名过长，无法生成不重名的文件名')
   const chars = Array.from(stem)
@@ -102,11 +106,20 @@ function pathKey(filePath: string): string {
   const resolved = path.resolve(filePath)
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
-function fileFingerprint(file: string): string | null {
+export function fileFingerprint(file: string): string | null {
   try {
     const stat = fs.statSync(file, { bigint: true })
     return stat.isFile() ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : null
   } catch { return null }
+}
+function unlinkUnchangedCopy(file: string, expected: string | null): boolean {
+  if (!expected || fileFingerprint(file) !== expected) {
+    // A failed fingerprint can also mean an inaccessible or replaced file.
+    return !fs.lstatSync(file, { throwIfNoEntry: false })
+  }
+  try { fs.unlinkSync(file) }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+  return true
 }
 function makeWritableSync(filePath: string) {
   try {
@@ -115,7 +128,9 @@ function makeWritableSync(filePath: string) {
   } catch { /* Best-effort writable adjustment before deletion. */ }
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
-export type OutputFileTarget = { sourceFile: string; expectedSha256: string; version: number }
+export type ArchiveLocator = { projectId: string; outputId: string; version: number; commit: string; sha256: string }
+export type OutputFileTarget = { archive?: ArchiveLocator; sourceFile: string; expectedSha256: string; version: number }
+export type OutputCopy = { attachmentId: string; path: string; fingerprint: string | null }
 
 /** All disk access is in the main process. Rollbacks only remove paths created by this operation. */
 export class WorkPackService {
@@ -200,6 +215,11 @@ export class WorkPackService {
       CREATE INDEX IF NOT EXISTS outputs_project ON outputs(project_id);
       CREATE INDEX IF NOT EXISTS outputs_event ON outputs(event_id);
       CREATE INDEX IF NOT EXISTS outputs_item ON outputs(item_id);
+      CREATE TABLE IF NOT EXISTS output_git_heads (
+        project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+        head TEXT,
+        pending TEXT
+      );
       CREATE TABLE IF NOT EXISTS output_versions (
         id TEXT PRIMARY KEY,
         output_id TEXT NOT NULL REFERENCES outputs(id) ON DELETE CASCADE,
@@ -231,6 +251,10 @@ export class WorkPackService {
     const columns = this.db.prepare('PRAGMA table_info(output_versions)').all() as Array<{ name: string }>
     const addingSourceColumn = !columns.some(column => column.name === 'source')
     this.db.transaction(() => {
+      if (!columns.some(column => column.name === 'git_commit')) {
+        this.db.exec('ALTER TABLE output_versions ADD COLUMN git_commit TEXT')
+        this.db.exec('ALTER TABLE output_versions ADD COLUMN git_name TEXT')
+      }
       if (addingSourceColumn) {
         this.db.exec(`ALTER TABLE output_versions ADD COLUMN source TEXT NOT NULL DEFAULT 'recorded'`)
         // Workspaces upgraded by an earlier heuristic build may contain inferred historical rows
@@ -850,6 +874,7 @@ export class WorkPackService {
   }
   relocateOutputVersion(versionId: string, source: string) {
     const versionRow = this.get('output_versions', versionId)
+    if (versionRow.git_commit && !versionRow.path) throw new Error('历史版本保存在项目版本库中，请恢复原版本库。')
     if (versionRow.source === 'missing_confirmed' || !versionRow.path) {
       throw new Error('该历史版本已标记为缺少原件。')
     }
@@ -1161,6 +1186,7 @@ export class WorkPackService {
       if (!projectIds.has(project.id)) continue
       try { projectFolders.set(project.id, this.root(project)) } catch { /* Offline project folder. */ }
     }
+    const repositories = new Map<string, boolean>()
     const fileStates = new Map<string, { exists: boolean; sha256?: string }>()
     const fileState = (folder: string | undefined, relPath: string) => {
       if (!folder || !relPath) return { exists: false }
@@ -1187,7 +1213,11 @@ export class WorkPackService {
       const versions: OutputVersion[] = (versionsByOutput.get(row.id) ?? []).map(ver => {
         const status = this.mapVersionStatus(ver.source)
         const versionNum = Number(ver.version) || 1
-        const { exists: verExists, sha256: actualVerSha } = fileState(folder, ver.path)
+        const storedInGit = Boolean(ver.git_commit && versionNum < currentVersion)
+        if (ver.git_commit && !repositories.has(row.project_id)) {
+          repositories.set(row.project_id, Boolean(folder && folderPresent(path.join(folder, '.workpack', 'outputs-repo'))))
+        }
+        const { exists: verExists, sha256: actualVerSha } = fileState(folder, storedInGit ? '' : ver.path)
         const expectedVerSha = String(ver.sha256 || '').trim()
         const verContentMismatch = status === 'confirmed' && Boolean(actualVerSha && expectedVerSha && actualVerSha !== expectedVerSha)
         return {
@@ -1198,7 +1228,9 @@ export class WorkPackService {
           fileName: ver.file_name,
           path: ver.path,
           sha256: ver.sha256,
-          exists: verExists,
+          archived: Boolean(ver.git_commit),
+          archiveMissing: Boolean(ver.git_commit && !repositories.get(row.project_id)),
+          exists: storedInGit ? Boolean(repositories.get(row.project_id)) : verExists,
           contentMismatch: verContentMismatch,
           status,
           reversible: versionNum < currentVersion && this.isManualHistoricalSource(ver.source),
@@ -1576,7 +1608,31 @@ export class WorkPackService {
       backupDb.close()
     }
   }
+  private checkOutputType(sourceFile: string) {
+    if (!/\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z|rtf|odt|wps)$/i.test(sourceFile)) {
+      throw new Error('请在项目文件夹中核对并打开此文件。')
+    }
+  }
+  private archiveLocator(output: Row, version: Row): ArchiveLocator {
+    return { projectId: output.project_id, outputId: output.id, version: version.version, commit: version.git_commit, sha256: version.sha256 }
+  }
+  savedOutputVersion(versionId: string) {
+    const version = this.get('output_versions', versionId)
+    const output = this.get('outputs', version.output_id)
+    if (this.mapVersionStatus(version.source) !== 'confirmed' || !version.sha256) throw new Error('请先核对该版本的原件。')
+    const target = version.git_commit
+      ? { archive: this.archiveLocator(output, version), sourceFile: safeFileName(version.file_name), expectedSha256: version.sha256, version: version.version }
+      : this.describeOutputFile(output, version)
+    return { target, projectId: output.project_id as string, itemId: output.item_id as string,
+      outputId: output.id as string, name: safeFileName(version.git_name || version.file_name) }
+  }
   private describeOutputFile(output: Row, version?: Row): OutputFileTarget {
+    if (version?.git_commit && version.version < output.current_version) {
+      const sourceFile = safeFileName(version.file_name)
+      this.checkOutputType(sourceFile)
+      return { sourceFile, expectedSha256: version.sha256, version: version.version,
+        archive: this.archiveLocator(output, version) }
+    }
     if (version && (version.source === 'missing_confirmed' || !version.path)) {
       throw new Error('该历史版本已标记为缺少原件。')
     }
@@ -1584,9 +1640,7 @@ export class WorkPackService {
     const project = this.get('projects', output.project_id)
     const sourceFile = inside(this.root(project), record.path)
     if (!present(sourceFile)) throw new Error(`找不到${version ? '历史版本' : '产出'}文件。请检查项目文件夹。`)
-    if (!/\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z|rtf|odt|wps)$/i.test(sourceFile)) {
-      throw new Error('请在项目文件夹中核对并打开此文件。')
-    }
+    this.checkOutputType(sourceFile)
     return {
       sourceFile,
       expectedSha256: version?.source === 'unverified_legacy' ? '' : String(record.sha256 || '').trim(),
@@ -1607,6 +1661,7 @@ export class WorkPackService {
     }
   }
   private checkedOutputPath(target: OutputFileTarget) {
+    if (target.archive) throw new Error('请从版本列表打开历史副本。')
     if (target.expectedSha256) {
       this.verifyOutputCopy(target, createHash('sha256').update(fs.readFileSync(target.sourceFile)).digest('hex'))
     }
@@ -1704,7 +1759,7 @@ export class WorkPackService {
       eventId: output.event_id,
       itemId: output.item_id,
       outputId: output.id,
-      originalFileName: String(version?.file_name || output.file_name)
+      originalFileName: String(version?.git_name || version?.file_name || output.file_name)
     }
   }
   outputForAttachment(attachmentId: string): ProjectOutput | null {
@@ -1750,52 +1805,109 @@ export class WorkPackService {
   deleteEditSessionRecord(sessionId: string) {
     this.db.prepare('DELETE FROM edit_sessions WHERE id=?').run(sessionId)
   }
-  commitEditSession(sessionId: string, stagedFile: string, options: { completePrepTask?: boolean; sha256?: string } = {}) {
-    const session = this.get('edit_sessions', sessionId)
-    const { item, event, project } = this.projectForItem(session.item_id)
+  async exportPathIsReserved(file: string) {
+    // The caller resolved the parent with native realpath (including Windows
+    // short names). Resolve roots the same way, without requiring the file.
+    const projects = await Promise.all(this.all('projects').map(async project => ({
+      project, root: await fs.promises.realpath(project.folder).catch(() => path.resolve(project.folder))
+    })))
+    return projects.some(({ project, root }) => isSameOrInside(file, root) &&
+      this.reservedProjectPaths(project.id, root).has(pathKey(file)))
+  }
+  async retireOutputFile(projectId: string, itemId: string, previous: OutputCopy, replacement?: OutputCopy) {
+    const root = this.projectPath(projectId)
+    const file = inside(root, previous.path)
+    const unclaimed = this.db.prepare(`SELECT 1 FROM attachments WHERE id=? AND item_id=? AND path=?
+      AND NOT EXISTS (SELECT 1 FROM output_versions WHERE attachment_id=attachments.id)
+      AND NOT EXISTS (SELECT 1 FROM outputs WHERE attachment_id=attachments.id)`)
+    const canRelease = () => unclaimed.get(previous.attachmentId, itemId, previous.path) &&
+      !this.reservedProjectPaths(projectId, root, { attachmentId: previous.attachmentId }).has(pathKey(file))
+    if (!canRelease()) return
+    const remove = this.db.prepare('DELETE FROM attachments WHERE id=? AND item_id=? AND path=?')
+    if (!unlinkUnchangedCopy(file, previous.fingerprint)) return
+
+    // Both paths stay registered until cleanup succeeds. If the numbered
+    // copy is locked, it remains visible as an ordinary attachment.
+    const numbered = replacement && inside(root, replacement.path)
+    if (!replacement?.fingerprint || !numbered || path.dirname(previous.path) !== path.dirname(replacement.path) ||
+      fileFingerprint(numbered) !== replacement.fingerprint) {
+      remove.run(previous.attachmentId, itemId, previous.path)
+      return
+    }
+    try {
+      // rename can overwrite a file created after unlink. Copy exclusively,
+      // outside the SQLite transaction, and keep independent bytes on a lock.
+      await fs.promises.copyFile(numbered, file, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE)
+    } catch (error) {
+      if (canRelease() && ((error as NodeJS.ErrnoException).code === 'EEXIST' || !fs.lstatSync(file, { throwIfNoEntry: false }))) {
+        remove.run(previous.attachmentId, itemId, previous.path)
+      }
+      return
+    }
+    if (this.projectPath(projectId) !== root || !canRelease() || !fileFingerprint(inside(root, previous.path))) return
+    if (fileFingerprint(inside(root, replacement.path)) !== replacement.fingerprint) return
+    if (this.reservedProjectPaths(projectId, root, { attachmentId: replacement.attachmentId }).has(pathKey(numbered))) return
+    const name = path.basename(previous.path)
+    this.db.transaction(() => {
+      const move = this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=? AND item_id=? AND path=?')
+      const changed = move.run(name, previous.path, replacement.attachmentId, itemId, replacement.path)
+      if (!changed.changes) throw new Error('当前产出位置已变化。')
+      move.run(path.basename(numbered), replacement.path, previous.attachmentId, itemId, previous.path)
+      this.db.prepare('UPDATE outputs SET file_name=?, path=? WHERE attachment_id=?').run(name, previous.path, replacement.attachmentId)
+      this.db.prepare('UPDATE output_versions SET file_name=?, path=? WHERE attachment_id=?').run(name, previous.path, replacement.attachmentId)
+    })()
+    if (!unlinkUnchangedCopy(numbered, replacement.fingerprint)) return
+    remove.run(previous.attachmentId, itemId, replacement.path)
+  }
+  recordOutput(stagedFile: string, input: {
+    sessionId?: string; itemId: string; projectId: string; outputId: string; version: number
+    sha256: string; completePrepTask?: boolean; prepared?: PreparedOutput
+  }): OutputCopy {
+    const { item, event, project } = this.projectForItem(input.itemId)
+    const { sessionId, outputId, version, sha256, prepared } = input
+    const session = sessionId ? this.get('edit_sessions', sessionId) : null
+    if (project.id !== input.projectId || (session && (session.item_id !== item.id || (session.output_id && session.output_id !== outputId)))) {
+      throw new Error('产出所属事项已变化，请刷新后重试。')
+    }
     const root = this.root(project)
     const now = new Date().toISOString()
-    const outputBaseName = path.parse(path.basename(stagedFile)).name.trim() || item.name
-    const digest = options.sha256 ?? session.current_sha256
-    this.atomic((files, dirs) => {
-      const reserved = this.reservedProjectPaths(project.id, root)
+    const originalName = path.basename(stagedFile)
+    return this.atomic((files, dirs) => {
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
-      const copied = this.copy(stagedFile, target, files, path.basename(stagedFile), reserved)
+      const copied = this.copy(stagedFile, target, files, originalName, this.reservedProjectPaths(project.id, root))
       const relativePath = path.relative(root, copied)
-      const copiedFileName = path.basename(copied)
+      const fileName = path.basename(copied)
       const attachmentId = randomUUID()
-      this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(attachmentId, item.id, copiedFileName, relativePath, now)
-
-      // Only create a new version of an existing output when explicitly bound via output_id;
-      // independent outputs with the same filename stay distinct records.
-      const existingOutput = session.output_id
-        ? (this.db.prepare('SELECT id, current_version FROM outputs WHERE id=? AND item_id=?').get(session.output_id, item.id) as { id: string; current_version: number } | undefined)
-        : undefined
-
-      if (existingOutput) {
-        const nextVersion = existingOutput.current_version + 1
-        this.db.prepare('UPDATE outputs SET attachment_id=?, file_name=?, path=?, sha256=?, current_version=?, updated_at=? WHERE id=?')
-          .run(attachmentId, copiedFileName, relativePath, digest, nextVersion, now, existingOutput.id)
-        this.db.prepare(`INSERT INTO output_versions
-          (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'recorded')`)
-          .run(randomUUID(), existingOutput.id, nextVersion, attachmentId, copiedFileName, relativePath, digest, now)
-      } else {
-        const outputId = randomUUID()
+      this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(attachmentId, item.id, fileName, relativePath, now)
+      if (version === 1 && session && !session.output_id) {
         this.db.prepare(`INSERT INTO outputs
           (id, project_id, event_id, item_id, attachment_id, name, file_name, path, sha256, current_version, source_kind, source_id, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`)
-          .run(outputId, project.id, event.id, item.id, attachmentId, outputBaseName, copiedFileName, relativePath, digest, session.source_kind, session.source_id, now, now)
-        this.db.prepare(`INSERT INTO output_versions
-          (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'recorded')`)
-          .run(randomUUID(), outputId, 1, attachmentId, copiedFileName, relativePath, digest, now)
+          .run(outputId, project.id, event.id, item.id, attachmentId, path.parse(originalName).name.trim() || item.name,
+            fileName, relativePath, sha256, session.source_kind, session.source_id, now, now)
+      } else {
+        const update = this.db.prepare(`UPDATE outputs SET attachment_id=?, file_name=?, path=?, sha256=?, current_version=?, updated_at=?
+          WHERE id=? AND item_id=? AND current_version=?`)
+          .run(attachmentId, fileName, relativePath, sha256, version, now, outputId, item.id, version - 1)
+        if (!update.changes) throw new Error('当前版本已变化，请刷新后重试。')
       }
-
-      if (options.completePrepTask) {
-        this.db.prepare('UPDATE document_tasks SET done=1 WHERE item_id=? AND position=0').run(item.id)
+      this.db.prepare(`INSERT INTO output_versions
+        (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source, git_commit, git_name)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?)`)
+        .run(randomUUID(), outputId, version, attachmentId, fileName, relativePath, sha256, now,
+          prepared?.commit ?? null, prepared?.manifest.originalName ?? null)
+      if (prepared) {
+        // The current file switches atomically with its history record. If cleanup
+        // is interrupted, the old attachment stays available as an extra copy.
+        this.db.prepare(`UPDATE output_versions SET path='', attachment_id=NULL
+          WHERE output_id=? AND version=? AND git_commit IS NOT NULL`).run(outputId, version - 1)
+        const result = this.db.prepare('UPDATE output_git_heads SET head=?, pending=NULL WHERE project_id=? AND pending=?')
+          .run(prepared.commit, project.id, prepared.commit)
+        if (!result.changes) throw new Error('产出版本保存状态已变化。')
       }
-      this.db.prepare('DELETE FROM edit_sessions WHERE id=?').run(sessionId)
+      if (input.completePrepTask) this.db.prepare('UPDATE document_tasks SET done=1 WHERE item_id=? AND position=0').run(item.id)
+      if (sessionId) this.db.prepare('DELETE FROM edit_sessions WHERE id=?').run(sessionId)
+      return { attachmentId, path: relativePath, fingerprint: fileFingerprint(copied) }
     })
   }
 }

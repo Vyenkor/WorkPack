@@ -51,7 +51,7 @@ npm run build
 node scripts/capture-readme.cjs
 ```
 
-脚本通过应用接口创建 4 个演示项目、4 个事项、5 个模板和 9 个文件项，导入有效 DOCX 临时文件，在实际窗口中保存工作台、项目、事项抽屉、待处理和文件库截图。
+脚本创建 4 个演示项目、4 个事项、5 个模板和 9 个文件项。它用临时 DOCX 模拟编辑器保存草稿，通过应用接口生成产出和版本历史，再从 Electron 窗口截取工作台、项目、事项、版本菜单、待处理、模板和产出文件列表。
 
 图片覆盖到 `docs/assets`。示例数据库、项目目录和临时原件在 `finally` 中清理；清理前验证路径属于 `Agent/Codex/artifacts` 下的专用临时目录。日常工作空间的数据继续保留。
 
@@ -62,6 +62,12 @@ npm run brand:sync
 ```
 
 程序、安装和卸载图标共用灰色 `build/icon.ico`，包含 16px 至 256px 七种尺寸。运行窗口使用 `src/renderer/public/icon.png`，README 品牌图和 `docs/assets/social-preview.png` 使用同一灰色风格。
+
+## 产出版本存储
+
+Windows 开发、构建和测试会通过 `scripts/mingit.cjs` 准备固定版本的 MinGit，下载后校验 SHA-256。离线构建可用 `WORKPACK_MINGIT_ARCHIVE` 指定同一份压缩包。正式版只使用安装目录中的 `resources/mingit/cmd/git.exe`，Linux 单元测试使用 `/usr/bin/git`。
+
+每个项目使用独立的裸仓库，版本以产出 ID 和版本号定位。保存时先校验新提交与上一版，登记待发布提交，再更新 Git 引用。SQLite 事务同时切换当前版、版本索引和已确认的提交。事务完成前中断时，启动或重试会核对待发布提交，回退本次未登记的引用，保留原稿供重试。仓库与数据库不配套时停止写入。
 
 ## Windows 打包
 
@@ -90,8 +96,8 @@ WorkPack-<版本>-Setup.exe /S /currentuser /D=C:\Apps\WorkPack
 2. 在对应提交上打标签并推送，例如：
 
 ```bash
-git tag v0.3.1
-git push origin v0.3.1
+git tag v0.4.0 -a -m "WorkPack v0.4.0"
+git push origin v0.4.0
 ```
 
 流水线核对标签与包版本，完成 Windows 测试、构建和安装检查后创建 GitHub Release，上传安装包。发布记录使用实际完成的功能和验证结果。

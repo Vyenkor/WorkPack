@@ -52,7 +52,8 @@ export class ManagedGit {
   }
 
   async run(args: string[], options: GitOptions): Promise<string | null> {
-    const child = spawn(this.executable, ['--no-replace-objects', '-c', 'core.hooksPath=/dev/null', ...args], {
+    const child = spawn(this.executable, ['--no-replace-objects', '-c', 'core.hooksPath=/dev/null',
+      '-c', 'core.fsmonitor=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', ...args], {
       cwd: options.cwd, env: childEnvironment(this.executable, options.index), windowsHide: true, shell: false
     })
     let stderr = '', size = 0, timedOut = false
@@ -181,6 +182,17 @@ export class GitOutputStore {
     await this.run(['update-ref', '--no-deref', outputRef, oid.parse(prepared.commit), previous])
   }
 
+  // Only undo the exact unpublished operation recorded in SQLite, never a later save.
+  async rollback(commit: string, previous: string | null) {
+    await this.run(['update-ref', '--no-deref', outputRef, previous === null ? noPreviousCommit : oid.parse(previous), oid.parse(commit)])
+  }
+
+  async checkVersion(commit: string, locator: Pick<OutputManifest, 'outputId' | 'version' | 'sha256'>) {
+    const manifest = await this.readManifest(commit, locator)
+    if (manifest.sha256 !== locator.sha256) throw new Error('版本记录与存档内容不一致。')
+    await this.readContent(commit, manifest)
+  }
+
   private async readManifest(commit: string, locator: Pick<OutputManifest, 'outputId' | 'version'>) {
     const entry = manifestPath(locator)
     const text = await this.run(['cat-file', 'blob', `${oid.parse(commit)}:${entry}/manifest.json`])
@@ -220,7 +232,14 @@ export class GitOutputStore {
     try {
       const staged = path.join(temp, 'content')
       await this.readContent(commit, manifest, staged)
-      await fs.link(staged, target)
+      try {
+        await fs.link(staged, target)
+      } catch (error) {
+        // FAT, exFAT and some network shares cannot publish a hard link.
+        const code = (error as NodeJS.ErrnoException).code
+        if (!code || !['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EINVAL', 'ENOSYS'].includes(code)) throw error
+        await fs.copyFile(staged, target, fs.constants.COPYFILE_EXCL)
+      }
       return manifest
     } finally { await fs.rm(temp, { recursive: true, force: true }) }
   }

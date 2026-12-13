@@ -10,9 +10,11 @@ import type {
   StartOutputEditInput,
   StartTemplateEditInput
 } from '../shared/model'
+import { OutputHistory, developmentGit } from './output-history'
+import type { ManagedGit } from './git-output-store'
 import { EditorDetector } from './editor-detector'
 import { fileDigest } from './file-digest'
-import { inside, isSameOrInside, safeFileName, type OutputFileTarget, type WorkPackService } from './service'
+import { fileFingerprint, inside, isSameOrInside, safeFileName, type OutputFileTarget, type WorkPackService } from './service'
 
 const WATCH_DEBOUNCE_MS = 600
 const DIGEST_RETRY_COUNT = 3
@@ -224,19 +226,24 @@ export class EditSessionManager {
   private readonly extraFilesState = new Map<string, string[]>()
   private readonly previewDirs = new Set<string>()
   private readonly debounceMs: number
+  private readonly git: ManagedGit
+  history: OutputHistory
 
   constructor(
     private service: WorkPackService,
     private readonly detector: EditorDetector,
     private readonly onChanged?: (session: EditSession) => void,
-    options: { debounceMs?: number } = {}
+    options: { debounceMs?: number; git?: ManagedGit } = {}
   ) {
+    this.git = options.git ?? developmentGit()
+    this.history = new OutputHistory(service, this.git)
     this.debounceMs = options.debounceMs ?? WATCH_DEBOUNCE_MS
   }
 
   rebindService(nextService: WorkPackService) {
     this.close()
     this.service = nextService
+    this.history = new OutputHistory(nextService, this.git)
     this.restoreWatchers()
   }
 
@@ -353,7 +360,8 @@ export class EditSessionManager {
       await fs.promises.mkdir(sessionDir, { recursive: false })
       createdDir = true
       // Copy from template/attachment/output into the project's isolated draft folder and ensure it is writable.
-      await fs.promises.copyFile(params.sourceFile, draftFile, fs.constants.COPYFILE_EXCL)
+      if (params.outputTarget) await this.history.copy(params.outputTarget, draftFile)
+      else await fs.promises.copyFile(params.sourceFile, draftFile, fs.constants.COPYFILE_EXCL)
       await ensureWritable(draftFile)
       const initialSha256 = await fileDigest(draftFile)
       if (params.outputTarget) this.service.verifyOutputCopy(params.outputTarget, initialSha256)
@@ -444,7 +452,8 @@ export class EditSessionManager {
     const previewDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-output-preview-'))
     const previewFile = path.join(previewDir, safeFileName(path.basename(sourceFile)))
     try {
-      await fs.promises.copyFile(sourceFile, previewFile, fs.constants.COPYFILE_EXCL)
+      if (outputTarget) await this.history.copy(outputTarget, previewFile)
+      else await fs.promises.copyFile(sourceFile, previewFile, fs.constants.COPYFILE_EXCL)
       if (outputTarget?.expectedSha256) this.service.verifyOutputCopy(outputTarget, await fileDigest(previewFile))
       await fs.promises.chmod(previewFile, 0o444).catch(() => { /* Best-effort read-only flag. */ })
       this.previewDirs.add(previewDir)
@@ -583,6 +592,8 @@ export class EditSessionManager {
     }
 
     const stagingDir = inside(resolved.projectRoot, path.join('.workpack', 'editing', `.commit-${randomUUID()}`))
+    const fingerprint = fileFingerprint(chosenFile)
+    if (!fingerprint) throw new Error('稿件已移动，请重新选择。')
     const targetName = normalizeDraftFileName(input.targetName, chosenBaseName)
     const stagedFile = path.join(stagingDir, targetName)
     await fs.promises.mkdir(stagingDir, { recursive: true })
@@ -591,7 +602,9 @@ export class EditSessionManager {
       if (submittingTrackedDraft && stagedSha256 === latest.initialSha256) {
         throw new Error(`草稿内容未变（${resolved.draftFile}）。请保存修改后重试。`)
       }
-      this.service.commitEditSession(latest.id, stagedFile, {
+      await this.history.save(stagedFile, {
+        draft: { file: chosenFile, fingerprint },
+        sessionId: latest.id, itemId: latest.itemId, projectId: latest.projectId, outputId: latest.outputId,
         completePrepTask: input.completePrepTask ?? true,
         sha256: stagedSha256
       })
@@ -603,7 +616,9 @@ export class EditSessionManager {
     this.lockedState.delete(latest.id)
     this.extraFilesState.delete(latest.id)
 
-    await this.removeHandledFileAndPruneEmpty(chosenFile, resolved.sessionDir, resolved.projectRoot)
+    if (fileFingerprint(chosenFile) === fingerprint) {
+      await this.removeHandledFileAndPruneEmpty(chosenFile, resolved.sessionDir, resolved.projectRoot)
+    }
   }
 
   async discard(sessionId: string): Promise<void> {

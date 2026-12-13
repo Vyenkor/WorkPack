@@ -3,6 +3,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
 import { EditSessionManager } from './edit-session'
+import { ManagedGit } from './git-output-store'
 import { EditorDetector } from './editor-detector'
 import { WorkPackService } from './service'
 import { StorageManager, WorkspaceMissingError, type StorageKind, type WorkspaceRecovery } from './storage'
@@ -101,7 +102,16 @@ function registerIPC() {
     await openWithSystem(service.attachmentPath(attachmentId))
   })
   handle('openOutput', async value => { await editSessions.openOutputPreview(stringId.parse(value)) })
+  handle('restoreOutputVersion', value => editSessions.history.restore(stringId.parse(value)))
   handle('openOutputVersion', async value => { await editSessions.openOutputVersionPreview(stringId.parse(value)) })
+  handle('exportOutputVersion', value => editSessions.history.exportVersion(stringId.parse(value), async defaultPath => {
+    const extension = path.extname(defaultPath).slice(1)
+    const result = await dialog.showSaveDialog(window, {
+      title: '导出此版本', defaultPath,
+      filters: extension ? [{ name: `${extension.toUpperCase()} 文件`, extensions: [extension] }] : undefined
+    })
+    return result.canceled ? undefined : result.filePath
+  }))
   handle('relocateAttachment', async value => { stringId.parse(value); const files = await selectFiles(false); if (!files.length) return false; service.relocateAttachment(value, files[0]); return true })
   handle('relocateOutputVersion', async value => {
     stringId.parse(value)
@@ -201,7 +211,7 @@ if (!hasInstanceLock) {
     window.show()
     window.focus()
   })
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     const opened = openStorage()
     if (!opened) { app.quit(); return }
     storage = opened
@@ -209,7 +219,8 @@ if (!hasInstanceLock) {
     editorDetector = new EditorDetector({ openWithSystem })
     editSessions = new EditSessionManager(service, editorDetector, session => {
       if (window && !window.isDestroyed()) window.webContents.send('workpack:edit-session-updated', session)
-    })
+    }, { git: app.isPackaged ? new ManagedGit(path.join(process.resourcesPath, 'mingit', 'cmd', 'git.exe')) : undefined })
+    await editSessions.history.recover()
     window = new BrowserWindow({
       title: 'WorkPack', width: 1440, height: 960, minWidth: MIN_WINDOW_WIDTH, minHeight: MIN_WINDOW_HEIGHT,
       icon: path.join(__dirname, '../renderer/icon.png'),

@@ -52,7 +52,8 @@ export class ManagedGit {
   }
 
   async run(args: string[], options: GitOptions): Promise<string | null> {
-    const child = spawn(this.executable, ['--no-replace-objects', '-c', 'core.hooksPath=/dev/null', ...args], {
+    const child = spawn(this.executable, ['--no-replace-objects', '-c', 'core.hooksPath=/dev/null',
+      '-c', 'core.fsmonitor=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', ...args], {
       cwd: options.cwd, env: childEnvironment(this.executable, options.index), windowsHide: true, shell: false
     })
     let stderr = '', size = 0, timedOut = false
@@ -179,6 +180,17 @@ export class GitOutputStore {
   async publish(prepared: PreparedOutput) {
     const previous = prepared.previous === null ? noPreviousCommit : oid.parse(prepared.previous)
     await this.run(['update-ref', '--no-deref', outputRef, oid.parse(prepared.commit), previous])
+  }
+
+  // Only undo the exact unpublished operation recorded in SQLite, never a later save.
+  async rollback(commit: string, previous: string | null) {
+    await this.run(['update-ref', '--no-deref', outputRef, previous === null ? noPreviousCommit : oid.parse(previous), oid.parse(commit)])
+  }
+
+  async checkVersion(commit: string, locator: Pick<OutputManifest, 'outputId' | 'version' | 'sha256'>) {
+    const manifest = await this.readManifest(commit, locator)
+    if (manifest.sha256 !== locator.sha256) throw new Error('版本记录与存档内容不一致。')
+    await this.readContent(commit, manifest)
   }
 
   private async readManifest(commit: string, locator: Pick<OutputManifest, 'outputId' | 'version'>) {

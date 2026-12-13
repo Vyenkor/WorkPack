@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EditSessionManager, isEditorLockFileName, normalizeDraftFileName } from '../src/main/edit-session'
 import { EditorDetector } from '../src/main/editor-detector'
 import { WorkPackService } from '../src/main/service'
+import { GitOutputStore } from '../src/main/git-output-store'
+import { developmentGit } from '../src/main/output-history'
 import { fileDigest } from '../src/main/storage'
 
 let root: string
@@ -38,12 +40,25 @@ beforeEach(() => {
   service = new WorkPackService(dataDir, undefined, { projectRoot })
 })
 
-afterEach(() => {
+afterEach(async () => {
   service?.close()
-  fs.rmSync(root, { recursive: true, force: true })
+  await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3 })
 })
 
-describe('EditSessionManager', () => {
+// Build pre-Git, one-file-per-version fixtures for the migration and relocation tests.
+function legacyManager(detector: EditorDetector) {
+  const manager = new EditSessionManager(service, detector)
+  vi.spyOn(manager.history, 'save').mockImplementation(async (file, input) => {
+    const outputId = input.outputId ?? randomUUID()
+    const version = (service.listOutputs().find(row => row.id === outputId)?.currentVersion ?? 0) + 1
+    service.recordOutput(file, { ...input, outputId, version })
+    return version
+  })
+  return manager
+}
+
+// These scenarios launch real Git processes and Windows file-lock probes for multiple versions.
+describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('recognizes MS Word, WPS, and ONLYOFFICE lock filenames and preserves source extensions on rename', () => {
     expect(isEditorLockFileName('~$合同模板.docx')).toBe(true)
     expect(isEditorLockFileName('.~合同模板.docx')).toBe(true)
@@ -306,14 +321,15 @@ describe('EditSessionManager', () => {
       const firstV1Path = path.join(fixture.projectFolder, twoOutputs[0].path)
       const firstV1Hash = await fileDigest(firstV1Path)
 
-      // Explicitly edit a new version of the first output -> only the first bumps to V2; V1 file stays intact.
+      // Explicitly edit a new version of the first output -> only the first bumps to V2; V1 remains readable from the archive.
       const v2Session = await manager.startOutputEdit({ outputId: twoOutputs[0].id })
       expect(v2Session.outputId).toBe(twoOutputs[0].id)
       fs.writeFileSync(path.join(fixture.projectFolder, v2Session.draftPath), Buffer.from('OUTPUT-FIRST-V2'))
       await manager.commit({ sessionId: v2Session.id })
 
       expect(onChanged).toHaveBeenCalled()
-      expect(await fileDigest(firstV1Path)).toBe(firstV1Hash)
+      expect(fs.existsSync(firstV1Path)).toBe(false)
+      expect(await fileDigest(await manager.openOutputVersionPreview(twoOutputs[0].versions[0].id))).toBe(firstV1Hash)
       const after = service.snapshot().outputs
       expect(after).toHaveLength(2)
       const updatedFirst = after.find(output => output.id === twoOutputs[0].id)!
@@ -499,7 +515,9 @@ describe('EditSessionManager', () => {
       const v2Path = service.outputPath(afterV2.id)
       const v2Hash = await fileDigest(v2Path)
 
-      const v1Version = service.outputVersionForAttachment(v1AttachmentId)
+      expect(service.outputVersionForAttachment(v1AttachmentId)).toBeNull()
+      const v1Version = afterV2.versions[0]
+      expect(v1Version).toMatchObject({ archived: true, attachmentId: null, path: '', exists: true })
       const v2Version = service.outputVersionForAttachment(v2AttachmentId)
       expect(v1Version?.version).toBe(1)
       expect(v2Version?.version).toBe(2)
@@ -520,12 +538,13 @@ describe('EditSessionManager', () => {
       fs.writeFileSync(v1Preview, Buffer.from('TAMPERED-V1'))
       fs.chmodSync(v2Preview, 0o666)
       fs.writeFileSync(v2Preview, Buffer.from('TAMPERED-V2'))
-      expect(await fileDigest(v1Path)).toBe(v1Hash)
+      expect(fs.existsSync(v1Path)).toBe(false)
+      expect(await fileDigest(await manager.openOutputVersionPreview(v1Version.id))).toBe(v1Hash)
       expect(await fileDigest(v2Path)).toBe(v2Hash)
 
       // Moving the event date keeps BOTH historical V1 and current V2 version paths valid.
       service.updateEvent({ id: fixture.eventId, projectId: fixture.projectId, name: '设备交付', date: '2026-12-11', owner: '张三' })
-      expect(fs.readFileSync(service.outputVersionPath(v1Version!.id), 'utf8')).toBe('HISTORY-PROTECT-V1')
+      expect(fs.readFileSync(await manager.openOutputVersionPreview(v1Version.id), 'utf8')).toBe('HISTORY-PROTECT-V1')
       expect(fs.readFileSync(service.outputVersionPath(v2Version!.id), 'utf8')).toBe('HISTORY-PROTECT-V2')
     } finally {
       manager.close()
@@ -535,6 +554,127 @@ describe('EditSessionManager', () => {
     }
   })
 
+  it('restores archived bytes after restart and project rename without overwriting edits or touching the user repository', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const marker = path.join(fixture.projectFolder, '.git', 'HEAD')
+    fs.mkdirSync(path.dirname(marker))
+    fs.writeFileSync(marker, 'ref: refs/heads/user')
+    let manager = new EditSessionManager(service, detector)
+    try {
+      const v1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      const original = Buffer.from([0, 255, 13, 10, 42, 128, 0])
+      fs.writeFileSync(v1.draftFullPath, original)
+      await manager.commit({ sessionId: v1.id })
+      const first = service.listOutputs()[0]
+      const v2 = await manager.startOutputEdit({ outputId: first.id })
+      fs.writeFileSync(v2.draftFullPath, 'second')
+      await manager.commit({ sessionId: v2.id })
+      expect(fs.readFileSync(marker, 'utf8')).toBe('ref: refs/heads/user')
+      expect(fs.readdirSync(path.dirname(service.outputPath(first.id)))).toHaveLength(2) // template copy + current
+      manager.close()
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      service.saveProject({ id: fixture.projectId, name: '改名后 项目', customer: '甲', owner: '乙', contact: '', note: '' })
+      manager = new EditSessionManager(service, detector)
+      const draft = await manager.startOutputEdit({ outputId: first.id, versionId: first.versions[0].id })
+      expect(fs.readFileSync(draft.draftFullPath)).toEqual(original)
+      await manager.discard(draft.id)
+      const modified = service.outputPath(first.id)
+      fs.writeFileSync(modified, 'unsaved external changes')
+      expect(await manager.history.restore(first.versions[0].id)).toBe(3)
+      expect(fs.readFileSync(modified, 'utf8')).toBe('unsaved external changes')
+      expect(fs.readFileSync(service.outputPath(first.id))).toEqual(original)
+      const versions = service.listOutputs()[0].versions
+      expect(versions.map(v => v.version)).toEqual([1, 2, 3])
+      expect(fs.readFileSync(await manager.openOutputVersionPreview(versions[1].id), 'utf8')).toBe('second')
+      fs.unlinkSync(service.outputPath(first.id))
+      expect(await manager.history.restore(versions[2].id)).toBe(4)
+      expect(fs.readFileSync(service.outputPath(first.id))).toEqual(original)
+    } finally { manager.close() }
+  })
+
+  it('rewinds interrupted Git publication, retains failed drafts, and refuses a missing or diverged repository', async () => {
+    const fixture = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const draft = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(draft.draftFullPath, 'version one')
+      service.db.exec("CREATE TEMP TRIGGER fail_save BEFORE INSERT ON outputs BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+      await expect(manager.commit({ sessionId: draft.id })).rejects.toThrow('disk full')
+      const store = await GitOutputStore.open(developmentGit(), fixture.projectFolder, fixture.projectId, false)
+      expect(await store.head()).toBeNull()
+      expect(service.listOutputs()).toHaveLength(0)
+      expect(fs.readFileSync(draft.draftFullPath, 'utf8')).toBe('version one')
+      service.db.exec('DROP TRIGGER fail_save')
+      await manager.commit({ sessionId: draft.id })
+      const output = service.listOutputs()[0]
+      const next = await manager.startOutputEdit({ outputId: output.id })
+      fs.writeFileSync(next.draftFullPath, 'version two')
+      const head = await store.head()
+      const prepared = await store.prepare(next.draftFullPath, { projectId: fixture.projectId,
+        outputId: output.id, operationId: randomUUID(), version: 2, originalName: next.fileName,
+        format: '.docx', sha256: await fileDigest(next.draftFullPath) }, head)
+      await store.publish(prepared)
+      await expect(manager.commit({ sessionId: next.id })).rejects.toThrow(/不一致/)
+      expect(await store.head()).toBe(prepared.commit)
+      service.db.prepare('UPDATE output_git_heads SET pending=? WHERE project_id=?').run(prepared.commit, fixture.projectId)
+      await manager.history.recover()
+      expect(await store.head()).toBe(head)
+      fs.renameSync(store.repository, store.repository + '-offline')
+      await expect(manager.commit({ sessionId: next.id })).rejects.toThrow(/仓库缺失/)
+      expect(fs.existsSync(store.repository)).toBe(false)
+      expect(fs.readFileSync(service.outputPath(output.id), 'utf8')).toBe('version one')
+      expect(fs.readFileSync(next.draftFullPath, 'utf8')).toBe('version two')
+      fs.renameSync(store.repository + '-offline', store.repository)
+      await manager.commit({ sessionId: next.id })
+      expect(service.listOutputs()[0].currentVersion).toBe(2)
+    } finally { manager.close() }
+  })
+
+  it('keeps the changed draft when an editor saves again during publication', async () => {
+    const fixture = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    const publish = GitOutputStore.prototype.publish
+    const hook = vi.spyOn(GitOutputStore.prototype, 'publish')
+    try {
+      const draft = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(draft.draftFullPath, 'original draft')
+      hook.mockImplementationOnce(async function (this: GitOutputStore, prepared) {
+        await publish.call(this, prepared)
+        fs.writeFileSync(draft.draftFullPath, 'last minute edits')
+      })
+      await expect(manager.commit({ sessionId: draft.id })).rejects.toThrow('稿件已变化')
+      expect(service.listOutputs()).toHaveLength(0)
+      expect(service.getEditSession(draft.id).fileExists).toBe(true)
+      await manager.commit({ sessionId: draft.id })
+      const output = service.listOutputs()[0]
+      expect(output.currentVersion).toBe(1)
+      expect(fs.readFileSync(service.outputPath(output.id), 'utf8')).toBe('last minute edits')
+    } finally { hook.mockRestore(); manager.close() }
+  })
+
+  it('serializes concurrent saves, checks archive integrity and never replaces an unrelated file', async () => {
+    const fixture = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(session.draftFullPath, 'v1')
+      await manager.commit({ sessionId: session.id })
+      const first = service.listOutputs()[0]
+      const drafts = await Promise.all([1, 2].map(() => manager.startOutputEdit({ outputId: first.id })))
+      drafts.forEach((d, i) => fs.writeFileSync(d.draftFullPath, 'bytes-' + i))
+      await Promise.all(drafts.map(d => manager.commit({ sessionId: d.id })))
+      const versions = service.listOutputs()[0].versions
+      expect(versions.map(v => v.version)).toEqual([1, 2, 3])
+      const read = await Promise.all(versions.map(v => manager.openOutputVersionPreview(v.id)))
+      expect(read.map(f => fs.readFileSync(f, 'utf8')).sort()).toEqual(['bytes-0', 'bytes-1', 'v1'])
+      service.db.prepare('UPDATE output_versions SET sha256=? WHERE id=?').run('0'.repeat(64), versions[0].id)
+      await expect(manager.history.restore(versions[0].id)).rejects.toThrow(/不一致/)
+      expect(service.listOutputs()[0].currentVersion).toBe(3)
+    } finally { manager.close() }
+  })
+
   it('migrates only explicitly linked current version without guessing, protects pending-history attachments via preview, and supports manual resolution', async () => {
     const fixture = makeFixture()
     const openedPaths: string[] = []
@@ -542,7 +682,7 @@ describe('EditSessionManager', () => {
       openWithSystem: async filePath => { openedPaths.push(filePath) }
     })
     const initialAttachmentId = service.snapshot().projects[0].events[0].items[0].attachments[0].id
-    const manager = new EditSessionManager(service, detector)
+    const manager = legacyManager(detector)
     let v1AttachmentId = ''
     let ordinaryAttachmentId = ''
     let v2AttachmentId = ''
@@ -634,7 +774,7 @@ describe('EditSessionManager', () => {
   it('keeps removed V1 as pending without misclassifying different-name attachments and supports marking missing', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    const manager = new EditSessionManager(service, detector)
+    const manager = legacyManager(detector)
     let outputId = ''
     let unrelatedAttachmentId = ''
     try {
@@ -682,7 +822,7 @@ describe('EditSessionManager', () => {
   it('flags pre-source heuristic rows as unverified and repairs mis-migrated workspaces via backup or manual unlink', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    const manager = new EditSessionManager(service, detector)
+    const manager = legacyManager(detector)
     const v2BackupPath = path.join(root, 'backup-at-v2.sqlite')
     let outputId = ''
     let v1AttachmentId = ''
@@ -793,7 +933,7 @@ describe('EditSessionManager', () => {
   it('keeps content-relocated V1 unverified on backup reconciliation when disk SHA-256 mismatches, and allows revoking or backup-overriding manual mis-picks', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    const manager = new EditSessionManager(service, detector)
+    const manager = legacyManager(detector)
     const v1BackupPath = path.join(root, 'backup-at-v1.sqlite')
     let outputId = ''
     let v1AttachmentId = ''
@@ -908,7 +1048,7 @@ describe('EditSessionManager', () => {
   it('prevents relocateAttachment from replacing registered output version content while allowing exact-hash recovery when missing', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    const manager = new EditSessionManager(service, detector)
+    const manager = legacyManager(detector)
     try {
       const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
       fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('IMMUTABLE-V1-BYTES'))
@@ -959,7 +1099,7 @@ describe('EditSessionManager', () => {
         opened.push(target)
       }
     })
-    const manager = new EditSessionManager(service, detector)
+    const manager = legacyManager(detector)
     const v1BackupPath = path.join(root, 'backup-v1-unattached.sqlite')
     let outputId = ''
     let v1AttachmentId = ''
@@ -1091,7 +1231,7 @@ describe('EditSessionManager', () => {
     const detector = new EditorDetector({
       openWithSystem: async filePath => { opened.push(filePath) }
     })
-    const manager = new EditSessionManager(service, detector)
+    const manager = legacyManager(detector)
     try {
       // 1. Save V1 and branch V1 -> V2 so they occupy distinct project paths.
       const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
@@ -1226,7 +1366,7 @@ describe('EditSessionManager', () => {
     for (const event of service.snapshot().projects[0].events) {
       const id = randomUUID()
       service.createEditSession({ id, projectId: fixture.projectId, eventId: event.id, itemId: event.items[0].id, sourceKind: 'template', sourceId: fixture.templateId, fileName: '产出.docx', draftPath: '产出.docx', editorId: 'system', initialSha256: '' })
-      service.commitEditSession(id, staged, { sha256 })
+      service.recordOutput(staged, { sessionId: id, itemId: event.items[0].id, projectId: fixture.projectId, outputId: randomUUID(), version: 1, sha256 })
     }
 
     const outputs = service.snapshot().outputs

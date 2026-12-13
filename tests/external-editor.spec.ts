@@ -61,8 +61,8 @@ test.afterAll(() => {
 test.beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-editor-e2e-'))
   application = await _electron.launch({
-    executablePath: electronExecutable,
-    args: ['.'],
+    executablePath: process.env.WORKPACK_INSTALLED_EXE || electronExecutable,
+    args: process.env.WORKPACK_INSTALLED_EXE ? [] : ['.'],
     env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') }
   })
   page = await application.firstWindow()
@@ -71,7 +71,7 @@ test.beforeEach(async () => {
 
 test.afterEach(async () => {
   await application?.close()
-  if (root && path.basename(root).startsWith('workpack-editor-e2e-')) fs.rmSync(root, { recursive: true, force: true })
+  if (root && path.basename(root).startsWith('workpack-editor-e2e-')) await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3 })
 })
 
 async function mockPicker(selectedPath: string) {
@@ -613,9 +613,9 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   expect(v2PreviewText).toContain('BASE-AGREEMENT-TEMPLATE')
   expect(v2PreviewText.length).toBeGreaterThan(v1PreviewText.length)
 
-  // 4. Healthy historical V1 must not offer 重新定位 in its menu; even if V1 goes missing on disk,
+  // Archived V1 is still available. Current V2 supports exact-file relocation.
   // relocating it with a file of different content must be rejected so V1 cannot be replaced in-place.
-  await historicalV1Row.getByRole('button', { name: /附件操作$/ }).click()
+  await historicalV1Row.getByRole('button', { name: /版本操作$/ }).click()
   await expect(drawer.getByRole('button', { name: '重新定位', exact: true })).toHaveCount(0)
   await expect(drawer.getByRole('button', { name: '基于 Version 1 编辑新版本', exact: true })).toBeVisible()
   await expect(drawer.getByRole('button', { name: '编辑新版本', exact: true })).toHaveCount(0)
@@ -623,13 +623,14 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
 
   const eventDir = path.join(projectFolder, '事项', fs.readdirSync(path.join(projectFolder, '事项'))[0])
   const itemDir = path.join(eventDir, fs.readdirSync(eventDir)[0])
-  const v1DiskFileName = (await historicalV1Row.locator('.attachment-name').textContent())!.trim()
-  const v1DiskPath = path.join(itemDir, v1DiskFileName)
-  const v1ExactBackup = path.join(root, '协议模板-v1原件备份.docx')
+  expect(fs.existsSync(path.join(itemDir, (await historicalV1Row.locator('.attachment-name').textContent())!.trim()))).toBe(false)
+  const v2DiskFileName = (await currentV2Row.locator('.attachment-name').textContent())!.trim()
+  const v2DiskPath = path.join(itemDir, v2DiskFileName)
+  const v2ExactBackup = path.join(root, '协议模板-v2原件备份.docx')
   const differentReplacement = path.join(root, '被篡改的新文件.docx')
-  fs.copyFileSync(v1DiskPath, v1ExactBackup)
+  fs.copyFileSync(v2DiskPath, v2ExactBackup)
   fs.writeFileSync(differentReplacement, 'TAMPERED-REPLACEMENT-CONTENT', 'utf8')
-  fs.unlinkSync(v1DiskPath)
+  fs.unlinkSync(v2DiskPath)
 
   // Reload app to refresh missing file state and reopen the matter drawer.
   await page.reload()
@@ -637,17 +638,28 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   await page.locator('.project-card-main', { hasText: '保护历史版本项目D' }).click()
   await page.getByRole('button', { name: /协议签署/ }).first().click()
   await expect(drawer).toBeVisible()
-  const missingV1Row = drawer.locator('.document-attachment', { hasText: 'Version 1' })
-  await expect(missingV1Row).toContainText('文件失效')
+  const missingV2Row = drawer.locator('.document-attachment', { hasText: 'Version 2' })
+  await expect(missingV2Row).toContainText('文件失效')
 
   await mockPicker(differentReplacement)
-  await missingV1Row.getByRole('button', { name: '重新定位', exact: true }).click()
-  await expect(page.getByRole('alert')).toContainText('恢复 Version 1 需要该版本的原件')
-  await expect(missingV1Row).toContainText('文件失效')
+  await missingV2Row.getByRole('button', { name: '重新定位', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('恢复 Version 2 需要该版本的原件')
+  await expect(missingV2Row).toContainText('文件失效')
 
-  await mockPicker(v1ExactBackup)
-  await missingV1Row.getByRole('button', { name: '重新定位', exact: true }).click()
-  await expect(missingV1Row).not.toContainText('文件失效')
+  await mockPicker(v2ExactBackup)
+  await missingV2Row.getByRole('button', { name: '重新定位', exact: true }).click()
+  await expect(missingV2Row).not.toContainText('文件失效')
+
+  const historical = drawer.locator('.document-attachment', { hasText: 'Version 1' })
+  await historical.getByRole('button', { name: /版本操作$/ }).click()
+  page.once('dialog', dialog => dialog.accept())
+  await historical.getByRole('button', { name: '恢复为新版本' }).click()
+  await expect(drawer.locator('.document-attachment', { hasText: 'Version 3' })).toBeVisible()
+  const restored = (await page.evaluate(() => window.workpack.snapshot())).outputs[0]
+  expect(restored.versions.map(row => row.version)).toEqual([1, 2, 3])
+  expect(fs.readFileSync(path.join(projectFolder, restored.path), 'utf8')).toBe(v1PreviewText)
+  expect(restored.versions[1].sha256).not.toBe(restored.sha256)
+
 })
 
 test('keeps unknown legacy versions pending without guessing, protects attachments via isolated preview, and allows user confirmation', async () => {
@@ -696,6 +708,12 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0)
 
+  // Simulate a current file created before Git snapshots were introduced.
+  execFileSync(electronExecutable, ['-e', `
+    const db = new (require('better-sqlite3'))(${JSON.stringify(path.join(root, 'data', 'workpack-v3.sqlite'))});
+    db.exec('UPDATE output_versions SET git_commit=NULL, git_name=NULL');
+    db.close();
+  `], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } })
   fs.writeFileSync(ordinaryUpload, 'ORDINARY-SAME-NAME-UPLOAD', 'utf8')
   await mockPicker(ordinaryUpload)
   await drawer.locator('.document-task-area').getByRole('button', { name: '上传', exact: true }).click()
@@ -842,6 +860,7 @@ test('exposes and opens backup-recovered Version 1 directly by version even when
     '-e',
     `const Database = require('better-sqlite3');
      const db = new Database(${JSON.stringify(dbPath)});
+     db.exec('UPDATE output_versions SET git_commit=NULL, git_name=NULL');
      db.pragma('wal_checkpoint(TRUNCATE)');
      db.close();`
   ], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'pipe' })

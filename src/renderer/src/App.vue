@@ -30,6 +30,7 @@ import {
   type BusinessEvent,
   type Item,
   type Project,
+  type OutputVersion,
   type ResolveOutputVersionInput,
   type Snapshot,
   type StorageLocations,
@@ -606,7 +607,7 @@ function openCategoryModal(category?: {id:string;name:string}) { Object.assign(c
 async function saveCategory() { const result=await run(() => window.workpack.saveLibraryCategory({id:categoryForm.id || undefined,name:categoryForm.name}),'已保存'); if(result) modal.value=null }
 async function deleteCategory(category:{id:string;name:string}) { if(window.confirm(`删除分类“${category.name}”？其中的文件会保留。`)) { const result = await run(() => window.workpack.deleteLibraryCategory(category.id),'已删除'); if (result) libraryCategory.value = null } }
 async function deleteProject(project: Project) {
-  const confirmed = window.confirm(`“${project.name}”的事项、清单及附件记录将被删除。项目文件夹和实际文件会保留。`)
+  const confirmed = window.confirm(`“${project.name}”的事项、清单及附件记录将被删除。项目文件夹和实际文件会保留。${historyRemovalNotice('projectId', project.id)}`)
   if (!confirmed) return
   const removed = await run(() => window.workpack.deleteProject(project.id), '已删除，文件夹已保留')
   if (removed) go('projects')
@@ -637,12 +638,15 @@ async function toggleTask(id:string,done:boolean,control:HTMLElement) {
   if (saved === false) await refresh(false)
 }
 async function removeTask(id:string) { await run(() => window.workpack.deleteDocumentTask(id),'已删除') }
+function historyRemovalNotice(key: 'itemId' | 'eventId' | 'projectId', id: string) {
+  return snapshot.value.outputs.some(output => output[key] === id) ? '删除后将无法在应用中查看或恢复这些产出版本。' : ''
+}
 async function removeItem(item: Item) {
   const draftCount = snapshot.value.editSessions.filter(session => session.itemId === item.id).length
   const message = draftCount
     ? `删除文件项「${item.name}」？附件关联和 ${draftCount} 份草稿记录会移除。附件和草稿文件仍保存在项目文件夹中。`
     : `删除文件项「${item.name}」？附件关联会一并移除。`
-  if (!window.confirm(message)) return
+  if (!window.confirm(message + historyRemovalNotice('itemId', item.id))) return
   await run(() => window.workpack.deleteItem(item.id), '已删除')
 }
 async function removeEvent(event: BusinessEvent) {
@@ -650,7 +654,7 @@ async function removeEvent(event: BusinessEvent) {
   const message = hasDrafts
     ? `删除事项「${event.name}」？此事项的清单、工作副本、附件和草稿将一并删除。`
     : `删除事项「${event.name}」？此事项的清单、工作副本和附件将一并删除。`
-  if (!window.confirm(message)) return
+  if (!window.confirm(message + historyRemovalNotice('eventId', event.id))) return
   const removed = await run(() => window.workpack.deleteEvent(event.id), '已删除')
   if (removed) closeDrawer(true)
 }
@@ -670,6 +674,11 @@ function locateOutput(row: OutputLibraryRow) {
   if (project && event) openEvent(project, event, { projectPage: true })
 }
 async function relocateAttachment(id: string) { await run(() => window.workpack.relocateAttachment(id), '已重新关联') }
+async function restoreOutputVersion(version: OutputVersion) {
+  if (!window.confirm(`将「${version.fileName}」的 ${formatOutputVersion(version.version)} 恢复为新版本？已保存的版本都会保留。`)) return
+  const number = await run(() => window.workpack.restoreOutputVersion(version.id))
+  if (typeof number === 'number') showToast(`已恢复为 ${formatOutputVersion(number)}`)
+}
 async function relocateOutputVersion(id: string) { await run(() => window.workpack.relocateOutputVersion(id), '已重新关联') }
 async function removeAttachment(id: string) { if (window.confirm('移除附件记录？原文件不会删除。')) await run(() => window.workpack.removeAttachment(id), '已移除') }
 async function openProjectFolder(project: Project) { await run(() => window.workpack.openProject(project.id), undefined, { readOnly: true }) }
@@ -839,8 +848,13 @@ async function refreshEditSession(sessionId: string) {
   const updated = await run(() => window.workpack.refreshEditSession(sessionId), undefined, { readOnly: true })
   if (updated && typeof updated === 'object') upsertEditSession(updated)
 }
+const savingSessionId = ref<string | null>(null)
 async function commitEditSession(sessionId: string, selectedFile?: string) {
-  await run(() => window.workpack.commitEditSession({ sessionId, selectedFile, completePrepTask: true }), '已保存为项目产出')
+  if (busy.value) return
+  savingSessionId.value = sessionId
+  try {
+    await run(() => window.workpack.commitEditSession({ sessionId, selectedFile, completePrepTask: true }), '已保存为项目产出')
+  } finally { savingSessionId.value = null }
 }
 async function discardEditSession(sessionId: string) {
   if (!window.confirm('放弃这份草稿？当前草稿将删除，另存件会保留。')) return
@@ -1087,7 +1101,7 @@ onBeforeUnmount(() => {
 
     <div v-if="drawerOpen && activeProject && activeEvent" ref="drawerCard" class="event-drawer" role="dialog" aria-modal="true" aria-labelledby="event-drawer-title" :aria-hidden="modal ? 'true' : undefined" tabindex="-1" @keydown="handleDrawerKeydown">
       <div class="event-detail">
-        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p>{{ formatDate(activeEvent.date) }} · {{ activeEvent.owner }}</p></div><div class="event-progress-large"><strong>{{ eventProgress(activeEvent).percent }}%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><div class="checklist-heading"><div><h3>文件清单</h3></div><div class="heading-actions"><button class="button primary small" @click="openItemModal(activeEvent)"><UiIcon name="plus" />添加文件项</button></div></div><ItemChecklist :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @upload="importAttachments" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
+        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p>{{ formatDate(activeEvent.date) }} · {{ activeEvent.owner }}</p></div><div class="event-progress-large"><strong>{{ eventProgress(activeEvent).percent }}%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><div class="checklist-heading"><div><h3>文件清单</h3></div><div class="heading-actions"><button class="button primary small" @click="openItemModal(activeEvent)"><UiIcon name="plus" />添加文件项</button></div></div><ItemChecklist :saving-session-id="savingSessionId" :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @upload="importAttachments" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
       </div>
     </div>
 

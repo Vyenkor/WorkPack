@@ -6,6 +6,9 @@
   "author": "WorkPack",
   "license": "UNLICENSED",
   "scripts": {
+    "predev": "node scripts/mingit.cjs",
+    "prebuild": "node scripts/mingit.cjs",
+    "pretest": "node scripts/mingit.cjs",
     "dev": "electron-vite dev",
     "start": "electron-vite preview",
     "typecheck": "vue-tsc --noEmit",
@@ -48,6 +51,9 @@
       "out/**/*",
       "package.json",
       "!node_modules/better-sqlite3/{deps,src}/**"
+    ],
+    "extraResources": [
+      { "from": ".workpack-test/runtime/mingit", "to": "mingit" }
     ],
     "asarUnpack": [
       "node_modules/better-sqlite3/**/*"

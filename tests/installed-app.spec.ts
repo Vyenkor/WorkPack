@@ -1,4 +1,5 @@
 import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
+import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -30,6 +31,8 @@ async function launch(dataDir: string): Promise<[ElectronApplication, Page]> {
 }
 
 test('安装后的程序能建库、在中文路径下建项目，重启后数据仍在', async () => {
+  const git = path.join(path.dirname(installedExe!), 'resources', 'mingit', 'cmd', 'git.exe')
+  expect(execFileSync(git, ['--version'], { encoding: 'utf8', windowsHide: true })).toContain('git version')
   const dataDir = path.join(testRoot, '应用 数据')
   const parent = path.join(testRoot, '客户 项目')
   fs.mkdirSync(parent)

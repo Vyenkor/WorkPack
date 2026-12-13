@@ -7,6 +7,7 @@ import ActionMenu from './ActionMenu.vue'
 const props = defineProps<{
   items: Item[]
   busy: boolean
+  savingSessionId: string | null
   templates: Template[]
   editSessions: EditSession[]
   outputs: ProjectOutput[]
@@ -23,6 +24,7 @@ const emit = defineEmits<{
   open: [id: string]
   openOutput: [id: string]
   openOutputVersion: [versionId: string]
+  restoreOutputVersion: [version: OutputVersion]
   relocate: [id: string]
   relocateOutputVersion: [versionId: string]
   detach: [id: string]
@@ -240,12 +242,20 @@ function canEditAttachment(row: ChecklistFileRow) {
 }
 
 function canRelocateRow(row: ChecklistFileRow, itemId: string) {
+  if (row.info?.version.archived && !row.info.isCurrent) return false
   if (row.info) return (!row.exists || row.contentMismatch) && (row.info.hasVersionRecord || Boolean(row.file))
   return Boolean(row.file && (!itemHasPendingHistory(itemId) || !row.exists))
 }
 
+function canRestore(row: ChecklistFileRow) {
+  const info = row.info
+  if (!info?.hasVersionRecord || info.version.status !== 'confirmed') return false
+  if (info.isCurrent) return info.version.archived && (!row.exists || row.contentMismatch)
+  return row.exists && !row.contentMismatch
+}
+
 function hasRowMenuSecondaryActions(row: ChecklistFileRow, itemId: string) {
-  return Boolean(row.info?.version.reversible || canRelocateRow(row, itemId) || row.file)
+  return Boolean(canRestore(row) || row.info?.version.reversible || canRelocateRow(row, itemId) || row.file)
 }
 
 function hasRowMenu(row: ChecklistFileRow, itemId: string) {
@@ -321,7 +331,7 @@ function toggle(id: string, event: Event) {
             </div>
           </div>
           <div class="edit-session-actions">
-            <button :class="((session.modified && !session.extraFiles.length) || Boolean(selectedFiles[session.id])) && !session.locked && (session.fileExists || session.extraFiles.length > 0) ? 'button primary small' : 'button secondary small'" :disabled="busy || (!session.fileExists && !session.extraFiles.length)" @click="submitSession(session)">保存到项目</button>
+            <button :class="((session.modified && !session.extraFiles.length) || Boolean(selectedFiles[session.id])) && !session.locked && (session.fileExists || session.extraFiles.length > 0) ? 'button primary small' : 'button secondary small'" :disabled="busy || (!session.fileExists && !session.extraFiles.length)" @click="submitSession(session)">{{ savingSessionId === session.id ? '正在保存…' : '保存到项目' }}</button>
             <button class="button secondary small" :disabled="busy || !session.fileExists" @click="emit('reopenSession', session.id)">继续编辑</button>
             <button class="button secondary small" :disabled="busy" @click="emit('refreshSession', session.id)">刷新状态</button>
             <button class="link danger" :disabled="busy" @click="emit('discardSession', session.id)">放弃草稿</button>
@@ -376,7 +386,8 @@ function toggle(id: string, event: Event) {
               <UiIcon name="file" />
               <button class="attachment-name" :title="attachmentTitle(item.id, row)" :disabled="busy || !row.exists" @click="openRow(row)">{{ row.name }}</button>
               <span v-if="row.info" class="tag" :class="row.info.version.status === 'unverified' ? 'orange' : row.info.isCurrent ? 'green' : 'neutral'">{{ formatOutputVersion(row.info.version.version) }}</span>
-              <span v-if="!row.exists" class="file-warning">文件失效</span>
+              <span v-if="!row.exists && row.info?.version.archived && !row.info.isCurrent" class="file-warning">请恢复项目版本库</span>
+              <span v-else-if="!row.exists" class="file-warning">文件失效</span>
               <span v-else-if="row.contentMismatch" class="file-warning">内容不一致</span>
               <button v-if="(!row.exists || row.contentMismatch) && canRelocateRow(row, item.id)" class="link" :disabled="busy" @click="relocateRow(row)">重新定位</button>
               <button v-else-if="row.exists" class="button secondary small" :disabled="busy" @click="openRow(row)">打开</button>
@@ -391,6 +402,7 @@ function toggle(id: string, event: Event) {
                   <button v-for="editor in specificEditors" :key="editor.id" @click="emit('startAttachmentEdit', row.file!.id, editor.id)"><UiIcon name="edit" />用 {{ editor.name }} 编辑副本</button>
                   <hr v-if="hasRowMenuSecondaryActions(row, item.id)">
                 </template>
+                <button v-if="row.info && canRestore(row)" @click="emit('restoreOutputVersion', row.info.version)">恢复为新版本</button>
                 <button v-if="row.info?.version.reversible" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: row.info.version.id })">撤回历史版本关联</button>
                 <button v-if="canRelocateRow(row, item.id)" @click="relocateRow(row)">重新定位</button>
                 <button v-if="row.file" class="danger" @click="emit('detach', row.file.id)">移除附件</button>

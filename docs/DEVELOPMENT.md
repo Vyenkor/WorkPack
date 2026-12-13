@@ -63,6 +63,12 @@ npm run brand:sync
 
 程序、安装和卸载图标共用灰色 `build/icon.ico`，包含 16px 至 256px 七种尺寸。运行窗口使用 `src/renderer/public/icon.png`，README 品牌图和 `docs/assets/social-preview.png` 使用同一灰色风格。
 
+## 产出版本存储
+
+Windows 开发、构建和测试会通过 `scripts/mingit.cjs` 准备固定版本的 MinGit，下载后校验 SHA-256。离线构建可用 `WORKPACK_MINGIT_ARCHIVE` 指定同一份压缩包。正式版只使用安装目录中的 `resources/mingit/cmd/git.exe`，Linux 单元测试使用 `/usr/bin/git`。
+
+每个项目使用独立的裸仓库，版本以产出 ID 和版本号定位。保存时先校验新提交与上一版，登记待发布提交，再更新 Git 引用。SQLite 事务同时切换当前版、版本索引和已确认的提交。事务完成前中断时，启动或重试会核对待发布提交，回退本次未登记的引用，保留原稿供重试。仓库与数据库不配套时停止写入。
+
 ## Windows 打包
 
 ```bash

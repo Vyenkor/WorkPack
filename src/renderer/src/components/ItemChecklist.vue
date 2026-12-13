@@ -250,7 +250,7 @@ function canRelocateRow(row: ChecklistFileRow, itemId: string) {
 
 function canExport(row: ChecklistFileRow) {
   const info = row.info
-  if (!info?.hasVersionRecord || info.version.status !== 'confirmed') return false
+  if (!info?.hasVersionRecord || info.version.status !== 'confirmed' || info.version.archiveMissing) return false
   return (info.isCurrent && info.version.archived) || (row.exists && !row.contentMismatch)
 }
 
@@ -390,7 +390,7 @@ function toggle(id: string, event: Event) {
               <UiIcon name="file" />
               <button class="attachment-name" :title="attachmentTitle(item.id, row)" :disabled="busy || !row.exists" @click="openRow(row)">{{ row.name }}</button>
               <span v-if="row.info" class="tag" :class="row.info.version.status === 'unverified' ? 'orange' : row.info.isCurrent ? 'green' : 'neutral'">{{ formatOutputVersion(row.info.version.version) }}</span>
-              <span v-if="!row.exists && row.info?.version.archived && !row.info.isCurrent" class="file-warning">请恢复项目版本库</span>
+              <span v-if="row.info?.version.archiveMissing" class="file-warning">请恢复项目版本库</span>
               <span v-else-if="!row.exists" class="file-warning">文件失效</span>
               <span v-else-if="row.contentMismatch" class="file-warning">内容不一致</span>
               <button v-if="(!row.exists || row.contentMismatch) && canRelocateRow(row, item.id)" class="link" :disabled="busy" @click="relocateRow(row)">重新定位</button>

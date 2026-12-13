@@ -652,21 +652,38 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   // Current V2 supports exact-file relocation.
   const eventDir = path.join(projectFolder, '事项', fs.readdirSync(path.join(projectFolder, '事项'))[0])
   const itemDir = path.join(eventDir, fs.readdirSync(eventDir)[0])
-  expect(fs.existsSync(path.join(itemDir, (await historicalV1Row.locator('.attachment-name').textContent())!.trim()))).toBe(false)
   const v2DiskFileName = (await currentV2Row.locator('.attachment-name').textContent())!.trim()
+  await expect(historicalV1Row.locator('.attachment-name')).toHaveText(v2DiskFileName)
   const v2DiskPath = path.join(itemDir, v2DiskFileName)
+  expect(fs.readFileSync(v2DiskPath, 'utf8')).toBe(v2PreviewText)
   const v2ExactBackup = path.join(root, '协议模板-v2原件备份.docx')
   const differentReplacement = path.join(root, '被篡改的新文件.docx')
   fs.copyFileSync(v2DiskPath, v2ExactBackup)
   fs.writeFileSync(differentReplacement, 'TAMPERED-REPLACEMENT-CONTENT', 'utf8')
-  fs.unlinkSync(v2DiskPath)
-
-  // Reload app to refresh missing file state and reopen the matter drawer.
-  await page.reload()
-  await nav.getByRole('button', { name: '项目', exact: true }).click()
-  await page.locator('.project-card-main', { hasText: '保护历史版本项目D' }).click()
-  await page.getByRole('button', { name: /协议签署/ }).first().click()
-  await expect(drawer).toBeVisible()
+  const reopenDrawer = async () => {
+    await page.reload()
+    await nav.getByRole('button', { name: '项目', exact: true }).click()
+    await page.locator('.project-card-main', { hasText: '保护历史版本项目D' }).click()
+    await page.getByRole('button', { name: /协议签署/ }).first().click()
+    await expect(drawer).toBeVisible()
+  }
+  const repository = path.join(projectFolder, '.workpack', 'outputs-repo')
+  fs.renameSync(repository, repository + '-offline')
+  try {
+    await reopenDrawer()
+    await expect(historicalV1Row).toContainText('请恢复项目版本库')
+    await expect(currentV2Row).toContainText('请恢复项目版本库')
+    await expect(currentV2Row.getByRole('button', { name: '打开', exact: true })).toBeEnabled()
+    await currentV2Row.getByRole('button', { name: /附件操作$/ }).click()
+    await expect(currentV2Row.getByRole('button', { name: '导出此版本' })).toHaveCount(0)
+    fs.unlinkSync(v2DiskPath)
+    await reopenDrawer()
+    await expect(currentV2Row).toContainText('请恢复项目版本库')
+    await currentV2Row.getByRole('button', { name: /附件操作$/ }).click()
+    await expect(currentV2Row.getByRole('button', { name: '导出此版本' })).toHaveCount(0)
+    await expect(currentV2Row.getByRole('button', { name: '恢复为新版本' })).toHaveCount(0)
+  } finally { fs.renameSync(repository + '-offline', repository) }
+  await reopenDrawer()
   const missingV2Row = drawer.locator('.document-attachment', { hasText: 'Version 2' })
   await expect(missingV2Row).toContainText('文件失效')
 

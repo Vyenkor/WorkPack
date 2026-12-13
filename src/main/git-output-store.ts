@@ -232,7 +232,14 @@ export class GitOutputStore {
     try {
       const staged = path.join(temp, 'content')
       await this.readContent(commit, manifest, staged)
-      await fs.link(staged, target)
+      try {
+        await fs.link(staged, target)
+      } catch (error) {
+        // FAT, exFAT and some network shares cannot publish a hard link.
+        const code = (error as NodeJS.ErrnoException).code
+        if (!code || !['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EINVAL', 'ENOSYS'].includes(code)) throw error
+        await fs.copyFile(staged, target, fs.constants.COPYFILE_EXCL)
+      }
       return manifest
     } finally { await fs.rm(temp, { recursive: true, force: true }) }
   }

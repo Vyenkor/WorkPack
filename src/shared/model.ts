@@ -22,6 +22,7 @@ export interface EditSession {
 export type OutputVersionStatus = 'confirmed' | 'unverified' | 'missing'
 export interface OutputVersion {
   archived?: boolean
+  archiveMissing?: boolean
   id: string; outputId: string; version: number; attachmentId: string | null
   fileName: string; path: string; sha256: string; exists: boolean; contentMismatch: boolean; status: OutputVersionStatus; reversible: boolean; createdAt: string
 }

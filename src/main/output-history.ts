@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
-import { fileFingerprint, inside, safeFileName, suffixedFileName, type OutputFileTarget, type WorkPackService } from './service'
+import { fileFingerprint, inside, safeFileName, suffixedFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
 
 type Head = { head: string | null; pending: string | null }
 type Save = {
@@ -12,7 +12,7 @@ type Save = {
 }
 type Previous = {
   id: string; version: number; git_commit: string | null; attachment_id: string | null
-  path: string; sha256: string
+  path: string; sha256: string; git_name: string | null
 }
 
 export function developmentGit() {
@@ -54,19 +54,23 @@ export class OutputHistory {
     }
   }
 
-  async copy(target: OutputFileTarget, destination: string) {
+  private openArchive(entry: ArchiveLocator) {
+    return GitOutputStore.open(this.git, this.service.projectPath(entry.projectId), entry.projectId, false)
+  }
+
+  async copy(target: OutputFileTarget, destination: string, opened?: GitOutputStore) {
     const entry = target.archive
     if (!entry) return fs.promises.copyFile(target.sourceFile, destination, fs.constants.COPYFILE_EXCL)
-    const store = await GitOutputStore.open(this.git, this.service.projectPath(entry.projectId), entry.projectId, false)
+    const store = opened ?? await this.openArchive(entry)
     const manifest = await store.export(entry.commit, entry, destination)
     if (manifest.sha256 !== target.expectedSha256) throw new Error('历史文件与版本记录不一致。')
   }
 
-  private async withVerifiedCopy<T>(target: OutputFileTarget, name: string, use: (staged: string) => Promise<T>) {
+  private async withVerifiedCopy<T>(target: OutputFileTarget, name: string, use: (staged: string) => Promise<T>, opened?: GitOutputStore) {
     const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-version-'))
     try {
       const staged = path.join(directory, name)
-      await this.copy(target, staged)
+      await this.copy(target, staged, opened)
       const sha256 = await sha256File(staged)
       this.service.verifyOutputCopy(target, sha256)
       return await use(staged)
@@ -81,7 +85,8 @@ export class OutputHistory {
   }
 
   async exportVersion(versionId: string, choose: (suggested: string) => Promise<string | undefined>) {
-    const { target, name, projectId } = this.service.savedOutputVersion(versionId)
+    const { target, name } = this.service.savedOutputVersion(versionId)
+    const store = target.archive && await this.openArchive(target.archive)
     const selected = await choose(suffixedFileName(name, `_V${target.version}`))
     if (!selected) return false
     const ext = path.extname(name)
@@ -96,7 +101,7 @@ export class OutputHistory {
     }
     const destination = path.join(parent, exportName)
     return this.withVerifiedCopy(target, name, async staged => {
-      if (this.service.pathIsReserved(projectId, destination)) throw new Error('该路径已登记为项目文件，请更换文件名或位置。')
+      if (await this.service.exportPathIsReserved(destination)) throw new Error('该路径已登记为项目文件，请更换文件名或位置。')
       try {
         await fs.promises.copyFile(staged, destination, fs.constants.COPYFILE_EXCL)
       } catch (error) {
@@ -104,7 +109,7 @@ export class OutputHistory {
         throw error
       }
       return true
-    })
+    }, store)
   }
 
   save(staged: string, input: Save) {
@@ -132,38 +137,37 @@ export class OutputHistory {
         ON CONFLICT(project_id) DO UPDATE SET pending=excluded.pending
         WHERE head IS excluded.head AND pending IS NULL`).run(projectId, head, prepared.commit)
       if (!claimed.changes) throw new Error('项目正在保存其他版本，请稍后重试。')
+      let current: OutputCopy
       try {
         await store.publish(prepared)
         if (!fingerprint || fileFingerprint(staged) !== fingerprint ||
           (input.draft && fileFingerprint(input.draft.file) !== input.draft.fingerprint)) {
           throw new Error('保存期间稿件已变化，请确认后重新保存。')
         }
-        this.service.recordOutput(staged, { ...input, outputId, version, prepared })
+        current = this.service.recordOutput(staged, { ...input, outputId, version, prepared })
       } catch (error) {
         await this.repository(projectId).catch(() => { /* The journal remains for recovery. */ })
         throw error
       }
       if (previous?.git_commit && previous.attachment_id) {
-        await this.retire(projectId, itemId, previous).catch(() => { /* Keep an inaccessible or locked file. */ })
+        const requested = path.basename(staged)
+        const reuseName = requested === previous.git_name || requested === path.basename(previous.path)
+        await this.retire(projectId, itemId, previous, reuseName && requested !== path.basename(current.path) ? current : undefined)
+          .catch(() => { /* Keep an inaccessible or locked file registered as a copy. */ })
       }
       return version
     })
   }
 
-  private async retire(projectId: string, itemId: string, previous: Previous) {
+  private async retire(projectId: string, itemId: string, previous: Previous, replacement?: OutputCopy) {
     const root = this.service.projectPath(projectId)
-    const db = this.service.db
     const file = inside(root, previous.path)
     // Never remove a legacy file, an ordinary attachment, or a user's changed copy.
-    if (path.basename(path.dirname(file)) !== itemId) return
+    if (!previous.attachment_id || path.basename(path.dirname(file)) !== itemId) return
     const before = fileFingerprint(file)
     if (before && await sha256File(file) !== previous.sha256) return
-    if (before !== fileFingerprint(inside(root, previous.path))) return
-    const removed = db.prepare(`DELETE FROM attachments WHERE id=? AND item_id=? AND path=?
-      AND NOT EXISTS (SELECT 1 FROM output_versions WHERE attachment_id=attachments.id)
-      AND NOT EXISTS (SELECT 1 FROM outputs WHERE attachment_id=attachments.id)`)
-      .run(previous.attachment_id, itemId, previous.path)
-    if (removed.changes && before && !this.service.pathIsReserved(projectId, file)
-      && fileFingerprint(file) === before) fs.unlinkSync(file)
+    await this.service.retireOutputFile(projectId, itemId, {
+      attachmentId: previous.attachment_id, path: previous.path, fingerprint: before
+    }, replacement)
   }
 }

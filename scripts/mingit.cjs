@@ -25,7 +25,7 @@ async function extractMinGit() {
   fs.mkdirSync(cache, { recursive: true })
   const archive = process.env.WORKPACK_MINGIT_ARCHIVE ? path.resolve(process.env.WORKPACK_MINGIT_ARCHIVE) : path.join(cache, asset)
   if (!fs.existsSync(archive) && !process.env.WORKPACK_MINGIT_ARCHIVE) {
-    const partial = `${archive}.download`
+    const partial = `${archive}.${process.pid}.download`
     try {
       command('curl.exe', ['--fail', '--location', '--retry', '2', '--silent', '--show-error', '--output', partial, url])
       if (await sha256(partial) !== expected) throw new Error('MinGit download SHA-256 mismatch')
@@ -41,16 +41,33 @@ async function extractMinGit() {
 
 module.exports = { extractMinGit, sha256, command, version, url, expected }
 
-if (require.main === module && process.platform === 'win32') {
-  // Keep extraction outside the source tree and bundle the verified distribution including its licenses.
+async function ensureRuntime() {
   const target = path.resolve('.workpack-test', 'runtime', 'mingit')
-  extractMinGit().then(directory => {
-    fs.mkdirSync(path.dirname(target), { recursive: true })
+  const stamp = JSON.stringify({ version, sha256: expected })
+  function ready() {
     try {
-      if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true })
-      fs.renameSync(directory, target)
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true })
+      return fs.readFileSync(path.join(target, '.workpack-mingit.json'), 'utf8') === stamp &&
+        fs.statSync(path.join(target, 'cmd', 'git.exe')).isFile()
+    } catch { return false }
+  }
+  if (ready()) return
+  const directory = await extractMinGit()
+  try {
+    fs.writeFileSync(path.join(directory, '.workpack-mingit.json'), stamp)
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    // A concurrent dev, test or build may have finished while we extracted.
+    if (fs.existsSync(target)) {
+      if (ready()) return
+      fs.rmSync(target, { recursive: true, force: true })
     }
-  }).catch(error => { console.error(error); process.exitCode = 1 })
+    try {
+      fs.renameSync(directory, target)
+    } catch (error) { if (!ready()) throw error }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+if (require.main === module && process.platform === 'win32') {
+  ensureRuntime().catch(error => { console.error(error); process.exitCode = 1 })
 }

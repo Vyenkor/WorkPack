@@ -328,7 +328,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       await manager.commit({ sessionId: v2Session.id })
 
       expect(onChanged).toHaveBeenCalled()
-      expect(fs.existsSync(firstV1Path)).toBe(false)
+      expect(service.outputPath(twoOutputs[0].id)).toBe(firstV1Path)
       expect(await fileDigest(await manager.openOutputVersionPreview(twoOutputs[0].versions[0].id))).toBe(firstV1Hash)
       const after = service.snapshot().outputs
       expect(after).toHaveLength(2)
@@ -538,7 +538,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       fs.writeFileSync(v1Preview, Buffer.from('TAMPERED-V1'))
       fs.chmodSync(v2Preview, 0o666)
       fs.writeFileSync(v2Preview, Buffer.from('TAMPERED-V2'))
-      expect(fs.existsSync(v1Path)).toBe(false)
+      expect(v2Path).toBe(v1Path)
       expect(await fileDigest(await manager.openOutputVersionPreview(v1Version.id))).toBe(v1Hash)
       expect(await fileDigest(v2Path)).toBe(v2Hash)
 
@@ -552,6 +552,80 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     for (const previewFile of previewFiles) {
       expect(fs.existsSync(path.dirname(previewFile))).toBe(false)
     }
+  })
+
+  it('edits archived versions without hard links and never overwrites an existing destination', async () => {
+    const fixture = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    const link = vi.spyOn(fs.promises, 'link')
+    try {
+      const draft = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(draft.draftFullPath, 'first')
+      await manager.commit({ sessionId: draft.id, targetName: '合同.docx' })
+      const first = service.listOutputs()[0]
+      const next = await manager.startOutputEdit({ outputId: first.id })
+      fs.writeFileSync(next.draftFullPath, 'second')
+      await manager.commit({ sessionId: next.id })
+      link.mockRejectedValue(Object.assign(new Error('no links'), { code: 'ENOTSUP' }))
+      const versionId = first.versions[0].id
+      const edit = await manager.startOutputEdit({ outputId: first.id, versionId })
+      expect(fs.readFileSync(edit.draftFullPath, 'utf8')).toBe('first')
+      const current = service.outputPath(first.id)
+      await expect(manager.history.copy(service.savedOutputVersion(versionId).target, current)).rejects.toMatchObject({ code: 'EEXIST' })
+      expect(fs.readFileSync(current, 'utf8')).toBe('second')
+    } finally { link.mockRestore(); manager.close() }
+  })
+
+  it.each(['locked original', 'recreated original', 'locked numbered copy'])('keeps files visible during cleanup with a %s', async scenario => {
+    const fixture = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    const unlink = fs.unlinkSync
+    const mock = vi.spyOn(fs, 'unlinkSync')
+    try {
+      const draft = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(draft.draftFullPath, 'first')
+      await manager.commit({ sessionId: draft.id, targetName: '合同.docx' })
+      const first = service.listOutputs()[0]
+      const file = service.outputPath(first.id)
+      const numbered = path.join(path.dirname(file), '合同 (1).docx')
+      const next = await manager.startOutputEdit({ outputId: first.id })
+      fs.writeFileSync(next.draftFullPath, 'second')
+      mock.mockImplementation(target => {
+        if ((scenario === 'locked original' && target === file) || (scenario === 'locked numbered copy' && target === numbered)) {
+          throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+        }
+        unlink(target)
+        if (target === file && scenario === 'recreated original') fs.writeFileSync(file, 'external', { flag: 'wx' })
+      })
+      await manager.commit({ sessionId: next.id })
+      const promoted = scenario === 'locked numbered copy'
+      expect(service.outputPath(first.id)).toBe(promoted ? file : numbered)
+      expect(fs.readFileSync(numbered, 'utf8')).toBe('second')
+      expect(fs.readFileSync(file, 'utf8')).toBe(promoted ? 'second' : scenario === 'locked original' ? 'first' : 'external')
+      if (scenario !== 'recreated original') expect(service.attachmentPath(first.attachmentId!)).toBe(promoted ? numbered : file)
+    } finally { mock.mockRestore(); manager.close() }
+  })
+
+  it('blocks exports to a missing attachment in another project through a directory alias', async () => {
+    const fixture = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const draft = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(draft.draftFullPath, 'first')
+      await manager.commit({ sessionId: draft.id })
+      const version = service.listOutputs()[0].versions[0]
+      const projectId = service.saveProject({ name: '项目B', customer: '乙', owner: '乙', contact: '', note: '' })
+      service.createLibraryEvent({ projectId, templateIds: [fixture.templateId], name: '签约', date: '2026-12-10', owner: '乙' })
+      const project = service.snapshot().projects.find(p => p.id === projectId)!
+      const attachment = project.events[0].items[0].attachments[0]
+      const missing = service.attachmentPath(attachment.id)
+      fs.unlinkSync(missing)
+      const alias = path.join(root, 'alias')
+      fs.symlinkSync(project.folder, alias, 'junction')
+      await expect(manager.history.exportVersion(version.id, async () => path.join(alias, attachment.path))).rejects.toThrow(/项目文件/)
+      expect(fs.existsSync(missing)).toBe(false)
+      expect(await manager.history.exportVersion(version.id, async () => path.join(alias, '副本.docx'))).toBe(true)
+    } finally { manager.close() }
   })
 
   it('exports an exact saved version with no change to history, the current file, drafts or the Git ref', async () => {
@@ -600,7 +674,6 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('reserves both existing and missing output paths when the project root has an alias', async () => {
     const fixture = makeFixture()
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
-    const projectPath = vi.spyOn(service, 'projectPath')
     try {
       const draft = await manager.startTemplateEdit({ itemId: fixture.itemId })
       fs.writeFileSync(draft.draftFullPath, 'first')
@@ -614,14 +687,14 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       // Model a persisted short root even on volumes without Windows 8.3 names.
       const alias = path.join(root, 'PROJEC~1')
       fs.symlinkSync(fixture.projectFolder, alias, 'junction')
-      projectPath.mockReturnValue(alias)
+      service.db.prepare('UPDATE projects SET folder=? WHERE id=?').run(alias, fixture.projectId)
       const exportFirst = () => manager.history.exportVersion(first.versions[0].id, async () => current)
       await expect.soft(exportFirst()).rejects.toThrow(/项目文件/)
       expect(fs.readFileSync(current, 'utf8')).toBe('current')
       fs.unlinkSync(current)
       await expect(exportFirst()).rejects.toThrow(/项目文件/)
       expect(fs.existsSync(current)).toBe(false)
-    } finally { projectPath.mockRestore(); manager.close() }
+    } finally { manager.close() }
   })
 
   it('exports verified legacy files and rejects changed or unconfirmed bytes before releasing a copy', async () => {
@@ -664,6 +737,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       fs.writeFileSync(v2.draftFullPath, 'second')
       await manager.commit({ sessionId: v2.id })
       expect(fs.readFileSync(marker, 'utf8')).toBe('ref: refs/heads/user')
+      expect(service.listOutputs()[0].fileName).toBe(first.fileName)
       expect(fs.readdirSync(path.dirname(service.outputPath(first.id)))).toHaveLength(2) // template copy + current
       manager.close()
       service.close()
@@ -715,6 +789,10 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       await manager.history.recover()
       expect(await store.head()).toBe(head)
       fs.renameSync(store.repository, store.repository + '-offline')
+      const choose = vi.fn(async () => undefined)
+      await expect(manager.history.exportVersion(output.versions[0].id, choose)).rejects.toThrow(/仓库缺失/)
+      expect(choose).not.toHaveBeenCalled()
+      expect(service.listOutputs()[0].versions[0]).toMatchObject({ exists: true, archiveMissing: true })
       await expect(manager.commit({ sessionId: next.id })).rejects.toThrow(/仓库缺失/)
       expect(fs.existsSync(store.repository)).toBe(false)
       expect(fs.readFileSync(service.outputPath(output.id), 'utf8')).toBe('version one')
@@ -761,6 +839,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const versions = service.listOutputs()[0].versions
       expect(versions.map(v => v.version)).toEqual([1, 2, 3])
       const read = await Promise.all(versions.map(v => manager.openOutputVersionPreview(v.id)))
+      expect(versions.map(v => v.fileName)).toEqual([first.fileName, first.fileName, first.fileName])
       expect(read.map(f => fs.readFileSync(f, 'utf8')).sort()).toEqual(['bytes-0', 'bytes-1', 'v1'])
       service.db.prepare('UPDATE output_versions SET sha256=? WHERE id=?').run('0'.repeat(64), versions[0].id)
       await expect(manager.history.restore(versions[0].id)).rejects.toThrow(/不一致/)

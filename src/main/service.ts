@@ -121,6 +121,7 @@ function makeWritableSync(filePath: string) {
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
 export type ArchiveLocator = { projectId: string; outputId: string; version: number; commit: string; sha256: string }
 export type OutputFileTarget = { archive?: ArchiveLocator; sourceFile: string; expectedSha256: string; version: number }
+export type OutputCopy = { attachmentId: string; path: string; fingerprint: string | null }
 
 /** All disk access is in the main process. Rollbacks only remove paths created by this operation. */
 export class WorkPackService {
@@ -1204,7 +1205,7 @@ export class WorkPackService {
         const status = this.mapVersionStatus(ver.source)
         const versionNum = Number(ver.version) || 1
         const storedInGit = Boolean(ver.git_commit && versionNum < currentVersion)
-        if (storedInGit && !repositories.has(row.project_id)) {
+        if (ver.git_commit && !repositories.has(row.project_id)) {
           repositories.set(row.project_id, Boolean(folder && folderPresent(path.join(folder, '.workpack', 'outputs-repo'))))
         }
         const { exists: verExists, sha256: actualVerSha } = fileState(folder, storedInGit ? '' : ver.path)
@@ -1219,6 +1220,7 @@ export class WorkPackService {
           path: ver.path,
           sha256: ver.sha256,
           archived: Boolean(ver.git_commit),
+          archiveMissing: Boolean(ver.git_commit && !repositories.get(row.project_id)),
           exists: storedInGit ? Boolean(repositories.get(row.project_id)) : verExists,
           contentMismatch: verContentMismatch,
           status,
@@ -1794,17 +1796,69 @@ export class WorkPackService {
   deleteEditSessionRecord(sessionId: string) {
     this.db.prepare('DELETE FROM edit_sessions WHERE id=?').run(sessionId)
   }
-  pathIsReserved(projectId: string, file: string) {
-    // Expand Windows 8.3 aliases on both sides. Resolve only directories so
-    // a missing file still reserves its name.
-    const root = fs.realpathSync.native(this.projectPath(projectId))
-    const parent = fs.realpathSync.native(path.dirname(file))
-    return this.reservedProjectPaths(projectId, root).has(pathKey(path.join(parent, path.basename(file))))
+  async exportPathIsReserved(file: string) {
+    // The caller resolved the parent with native realpath (including Windows
+    // short names). Resolve roots the same way, without requiring the file.
+    const projects = await Promise.all(this.all('projects').map(async project => ({
+      project, root: await fs.promises.realpath(project.folder).catch(() => path.resolve(project.folder))
+    })))
+    return projects.some(({ project, root }) => isSameOrInside(file, root) &&
+      this.reservedProjectPaths(project.id, root).has(pathKey(file)))
+  }
+  async retireOutputFile(projectId: string, itemId: string, previous: OutputCopy, replacement?: OutputCopy) {
+    const root = this.projectPath(projectId)
+    const file = inside(root, previous.path)
+    const unclaimed = this.db.prepare(`SELECT 1 FROM attachments WHERE id=? AND item_id=? AND path=?
+      AND NOT EXISTS (SELECT 1 FROM output_versions WHERE attachment_id=attachments.id)
+      AND NOT EXISTS (SELECT 1 FROM outputs WHERE attachment_id=attachments.id)`)
+    const canRelease = () => unclaimed.get(previous.attachmentId, itemId, previous.path) &&
+      !this.reservedProjectPaths(projectId, root, { attachmentId: previous.attachmentId }).has(pathKey(file))
+    if (!canRelease()) return
+    const remove = this.db.prepare('DELETE FROM attachments WHERE id=? AND item_id=? AND path=?')
+    if (previous.fingerprint) {
+      if (fileFingerprint(file) !== previous.fingerprint) return
+      try { fs.unlinkSync(file) }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+    } else if (fs.lstatSync(file, { throwIfNoEntry: false })) return
+
+    // Both paths stay registered until cleanup succeeds. If the numbered
+    // copy is locked, it remains visible as an ordinary attachment.
+    if (!replacement?.fingerprint || path.dirname(previous.path) !== path.dirname(replacement.path)) {
+      remove.run(previous.attachmentId, itemId, previous.path)
+      return
+    }
+    const numbered = inside(root, replacement.path)
+    if (fileFingerprint(numbered) !== replacement.fingerprint) return
+    try {
+      // rename can overwrite a file created after unlink. Copy exclusively,
+      // outside the SQLite transaction, and keep independent bytes on a lock.
+      await fs.promises.copyFile(numbered, file, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE)
+    } catch (error) {
+      if (canRelease() && ((error as NodeJS.ErrnoException).code === 'EEXIST' || !fs.lstatSync(file, { throwIfNoEntry: false }))) {
+        remove.run(previous.attachmentId, itemId, previous.path)
+      }
+      return
+    }
+    if (this.projectPath(projectId) !== root || !canRelease() || !fileFingerprint(inside(root, previous.path))) return
+    if (fileFingerprint(inside(root, replacement.path)) !== replacement.fingerprint) return
+    if (this.reservedProjectPaths(projectId, root, { attachmentId: replacement.attachmentId }).has(pathKey(numbered))) return
+    const name = path.basename(previous.path)
+    this.db.transaction(() => {
+      const move = this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=? AND item_id=? AND path=?')
+      const changed = move.run(name, previous.path, replacement.attachmentId, itemId, replacement.path)
+      if (!changed.changes) throw new Error('当前产出位置已变化。')
+      move.run(path.basename(numbered), replacement.path, previous.attachmentId, itemId, previous.path)
+      this.db.prepare('UPDATE outputs SET file_name=?, path=? WHERE attachment_id=?').run(name, previous.path, replacement.attachmentId)
+      this.db.prepare('UPDATE output_versions SET file_name=?, path=? WHERE attachment_id=?').run(name, previous.path, replacement.attachmentId)
+    })()
+    if (fileFingerprint(numbered) !== replacement.fingerprint) return
+    fs.unlinkSync(numbered)
+    remove.run(previous.attachmentId, itemId, replacement.path)
   }
   recordOutput(stagedFile: string, input: {
     sessionId?: string; itemId: string; projectId: string; outputId: string; version: number
     sha256: string; completePrepTask?: boolean; prepared?: PreparedOutput
-  }) {
+  }): OutputCopy {
     const { item, event, project } = this.projectForItem(input.itemId)
     const { sessionId, outputId, version, sha256, prepared } = input
     const session = sessionId ? this.get('edit_sessions', sessionId) : null
@@ -1814,7 +1868,7 @@ export class WorkPackService {
     const root = this.root(project)
     const now = new Date().toISOString()
     const originalName = path.basename(stagedFile)
-    this.atomic((files, dirs) => {
+    return this.atomic((files, dirs) => {
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
       const copied = this.copy(stagedFile, target, files, originalName, this.reservedProjectPaths(project.id, root))
       const relativePath = path.relative(root, copied)
@@ -1849,6 +1903,7 @@ export class WorkPackService {
       }
       if (input.completePrepTask) this.db.prepare('UPDATE document_tasks SET done=1 WHERE item_id=? AND position=0').run(item.id)
       if (sessionId) this.db.prepare('DELETE FROM edit_sessions WHERE id=?').run(sessionId)
+      return { attachmentId, path: relativePath, fingerprint: fileFingerprint(copied) }
     })
   }
 }

@@ -51,7 +51,7 @@ npm run build
 node scripts/capture-readme.cjs
 ```
 
-脚本通过应用接口创建 4 个演示项目、4 个事项、5 个模板和 9 个文件项，导入有效 DOCX 临时文件，在实际窗口中保存工作台、项目、事项抽屉、待处理和文件库截图。
+脚本创建 4 个演示项目、4 个事项、5 个模板和 9 个文件项。它用临时 DOCX 模拟编辑器保存草稿，通过应用接口生成产出和版本历史，再从 Electron 窗口截取工作台、项目、事项、版本菜单、待处理、模板和产出文件列表。
 
 图片覆盖到 `docs/assets`。示例数据库、项目目录和临时原件在 `finally` 中清理；清理前验证路径属于 `Agent/Codex/artifacts` 下的专用临时目录。日常工作空间的数据继续保留。
 
@@ -96,8 +96,8 @@ WorkPack-<版本>-Setup.exe /S /currentuser /D=C:\Apps\WorkPack
 2. 在对应提交上打标签并推送，例如：
 
 ```bash
-git tag v0.3.1
-git push origin v0.3.1
+git tag v0.4.0 -a -m "WorkPack v0.4.0"
+git push origin v0.4.0
 ```
 
 流水线核对标签与包版本，完成 Windows 测试、构建和安装检查后创建 GitHub Release，上传安装包。发布记录使用实际完成的功能和验证结果。

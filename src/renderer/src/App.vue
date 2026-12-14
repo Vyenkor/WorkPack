@@ -9,6 +9,7 @@ import workpackLogo from './assets/workpack-logo.png'
 import polyformLogo from './assets/polyform-logo.png'
 import { canDeleteOutputVersion, defaultOutputLibraryFilters, type OutputLibraryRow } from './output-library'
 import { LICENSE_INFO } from './license'
+import { inertOnLeave, motionEnabled } from './motion'
 import {
   formatOutputVersion,
   gaps,
@@ -1016,11 +1017,11 @@ onBeforeUnmount(() => {
     <aside v-show="!sidebarCollapsed" id="workspace-sidebar" class="sidebar" :inert="drawerOpen || Boolean(modal)">
       <div class="workspace-control" @focusout="workspaceFocusOut">
         <button ref="workspaceTrigger" type="button" class="workspace-switch" aria-controls="workspace-menu" :aria-expanded="workspaceMenu" @click="toggleWorkspaceMenu" @keydown.esc.stop.prevent="closeWorkspaceMenu"><span class="workspace-name">我的工作空间</span><UiIcon name="chevrons-up-down" /></button>
-        <div v-if="workspaceMenu" id="workspace-menu" class="workspace-popover" @click.stop @keydown.esc.stop.prevent="workspaceEscape">
+        <Transition name="wp-popover" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="workspaceMenu" id="workspace-menu" class="workspace-popover" @click.stop @keydown.esc.stop.prevent="workspaceEscape">
           <button type="button" @click="openNewsModal"><UiIcon name="news" /><span>News</span></button>
           <button type="button" @click="openLicenseModal"><UiIcon name="license" /><span>许可说明</span></button>
           <button type="button" @click="openSettingsModal"><UiIcon name="settings" /><span>设置</span></button>
-        </div>
+        </div></Transition>
       </div>
       <nav class="nav" aria-label="主导航">
         <button type="button" :aria-current="(view === 'home') ? 'page' : undefined" @click="go('home')"><NavIcon class="nav-icon" name="home" />工作台</button>
@@ -1120,17 +1121,17 @@ onBeforeUnmount(() => {
 
         </template>
       </main>
-      <div v-if="drawerOpen" class="drawer-scrim" @click="requestCloseDrawer"></div>
+      <Transition name="wp-scrim" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="drawerOpen" class="drawer-scrim" @click="requestCloseDrawer"></div></Transition>
     </section>
 
-    <div v-if="drawerOpen && activeProject && activeEvent" ref="drawerCard" class="event-drawer" role="dialog" aria-modal="true" aria-labelledby="event-drawer-title" :aria-hidden="modal ? 'true' : undefined" tabindex="-1" @keydown="handleDrawerKeydown">
+    <Transition name="wp-drawer" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="drawerOpen && activeProject && activeEvent" ref="drawerCard" class="event-drawer" role="dialog" aria-modal="true" aria-labelledby="event-drawer-title" :aria-hidden="modal ? 'true' : undefined" tabindex="-1" @keydown="handleDrawerKeydown">
       <div class="event-detail">
         <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p>{{ formatDate(activeEvent.date) }} · {{ activeEvent.owner }}</p></div><div class="event-progress-large"><strong>{{ eventProgress(activeEvent).percent }}%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><div class="checklist-heading"><div><h3>文件清单</h3></div><div class="heading-actions"><button class="button primary small" @click="openItemModal(activeEvent)"><UiIcon name="plus" />添加文件项</button></div></div><ItemChecklist :saving-session-id="savingSessionId" :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @upload="importAttachments" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
       </div>
-    </div>
+    </div></Transition>
 
-    <div v-if="modal" class="modal-backdrop" :class="{ 'news-backdrop': modal === 'news' || modal === 'license' || modal === 'settings' }" @click.self="requestCloseModal"><section aria-labelledby="modal-title" ref="modalCard" class="modal-card" :class="{ 'modal-wide': modal === 'event' || modal === 'item', 'news-modal': modal === 'news' || modal === 'license' || modal === 'settings', 'license-modal': modal === 'license', 'settings-modal': modal === 'settings' }" role="dialog" aria-modal="true" tabindex="-1" @keydown="handleModalKeydown">
-      <template v-if="modal === 'project'"><div class="modal-heading"><div><h2 id="modal-title">{{ projectForm.id ? '编辑项目' : '新建项目' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveProject"><fieldset class="form-grid" :disabled="busy"><label>项目名称<input v-model="projectForm.name" required maxlength="100"></label><label>客户名称<input v-model="projectForm.customer" required maxlength="100"></label><label>负责人<input v-model="projectForm.owner" required maxlength="100"></label><label>联系方式<input v-model="projectForm.contact" maxlength="4000"></label><label class="full-width">项目备注<textarea v-model="projectForm.note" rows="3" maxlength="4000"></textarea></label><div class="full-width folder-picker"><div><span class="form-label">项目存储位置</span><span class="selected-path" :title="storageLocations.project">{{ projectForm.id ? projectForm.directoryPath : storageLocations.project }}</span></div></div><div class="modal-actions"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">{{ busy ? '保存中…' : '保存' }}</button></div></fieldset></form></template>
+    <Transition name="wp-modal" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="modal" class="modal-backdrop" :class="{ 'news-backdrop': modal === 'news' || modal === 'license' || modal === 'settings' }" @click.self="requestCloseModal"><section aria-labelledby="modal-title" ref="modalCard" class="modal-card" :class="{ 'modal-wide': modal === 'event' || modal === 'item', 'news-modal': modal === 'news' || modal === 'license' || modal === 'settings', 'license-modal': modal === 'license', 'settings-modal': modal === 'settings' }" role="dialog" aria-modal="true" tabindex="-1" @keydown="handleModalKeydown">
+      <template v-if="modal === 'project'"><div class="modal-heading"><div><h2 id="modal-title">{{ projectForm.id ? '编辑项目' : '新建项目' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveProject"><fieldset class="form-grid" :disabled="busy"><label>项目名称<input v-model="projectForm.name" required maxlength="100"></label><label>客户名称<input v-model="projectForm.customer" required maxlength="100"></label><label>负责人<input v-model="projectForm.owner" required maxlength="100"></label><label>联系方式<input v-model="projectForm.contact" maxlength="4000"></label><label class="full-width">项目备注<textarea v-model="projectForm.note" rows="3" maxlength="4000"></textarea></label><div class="full-width folder-picker"><div><span class="form-label">项目存储位置</span><span class="selected-path" :title="storageLocations.project">{{ projectForm.id ? projectForm.directoryPath : storageLocations.project }}</span></div></div><div class="modal-actions"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :class="{ 'is-busy': busy }" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '保存中…' : '保存' }}</span></button></div></fieldset></form></template>
 
       <template v-else-if="modal === 'event'">
         <div class="modal-heading">
@@ -1156,7 +1157,7 @@ onBeforeUnmount(() => {
             <label>经办人<input v-model="eventForm.owner" required maxlength="100"></label>
             <div class="modal-actions full-width">
               <button type="button" class="button secondary" @click="requestCloseModal">取消</button>
-              <button type="submit" class="button primary" :disabled="busy">{{ busy ? '保存中…' : eventForm.id ? '保存' : '创建' }}</button>
+              <button type="submit" class="button primary" :class="{ 'is-busy': busy }" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '保存中…' : eventForm.id ? '保存' : '创建' }}</span></button>
             </div>
           </fieldset>
         </form>
@@ -1166,9 +1167,9 @@ onBeforeUnmount(() => {
       <template v-else-if="modal === 'category'"><div class="modal-heading"><div><h2 id="modal-title">{{ categoryForm.id ? '编辑分类' : '新建分类' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveCategory"><fieldset class="form-grid" :disabled="busy"><label class="full-width">分类名称<input v-model="categoryForm.name" required maxlength="100"></label><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">保存</button></div></fieldset></form></template>
       <template v-else-if="modal === 'task'"><div class="modal-heading"><div><h2 id="modal-title">添加待办</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveTask"><fieldset class="form-grid" :disabled="busy"><label class="full-width">待办名称<input v-model="taskForm.name" required maxlength="100"></label><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">添加</button></div></fieldset></form></template>
 
-      <template v-else-if="modal === 'item'"><div class="modal-heading"><div><h2 id="modal-title">{{ itemForm.id ? '编辑清单项' : '添加文件项' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveItem"><fieldset class="form-grid" :disabled="busy"><label class="full-width">文件名称<input v-model="itemForm.name" required maxlength="100"></label><label class="full-width">文件说明<textarea v-model="itemForm.note" rows="3" maxlength="4000"></textarea></label><div class="modal-actions"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">{{ busy ? '保存中…' : '保存' }}</button></div></fieldset></form></template>
+      <template v-else-if="modal === 'item'"><div class="modal-heading"><div><h2 id="modal-title">{{ itemForm.id ? '编辑清单项' : '添加文件项' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveItem"><fieldset class="form-grid" :disabled="busy"><label class="full-width">文件名称<input v-model="itemForm.name" required maxlength="100"></label><label class="full-width">文件说明<textarea v-model="itemForm.note" rows="3" maxlength="4000"></textarea></label><div class="modal-actions"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :class="{ 'is-busy': busy }" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '保存中…' : '保存' }}</span></button></div></fieldset></form></template>
 
-      <template v-else-if="modal === 'templateEdit'"><div class="modal-heading"><div><h2 id="modal-title">用模板新建草稿</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="submitTemplateEditModal"><fieldset class="form-grid" :disabled="busy"><label class="full-width">模板名称<input :value="templateEditForm.templateName" readonly></label><label>项目<select v-model="templateEditForm.projectId" required><option v-for="project in templateEditProjects" :key="project.id" :value="project.id">{{ project.name }}</option></select></label><label>事项<select v-model="templateEditForm.eventId" required><option v-for="event in templateEditEvents" :key="event.id" :value="event.id">{{ event.name }}（{{ event.date }}）</option></select></label><label>编辑器<select v-model="templateEditForm.editorId"><option v-for="editor in availableEditors" :key="editor.id" :value="editor.id">{{ editor.name }}</option></select></label><label>产出文件名<input v-model="templateEditForm.fileName" maxlength="255" placeholder="默认使用模板文件名"></label><p class="full-width form-help">重命名时请保留原扩展名。</p><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">{{ busy ? '打开中…' : '创建并打开草稿' }}</button></div></fieldset></form></template>
+      <template v-else-if="modal === 'templateEdit'"><div class="modal-heading"><div><h2 id="modal-title">用模板新建草稿</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="submitTemplateEditModal"><fieldset class="form-grid" :disabled="busy"><label class="full-width">模板名称<input :value="templateEditForm.templateName" readonly></label><label>项目<select v-model="templateEditForm.projectId" required><option v-for="project in templateEditProjects" :key="project.id" :value="project.id">{{ project.name }}</option></select></label><label>事项<select v-model="templateEditForm.eventId" required><option v-for="event in templateEditEvents" :key="event.id" :value="event.id">{{ event.name }}（{{ event.date }}）</option></select></label><label>编辑器<select v-model="templateEditForm.editorId"><option v-for="editor in availableEditors" :key="editor.id" :value="editor.id">{{ editor.name }}</option></select></label><label>产出文件名<input v-model="templateEditForm.fileName" maxlength="255" placeholder="默认使用模板文件名"></label><p class="full-width form-help">重命名时请保留原扩展名。</p><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :class="{ 'is-busy': busy }" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '打开中…' : '创建并打开草稿' }}</span></button></div></fieldset></form></template>
 
       <template v-else-if="modal === 'news'">
         <div class="news-modal-head">
@@ -1394,14 +1395,14 @@ onBeforeUnmount(() => {
         </div>
       </template>
       <div ref="modalFeedback" class="modal-feedback"></div>
-    </section></div>
+    </section></div></Transition>
     <footer class="app-footer" aria-hidden="true"><span class="footer-emblem"><img :src="workpackLogo" width="433" height="120" alt=""></span></footer>
     <Teleport :to="modalFeedback ?? 'body'" :disabled="!modalFeedback || toast.tone !== 'error'">
-      <div v-if="toast.visible" class="toast" :class="toast.tone" :role="toast.tone === 'error' ? 'alert' : 'status'">
+      <Transition name="wp-toast" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="toast.visible" class="toast" :class="toast.tone" :role="toast.tone === 'error' ? 'alert' : 'status'">
         <UiIcon :name="toast.tone === 'success' ? 'check' : 'error'" />
         <span class="toast-message">{{ toast.message }}</span>
         <button v-if="toast.tone === 'error'" class="toast-close" aria-label="关闭错误提示" @click="dismissError"><UiIcon name="close" /></button>
-      </div>
+      </div></Transition>
     </Teleport>
   </div>
 </template>

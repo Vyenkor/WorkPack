@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import UiIcon from './UiIcon.vue'
+import { inertOnLeave, motionEnabled } from '../motion'
 withDefaults(defineProps<{ label?: string; disabled?: boolean }>(), { label: '更多操作' })
 const open = ref(false)
 const root = ref<HTMLElement | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
 const position = ref({ top: '0px', left: '0px' })
+const opensUp = ref(false)
 function close(restore = false) { open.value = false; if (restore) trigger.value?.focus({ preventScroll: true }) }
 async function toggle() {
   if (open.value) { close(); return }
@@ -41,8 +43,10 @@ function reposition(event?: Event) {
   const box = trigger.value.getBoundingClientRect()
   const titlebarHeight = Number.parseFloat(getComputedStyle(trigger.value).getPropertyValue('--topbar-height')) || 0
   if (box.bottom <= titlebarHeight || box.top >= innerHeight) { close(panel.value.contains(document.activeElement)); return }
-  const height = panel.value.getBoundingClientRect().height
-  const top = box.bottom + height + 14 <= innerHeight ? box.bottom + 6 : box.top - height - 6
+  const height = panel.value.offsetHeight
+  const below = box.bottom + height + 14 <= innerHeight
+  const top = below ? box.bottom + 6 : box.top - height - 6
+  opensUp.value = !below
   position.value = {
     top: `${Math.max(titlebarHeight + 4, top)}px`,
     left: `${Math.max(8, Math.min(box.right - 224, innerWidth - 232))}px`
@@ -68,6 +72,6 @@ onBeforeUnmount(() => { if (open.value) listen(false) })
 <template>
   <div ref="root" class="action-menu" @keydown="keys" @focusout="focusOut" @click.stop>
     <button ref="trigger" type="button" class="icon-button menu-trigger" :aria-label="label" :aria-expanded="open" :disabled="disabled" @click="toggle"><UiIcon name="more" /></button>
-    <div v-if="open" ref="panel" class="action-menu-panel" :style="position" role="group" :aria-label="label" @click="select"><slot /></div>
+    <Transition name="wp-popover" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="open" ref="panel" class="action-menu-panel" :class="{ 'opens-up': opensUp }" :style="position" role="group" :aria-label="label" @click="select"><slot /></div></Transition>
   </div>
 </template>

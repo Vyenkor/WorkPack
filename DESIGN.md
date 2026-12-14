@@ -404,28 +404,28 @@ Level 0 为窗口和灰色侧栏，Level 1 为单一浅色工作面板，`rounde
 
 `ease-standard` 用于始终可见的位置或尺寸变化，`ease-drawer` 用于抽屉，`ease-hover` 用于悬停变色。
 
-### 控件（P0，规划）
+### 控件（P0，已实现）
 
 - 按钮：背景和文字颜色 `duration-fast-2`；按下缩放至 `scale-press`，`duration-fast-1`；禁用态无动画。
 - 输入框、文本域、下拉框：边框和 3px 柔和光晕 `duration-fast-2`；键盘焦点 `outline` 立即出现。
 - 下拉弹层：淡入、上移 `shift-sm`、从 `scale-pop` 放大，`duration-moderate-1`；关闭只淡出，`duration-fast-2` 以内。箭头旋转 `duration-moderate-1`。选项悬停无动画。
 
-### 浮层（P0，规划）
+### 浮层（P0，已实现）
 
 - 更多菜单与工作区菜单：缩放原点为触发按钮所在一角；淡入、上移 `shift-sm`、从 `scale-pop` 放大，`duration-moderate-1`，`ease-enter`；离开只淡出，约 100ms。键盘移动选中项无动画。
 - 弹窗（六类表单、确认、News、许可证、设置）：遮罩淡入 `duration-moderate-2`、淡出 `duration-moderate-1`；卡片上移 `shift-md`、从 `scale-pop` 放大并淡入，`duration-moderate-2`，`ease-enter`；离开缩至 0.98 并淡出，约 140ms，`ease-exit`。News 遮罩只做图层淡入淡出，模糊强度不变。
 - 事项抽屉：自右侧滑入，`duration-slow`，`ease-drawer`，遮罩同步淡入；收回约 200ms，使用 `ease-standard`（抽屉随时会被再次调出）。抽屉打开时切换事项只替换内容，不重新滑入。
 - Toast：自底部上移 `shift-lg` 并淡入，240ms，`ease-enter`；离开下移 `shift-md` 并淡出，`duration-moderate-1`。错误提示不抖动。
 
-### 反馈与数据（规划）
+### 反馈与数据
 
-- 加载（P0）：加载超过 150ms 才显示加载圈，转速 0.8 秒一圈。本机数据不使用骨架屏。
-- 保存中按钮（P0）：文字淡入淡出并显示 14px 加载圈。
-- 进度条（P1）：宽度变化 `duration-data`，`ease-standard`，百分比数字同步滚动；首次渲染直接显示终值。
-- 状态标签与计数角标（P1）：颜色过渡 200ms；数字变化时新值自下方 `shift-sm` 淡入，`duration-moderate-1`。
-- 提示横幅与弹窗内提示（P1）：高度展开并淡入，`duration-moderate-2`。
-- 复制路径（P1）：复制图标切换为对勾 `duration-fast-2`，1.5 秒后恢复。
-- 编辑中草稿（P2）：状态旁 6px 圆点 2 秒一次淡入淡出循环。
+- 加载（P0，已实现）：加载超过 150ms 才显示加载圈，转速 0.8 秒一圈。本机数据不使用骨架屏。
+- 保存中按钮（P0，已实现）：文字淡入淡出并显示 14px 加载圈。
+- 进度条（P1，规划）：宽度变化 `duration-data`，`ease-standard`，百分比数字同步滚动；首次渲染直接显示终值。
+- 状态标签与计数角标（P1，规划）：颜色过渡 200ms；数字变化时新值自下方 `shift-sm` 淡入，`duration-moderate-1`。
+- 提示横幅与弹窗内提示（P1，规划）：高度展开并淡入，`duration-moderate-2`。
+- 复制路径（P1，规划）：复制图标切换为对勾 `duration-fast-2`，1.5 秒后恢复。
+- 编辑中草稿（P2，规划）：状态旁 6px 圆点 2 秒一次淡入淡出循环。
 
 ### 页面与布局（P1，规划）
 
@@ -444,9 +444,9 @@ Level 0 为窗口和灰色侧栏，Level 1 为单一浅色工作面板，`rounde
 - 资料进度达到 100% 时状态标签切换为已完成并以 300ms 描出对勾，不使用彩带。
 - 设置中提供“界面动效：跟随系统 / 减少 / 关闭”，写入根元素 `data-motion`。
 
-### 减少动态效果
+### 减少动态效果（已实现）
 
-系统开启“减少动态效果”或根元素 `data-motion="reduce"` 时，移除位移、缩放和依次出现效果，只保留 120ms 以内的淡入淡出；加载圈改为透明度呼吸。根元素 `data-motion="off"` 时所有过渡与动画立即完成，Electron 端到端测试使用该模式。
+系统开启“减少动态效果”或根元素 `data-motion="reduce"` 时，移除位移、缩放和依次出现效果，只保留 120ms 以内的淡入淡出；加载圈改为透明度呼吸。根元素 `data-motion="off"` 时所有过渡与动画立即完成，Electron 端到端测试默认使用该模式；录制实机动效时设置环境变量 `WORKPACK_TEST_MOTION=on`。设置页中的动效选项仍为规划。
 
 ## Content & Copy
 

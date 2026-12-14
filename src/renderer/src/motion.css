@@ -1,0 +1,154 @@
+:root {
+  --motion-duration-instant: 0ms;
+  --motion-duration-fast-1: 80ms;
+  --motion-duration-fast-2: 120ms;
+  --motion-duration-moderate-1: 160ms;
+  --motion-duration-moderate-2: 220ms;
+  --motion-duration-slow: 280ms;
+  --motion-duration-data: 480ms;
+  --motion-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --motion-ease-enter: cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-ease-exit: cubic-bezier(0.3, 0, 0.8, 0.15);
+  --motion-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --motion-ease-hover: ease;
+  --motion-shift-sm: 4px;
+  --motion-shift-md: 8px;
+  --motion-shift-lg: 12px;
+  --motion-scale-press: 0.97;
+  --motion-scale-pop: 0.97;
+  --motion-scale-leave: 0.98;
+  --motion-exit-popover: 100ms;
+  --motion-exit-modal: 140ms;
+  --motion-exit-drawer: 200ms;
+  --motion-enter-toast: 240ms;
+  --motion-drawer-offset: 100%;
+  --motion-drawer-from-opacity: 1;
+  --motion-loading-delay: 150ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion]) {
+    --motion-duration-moderate-1: 120ms;
+    --motion-duration-moderate-2: 120ms;
+    --motion-duration-slow: 120ms;
+    --motion-duration-data: 120ms;
+    --motion-exit-modal: 120ms;
+    --motion-exit-drawer: 120ms;
+    --motion-enter-toast: 120ms;
+    --motion-shift-sm: 0px;
+    --motion-shift-md: 0px;
+    --motion-shift-lg: 0px;
+    --motion-scale-press: 1;
+    --motion-scale-pop: 1;
+    --motion-scale-leave: 1;
+    --motion-drawer-offset: 0px;
+    --motion-drawer-from-opacity: 0;
+  }
+}
+:root[data-motion="reduce"] {
+  --motion-duration-moderate-1: 120ms;
+  --motion-duration-moderate-2: 120ms;
+  --motion-duration-slow: 120ms;
+  --motion-duration-data: 120ms;
+  --motion-exit-modal: 120ms;
+  --motion-exit-drawer: 120ms;
+  --motion-enter-toast: 120ms;
+  --motion-shift-sm: 0px;
+  --motion-shift-md: 0px;
+  --motion-shift-lg: 0px;
+  --motion-scale-press: 1;
+  --motion-scale-pop: 1;
+  --motion-scale-leave: 1;
+  --motion-drawer-offset: 0px;
+  --motion-drawer-from-opacity: 0;
+}
+:root[data-motion="off"] *, :root[data-motion="off"] *::before, :root[data-motion="off"] *::after, :root[data-motion="off"] select::picker(select) {
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+  animation-duration: 0s !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+}
+
+@keyframes wp-fade-in { from { opacity: 0; } }
+@keyframes wp-pulse { 50% { opacity: .35; } }
+
+/* Controls */
+.button, .icon-button, .modal-close, .toast-close {
+  transition: background-color var(--motion-duration-fast-2) var(--motion-ease-hover), border-color var(--motion-duration-fast-2) var(--motion-ease-hover), color var(--motion-duration-fast-2) var(--motion-ease-hover), transform var(--motion-duration-fast-1) var(--motion-ease-standard);
+}
+:is(.button, .icon-button, .modal-close, .toast-close, .workspace-switch):active:not(:disabled) { transform: scale(var(--motion-scale-press)); }
+.nav button { transition: background-color var(--motion-duration-fast-1) var(--motion-ease-hover); }
+input:not([type="checkbox"]), textarea, select, .global-search, .filter-search {
+  transition: border-color var(--motion-duration-fast-2) var(--motion-ease-hover), box-shadow var(--motion-duration-fast-2) var(--motion-ease-hover);
+}
+.button-label { animation: wp-fade-in var(--motion-duration-fast-2) var(--motion-ease-enter); }
+.button.is-busy::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin .8s linear infinite, wp-fade-in var(--motion-duration-fast-2) var(--motion-ease-enter);
+}
+
+/* Native select picker */
+select::picker(select) {
+  opacity: 0;
+  transform: translateY(calc(var(--motion-shift-sm) * -1)) scale(var(--motion-scale-pop));
+  transform-origin: top center;
+  transition: opacity var(--motion-exit-popover) var(--motion-ease-exit), transform 0s linear var(--motion-exit-popover), display var(--motion-exit-popover) allow-discrete, overlay var(--motion-exit-popover) allow-discrete;
+}
+select:open::picker(select) {
+  opacity: 1;
+  transform: none;
+  transition: opacity var(--motion-duration-moderate-1) var(--motion-ease-enter), transform var(--motion-duration-moderate-1) var(--motion-ease-enter), display var(--motion-duration-moderate-1) allow-discrete, overlay var(--motion-duration-moderate-1) allow-discrete;
+}
+@starting-style {
+  select:open::picker(select) {
+    opacity: 0;
+    transform: translateY(calc(var(--motion-shift-sm) * -1)) scale(var(--motion-scale-pop));
+  }
+}
+
+/* Popovers: action menu, workspace menu */
+.wp-popover-enter-active { transition: opacity var(--motion-duration-moderate-1) var(--motion-ease-enter), transform var(--motion-duration-moderate-1) var(--motion-ease-enter); }
+.wp-popover-leave-active { transition: opacity var(--motion-exit-popover) var(--motion-ease-exit); pointer-events: none; }
+.wp-popover-enter-from { opacity: 0; transform: translateY(calc(var(--motion-shift-sm) * var(--popover-direction, -1))) scale(var(--motion-scale-pop)); }
+.wp-popover-leave-to { opacity: 0; }
+
+/* Modal: the backdrop drives Vue's timing, the card follows inside it. */
+.wp-modal-enter-active { transition: opacity var(--motion-duration-moderate-2) var(--motion-ease-enter); }
+.wp-modal-leave-active { transition: opacity var(--motion-duration-moderate-1) var(--motion-ease-exit); pointer-events: none; }
+.wp-modal-enter-from, .wp-modal-leave-to { opacity: 0; }
+.wp-modal-enter-active .modal-card { transition: opacity var(--motion-duration-moderate-2) var(--motion-ease-enter), transform var(--motion-duration-moderate-2) var(--motion-ease-enter); }
+.wp-modal-leave-active .modal-card { transition: opacity var(--motion-exit-modal) var(--motion-ease-exit), transform var(--motion-exit-modal) var(--motion-ease-exit); }
+.wp-modal-enter-from .modal-card { opacity: 0; transform: translateY(var(--motion-shift-md)) scale(var(--motion-scale-pop)); }
+.wp-modal-leave-to .modal-card { opacity: 0; transform: scale(var(--motion-scale-leave)); }
+
+/* Event drawer and its scrim */
+.wp-scrim-enter-active { transition: opacity var(--motion-duration-moderate-2) var(--motion-ease-enter); }
+.wp-scrim-leave-active { transition: opacity var(--motion-exit-drawer) var(--motion-ease-standard); pointer-events: none; }
+.wp-scrim-enter-from, .wp-scrim-leave-to { opacity: 0; }
+.wp-drawer-enter-active { transition: transform var(--motion-duration-slow) var(--motion-ease-drawer), opacity var(--motion-duration-slow) var(--motion-ease-drawer); }
+.wp-drawer-leave-active { transition: transform var(--motion-exit-drawer) var(--motion-ease-standard), opacity var(--motion-exit-drawer) var(--motion-ease-standard); pointer-events: none; }
+.wp-drawer-enter-from, .wp-drawer-leave-to { transform: translateX(var(--motion-drawer-offset)); opacity: var(--motion-drawer-from-opacity); }
+
+/* Toast */
+.wp-toast-enter-active { transition: opacity var(--motion-enter-toast) var(--motion-ease-enter), transform var(--motion-enter-toast) var(--motion-ease-enter); }
+.wp-toast-leave-active { transition: opacity var(--motion-duration-moderate-1) var(--motion-ease-exit), transform var(--motion-duration-moderate-1) var(--motion-ease-exit); pointer-events: none; }
+.wp-toast-enter-from { opacity: 0; transform: translateY(var(--motion-shift-lg)); }
+.wp-toast-leave-to { opacity: 0; transform: translateY(var(--motion-shift-md)); }
+
+/* Loading appears only when it lasts long enough to be noticed. */
+.loading-state { animation: wp-fade-in var(--motion-duration-fast-2) var(--motion-ease-enter) var(--motion-loading-delay) both; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion]) .spinner { animation: wp-pulse 1.6s ease-in-out infinite; }
+}
+:root[data-motion="reduce"] .spinner { animation: wp-pulse 1.6s ease-in-out infinite; }
+
+.action-menu-panel { transform-origin: top right; }
+.action-menu-panel.opens-up { --popover-direction: 1; transform-origin: bottom right; }
+.workspace-popover { transform-origin: top left; }

@@ -67,3 +67,9 @@ const api: WorkPackAPI = {
   }
 }
 contextBridge.exposeInMainWorld('workpack', Object.freeze(api))
+if (process.argv.includes('--workpack-motion=off')) {
+  const disableMotion = () => { document.documentElement.dataset.motion = 'off' }
+  // The parser can replace an early root element on reload, so set it again once the document is ready.
+  if (document.documentElement) disableMotion()
+  window.addEventListener('DOMContentLoaded', disableMotion, { once: true })
+}

@@ -1,0 +1,131 @@
+import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+const electronExecutable = require('electron') as string
+let application: ElectronApplication
+let page: Page
+let root: string
+
+type Run = { target: string; property: string; duration: string }
+
+async function launch(motion: 'on' | 'default') {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-ui-'))
+  const env: Record<string, string> = { ...process.env as Record<string, string>, WORKPACK_TEST_DATA: path.join(root, 'data') }
+  if (motion === 'on') env.WORKPACK_TEST_MOTION = 'on'
+  else delete env.WORKPACK_TEST_MOTION
+  application = await _electron.launch({ executablePath: electronExecutable, args: ['.'], env })
+  page = await application.firstWindow()
+  await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+}
+
+async function recordRuns() {
+  await page.evaluate(() => {
+    const runs: Run[] = []
+    Object.assign(window, { __motionRuns: runs })
+    document.addEventListener('transitionrun', event => {
+      const target = event.target as HTMLElement
+      runs.push({ target: target.className, property: event.propertyName, duration: getComputedStyle(target).transitionDuration })
+    }, true)
+  })
+}
+
+async function takeRuns() {
+  return page.evaluate(() => (window as unknown as { __motionRuns: Run[] }).__motionRuns.splice(0))
+}
+
+function ranOn(runs: Run[], target: string, property: string) {
+  return runs.some(run => run.target.split(' ').includes(target) && run.property === property)
+}
+
+test.afterEach(async () => {
+  await application?.close()
+  if (root && path.basename(root).startsWith('workpack-ui-')) fs.rmSync(root, { recursive: true, force: true })
+})
+
+test('end-to-end runs settle motion immediately by default', async () => {
+  await launch('default')
+  await expect(page.locator('html')).toHaveAttribute('data-motion', 'off')
+  const duration = await page.evaluate(() => getComputedStyle(document.querySelector('.button, .workspace-switch')!).transitionDuration)
+  expect(duration.split(',').every(value => Number.parseFloat(value) === 0)).toBe(true)
+})
+
+test('menus, modals, drawer and toast animate in and out with motion on', async () => {
+  await launch('on')
+  await expect(page.locator('html')).not.toHaveAttribute('data-motion', 'off')
+  await recordRuns()
+
+  const workspace = page.getByRole('button', { name: '我的工作空间' })
+  await workspace.click()
+  await expect(page.locator('#workspace-menu')).toBeVisible()
+  await expect.poll(async () => ranOn(await takeRuns(), 'workspace-popover', 'transform')).toBe(true)
+
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await expect(page.locator('.settings-modal')).toBeVisible()
+  let runs = await takeRuns()
+  await expect.poll(async () => { runs = runs.concat(await takeRuns()); return ranOn(runs, 'modal-card', 'transform') && ranOn(runs, 'modal-backdrop', 'opacity') }).toBe(true)
+  expect(runs.find(run => run.target.includes('modal-card') && run.property === 'transform')?.duration).toContain('0.22s')
+
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.modal-backdrop')).toHaveAttribute('inert', '')
+  await expect(page.locator('.modal-backdrop')).toHaveCount(0)
+  await expect(workspace).toBeFocused()
+
+  const projects = path.join(root, 'projects')
+  fs.mkdirSync(projects)
+  await page.evaluate(async () => { await window.workpack.saveLibraryFile({ name: '发货清单', purpose: '核对货物', categoryId: null }) })
+  await application.evaluate(({ dialog }, folder) => {
+    Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: false, filePaths: [folder] }) })
+  }, projects)
+  await workspace.click()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await takeRuns()
+  await page.locator('.storage-row').first().getByRole('button', { name: '更改位置' }).click()
+  await expect(page.locator('.storage-row').first()).toContainText(projects)
+  await expect(page.locator('.toast.success')).toBeVisible()
+  await expect.poll(async () => ranOn(await takeRuns(), 'toast', 'transform')).toBe(true)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.modal-backdrop')).toHaveCount(0)
+
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  await nav.getByRole('button', { name: '项目', exact: true }).click()
+  await page.getByRole('button', { name: '新建项目' }).first().click()
+  await page.getByRole('textbox', { name: '项目名称' }).fill('动效项目')
+  await page.getByRole('textbox', { name: '客户名称' }).fill('测试客户')
+  await page.getByRole('textbox', { name: '负责人' }).fill('测试负责人')
+  await page.locator('.modal-card button[type="submit"]').click()
+  await expect(page.locator('.project-detail h1')).toHaveText('动效项目')
+
+  await page.getByRole('button', { name: '新建事项' }).first().click()
+  await page.getByRole('textbox', { name: '事项名称' }).fill('第一批')
+  await page.getByRole('checkbox', { name: /发货清单/ }).check()
+  await takeRuns()
+  await page.locator('.modal-card button[type="submit"]').click()
+  const drawer = page.locator('.event-drawer')
+  await expect(drawer).toBeVisible()
+  await expect.poll(async () => { runs = await takeRuns(); return ranOn(runs, 'event-drawer', 'transform') }).toBe(true)
+
+  const menuTrigger = drawer.getByRole('button', { name: '事项操作' })
+  await menuTrigger.click()
+  await expect(page.locator('.action-menu-panel')).toBeVisible()
+  await expect.poll(async () => ranOn(await takeRuns(), 'action-menu-panel', 'transform')).toBe(true)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.action-menu-panel')).toHaveCount(0)
+  await expect(menuTrigger).toBeFocused()
+
+  await page.keyboard.press('Escape')
+  await expect(drawer).toHaveCount(0)
+  await expect(page.locator('.drawer-scrim')).toHaveCount(0)
+})
+
+test('reduced motion keeps fades but removes movement', async () => {
+  await launch('on')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const tokens = await page.evaluate(() => {
+    const style = getComputedStyle(document.documentElement)
+    return ['--motion-shift-md', '--motion-scale-pop', '--motion-duration-moderate-2', '--motion-drawer-offset'].map(name => style.getPropertyValue(name).trim())
+  })
+  expect(tokens).toEqual(['0px', '1', '120ms', '0px'])
+})

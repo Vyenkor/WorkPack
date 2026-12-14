@@ -26,9 +26,10 @@ function validRendererFrame(url: string) {
   catch { return false }
 }
 
-const EXTERNAL_LINKS: Record<'repo' | 'releases', string> = {
+const EXTERNAL_LINKS: Record<'repo' | 'releases' | 'license', string> = {
   repo: 'https://github.com/Vyenkor/WorkPack',
-  releases: 'https://github.com/Vyenkor/WorkPack/releases/latest'
+  releases: 'https://github.com/Vyenkor/WorkPack/releases/latest',
+  license: 'https://polyformproject.org/licenses/noncommercial/1.0.0'
 }
 
 async function openWithSystem(file: string) {
@@ -72,7 +73,7 @@ function registerIPC() {
   handle('checkEventOutputContents', value => service.checkEventOutputContents(stringId.nullable().parse(value)))
   handle('copyPath', value => { clipboard.writeText(z.string().min(1).max(32768).refine(text => !text.includes('\0')).parse(value)) })
   handle('openExternalLink', async value => {
-    const kind = z.enum(['repo', 'releases']).parse(value)
+    const kind = z.enum(['repo', 'releases', 'license']).parse(value)
     await shell.openExternal(EXTERNAL_LINKS[kind])
   })
   handle('savePendingView', value => service.savePendingView(value))
@@ -95,11 +96,7 @@ function registerIPC() {
     if (registeredVersion) { await editSessions.openOutputVersionPreview(registeredVersion.id); return }
     const registered = service.outputForAttachment(attachmentId)
     if (registered) { await editSessions.openOutputPreview(registered.id); return }
-    if (service.attachmentNeedsReadOnlyPreview(attachmentId)) {
-      await editSessions.openAttachmentPreview(attachmentId)
-      return
-    }
-    await openWithSystem(service.attachmentPath(attachmentId))
+    await editSessions.openAttachmentPreview(attachmentId)
   })
   handle('openOutput', async value => { await editSessions.openOutputPreview(stringId.parse(value)) })
   handle('restoreOutputVersion', value => editSessions.history.restore(stringId.parse(value)))
@@ -120,7 +117,7 @@ function registerIPC() {
     service.relocateOutputVersion(value, files[0])
     return true
   })
-  handle('removeAttachment', value => service.removeAttachment(stringId.parse(value)))
+  handle('removeAttachment', value => editSessions.deleteAttachment(stringId.parse(value)))
   handle('saveLibraryCategory', value => service.saveLibraryCategory(value))
   handle('deleteLibraryCategory', value => service.deleteLibraryCategory(stringId.parse(value)))
   handle('saveLibraryFile', value => service.saveLibraryFile(value))
@@ -173,6 +170,11 @@ function registerIPC() {
   }).parse(value)))
   handle('discardEditSession', value => editSessions.discard(stringId.parse(value)))
   handle('resolveOutputVersion', value => service.resolveOutputVersion(value))
+  handle('deleteOutputVersion', value => editSessions.deleteOutputVersion(z.object({
+    outputId: stringId,
+    versionId: stringId.optional()
+  }).parse(value)))
+  handle('updateOutputVersionLabel', value => service.updateOutputVersionLabel(value))
   handle('reconcileOutputHistoryFromBackup', async () => {
     const backup = await selectBackupDatabase()
     return backup ? service.reconcileOutputHistoryFromBackup(backup) : null

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type {
   CommitEditSessionInput,
+  DeleteOutputVersionInput,
   EditSession,
   ReopenEditSessionInput,
   StartAttachmentEditInput,
@@ -619,6 +620,26 @@ export class EditSessionManager {
     if (fileFingerprint(chosenFile) === fingerprint) {
       await this.removeHandledFileAndPruneEmpty(chosenFile, resolved.sessionDir, resolved.projectRoot)
     }
+  }
+
+  async deleteAttachment(attachmentId: string): Promise<void> {
+    const linkedVersion = this.service.outputVersionForAttachment(attachmentId)
+    if (linkedVersion) {
+      await this.deleteOutputVersion({ outputId: linkedVersion.outputId, versionId: linkedVersion.id })
+      return
+    }
+    const linkedOutput = this.service.outputForAttachment(attachmentId)
+    if (linkedOutput) {
+      await this.deleteOutputVersion({ outputId: linkedOutput.id })
+      return
+    }
+    this.service.removeAttachment(attachmentId)
+    this.pruneWatchers()
+  }
+
+  async deleteOutputVersion(input: DeleteOutputVersionInput): Promise<void> {
+    await this.history.deleteVersion(input)
+    this.pruneWatchers()
   }
 
   async discard(sessionId: string): Promise<void> {

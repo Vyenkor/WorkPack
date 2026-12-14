@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import { formatOutputVersion, type Project } from '../../../shared/model'
+import ActionMenu from './ActionMenu.vue'
 import UiIcon from './UiIcon.vue'
 import {
   defaultOutputLibraryFilters,
@@ -11,7 +12,7 @@ import {
 } from '../output-library'
 
 const props = defineProps<{ rows: readonly OutputLibraryRow[]; projects: readonly Project[]; busy?: boolean }>()
-const emit = defineEmits<{ open: [id: string]; editNewVersion: [row: OutputLibraryRow]; locate: [row: OutputLibraryRow] }>()
+const emit = defineEmits<{ open: [id: string]; editNewVersion: [row: OutputLibraryRow]; locate: [row: OutputLibraryRow]; delete: [row: OutputLibraryRow] }>()
 const filters = defineModel<OutputLibraryFilters>({ required: true })
 const customers = computed(() => [...new Set(props.projects.map(project => project.customer.trim()).filter(Boolean))])
 const events = computed(() => outputEventOptions(props.projects, filters.value))
@@ -70,8 +71,20 @@ function clearFilters() {
           <td>{{ row.projectName }}</td>
           <td>{{ row.customer || '—' }}</td>
           <td>{{ row.eventName }}</td>
-          <td><span class="tag green">{{ formatOutputVersion(row.currentVersion) }}</span></td>
-          <td><div class="inline-actions"><button type="button" class="button secondary small" title="打开只读副本" :disabled="busy" @click="emit('open', row.id)">打开</button><button type="button" class="button secondary small" :disabled="busy" @click="emit('editNewVersion', row)">编辑新版本</button><button type="button" class="button secondary small" :disabled="busy" @click="emit('locate', row)">查看事项</button></div></td>
+          <td><span class="tag green">{{ formatOutputVersion(row.currentVersion, row.currentVersionLabel) }}</span></td>
+          <td>
+            <div class="inline-actions">
+              <button type="button" class="button secondary small" title="打开只读副本" :disabled="busy" @click="emit('open', row.id)">只读打开</button>
+              <ActionMenu :label="`${row.name}操作`" :disabled="busy">
+                <button @click="emit('editNewVersion', row)"><UiIcon name="edit" />编辑新版本</button>
+                <button @click="emit('locate', row)"><UiIcon name="event" />查看事项</button>
+                <template v-if="row.canDelete">
+                  <hr>
+                  <button class="danger" @click="emit('delete', row)">删除附件</button>
+                </template>
+              </ActionMenu>
+            </div>
+          </td>
         </tr>
       </tbody>
     </table>

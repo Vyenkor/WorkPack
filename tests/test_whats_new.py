@@ -26,7 +26,8 @@ class WhatsNewTest(unittest.TestCase):
         menu = APP.split('id="workspace-menu"', 1)[1].split('</aside>', 1)[0]
         self.assertIn('openNewsModal', menu)
         self.assertIn('<span>News</span>', menu)
-        self.assertIn('go(\'settings\')', menu)
+        self.assertIn('openSettingsModal', menu)
+        self.assertIn('v-else-if="modal === \'settings\'"', APP)
 
         news_modal = APP.split('v-else-if="modal === \'news\'"', 1)[1].split('</template>', 1)[0]
         self.assertIn("更新动态", news_modal)

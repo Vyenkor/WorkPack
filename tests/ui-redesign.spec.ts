@@ -36,7 +36,12 @@ async function addTemplate() {
 }
 async function addProject() {
   await settings(); await pick(pickerPath)
-  await page.locator('.storage-row').first().getByRole('button', { name: '更改位置' }).click()
+  const changeBtn = page.locator('.storage-row').first().getByRole('button', { name: '更改位置' })
+  await changeBtn.click()
+  await expect(page.locator('.storage-row').first()).toContainText(pickerPath)
+  await expect(changeBtn).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.settings-modal')).toHaveCount(0)
   await nav('项目').click(); await page.getByRole('button', { name: '新建项目' }).click()
   await page.getByRole('textbox', { name: '项目名称' }).fill('山职陶瓷展会')
   await page.getByRole('textbox', { name: '客户名称' }).fill('山东职业学院')
@@ -103,6 +108,8 @@ test('Linear light empty pages, six dialogs and minimum desktop window', async (
   await settings(); await page.screenshot({ path: info.outputPath('08-settings.png'), scale: 'css' })
   await expect(page.locator('.migration-notice')).toBeVisible()
   await expect(page.locator('.migration-notice details')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.settings-modal')).toHaveCount(0)
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
   for (const name of ['工作台', '项目', '待处理', '文件库']) {
     await nav(name).click()
@@ -137,8 +144,12 @@ test('library menus, categories, attachments and actual completion tabs remain f
   await addProject(); await page.getByRole('button', { name: '新建事项' }).click()
   await page.getByRole('textbox', { name: '事项名称' }).fill('第一批交付'); await page.locator('.template-check input').check(); await submit()
   const drawer = page.locator('.event-drawer')
-  await expect(drawer.locator('.document-attachment')).toContainText(['货物签收单.txt'])
+  await expect(drawer.locator('.document-template-file')).toContainText(['货物签收单.txt'])
+  await expect(drawer.getByRole('region', { name: '附件', exact: true })).toHaveCount(0)
   const prepared = drawer.locator('.document-task input').first()
+  await expect(prepared).toBeDisabled()
+  await pick(fixture); await drawer.getByRole('button', { name: '上传', exact: true }).click()
+  await expect(drawer.locator('.document-attachment')).toContainText(['货物签收单.txt'])
   await prepared.check()
   await drawer.getByRole('button', { name: '添加待办' }).click(); await page.getByRole('textbox', { name: '待办名称' }).fill('归档'); await submit()
   await drawer.locator('.document-task input').nth(1).check()
@@ -196,6 +207,7 @@ test('unsafe markup stays text, cancellation preserves data, and long content st
   await page.getByRole('textbox', { name: '事项名称' }).fill('长事项名称'.repeat(20))
   await page.locator('.template-check input').check(); await submit()
   const drawer = page.locator('.event-drawer')
+  await drawer.locator('.document-card').getByRole('button', { name: /操作$/ }).click()
   await drawer.locator('.document-card').getByRole('button', { name: '编辑', exact: true }).click()
   await page.getByRole('textbox', { name: '文件名称' }).fill('很长的文件名称'.repeat(10)); await submit()
   await drawer.getByRole('button', { name: '添加待办', exact: true }).click()
@@ -308,11 +320,13 @@ test('all pages and dialogs fit supported window sizes with real content', async
     }
     await shot(`${width}-outputs`)
     await page.getByRole('tab', { name: '模板文件' }).click()
-    await settings(); await fits('.view'); await shot(`${width}-settings`)
+    await settings(); await fits('.modal-card'); await fits('.news-modal-body'); await shot(`${width}-settings`)
     for (const row of await page.locator('.storage-row').all()) {
       await row.getByRole('button', { name: /^复制/ }).click()
       await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toBe(await row.locator('.path-field > span').innerText())
     }
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.settings-modal')).toHaveCount(0)
     await nav('文件库').click()
     for (const [button, name] of [['新建分类', 'category'], ['添加文件模板', 'template']]) {
       await page.getByRole('button', { name: button, exact: true }).click(); await fits('.modal-card'); await shot(`${width}-modal-${name}`); await page.keyboard.press('Escape')
@@ -324,7 +338,7 @@ test('all pages and dialogs fit supported window sizes with real content', async
     await page.locator('.event-card').click()
     const drawer = page.locator('.event-drawer')
     await expect(drawer.getByRole('button', { name: '返回事项' })).toBeFocused()
-    await page.keyboard.press('Shift+Tab'); await expect(drawer.getByRole('button', { name: '上传', exact: true })).toBeFocused()
+    await page.keyboard.press('Shift+Tab'); await expect(drawer.getByRole('button', { name: '添加待办', exact: true })).toBeFocused()
     await page.keyboard.press('Tab'); await expect(drawer.getByRole('button', { name: '返回事项' })).toBeFocused()
     await fits('.event-drawer'); await shot(`${width}-drawer`)
     for (const [button, name] of [['添加文件项', 'item'], ['添加待办', 'task']]) {
@@ -349,6 +363,7 @@ test('missing files, cancelled pickers, category changes and relocation retain r
   await page.getByRole('button', { name: '分类操作' }).click(); page.once('dialog', d => d.accept()); await page.getByRole('button', { name: '删除分类', exact: true }).click()
   await expect(page.locator('.library-table')).toContainText('未分类')
   await addProject(); await page.getByRole('button', { name: '新建事项' }).click(); await page.getByRole('textbox', { name: '事项名称' }).fill('交付'); await page.locator('.template-check input').check(); await submit()
+  await pick(original); await page.getByRole('button', { name: '上传', exact: true }).click()
   await page.locator('.document-task input').check(); await page.keyboard.press('Escape')
   const snapshot = await page.evaluate(() => window.workpack.snapshot())
   const project = snapshot.projects[0], attachment = project.events[0].items[0].attachments[0]
@@ -389,8 +404,13 @@ test('legacy multi-file menus stay open while scrolling and keep keyboard focus'
   await expect(page.locator('.library-asset')).toHaveCount(files.length)
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
   const trigger = page.getByRole('button', { name: '签收单操作' })
+  // Simulate a short menu growing after editor detection, independent of installed editors.
+  const initialSize = await page.addStyleTag({ content: '.action-menu-panel { max-height: 90px }' })
   await trigger.click()
   const panel = page.locator('.action-menu-panel')
+  await expect(panel).toHaveCSS('max-height', '90px')
+  await initialSize.evaluate(style => { style.parentNode?.removeChild(style) })
+  await expect(panel).toBeInViewport({ ratio: 1 })
   await panel.evaluate(element => { element.scrollTop = element.scrollHeight })
   await expect(panel).toBeVisible()
   await page.keyboard.press('End'); await expect(panel.getByRole('button', { name: '删除模板', exact: true })).toBeFocused()

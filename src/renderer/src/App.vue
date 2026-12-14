@@ -6,7 +6,9 @@ import NavIcon from './components/NavIcon.vue'
 import OutputLibraryPanel from './components/OutputLibraryPanel.vue'
 import UiIcon from './components/UiIcon.vue'
 import workpackLogo from './assets/workpack-logo.png'
-import { defaultOutputLibraryFilters, type OutputLibraryRow } from './output-library'
+import polyformLogo from './assets/polyform-logo.png'
+import { canDeleteOutputVersion, defaultOutputLibraryFilters, type OutputLibraryRow } from './output-library'
+import { LICENSE_INFO } from './license'
 import {
   formatOutputVersion,
   gaps,
@@ -37,10 +39,10 @@ import {
   type Template
 } from '../../shared/model'
 
-type MainView = 'home' | 'projects' | 'pending' | 'templates' | 'project' | 'settings'
+type MainView = 'home' | 'projects' | 'pending' | 'templates' | 'project'
 type SettingsTab = 'storage' | 'editors'
 type PageLocation = { view: MainView; projectId: string | null }
-type ModalName = 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | null
+type ModalName = 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | 'license' | 'settings' | null
 
 const emptySnapshot = (): Snapshot => ({ projects: [], templates: [], categories: [], pendingView: { filter: defaultPendingFilter(), groupBy: 'project' }, editSessions: [], outputs: [] })
 const snapshot = ref<Snapshot>(emptySnapshot())
@@ -66,6 +68,19 @@ function openNewsModal() {
   workspaceMenu.value = false
   clearToast()
   modal.value = 'news'
+  modalBaseline.value = ''
+}
+function openLicenseModal() {
+  workspaceMenu.value = false
+  clearToast()
+  modal.value = 'license'
+  modalBaseline.value = ''
+}
+function openSettingsModal() {
+  workspaceMenu.value = false
+  clearToast()
+  settingsTab.value = 'storage'
+  modal.value = 'settings'
   modalBaseline.value = ''
 }
 async function openExternalLink(kind: ExternalLinkKind) {
@@ -145,6 +160,7 @@ const outputLibraryRows = computed<OutputLibraryRow[]>(() => {
     const project = projects.get(output.projectId)
     const event = project?.events.find(entry => entry.id === output.eventId)
     if (!project || !event) return []
+    const current = output.versions.find(version => version.version === output.currentVersion)
     return [{
       id: output.id,
       name: output.name,
@@ -153,7 +169,9 @@ const outputLibraryRows = computed<OutputLibraryRow[]>(() => {
       customer: project.customer,
       eventId: event.id,
       eventName: event.name,
-      currentVersion: output.currentVersion
+      currentVersion: output.currentVersion,
+      currentVersionLabel: current?.label ?? '',
+      canDelete: canDeleteOutputVersion(output, current)
     }]
   })
 })
@@ -334,7 +352,7 @@ const filteredPending = computed(() => itemRows.value.filter(row =>
   matchesPendingQuery(row, pendingFilter)))
 const pendingGroups = computed(() => groupPendingRows(filteredPending.value, pendingGroupBy.value))
 const currentBreadcrumb = computed(() => {
-  if (view.value !== 'project') return ({ home: '工作台', projects: '项目', pending: '待处理', templates: '文件库', settings: '设置' } as Record<Exclude<MainView, 'project'>, string>)[view.value]
+  if (view.value !== 'project') return ({ home: '工作台', projects: '项目', pending: '待处理', templates: '文件库' } as Record<Exclude<MainView, 'project'>, string>)[view.value]
   return activeProject.value?.name ?? '项目详情'
 })
 const modalDirty = computed(() => Boolean(modal.value && modalBaseline.value && JSON.stringify(currentModalData()) !== modalBaseline.value))
@@ -492,23 +510,13 @@ async function refresh(showLoading: boolean | Event = true) {
     if (showLoading) loading.value = false
   }
 }
-/** `readOnly` actions such as opening a file change no data, so only a failure (e.g. a missing file) needs a refresh. */
-async function run<T>(action: () => Promise<T>, success?: string, options: { readOnly?: boolean } = {}): Promise<T | boolean> {
-  if (busy.value) return false
+async function withBusyFocus<T>(action: () => Promise<T>): Promise<T> {
   const drawerControl = drawerCard.value?.contains(document.activeElement) ? document.activeElement as HTMLElement : null
   const modalControl = modalCard.value?.contains(document.activeElement) ? document.activeElement as HTMLElement : null
   clearToast()
   busy.value = true
   try {
-    const result = await action()
-    if (!options.readOnly) await refresh(false)
-    const completed = result === undefined ? true : result === false || result === 0 ? false : result
-    if (success && completed !== false) showToast(success)
-    return completed
-  } catch (error) {
-    if (options.readOnly) await refresh(false)
-    showToast(error instanceof Error ? error.message : '操作失败', 'error')
-    return false
+    return await action()
   } finally {
     busy.value = false
     await nextTick()
@@ -522,6 +530,23 @@ async function run<T>(action: () => Promise<T>, success?: string, options: { rea
       target?.focus({ preventScroll: true })
     }
   }
+}
+/** `readOnly` actions such as opening a file change no data, so only a failure (e.g. a missing file) needs a refresh. */
+async function run<T>(action: () => Promise<T>, success?: string, options: { readOnly?: boolean } = {}): Promise<T | boolean> {
+  if (busy.value) return false
+  return await withBusyFocus(async () => {
+    try {
+      const result = await action()
+      if (!options.readOnly) await refresh(false)
+      const completed = result === undefined ? true : result === false || result === 0 ? false : result
+      if (success && completed !== false) showToast(success)
+      return completed
+    } catch (error) {
+      if (options.readOnly) await refresh(false)
+      showToast(error instanceof Error ? error.message : '操作失败', 'error')
+      return false
+    }
+  })
 }
 function go(next: MainView) {
   clearToast()
@@ -678,12 +703,41 @@ async function exportOutputVersion(id: string) {
   await run(() => window.workpack.exportOutputVersion(id), '已导出此版本', { readOnly: true })
 }
 async function restoreOutputVersion(version: OutputVersion) {
-  if (!window.confirm(`将「${version.fileName}」的 ${formatOutputVersion(version.version)} 恢复为新版本？已保存的版本都会保留。`)) return
+  if (!window.confirm(`将「${version.fileName}」的 ${formatOutputVersion(version.version, version.label)} 恢复为新版本？已保存的版本都会保留。`)) return
   const number = await run(() => window.workpack.restoreOutputVersion(version.id))
   if (typeof number === 'number') showToast(`已恢复为 ${formatOutputVersion(number)}`)
 }
 async function relocateOutputVersion(id: string) { await run(() => window.workpack.relocateOutputVersion(id), '已重新关联') }
-async function removeAttachment(id: string) { if (window.confirm('移除附件记录？原文件不会删除。')) await run(() => window.workpack.removeAttachment(id), '已移除') }
+async function removeAttachment(id: string, name: string) {
+  if (!window.confirm(`确定删除附件「${name}」？本地文件也会一并删除，删除后无法恢复。`)) return
+  await run(() => window.workpack.removeAttachment(id), '已删除附件')
+}
+async function deleteOutputVersion(input: { outputId: string; versionId?: string; name: string; versionLabel: string; isCurrent: boolean; visibleVersionCount: number }) {
+  const promptText = input.visibleVersionCount <= 1
+    ? `确定删除产出文件「${input.name}」（${input.versionLabel}）？本地文件与版本记录将一并删除，删除后在产出文件和事项中都不再显示。`
+    : input.isCurrent
+      ? `确定删除产出文件「${input.name}」的当前版本（${input.versionLabel}）？本地文件将一并删除，并自动恢复上一版本作为当前版本。`
+      : `确定删除产出文件「${input.name}」的历史版本（${input.versionLabel}）？删除后将不再显示。若有单独保存的本地文件，也会一并删除。`
+  if (!window.confirm(promptText)) return
+  await run(() => window.workpack.deleteOutputVersion({ outputId: input.outputId, versionId: input.versionId }), '已删除附件')
+}
+async function deleteOutputFromLibrary(row: OutputLibraryRow) {
+  const output = snapshot.value.outputs.find(entry => entry.id === row.id)
+  if (!output) return
+  const currentVersion = output.versions.find(version => version.version === output.currentVersion)
+  const visibleVersionCount = Math.max(
+    output.versions.filter(version => version.status !== 'missing' && version.status !== 'deleted').length,
+    1
+  )
+  await deleteOutputVersion({
+    outputId: output.id,
+    versionId: currentVersion?.id,
+    name: row.name,
+    versionLabel: formatOutputVersion(row.currentVersion, row.currentVersionLabel),
+    isCurrent: true,
+    visibleVersionCount
+  })
+}
 async function openProjectFolder(project: Project) { await run(() => window.workpack.openProject(project.id), undefined, { readOnly: true }) }
 async function relocateProject(project: Project) { const moved = await run(() => window.workpack.relocateProject(project.id), '已重新定位'); if (moved) await refresh() }
 
@@ -691,18 +745,18 @@ function handleWorkspaceOutside(event: MouseEvent) {
   if (!(event.target as HTMLElement).closest('.workspace-control')) workspaceMenu.value = false
 }
 async function chooseStorage(kind: keyof StorageLocations) {
-  clearToast()
-  busy.value = true
-  try {
-    const result = await window.workpack.chooseStorageLocation(kind)
-    if (!result) return
-    storageLocations.value = result.locations
-    unavailableStorage.value = result.unavailable
-    storageNotice.value = result.warning ?? ''
-    await refresh(false)
-    showToast('存储位置已更新')
-  } catch (error) { showToast(error instanceof Error ? error.message : '更改存储位置失败', 'error') }
-  finally { busy.value = false }
+  if (busy.value) return
+  await withBusyFocus(async () => {
+    try {
+      const result = await window.workpack.chooseStorageLocation(kind)
+      if (!result) return
+      storageLocations.value = result.locations
+      unavailableStorage.value = result.unavailable
+      storageNotice.value = result.warning ?? ''
+      await refresh(false)
+      showToast('存储位置已更新')
+    } catch (error) { showToast(error instanceof Error ? error.message : '更改存储位置失败', 'error') }
+  })
 }
 
 function navigateSettingsTabs(event: KeyboardEvent) {
@@ -737,34 +791,32 @@ async function selectPreferredEditor(editorId: string) {
 }
 
 async function chooseCustomEditor() {
-  clearToast()
-  busy.value = true
-  try {
-    const selected = await window.workpack.chooseCustomEditor()
-    if (!selected) return
-    editorPreference.value = await window.workpack.saveEditorPreference({ preferredEditorId: 'custom', customEditorPath: selected })
-    editors.value = await window.workpack.detectEditors()
-    showToast('已设置自定义编辑器')
-  } catch (error) {
-    showToast(error instanceof Error ? error.message : '无法设置自定义编辑器', 'error')
-  } finally {
-    busy.value = false
-  }
+  if (busy.value) return
+  await withBusyFocus(async () => {
+    try {
+      const selected = await window.workpack.chooseCustomEditor()
+      if (!selected) return
+      editorPreference.value = await window.workpack.saveEditorPreference({ preferredEditorId: 'custom', customEditorPath: selected })
+      editors.value = await window.workpack.detectEditors()
+      showToast('已设置自定义编辑器')
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '无法设置自定义编辑器', 'error')
+    }
+  })
 }
 
 async function clearCustomEditor() {
-  clearToast()
-  busy.value = true
-  try {
-    const nextPreferred = editorPreference.value.preferredEditorId === 'custom' ? 'system' : editorPreference.value.preferredEditorId
-    editorPreference.value = await window.workpack.saveEditorPreference({ preferredEditorId: nextPreferred, customEditorPath: '' })
-    editors.value = await window.workpack.detectEditors()
-    showToast('已移除自定义编辑器')
-  } catch (error) {
-    showToast(error instanceof Error ? error.message : '无法移除自定义编辑器', 'error')
-  } finally {
-    busy.value = false
-  }
+  if (busy.value) return
+  await withBusyFocus(async () => {
+    try {
+      const nextPreferred = editorPreference.value.preferredEditorId === 'custom' ? 'system' : editorPreference.value.preferredEditorId
+      editorPreference.value = await window.workpack.saveEditorPreference({ preferredEditorId: nextPreferred, customEditorPath: '' })
+      editors.value = await window.workpack.detectEditors()
+      showToast('已移除自定义编辑器')
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '无法移除自定义编辑器', 'error')
+    }
+  })
 }
 
 async function openEditorFolder(editorId: string) {
@@ -823,8 +875,8 @@ async function submitTemplateEditModal() {
   if (project && event) openEvent(project, event, { projectPage: true })
 }
 
-async function startTemplateEdit(itemId: string, editorId?: string) {
-  await run(() => window.workpack.startTemplateEdit({ itemId, editorId }), '已打开项目草稿')
+async function startTemplateEdit(itemId: string, editorId?: string, assetId?: string) {
+  await run(() => window.workpack.startTemplateEdit({ itemId, editorId, assetId }), '已打开项目草稿')
 }
 async function startAttachmentEdit(attachmentId: string, editorId?: string) {
   await run(() => window.workpack.startAttachmentEdit({ attachmentId, editorId }), '已打开附件副本')
@@ -872,6 +924,13 @@ async function resolveOutputVersion(input: ResolveOutputVersionInput) {
         ? `已标记 ${formatOutputVersion(input.version)} 缺少原件`
         : `已将附件关联为 ${formatOutputVersion(input.version)}`
   await run(() => window.workpack.resolveOutputVersion(input), message)
+}
+async function updateOutputVersionLabel(versionId: string, label: string, restoreFocus = false) {
+  const updated = await run(() => window.workpack.updateOutputVersionLabel({ versionId, label }), '已更新版本标签')
+  if (updated !== false && restoreFocus && drawerOpen.value) {
+    await nextTick()
+    document.querySelector<HTMLButtonElement>(`[data-version-tag="${versionId}"]`)?.focus({ preventScroll: true })
+  }
 }
 async function reconcileOutputHistoryFromBackup() {
   const result = await run(() => window.workpack.reconcileOutputHistoryFromBackup())
@@ -948,7 +1007,8 @@ onBeforeUnmount(() => {
         <button ref="workspaceTrigger" type="button" class="workspace-switch" aria-controls="workspace-menu" :aria-expanded="workspaceMenu" @click="toggleWorkspaceMenu" @keydown.esc.stop.prevent="closeWorkspaceMenu"><span class="workspace-name">我的工作空间</span><UiIcon name="chevrons-up-down" /></button>
         <div v-if="workspaceMenu" id="workspace-menu" class="workspace-popover" @click.stop @keydown.esc.stop.prevent="workspaceEscape">
           <button type="button" @click="openNewsModal"><UiIcon name="news" /><span>News</span></button>
-          <button type="button" @click="go('settings')"><UiIcon name="settings" /><span>设置</span></button>
+          <button type="button" @click="openLicenseModal"><UiIcon name="license" /><span>许可说明</span></button>
+          <button type="button" @click="openSettingsModal"><UiIcon name="settings" /><span>设置</span></button>
         </div>
       </div>
       <nav class="nav" aria-label="主导航">
@@ -1034,57 +1094,7 @@ onBeforeUnmount(() => {
             </template>
             </div>
             <div v-show="libraryTab === 'outputs'" id="library-panel-outputs" role="tabpanel" aria-labelledby="library-tab-outputs">
-              <OutputLibraryPanel v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @edit-new-version="editOutputNewVersion" @locate="locateOutput" />
-            </div>
-          </section>
-
-          <section v-else-if="view === 'settings'" class="page-section settings-page">
-            <div class="page-heading"><h1>设置</h1></div>
-            <div class="status-tabs settings-nav" role="tablist" aria-label="设置分类" @keydown="navigateSettingsTabs">
-              <button v-for="tab in settingsTabs" :id="`settings-tab-${tab.id}`" :key="tab.id" type="button" role="tab"
-                :aria-controls="`settings-panel-${tab.id}`" :aria-selected="settingsTab === tab.id"
-                :tabindex="settingsTab === tab.id ? 0 : -1" :class="{ active: settingsTab === tab.id }"
-                @click="settingsTab = tab.id">{{ tab.label }}</button>
-            </div>
-            <div v-if="settingsTab === 'storage'" id="settings-panel-storage" role="tabpanel" aria-labelledby="settings-tab-storage" class="settings-content"><div v-if="storageNotice" class="warning-banner" role="status"><UiIcon name="warning" /><span>{{ storageNotice }}</span></div><div v-for="location in storageKinds" :key="location.key" class="storage-row"><h2>{{ location.label }}<span v-if="unavailableStorage.includes(location.key)" class="availability warning"><i></i>当前不可用</span></h2><div class="storage-control"><div class="path-field"><span :title="storageLocations[location.key]">{{ storageLocations[location.key] }}</span><button class="icon-button" :aria-label="`复制${location.label}`" :disabled="!storageLocations[location.key]" @click="copyPath(storageLocations[location.key])"><UiIcon name="copy" /></button></div><button class="button secondary" :disabled="busy" @click="chooseStorage(location.key)">更改位置</button></div></div>
-              <div class="migration-notice"><UiIcon name="info" /><div><strong>工作空间数据迁移</strong><p>迁移会保留原数据。迁回前，请先备份并移走原目录中的 workpack-v3.sqlite 及同名的 -wal、-shm 文件。</p></div></div>
-            </div>
-            <div v-else id="settings-panel-editors" role="tabpanel" aria-labelledby="settings-tab-editors" class="settings-content">
-              <div class="editor-settings-header">
-                <h2>默认文档编辑器</h2>
-                <button class="button secondary" :disabled="busy" @click="loadEditors(true)">重新检测</button>
-              </div>
-              <div class="editor-list" role="radiogroup" aria-label="选择默认文档编辑器">
-                <div v-for="editor in sortedEditors" :key="editor.id" class="editor-option" :class="{ selected: editorPreference.preferredEditorId === editor.id, unavailable: !editor.available }">
-                  <label class="editor-option-select">
-                    <input type="radio" name="preferred-editor" :value="editor.id" :checked="editorPreference.preferredEditorId === editor.id" :disabled="busy || !editor.available" @change="selectPreferredEditor(editor.id)">
-                    <div class="editor-option-title">
-                      <strong>{{ editor.name }}</strong>
-                      <span class="availability" :class="{ ok: editor.available, warning: !editor.available }"><i></i>{{ editor.kind === 'system' ? '按文件类型打开' : editor.available ? '可用' : '未检测到' }}</span>
-                    </div>
-                  </label>
-                  <button
-                    v-if="editor.available && editor.executablePath"
-                    type="button"
-                    class="link editor-option-folder"
-                    :title="editor.executablePath"
-                    :disabled="busy"
-                    @click="openEditorFolder(editor.id)"
-                  ><UiIcon name="project" />打开所在文件夹</button>
-                </div>
-              </div>
-              <div class="editor-custom-row">
-                <h2>自定义编辑器</h2>
-                <div class="storage-control">
-                  <div class="path-field">
-                    <span :class="{ 'is-placeholder': !editorPreference.customEditorPath }" :title="editorPreference.customEditorPath || '未选择编辑器程序'">{{ editorPreference.customEditorPath || '未选择编辑器程序' }}</span>
-                    <button v-if="editorPreference.customEditorPath" class="icon-button" aria-label="复制自定义编辑器路径" @click="copyPath(editorPreference.customEditorPath)"><UiIcon name="copy" /></button>
-                  </div>
-                  <button class="button secondary" :disabled="busy" @click="chooseCustomEditor">选择程序</button>
-                  <button v-if="editorPreference.customEditorPath" class="button secondary" :disabled="busy" @click="clearCustomEditor">移除</button>
-                </div>
-              </div>
-              <div class="migration-notice"><UiIcon name="info" /><div><strong>用模板编辑</strong><p>WorkPack 会在项目中创建草稿。编辑后点击「保存到项目」，将草稿保存为项目产出。</p></div></div>
+              <OutputLibraryPanel v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" />
             </div>
           </section>
 
@@ -1104,11 +1114,11 @@ onBeforeUnmount(() => {
 
     <div v-if="drawerOpen && activeProject && activeEvent" ref="drawerCard" class="event-drawer" role="dialog" aria-modal="true" aria-labelledby="event-drawer-title" :aria-hidden="modal ? 'true' : undefined" tabindex="-1" @keydown="handleDrawerKeydown">
       <div class="event-detail">
-        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p>{{ formatDate(activeEvent.date) }} · {{ activeEvent.owner }}</p></div><div class="event-progress-large"><strong>{{ eventProgress(activeEvent).percent }}%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><div class="checklist-heading"><div><h3>文件清单</h3></div><div class="heading-actions"><button class="button primary small" @click="openItemModal(activeEvent)"><UiIcon name="plus" />添加文件项</button></div></div><ItemChecklist :saving-session-id="savingSessionId" :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @upload="importAttachments" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
+        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p>{{ formatDate(activeEvent.date) }} · {{ activeEvent.owner }}</p></div><div class="event-progress-large"><strong>{{ eventProgress(activeEvent).percent }}%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><div class="checklist-heading"><div><h3>文件清单</h3></div><div class="heading-actions"><button class="button primary small" @click="openItemModal(activeEvent)"><UiIcon name="plus" />添加文件项</button></div></div><ItemChecklist :saving-session-id="savingSessionId" :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @upload="importAttachments" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
       </div>
     </div>
 
-    <div v-if="modal" class="modal-backdrop" :class="{ 'news-backdrop': modal === 'news' }" @click.self="requestCloseModal"><section aria-labelledby="modal-title" ref="modalCard" class="modal-card" :class="{ 'modal-wide': modal === 'event' || modal === 'item', 'news-modal': modal === 'news' }" role="dialog" aria-modal="true" tabindex="-1" @keydown="handleModalKeydown">
+    <div v-if="modal" class="modal-backdrop" :class="{ 'news-backdrop': modal === 'news' || modal === 'license' || modal === 'settings' }" @click.self="requestCloseModal"><section aria-labelledby="modal-title" ref="modalCard" class="modal-card" :class="{ 'modal-wide': modal === 'event' || modal === 'item', 'news-modal': modal === 'news' || modal === 'license' || modal === 'settings', 'license-modal': modal === 'license', 'settings-modal': modal === 'settings' }" role="dialog" aria-modal="true" tabindex="-1" @keydown="handleModalKeydown">
       <template v-if="modal === 'project'"><div class="modal-heading"><div><h2 id="modal-title">{{ projectForm.id ? '编辑项目' : '新建项目' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveProject"><fieldset class="form-grid" :disabled="busy"><label>项目名称<input v-model="projectForm.name" required maxlength="100"></label><label>客户名称<input v-model="projectForm.customer" required maxlength="100"></label><label>负责人<input v-model="projectForm.owner" required maxlength="100"></label><label>联系方式<input v-model="projectForm.contact" maxlength="4000"></label><label class="full-width">项目备注<textarea v-model="projectForm.note" rows="3" maxlength="4000"></textarea></label><div class="full-width folder-picker"><div><span class="form-label">项目存储位置</span><span class="selected-path" :title="storageLocations.project">{{ projectForm.id ? projectForm.directoryPath : storageLocations.project }}</span></div></div><div class="modal-actions"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">{{ busy ? '保存中…' : '保存' }}</button></div></fieldset></form></template>
 
       <template v-else-if="modal === 'event'">
@@ -1228,6 +1238,148 @@ onBeforeUnmount(() => {
               </details>
             </div>
           </section>
+        </div>
+      </template>
+
+      <template v-else-if="modal === 'license'">
+        <div class="news-modal-head">
+          <div class="news-modal-title">
+            <UiIcon name="license" />
+            <h2 id="modal-title">许可说明</h2>
+          </div>
+          <button type="button" class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button>
+        </div>
+        <div class="news-modal-body">
+          <section class="news-section" aria-label="许可概览">
+            <div class="news-card">
+              <div class="license-overview-top">
+                <div class="license-overview-brand">
+                  <img class="license-brand-logo" :src="polyformLogo" width="1792" height="408" alt="PolyForm">
+                  <button type="button" class="button primary small" :disabled="busy" @click="openExternalLink('license')"><UiIcon name="external" />查看协议</button>
+                </div>
+                <div class="news-link-meta">
+                  <strong>WorkPack 采用 {{ LICENSE_INFO.name }} 许可协议</strong>
+                  <span>{{ LICENSE_INFO.url }}</span>
+                </div>
+              </div>
+              <div class="license-notice-row">
+                <p class="license-notice-code">{{ LICENSE_INFO.notice.requiredNotice }}</p>
+                <p v-if="LICENSE_INFO.notice.commercialNote" class="license-notice-note">{{ LICENSE_INFO.notice.commercialNote }}</p>
+                <p class="license-notice-note">{{ LICENSE_INFO.commercialNoteZh }}</p>
+              </div>
+            </div>
+          </section>
+          <div class="news-card license-document">
+            <article v-for="(doc, docIndex) in [LICENSE_INFO.en, LICENSE_INFO.zh]" :key="docIndex" class="license-block">
+              <div class="license-block-head">
+                <h3>{{ doc.title }}</h3>
+                <p v-if="doc.url" class="license-url">{{ doc.url }}</p>
+              </div>
+              <section v-for="(section, secIndex) in doc.sections" :key="secIndex" class="license-clause">
+                <h4>{{ section.heading }}</h4>
+                <template v-for="(block, blockIndex) in section.blocks" :key="blockIndex">
+                  <blockquote v-if="block.kind === 'quote'" class="license-quote">
+                    <template v-for="(run, runIndex) in block.runs" :key="runIndex">
+                      <strong v-if="run.kind === 'strongEm'"><em>{{ run.text }}</em></strong>
+                      <strong v-else-if="run.kind === 'strong'">{{ run.text }}</strong>
+                      <code v-else-if="run.kind === 'code'">{{ run.text }}</code>
+                      <template v-else>{{ run.text }}</template>
+                    </template>
+                  </blockquote>
+                  <p v-else>
+                    <template v-for="(run, runIndex) in block.runs" :key="runIndex">
+                      <strong v-if="run.kind === 'strongEm'"><em>{{ run.text }}</em></strong>
+                      <strong v-else-if="run.kind === 'strong'">{{ run.text }}</strong>
+                      <code v-else-if="run.kind === 'code'">{{ run.text }}</code>
+                      <template v-else>{{ run.text }}</template>
+                    </template>
+                  </p>
+                </template>
+              </section>
+            </article>
+          </div>
+        </div>
+      </template>
+
+      <template v-else-if="modal === 'settings'">
+        <div class="news-modal-head settings-modal-head">
+          <div class="news-modal-title">
+            <UiIcon name="settings" />
+            <h2 id="modal-title">设置</h2>
+          </div>
+          <button type="button" class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button>
+        </div>
+        <div class="status-tabs settings-modal-tabs" role="tablist" aria-label="设置分类" @keydown="navigateSettingsTabs">
+          <button v-for="tab in settingsTabs" :id="`settings-tab-${tab.id}`" :key="tab.id" type="button" role="tab"
+            :aria-controls="`settings-panel-${tab.id}`" :aria-selected="settingsTab === tab.id"
+            :tabindex="settingsTab === tab.id ? 0 : -1" :class="{ active: settingsTab === tab.id }"
+            @click="settingsTab = tab.id">{{ tab.label }}</button>
+        </div>
+        <div class="news-modal-body">
+          <div v-if="settingsTab === 'storage'" id="settings-panel-storage" role="tabpanel" aria-labelledby="settings-tab-storage" class="settings-panel">
+            <div v-if="storageNotice" class="warning-banner" role="status"><UiIcon name="warning" /><span>{{ storageNotice }}</span></div>
+            <section class="news-section" aria-label="存储位置">
+              <div class="news-card settings-storage-card">
+                <div v-for="location in storageKinds" :key="location.key" class="storage-row">
+                  <div class="storage-row-head">
+                    <h3>{{ location.label }}</h3>
+                    <span v-if="unavailableStorage.includes(location.key)" class="availability warning"><i></i>当前不可用</span>
+                  </div>
+                  <div class="storage-control">
+                    <div class="path-field">
+                      <span :title="storageLocations[location.key]">{{ storageLocations[location.key] }}</span>
+                      <button class="icon-button" :aria-label="`复制${location.label}`" :disabled="!storageLocations[location.key]" @click="copyPath(storageLocations[location.key])"><UiIcon name="copy" /></button>
+                    </div>
+                    <button class="button secondary" :disabled="busy" @click="chooseStorage(location.key)">更改位置</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+            <div class="migration-notice"><UiIcon name="info" /><div><strong>工作空间数据迁移</strong><p>迁移会保留原数据。迁回前，请先备份并移走原目录中的 workpack-v3.sqlite 及同名的 -wal、-shm 文件。</p></div></div>
+          </div>
+          <div v-else id="settings-panel-editors" role="tabpanel" aria-labelledby="settings-tab-editors" class="settings-panel">
+            <section class="news-section" aria-label="默认文档编辑器">
+              <div class="news-section-head editor-settings-header">
+                <h3>默认文档编辑器</h3>
+                <button class="button secondary" :disabled="busy" @click="loadEditors(true)">重新检测</button>
+              </div>
+              <div class="news-card editor-list" role="radiogroup" aria-label="选择默认文档编辑器">
+                <div v-for="editor in sortedEditors" :key="editor.id" class="editor-option" :class="{ selected: editorPreference.preferredEditorId === editor.id, unavailable: !editor.available }">
+                  <label class="editor-option-select">
+                    <input type="radio" name="preferred-editor" :value="editor.id" :checked="editorPreference.preferredEditorId === editor.id" :disabled="busy || !editor.available" @change="selectPreferredEditor(editor.id)">
+                    <div class="editor-option-title">
+                      <strong>{{ editor.name }}</strong>
+                      <span class="availability" :class="{ ok: editor.available, warning: !editor.available }"><i></i>{{ editor.kind === 'system' ? '按文件类型打开' : editor.available ? '可用' : '未检测到' }}</span>
+                    </div>
+                  </label>
+                  <button
+                    v-if="editor.available && editor.executablePath"
+                    type="button"
+                    class="link editor-option-folder"
+                    :title="editor.executablePath"
+                    :disabled="busy"
+                    @click="openEditorFolder(editor.id)"
+                  ><UiIcon name="project" />打开所在文件夹</button>
+                </div>
+              </div>
+            </section>
+            <section class="news-section" aria-label="自定义编辑器">
+              <div class="news-section-head">
+                <h3>自定义编辑器</h3>
+              </div>
+              <div class="news-card editor-custom-row">
+                <div class="storage-control">
+                  <div class="path-field">
+                    <span :class="{ 'is-placeholder': !editorPreference.customEditorPath }" :title="editorPreference.customEditorPath || '未选择编辑器程序'">{{ editorPreference.customEditorPath || '未选择编辑器程序' }}</span>
+                    <button v-if="editorPreference.customEditorPath" class="icon-button" aria-label="复制自定义编辑器路径" @click="copyPath(editorPreference.customEditorPath)"><UiIcon name="copy" /></button>
+                  </div>
+                  <button class="button secondary" :disabled="busy" @click="chooseCustomEditor">选择程序</button>
+                  <button v-if="editorPreference.customEditorPath" class="button secondary" :disabled="busy" @click="clearCustomEditor">移除</button>
+                </div>
+              </div>
+            </section>
+            <div class="migration-notice"><UiIcon name="info" /><div><strong>用模板编辑</strong><p>WorkPack 会在项目中创建草稿。编辑后点击「保存到项目」，将草稿保存为项目产出。</p></div></div>
+          </div>
         </div>
       </template>
       <div ref="modalFeedback" class="modal-feedback"></div>

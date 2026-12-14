@@ -27,8 +27,12 @@ async function createEvent(extraTemplates: string[] = []) {
   }, projects)
   await page.getByRole('button', { name: '我的工作空间' }).click()
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.locator('.storage-row').first().getByRole('button', { name: '更改位置' }).click()
+  const changeBtn = page.locator('.storage-row').first().getByRole('button', { name: '更改位置' })
+  await changeBtn.click()
   await expect(page.locator('.storage-row').first()).toContainText(projects)
+  await expect(changeBtn).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.settings-modal')).toHaveCount(0)
 
   const nav = page.getByRole('navigation', { name: '主导航' })
   await page.evaluate(async names => {

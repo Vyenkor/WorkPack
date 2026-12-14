@@ -84,6 +84,26 @@ export class OutputHistory {
     }))
   }
 
+  async deleteVersion(input: { outputId: string; versionId?: string }) {
+    const initial = this.service.prepareDeleteOutputVersion(input)
+    const target = { outputId: input.outputId, versionId: initial.versionId }
+    return this.serial(initial.projectId, async () => {
+      const { previous, projectId } = this.service.prepareDeleteOutputVersion(target)
+      if (!previous) return this.service.applyDeleteOutputVersion(target)
+      const apply = (file: string, fingerprint: string | null) => this.service.applyDeleteOutputVersion({
+        ...target, verified: { id: previous.id, sha256: previous.sha256, file, fingerprint, fromArchive: !previous.file }
+      })
+      if (previous.file) {
+        const before = fileFingerprint(previous.file)
+        if (await sha256File(previous.file) !== previous.sha256) throw new Error('上一版本的文件内容与记录不一致，请先重新定位原件。')
+        return apply(previous.file, before)
+      }
+      const saved = this.service.savedOutputVersion(previous.id)
+      const { store } = await this.repository(projectId)
+      await this.withVerifiedCopy(saved.target, saved.name, async staged => apply(staged, fileFingerprint(staged)), store)
+    })
+  }
+
   async exportVersion(versionId: string, choose: (suggested: string) => Promise<string | undefined>) {
     const { target, name } = this.service.savedOutputVersion(versionId)
     const store = target.archive && await this.openArchive(target.archive)
@@ -123,7 +143,8 @@ export class OutputHistory {
         .get(outputId, itemId, projectId) as Previous | undefined
       if (input.outputId && !previous) throw new Error('找不到当前产出版本，请刷新后重试。')
       const { store, head } = await this.repository(projectId)
-      const version = (previous?.version ?? 0) + 1
+      const maxRow = db.prepare('SELECT COALESCE(MAX(version), 0) AS maxVersion FROM output_versions WHERE output_id=?').get(outputId) as { maxVersion: number }
+      const version = Math.max(previous?.version ?? 0, Number(maxRow?.maxVersion) || 0) + 1
       const fingerprint = fileFingerprint(staged)
       const prepared = await store.prepare(staged, {
         projectId, outputId, version, sha256, operationId: randomUUID(),
@@ -144,7 +165,13 @@ export class OutputHistory {
           (input.draft && fileFingerprint(input.draft.file) !== input.draft.fingerprint)) {
           throw new Error('保存期间稿件已变化，请确认后重新保存。')
         }
-        current = this.service.recordOutput(staged, { ...input, outputId, version, prepared })
+        current = this.service.recordOutput(staged, {
+          ...input,
+          outputId,
+          version,
+          previousVersion: previous?.version ?? 0,
+          prepared
+        })
       } catch (error) {
         await this.repository(projectId).catch(() => { /* The journal remains for recovery. */ })
         throw error

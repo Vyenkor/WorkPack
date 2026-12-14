@@ -26,6 +26,8 @@ function seedEvent(manager: StorageManager, root: string) {
   service.importLibraryFile(template.id, [file(root, '借用单.docx')])
   const projectId = service.saveProject({ name: '项目甲', customer: '客户', contact: '', owner: '张三', note: '' })
   const eventId = service.createLibraryEvent({ projectId, templateIds: [template.id], name: '借用', date: '2026-11-07', owner: '张三' })
+  const initialItem = service.snapshot().projects[0].events[0].items[0]
+  service.importAttachments(initialItem.id, [file(root, '借用单.docx')])
   const project = service.snapshot().projects[0]
   return { template, projectId, eventId, project, eventDir: path.join(project.folder, '事项', `2026-11-07_${eventId}`) }
 }
@@ -763,6 +765,13 @@ describe('#40 grouped snapshot assembly', () => {
       const p1 = service.saveProject({ name: '项目一', ...input }), p2 = service.saveProject({ name: '项目二', ...input })
       const e1 = service.createLibraryEvent({ projectId: p1, templateIds: [a.id, b.id], name: '一号', date: '2026-11-01', owner: '张三' })
       const e2 = service.createLibraryEvent({ projectId: p2, templateIds: [b.id], name: '二号', date: '2026-11-02', owner: '李四' })
+      const initialSnap = service.snapshot()
+      const oneSecond = initialSnap.projects.find(p => p.id === p1)!.events[0].items[1]
+      const twoFirst = initialSnap.projects.find(p => p.id === p2)!.events[0].items[0]
+      expect(initialSnap.projects.find(p => p.id === p1)!.events[0].items.map(i => i.attachments.length)).toEqual([0, 0])
+      expect(twoFirst.attachments).toEqual([])
+      service.importAttachments(oneSecond.id, [file(w.root, '乙一.docx')])
+      service.importAttachments(twoFirst.id, [file(w.root, '乙二.docx')])
       const first = service.snapshot().projects.find(p => p.id === p1)!.events[0].items[0]
       for (const task of ['归档', '签字']) service.saveDocumentTask({ itemId: first.id, name: task })
       const snapshot = service.snapshot()
@@ -898,6 +907,9 @@ describe('#55 file names produced for duplicates', () => {
       expect(path.basename(asset.path)).toBe(`${'a'.repeat(96)} (1).txt`)
       const projectId = service.saveProject({ name: '项目甲', customer: '客户', contact: '', owner: '张三', note: '' })
       service.createLibraryEvent({ projectId, templateIds: [template.id], name: '借用', date: '2026-11-07', owner: '张三' })
+      const item = service.snapshot().projects[0].events[0].items[0]
+      expect(item.attachments).toEqual([])
+      service.importAttachments(item.id, [source])
       expect(service.snapshot().projects[0].events[0].items[0].attachments[0].exists).toBe(true)
       const exported = path.join(w.root, 'exported')
       fs.mkdirSync(exported)

@@ -127,13 +127,27 @@ async function capture() {
       const items = (await window.workpack.snapshot()).projects.find(project => project.id === projectId).events.find(event => event.id === eventId).items
       for (const item of items) {
         for (const name of ['资料复核', '签字确认', '归档']) await window.workpack.saveDocumentTask({ itemId: item.id, name })
-        const refreshed = (await window.workpack.snapshot()).projects.find(project => project.id === projectId).events.find(event => event.id === eventId).items.find(file => file.id === item.id)
-        const index = example.files.findIndex(index => templates[index].name === item.name)
-        for (const task of refreshed.tasks.slice(0, example.done[index])) await window.workpack.setDocumentTaskDone({ id: task.id, done: true })
       }
     }
   }, { examples, templates })
   await saveOutputs(page, examples)
+  const snapshot = await page.evaluate(() => window.workpack.snapshot())
+  for (const example of examples) {
+    const project = snapshot.projects.find(project => project.name === example.name)
+    for (const item of project.events[0].items) {
+      const index = example.files.findIndex(index => templates[index].name === item.name)
+      const done = example.done[index]
+      if (done && !item.attachments.length) {
+        const file = path.join(originals, example.customer + ' · ' + item.name + '.docx')
+        writeDocument(file, { name: item.name, purpose: example.event })
+        await picker(file)
+        await page.evaluate(id => window.workpack.importAttachments(id), item.id)
+      }
+      for (const task of item.tasks.slice(0, done)) {
+        await page.evaluate(id => window.workpack.setDocumentTaskDone({ id, done: true }), task.id)
+      }
+    }
+  }
   await page.reload()
   await page.evaluate(() => document.fonts.ready)
   await expect(page.locator('.project-mini')).toHaveCount(4)
@@ -170,7 +184,9 @@ async function capture() {
   await page.screenshot({ path: path.join(output, 'library.png'), scale: 'css' })
   await page.getByRole('tab', { name: '产出文件' }).click()
   await expect(page.locator('.output-library-table tbody tr')).toHaveCount(examples.length)
-  await expect(page.getByRole('button', { name: '查看事项' }).first()).toBeInViewport({ ratio: 1 })
+  await page.locator('.output-library-table tbody tr').first().getByRole('button', { name: /操作$/ }).click()
+  await expect(page.getByRole('button', { name: '查看事项' })).toBeInViewport({ ratio: 1 })
+  await page.mouse.move(1, 1)
   await page.screenshot({ path: path.join(output, 'output-library.png'), scale: 'css' })
   expect(errors).toEqual([])
   return { projects: 4, events: 4, templates: 5, items: 9, screenshots: ['workbench.png', 'projects.png', 'project-drawer.png', 'output-versions.png', 'pending.png', 'library.png', 'output-library.png'] }

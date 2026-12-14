@@ -204,6 +204,7 @@ class PageAndDataMotionTest(unittest.TestCase):
         self.assertIn(':root:not([data-motion]) .editing-dot { animation: none; }', MOTION)
         self.assertIn(':root[data-motion="reduce"] .editing-dot { animation: none; }', MOTION)
         self.assertIn("flipRows(document.querySelector<HTMLElement>('.document-list')", APP)
+        self.assertIn("scrollKeepsFocusVisible", self.module())
         self.assertIn("::view-transition-old(wp-emblem)", MOTION)
         self.assertIn("object-fit: none; object-position: left center;", MOTION)
         self.assertIn('class="done-check"', check)

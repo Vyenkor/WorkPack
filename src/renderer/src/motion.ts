@@ -124,6 +124,25 @@ export async function flipRows<T>(container: HTMLElement | null, update: () => T
   return result
 }
 
+function scrollParent(element: HTMLElement) {
+  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+    const style = getComputedStyle(parent)
+    if (/(auto|scroll)/.test(style.overflowY)) return parent
+  }
+  return null
+}
+
+/** True when bringing `row` into view would not push `focused` out of the same scroller. */
+function scrollKeepsFocusVisible(row: HTMLElement, focused: HTMLElement) {
+  const scroller = scrollParent(row)
+  if (!scroller || !scroller.contains(focused) || focused === row || row.contains(focused)) return true
+  const view = scroller.getBoundingClientRect()
+  const rowBox = row.getBoundingClientRect()
+  const focusBox = focused.getBoundingClientRect()
+  const delta = rowBox.top < view.top ? rowBox.top - view.top : rowBox.bottom > view.bottom ? rowBox.bottom - view.bottom : 0
+  return focusBox.top - delta >= view.top - 1 && focusBox.bottom - delta <= view.bottom + 1
+}
+
 /** After `update`, scrolls to keyed rows that did not exist before and tints them `primary-soft` for 1.2s. */
 export async function highlightAddedRows<T>(container: HTMLElement | null, update: () => Promise<T>) {
   if (!container || !enabled.value) return update()
@@ -135,7 +154,11 @@ export async function highlightAddedRows<T>(container: HTMLElement | null, updat
   if (!container.isConnected) return result
   const added = rows().filter(row => !before.has(row.dataset.flipKey))
   if (!enabled.value || !added.length) return result
-  added[0].scrollIntoView({ block: 'nearest', behavior: pointerMotion() && !reduced.value ? 'smooth' : 'auto' })
+  // The control that opened the form sits above the list. Don't scroll it off screen just to reveal the new row.
+  const focused = document.activeElement
+  if (!(focused instanceof HTMLElement) || scrollKeepsFocusVisible(added[0], focused)) {
+    added[0].scrollIntoView({ block: 'nearest', behavior: pointerMotion() && !reduced.value ? 'smooth' : 'auto' })
+  }
   const tint = getComputedStyle(document.documentElement).getPropertyValue('--color-primary-soft')
   for (const row of added) {
     row.animate([

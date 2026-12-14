@@ -16,6 +16,9 @@ class WhatsNewTest(unittest.TestCase):
         self.assertEqual(version, lock["packages"][""]["version"])
         current = APP.split('class="news-section whats-new"', 1)[1].split('</section>', 1)[0]
         self.assertIn(f"v{version} · ", current)
+        history = APP.split('const releaseHistory = [', 1)[1].split('] as const', 1)[0]
+        self.assertNotIn(f"version: 'v{version}'", history)
+        self.assertEqual(history.count("version: 'v0.4.0'"), 1)
 
     def test_release_history_avoids_retired_installer_terms(self):
         history = APP.split('const releaseHistory = [', 1)[1].split('] as const', 1)[0]

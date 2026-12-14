@@ -53,10 +53,12 @@ class ReducedMotionTest(unittest.TestCase):
         self.assertEqual(sorted(re.findall(r"--motion-[\w-]+: [^;]+;", media)), sorted(re.findall(r"--motion-[\w-]+: [^;]+;", self.reduce_block())))
 
     def test_reduced_motion_turns_every_spinner_into_a_pulse(self):
-        pulse = "animation: wp-pulse 1.6s ease-in-out infinite;"
-        self.assertIn(':root:not([data-motion]) :is(.spinner, .button.is-busy::before) { ' + pulse, MOTION)
-        self.assertIn(':root[data-motion="reduce"] :is(.spinner, .button.is-busy::before) { ' + pulse, MOTION)
-        self.assertNotRegex(MOTION, r'data-motion="reduce"[^{]*\.button\.is-busy::before[^{]*spin')
+        pulse = "{ animation: wp-pulse 1.6s ease-in-out infinite; }"
+        for prefix in (":root:not([data-motion])", ':root[data-motion="reduce"]'):
+            with self.subTest(prefix=prefix):
+                self.assertIn(f"{prefix} .spinner,", MOTION)
+                self.assertIn(f"{prefix} .button.is-busy::before {pulse}", MOTION)
+        self.assertNotIn(":is(.spinner, .button.is-busy::before)", MOTION)
 
     def test_off_mode_settles_everything_immediately(self):
         self.assertRegex(MOTION, r':root\[data-motion="off"\] \*[^{]*\{[^}]*transition-duration: 0s !important;[^}]*animation-duration: 0s !important;')

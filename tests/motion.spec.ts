@@ -145,6 +145,20 @@ test('reduced motion keeps fades but removes movement', async () => {
     return ['--motion-shift-md', '--motion-scale-pop', '--motion-duration-moderate-2', '--motion-drawer-offset'].map(name => style.getPropertyValue(name).trim())
   })
   expect(tokens).toEqual(['0px', '1', '120ms', '0px'])
+  const spinnerMotion = () => page.evaluate(() => {
+    const button = document.createElement('button')
+    button.className = 'button is-busy'
+    const spinner = document.createElement('span')
+    spinner.className = 'spinner'
+    document.body.append(button, spinner)
+    const names = { busy: getComputedStyle(button, '::before').animationName, spinner: getComputedStyle(spinner).animationName }
+    button.remove()
+    spinner.remove()
+    return names
+  })
+  expect(await spinnerMotion()).toEqual({ busy: 'wp-pulse', spinner: 'wp-pulse' })
+  await page.evaluate(() => { document.documentElement.dataset.motion = 'reduce' })
+  expect(await spinnerMotion()).toEqual({ busy: 'wp-pulse', spinner: 'wp-pulse' })
 })
 
 test('pointer navigation, tabs and the motion setting animate; keyboard navigation does not', async () => {

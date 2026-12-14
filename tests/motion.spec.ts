@@ -176,9 +176,19 @@ test('pointer navigation, tabs and the motion setting animate; keyboard navigati
   const kinds = () => page.evaluate(() => (window as unknown as { __viewKinds: string[] }).__viewKinds)
 
   const nav = page.getByRole('navigation', { name: '主导航' })
+  const pageFades = () => page.evaluate(() => (window as unknown as { __pageFades: string[] }).__pageFades)
+  await page.evaluate(() => {
+    const fades: string[] = []
+    document.addEventListener('transitionrun', event => {
+      const target = event.target as HTMLElement
+      if (target.classList?.contains('page-section') && event.propertyName === 'opacity') fades.push(getComputedStyle(target).transitionDuration)
+    }, true)
+    Object.assign(window, { __pageFades: fades })
+  })
   await nav.getByRole('button', { name: '项目', exact: true }).click()
   await expect(page.getByRole('heading', { name: '项目', exact: true })).toBeVisible()
-  await expect.poll(async () => (await kinds()).at(-1)).toBe('wp-fade')
+  await expect.poll(async () => (await pageFades()).some(duration => duration.includes('0.2'))).toBe(true)
+  expect(await kinds()).toEqual([])
 
   const segmented = page.getByRole('group', { name: '项目完成状态' })
   const before = await segmented.evaluate(element => getComputedStyle(element).getPropertyValue('--indicator-x'))

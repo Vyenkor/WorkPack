@@ -11,7 +11,7 @@ import workpackLogo from './assets/workpack-logo.png'
 import polyformLogo from './assets/polyform-logo.png'
 import { canDeleteOutputVersion, defaultOutputLibraryFilters, type OutputLibraryRow } from './output-library'
 import { LICENSE_INFO } from './license'
-import { flipRows, highlightAddedRows, inertOnLeave, motionEnabled, motionPreference, nudge, pointerMotion, setMotionPreference, type MotionPreference, type ViewMotion, vFadeOnChange, vSlideIndicator, withViewTransition } from './motion'
+import { flipRows, highlightAddedRows, inertOnLeave, motionEnabled, motionPreference, nudge, pointerMotion, setMotionPreference, type MotionPreference, vFadeOnChange, vSlideIndicator, withViewTransition } from './motion'
 import {
   formatOutputVersion,
   gaps,
@@ -312,6 +312,7 @@ watch([view, activeProjectId], () => {
   pageLocationIndex.value = pageLocations.value.length - 1
 }, { flush: 'post' })
 const pageEntering = ref(false)
+const pageCrossfade = ref(false)
 let pageEnteringTimer: ReturnType<typeof setTimeout> | undefined
 function beginPageEnter() {
   if (!pointerMotion()) return
@@ -319,11 +320,22 @@ function beginPageEnter() {
   clearTimeout(pageEnteringTimer)
   pageEnteringTimer = setTimeout(() => { pageEntering.value = false }, 600)
 }
-function playPage(kind: ViewMotion, update: () => unknown) {
-  void withViewTransition(kind, update).then(transition => {
-    if (transition) void transition.finished.finally(beginPageEnter)
-    else beginPageEnter()
+function holdLeavingPage(element: Element) {
+  if (!pageCrossfade.value) return
+  const page = element as HTMLElement
+  const box = page.getBoundingClientRect()
+  Object.assign(page.style, {
+    position: 'fixed', left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`,
+    margin: '0', zIndex: '2', overflow: 'hidden', pointerEvents: 'none'
   })
+  const view = page.closest('main.view')
+  if (view instanceof HTMLElement) view.scrollTop = 0
+}
+function playPage(update: () => unknown) {
+  pageEntering.value = false
+  clearTimeout(pageEnteringTimer)
+  pageCrossfade.value = pointerMotion()
+  update()
 }
 function availablePageIndex(direction: -1 | 1) {
   const current = pageLocations.value[pageLocationIndex.value]
@@ -343,18 +355,17 @@ async function travelPage(direction: -1 | 1) {
   clearToast()
   workspaceMenu.value = false
   closeDrawer()
-  const transition = await withViewTransition('fade', async () => {
-    restoringPage = true
-    pageLocationIndex.value = index
-    const location = pageLocations.value[index]
-    view.value = location.view
-    activeProjectId.value = location.projectId
-    await nextTick()
-    restoringPage = false
-  })
+  pageEntering.value = false
+  clearTimeout(pageEnteringTimer)
+  pageCrossfade.value = pointerMotion()
+  restoringPage = true
+  pageLocationIndex.value = index
+  const location = pageLocations.value[index]
+  view.value = location.view
+  activeProjectId.value = location.projectId
+  await nextTick()
+  restoringPage = false
   if (document.activeElement?.matches('button:disabled')) document.querySelector<HTMLElement>('main.view')?.focus()
-  if (transition) void transition.finished.finally(beginPageEnter)
-  else beginPageEnter()
 }
 function toggleSidebar() {
   workspaceMenu.value = false
@@ -603,7 +614,7 @@ function go(next: MainView) {
     if (next !== 'project') activeProjectId.value = null
   }
   if (next === view.value) update()
-  else playPage('fade', update)
+  else playPage(update)
 }
 function openProject(project: Project) {
   clearToast()
@@ -613,7 +624,7 @@ function openProject(project: Project) {
     view.value = 'project'
   }
   if (view.value === 'project' && activeProjectId.value === project.id) update()
-  else playPage('fade', update)
+  else playPage(update)
 }
 function showEventDrawer(project: Project, event: BusinessEvent) {
   clearToast()
@@ -1083,8 +1094,8 @@ onBeforeUnmount(() => {
         <div v-if="loading" class="loading-state"><span class="spinner"></span><p>加载中…</p></div>
         <div v-else-if="errorMessage" class="error-state"><div class="empty-icon"><UiIcon name="error" /></div><h2>读取失败</h2><p>{{ errorMessage }}</p><button class="button primary" @click="refresh">重试</button></div>
 
-        <template v-else>
-          <section v-if="view === 'home'" class="page-section home-page">
+        <Transition v-else name="wp-page" :css="pageCrossfade" @before-leave="holdLeavingPage">
+          <section v-if="view === 'home'" key="home" class="page-section home-page">
             <div class="page-heading"><h1>工作台</h1><button class="button primary" @click="openProjectModal()"><UiIcon name="plus" />新建项目</button></div>
             <div class="home-grid">
               <section class="attention-panel">
@@ -1110,7 +1121,7 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-          <section v-else-if="view === 'projects'" class="page-section projects-page">
+          <section v-else-if="view === 'projects'" key="projects" class="page-section projects-page">
             <div class="page-heading"><h1>项目</h1><button class="button primary" @click="openProjectModal()"><UiIcon name="plus" />新建项目</button></div>
             <div class="filter-bar project-filters"><label class="filter-search"><UiIcon name="search" /><input v-model="projectFilter.keyword" type="search" aria-label="搜索项目" placeholder="搜索项目、客户或负责人"></label><div v-slide-indicator class="segmented" role="group" aria-label="项目完成状态"><button v-for="option in statusOptions" :key="option.value" :aria-pressed="projectFilter.status === option.value" :class="{ active: projectFilter.status === option.value }" @click="projectFilter.status = option.value">{{ option.value === 'open' ? '进行中' : option.label }}</button></div></div>
             <div v-fade-on-change="projectFilter.status" class="project-list">
@@ -1126,7 +1137,7 @@ onBeforeUnmount(() => {
             </div><div class="list-footer">共 {{ filteredProjects.length }} 个项目</div>
           </section>
 
-          <section v-else-if="view === 'pending'" class="page-section pending-page">
+          <section v-else-if="view === 'pending'" key="pending" class="page-section pending-page">
             <div class="page-heading"><div class="title-with-count"><h1>待处理</h1><span>{{ filteredPending.length }} 项</span></div></div>
             <div v-slide-indicator class="status-tabs" role="group" aria-label="完成状态"><button v-for="option in statusOptions" :key="option.value" :aria-pressed="pendingFilter.status === option.value" :class="{ active: pendingFilter.status === option.value }" @click="pendingFilter.status = option.value">{{ option.label }}</button></div>
             <div class="filter-bar pending-filters"><label class="filter-search"><UiIcon name="search" /><input v-model="pendingFilter.keyword" type="search" aria-label="搜索待处理" placeholder="搜索项目、事项或文件"></label><select v-model="pendingFilter.projectId" aria-label="项目"><option value="">全部项目</option><option v-for="option in pendingProjectOptions" :key="option.id" :value="option.id">{{ option.name }}</option></select><select v-model="pendingFilter.customer" aria-label="客户"><option value="">全部客户</option><option v-for="customer in pendingCustomerOptions" :key="customer" :value="customer">{{ customer }}</option></select><select v-model="pendingFilter.owner" aria-label="经办人" title="事项经办人"><option value="">全部经办人</option><option v-for="owner in pendingOwnerOptions" :key="owner" :value="owner">{{ owner }}</option></select></div>
@@ -1134,7 +1145,7 @@ onBeforeUnmount(() => {
             <div ref="pendingTable" v-fade-on-change="pendingListKey" class="pending-table" tabindex="-1"><div v-if="!filteredPending.length" class="empty"><UiIcon name="clock" class="empty-icon" /><h3>{{ pendingFiltersActive ? '没有符合条件的待处理项' : itemRows.length ? '暂无待处理文件' : '暂无事项' }}</h3><button v-if="itemRows.length && pendingFiltersActive" class="button secondary" @click="clearPendingFilters">清除筛选</button><button v-else class="button secondary accent" @click="go('projects')">查看项目<UiIcon name="arrow" /></button></div><template v-else><div class="pending-table-head"><span>文件</span><span>项目及事项</span><span>待办状态</span><span title="事项经办人">经办人</span></div><section v-for="group in pendingGroups" :key="`${pendingGroupBy}:${group.key}`" class="pending-group"><h2 v-if="pendingGroupBy !== 'none'" class="pending-group-head"><span>{{ group.label }}</span><span class="pending-group-count">{{ group.rows.length }} 项</span></h2><button v-for="row in group.rows" :key="row.item.id" :data-flip-key="row.item.id" class="pending-row" @click="openEvent(row.project, row.event)"><span class="pending-file"><UiIcon name="file" /><strong>{{ row.item.name }}</strong></span><span><strong>{{ row.project.name }}</strong><small>{{ row.project.customer }} · {{ row.event.name }}</small></span><span class="pending-gaps"><span v-for="gap in row.gaps" :key="gap" class="tag orange">{{ gap }}</span><span v-if="!row.gaps.length" class="tag green">已完成</span></span><span>{{ row.event.owner }}</span></button></section></template></div>
           </section>
 
-          <section v-else-if="view === 'templates'" class="page-section library-page">
+          <section v-else-if="view === 'templates'" key="templates" class="page-section library-page">
             <div class="page-heading"><h1>文件库</h1><div v-if="libraryTab === 'templates'" class="heading-actions"><button class="button secondary" @click="openCategoryModal()">新建分类</button><button class="button primary" @click="openTemplateModal()"><UiIcon name="plus" />添加文件模板</button></div></div>
             <div v-slide-indicator class="status-tabs" role="tablist" aria-label="文件库视图" @keydown="navigateLibraryTabs">
               <button v-for="tab in libraryTabs" :id="`library-tab-${tab.id}`" :key="tab.id" type="button" role="tab"
@@ -1164,7 +1175,7 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-        </template>
+        </Transition>
       </main>
       <Transition name="wp-scrim" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="drawerOpen" class="drawer-scrim" @click="requestCloseDrawer"></div></Transition>
     </section>

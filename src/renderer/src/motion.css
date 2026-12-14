@@ -228,14 +228,11 @@ select:open::picker(select) {
 .done-check { width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .done-check path { stroke-dasharray: 1; }
 .done-check.is-drawing path { animation: wp-draw var(--motion-duration-draw) var(--motion-ease-standard) both; }
-/* Page switches fade in place. No slide: switching pages is frequent. */
-@keyframes wp-page-out { to { opacity: 0; } }
-@keyframes wp-page-in { from { opacity: 0; } }
-:root:active-view-transition-type(wp-fade) { view-transition-name: none; }
-:root:active-view-transition-type(wp-fade) .view { view-transition-name: wp-page; }
-::view-transition-group(wp-page) { animation: none; }
-::view-transition-old(wp-page) { animation: wp-page-out var(--motion-exit-page) var(--motion-ease-exit) both; }
-::view-transition-new(wp-page) { animation: wp-page-in var(--motion-enter-page) var(--motion-ease-enter) both; }
+/* Page switches crossfade the whole page. The leaving page stays pinned, so shared content does not travel, and nothing replays after the fade. */
+.view { position: relative; }
+.wp-page-enter-active { transition: opacity var(--motion-enter-page) var(--motion-ease-enter); }
+.wp-page-leave-active { transition: opacity var(--motion-exit-page) var(--motion-ease-exit); pointer-events: none; }
+.wp-page-enter-from, .wp-page-leave-to { opacity: 0; }
 
 /* Sidebar collapse */
 @keyframes wp-sidebar-out { to { opacity: 0; transform: translateX(calc(var(--motion-shift-lg) * -1)); } }

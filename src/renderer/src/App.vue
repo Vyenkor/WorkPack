@@ -343,8 +343,7 @@ async function travelPage(direction: -1 | 1) {
   clearToast()
   workspaceMenu.value = false
   closeDrawer()
-  sharedTitleId.value = pageLocations.value[index].projectId ?? activeProjectId.value
-  const transition = await withViewTransition(direction === -1 ? 'back' : 'forward', async () => {
+  const transition = await withViewTransition('fade', async () => {
     restoringPage = true
     pageLocationIndex.value = index
     const location = pageLocations.value[index]
@@ -595,10 +594,8 @@ async function run<T>(action: () => Promise<T>, success?: string, options: { rea
     }
   })
 }
-const sharedTitleId = ref<string | null>(null)
 function go(next: MainView) {
   clearToast()
-  if (view.value === 'project') sharedTitleId.value = activeProjectId.value
   workspaceMenu.value = false
   closeDrawer()
   const update = () => {
@@ -606,18 +603,17 @@ function go(next: MainView) {
     if (next !== 'project') activeProjectId.value = null
   }
   if (next === view.value) update()
-  else playPage(view.value === 'project' && next === 'projects' ? 'back' : 'fade', update)
+  else playPage('fade', update)
 }
 function openProject(project: Project) {
   clearToast()
   closeDrawer()
-  sharedTitleId.value = project.id
   const update = () => {
     activeProjectId.value = project.id
     view.value = 'project'
   }
   if (view.value === 'project' && activeProjectId.value === project.id) update()
-  else playPage(view.value === 'project' ? 'fade' : 'forward', update)
+  else playPage('fade', update)
 }
 function showEventDrawer(project: Project, event: BusinessEvent) {
   clearToast()
@@ -1107,7 +1103,7 @@ onBeforeUnmount(() => {
                 <div class="panel-heading"><h2>最近项目</h2><button class="link muted" @click="go('projects')">全部项目<UiIcon name="arrow" /></button></div>
                 <div v-if="!snapshot.projects.length" class="empty compact"><UiIcon name="cube" class="empty-icon" /><strong>还没有项目</strong></div>
                 <button v-for="project in recentProjects" :key="project.id" class="project-mini" @click="openProject(project)">
-                  <UiIcon name="cube" /><span><strong :class="{ 'shares-title': project.id === sharedTitleId }">{{ project.name }}</strong><small>{{ project.customer }}</small></span>
+                  <UiIcon name="cube" /><span><strong>{{ project.name }}</strong><small>{{ project.customer }}</small></span>
                   <span class="mini-progress"><i :style="{ width: `${projectProgress(project).percent}%` }"></i></span><b><MotionNumber :value="projectProgress(project).percent" />%</b>
                 </button>
               </section>
@@ -1122,7 +1118,7 @@ onBeforeUnmount(() => {
                 <span>名称</span><span>客户</span><span>负责人</span><span>事项</span><span>进度</span><span>操作</span>
               </div>
               <article v-for="project in filteredProjects" :key="project.id" :data-flip-key="project.id" class="project-card">
-                <button class="project-card-main" @click="openProject(project)"><span class="project-title"><UiIcon name="cube" class="project-mark" /><strong :class="{ 'shares-title': project.id === sharedTitleId }">{{ project.name }}</strong></span><span class="project-customer">{{ project.customer }}</span><span class="project-owner" :title="`负责人：${project.owner}`">{{ project.owner }}</span><span class="project-events" :title="`${project.events.length} 项事项`">{{ project.events.length }}</span><span class="project-progress"><span class="progress-track"><i :style="{ width: `${projectProgress(project).percent}%` }"></i></span><strong><MotionNumber :value="projectProgress(project).percent" />%</strong></span></button>
+                <button class="project-card-main" @click="openProject(project)"><span class="project-title"><UiIcon name="cube" class="project-mark" /><strong>{{ project.name }}</strong></span><span class="project-customer">{{ project.customer }}</span><span class="project-owner" :title="`负责人：${project.owner}`">{{ project.owner }}</span><span class="project-events" :title="`${project.events.length} 项事项`">{{ project.events.length }}</span><span class="project-progress"><span class="progress-track"><i :style="{ width: `${projectProgress(project).percent}%` }"></i></span><strong><MotionNumber :value="projectProgress(project).percent" />%</strong></span></button>
                 <div class="project-card-footer"><button class="icon-button" aria-label="打开文件夹" title="打开文件夹" :disabled="busy" @click="openProjectFolder(project)"><UiIcon name="project" /></button><ActionMenu :label="`${project.name}操作`" :disabled="busy"><button @click="openProjectModal(project)"><UiIcon name="edit" />编辑项目</button><button v-if="!project.folderExists" @click="relocateProject(project)"><UiIcon name="project" />重新定位</button><button class="danger" @click="deleteProject(project)">删除项目</button></ActionMenu></div>
                 <span v-if="!project.folderExists" class="project-folder-warning"><UiIcon name="warning" />目录不可用<button class="link" @click="relocateProject(project)">重新定位</button></span>
               </article>
@@ -1160,7 +1156,7 @@ onBeforeUnmount(() => {
           </section>
 
           <section v-else-if="view === 'project' && activeProject" :key="activeProject.id" class="page-section project-detail">
-            <div class="detail-heading"><div class="page-heading detail-title-row"><h1 class="shares-title">{{ activeProject.name }}</h1><div class="heading-actions"><ActionMenu label="项目操作" :disabled="busy"><button @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button><button v-if="!activeProject.folderExists" @click="relocateProject(activeProject)">重新定位</button><button class="danger" @click="deleteProject(activeProject)">删除项目</button></ActionMenu><button class="button secondary" @click="openProjectModal(activeProject)"><UiIcon name="edit" />编辑项目</button></div></div><div class="project-metadata"><span class="owner-avatar">{{ activeProject.owner.slice(0, 1) }}</span><span>负责人 {{ activeProject.owner }}</span><span v-if="activeProject.customer" class="customer-name">{{ activeProject.customer }}</span><span v-if="activeProject.contact">{{ activeProject.contact }}</span></div><p v-if="activeProject.note" class="project-note">{{ activeProject.note }}</p></div>
+            <div class="detail-heading"><div class="page-heading detail-title-row"><h1>{{ activeProject.name }}</h1><div class="heading-actions"><ActionMenu label="项目操作" :disabled="busy"><button @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button><button v-if="!activeProject.folderExists" @click="relocateProject(activeProject)">重新定位</button><button class="danger" @click="deleteProject(activeProject)">删除项目</button></ActionMenu><button class="button secondary" @click="openProjectModal(activeProject)"><UiIcon name="edit" />编辑项目</button></div></div><div class="project-metadata"><span class="owner-avatar">{{ activeProject.owner.slice(0, 1) }}</span><span>负责人 {{ activeProject.owner }}</span><span v-if="activeProject.customer" class="customer-name">{{ activeProject.customer }}</span><span v-if="activeProject.contact">{{ activeProject.contact }}</span></div><p v-if="activeProject.note" class="project-note">{{ activeProject.note }}</p></div>
             <div v-if="!activeProject.folderExists" class="warning-banner"><UiIcon name="warning" /><span>项目目录不可用</span><button class="button secondary small" @click="relocateProject(activeProject)">重新定位</button></div>
             <div class="project-overview-grid"><article><span>整体资料进度</span><strong><MotionNumber :value="projectProgress(activeProject).percent" />%</strong><div class="progress-track"><i :style="{ width: `${projectProgress(activeProject).percent}%` }"></i></div></article><article><span>文件清单</span><strong>{{ activeProject.events.reduce((total, event) => total + event.items.length, 0) }} 个</strong></article><article><span>业务事项</span><strong>{{ activeProject.events.length }} 个</strong></article></div>
             <div class="project-body"><div class="event-list-section" tabindex="-1"><div class="section-heading"><div class="title-with-count"><h2>业务事项</h2><span class="count-badge"><MotionNumber :value="activeProject.events.length" mode="roll" /></span></div><button class="button primary" @click="openEventModal(activeProject)"><UiIcon name="plus" />新建事项</button></div><div v-if="!activeProject.events.length" class="empty"><UiIcon name="event" class="empty-icon" /><h3>从第一件事项开始</h3></div><div v-else class="event-cards"><article v-for="event in activeProject.events" :key="event.id" :data-flip-key="event.id" class="event-card" tabindex="0" role="button" @click="openEvent(activeProject, event)" @keydown.enter.prevent="openEvent(activeProject, event)" @keydown.space.prevent="openEvent(activeProject, event)"><div class="event-card-head"><UiIcon name="event" /><h3>{{ event.name }}</h3><span class="tag" :class="eventPending(event) || !event.items.length ? 'orange' : 'green'"><DoneCheck :done="!eventPending(event) && event.items.length > 0" />{{ eventPending(event) || !event.items.length ? '未完成' : '已完成' }}</span></div><div class="event-card-meta"><span>{{ formatDate(event.date) }}</span><span>{{ event.owner }}</span><span>{{ event.items.length }} 个文件</span></div><div class="progress-meta"><div class="progress-track"><i :style="{ width: `${eventProgress(event).percent}%` }"></i></div><strong><MotionNumber :value="eventProgress(event).percent" />%</strong></div></article></div></div>

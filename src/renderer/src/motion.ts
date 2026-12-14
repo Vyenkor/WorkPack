@@ -138,7 +138,7 @@ export async function highlightAddedRows<T>(update: () => Promise<T>) {
   return result
 }
 
-export type ViewMotion = 'fade' | 'forward' | 'back' | 'sidebar'
+export type ViewMotion = 'fade' | 'sidebar'
 
 /** Resolves once the new DOM is committed. The returned transition finishes after the snapshots crossfade. */
 export async function withViewTransition(kind: ViewMotion, update: () => unknown): Promise<ViewTransition | null> {

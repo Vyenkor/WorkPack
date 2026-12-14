@@ -22,8 +22,8 @@
   --motion-exit-modal: 140ms;
   --motion-exit-drawer: 200ms;
   --motion-enter-toast: 240ms;
-  --motion-exit-page: 90ms;
-  --motion-enter-page: 180ms;
+  --motion-exit-page: 200ms;
+  --motion-enter-page: 200ms;
   --motion-stagger: 16ms;
   --motion-duration-flip: 240ms;
   --motion-duration-draw: 300ms;
@@ -42,6 +42,7 @@
     --motion-exit-modal: 120ms;
     --motion-exit-drawer: 120ms;
     --motion-enter-toast: 120ms;
+    --motion-exit-page: 120ms;
     --motion-enter-page: 120ms;
     --motion-stagger: 0ms;
     --motion-duration-flip: 0ms;
@@ -66,6 +67,7 @@
   --motion-exit-modal: 120ms;
   --motion-exit-drawer: 120ms;
   --motion-enter-toast: 120ms;
+  --motion-exit-page: 120ms;
   --motion-enter-page: 120ms;
   --motion-stagger: 0ms;
   --motion-duration-flip: 0ms;
@@ -226,20 +228,14 @@ select:open::picker(select) {
 .done-check { width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .done-check path { stroke-dasharray: 1; }
 .done-check.is-drawing path { animation: wp-draw var(--motion-duration-draw) var(--motion-ease-standard) both; }
-:root:active-view-transition-type(wp-forward, wp-back) .shares-title { view-transition-name: wp-project-title; }
-::view-transition-group(wp-project-title) { animation-duration: var(--motion-duration-moderate-2); animation-timing-function: var(--motion-ease-standard); }
-
-/* Page switches: only the main panel takes part, the sidebar and top bar stay live. */
-@keyframes wp-page-out { to { opacity: 0; transform: translate(var(--page-exit-x, 0), 0); } }
-@keyframes wp-page-in { from { opacity: 0; transform: translate(var(--page-enter-x, 0), var(--page-enter-y, 0)); } }
-:root:active-view-transition-type(wp-fade, wp-forward, wp-back) { view-transition-name: none; }
-:root:active-view-transition-type(wp-fade, wp-forward, wp-back) .view { view-transition-name: wp-page; }
-:root:active-view-transition-type(wp-fade) { --page-enter-y: var(--motion-shift-sm); --page-enter-duration: var(--motion-enter-page); }
-:root:active-view-transition-type(wp-forward) { --page-exit-x: calc(var(--motion-shift-lg) * -1); --page-enter-x: var(--motion-shift-lg); }
-:root:active-view-transition-type(wp-back) { --page-exit-x: var(--motion-shift-lg); --page-enter-x: calc(var(--motion-shift-lg) * -1); }
-::view-transition-group(wp-page) { animation: none; overflow: clip; }
+/* Page switches fade in place. No slide: switching pages is frequent. */
+@keyframes wp-page-out { to { opacity: 0; } }
+@keyframes wp-page-in { from { opacity: 0; } }
+:root:active-view-transition-type(wp-fade) { view-transition-name: none; }
+:root:active-view-transition-type(wp-fade) .view { view-transition-name: wp-page; }
+::view-transition-group(wp-page) { animation: none; }
 ::view-transition-old(wp-page) { animation: wp-page-out var(--motion-exit-page) var(--motion-ease-exit) both; }
-::view-transition-new(wp-page) { animation: wp-page-in var(--page-enter-duration, var(--motion-duration-moderate-2)) var(--motion-ease-enter) both; }
+::view-transition-new(wp-page) { animation: wp-page-in var(--motion-enter-page) var(--motion-ease-enter) both; }
 
 /* Sidebar collapse */
 @keyframes wp-sidebar-out { to { opacity: 0; transform: translateX(calc(var(--motion-shift-lg) * -1)); } }

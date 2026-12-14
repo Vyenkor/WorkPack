@@ -1735,6 +1735,57 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     return { outputId, v1, v2, original, current: service.outputPath(outputId) }
   }
 
+  it('recovers an interrupted same-name promotion without deleting an external edit', async () => {
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const { outputId, current, v2 } = await createTwoVersions(manager)
+      // Leave the replacement and the rolled-back journal on disk as a crash would.
+      service.db.exec("CREATE TEMP TRIGGER fail_promotion BEFORE UPDATE ON outputs BEGIN SELECT RAISE(ABORT, 'interrupted'); END")
+      const unlink = fs.unlinkSync
+      const lock = vi.spyOn(fs, 'unlinkSync').mockImplementation(file => {
+        if (String(file) === current) throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+        unlink(file)
+      })
+      try {
+        await expect(manager.deleteOutputVersion({ outputId, versionId: v2.id })).rejects.toThrow('interrupted')
+      } finally { lock.mockRestore() }
+      expect(fs.readFileSync(current, 'utf8')).toBe('first')
+      const restart = () => {
+        service.close()
+        service = new WorkPackService(dataDir, undefined, { projectRoot })
+      }
+      fs.writeFileSync(current, 'external')
+      restart()
+      expect(fs.readFileSync(current, 'utf8')).toBe('external')
+      expect(service.db.prepare('SELECT * FROM pending_operations').all()).toHaveLength(1)
+      fs.writeFileSync(current, 'first')
+      restart()
+      expect(service.listOutputs()[0].currentVersion).toBe(2)
+      expect(fs.readFileSync(current, 'utf8')).toBe('second')
+      expect(fs.readdirSync(path.dirname(current))).toEqual([path.basename(current)])
+      expect(service.db.prepare('SELECT * FROM pending_operations').all()).toEqual([])
+    } finally { manager.close() }
+  })
+
+  it.each([true, false])('blocks current deletion across unresolved gaps with earlier record = %s', async keepFirst => {
+    const manager = legacyManager(new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const { outputId, current, v1, v2 } = await createTwoVersions(manager)
+      service.db.prepare('UPDATE output_versions SET version=3 WHERE id=?').run(v2.id)
+      service.db.prepare('UPDATE outputs SET current_version=3 WHERE id=?').run(outputId)
+      if (!keepFirst) service.db.prepare('DELETE FROM output_versions WHERE id=?').run(v1.id)
+      const gaps = keepFirst ? [2] : [1, 2]
+      const remove = () => manager.deleteOutputVersion({ outputId, versionId: v2.id })
+      await expect(remove()).rejects.toThrow(/待确认/)
+      expect(service.listOutputs()[0]).toMatchObject({ currentVersion: 3, pendingVersions: gaps })
+      expect(fs.readFileSync(current, 'utf8')).toBe('second')
+      for (const version of gaps) service.resolveOutputVersion({ action: 'dismiss', outputId, version })
+      await remove()
+      if (keepFirst) expect(service.listOutputs()[0].currentVersion).toBe(1)
+      else expect(service.listOutputs()).toEqual([])
+    } finally { manager.close() }
+  })
+
   it('restores the original current file if SQLite rejects promotion over the same path', async () => {
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
     try {

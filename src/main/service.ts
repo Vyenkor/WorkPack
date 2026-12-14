@@ -107,6 +107,14 @@ function groupBy(rows: Row[], key: string) {
   }
   return groups
 }
+// Deleted versions and explicitly acknowledged missing originals still have a row.
+function* unresolvedVersions(current: number, rows: readonly Row[]) {
+  if (current <= 1) return
+  const recorded = new Set(rows.map(row => Number(row.version)))
+  for (let version = 1; version < current; version++) {
+    if (!recorded.has(version)) yield version
+  }
+}
 function present(file: string) { try { return fs.statSync(file).isFile() } catch { return false } }
 function folderPresent(file: string) { try { return fs.statSync(file).isDirectory() } catch { return false } }
 function pathKey(filePath: string): string {
@@ -341,7 +349,15 @@ export class WorkPackService {
       if (!stat.isFile()) return false
       if (kind === 'cleanup-deleted-file') unlinkProjectFile(staged)
       else {
-        if (fs.lstatSync(file, { throwIfNoEntry: false })) return false
+        const replacement = fs.lstatSync(file, { throwIfNoEntry: false })
+        if (replacement) {
+          // A crash can leave the verified predecessor at the original path before SQLite commits.
+          // Keep foreign files and older journal entries without proof of the replacement.
+          if (!replacement.isFile() || !p.replacementSha256) return false
+          const before = fileFingerprint(file)
+          if (!before || this.diskDigestForRelativePath(p.root, p.relative) !== p.replacementSha256 ||
+            !unlinkUnchangedCopy(file, before)) return false
+        }
         fs.renameSync(staged, file)
       }
       return true
@@ -1021,7 +1037,8 @@ export class WorkPackService {
   private withStagedDeletion(
     projectId: string, root: string | null, paths: unknown[],
     exclude: PathExclusions,
-    action: (files: string[], dirs: string[]) => void
+    action: (files: string[], dirs: string[]) => void,
+    replacementSha256?: string
   ) {
     if (!root) return this.atomic(action)
     const reserved = this.reservedProjectPaths(projectId, root, exclude)
@@ -1036,7 +1053,8 @@ export class WorkPackService {
     try {
       for (const relative of paths) {
         if (typeof relative !== 'string' || !relative) continue
-        const payload = { root, relative, token: randomUUID() }
+        const payload: Record<string, string> = { root, relative, token: randomUUID() }
+        if (replacementSha256) payload.replacementSha256 = replacementSha256
         const { file, staged } = this.deletionPaths(root, relative, payload.token)
         const key = pathKey(file)
         if (reserved.has(key)) continue
@@ -1079,6 +1097,11 @@ export class WorkPackService {
       throw new Error('请先核对该版本的原件。')
     }
     this.assertNoDrafts([], output.id)
+    const currentVersion = Number(output.current_version)
+    if (!targetVersion || Number(targetVersion.version) === currentVersion) {
+      const [gap] = unresolvedVersions(currentVersion, allVersions)
+      if (gap) throw new Error(`${formatOutputVersion(gap)} 待确认，请先关联原件或标记为缺少原件，再删除当前版本。`)
+    }
     const remainingVisible = allVersions.filter(
       v => v.id !== targetVersion?.id && v.source !== 'deleted' && v.source !== 'missing_confirmed'
     )
@@ -1202,7 +1225,7 @@ export class WorkPackService {
         this.db.prepare('DELETE FROM attachments WHERE id=?').run(deletableAttId)
       }
       this.resetPrepTaskIfNoAttachments(plan.output.item_id)
-    })
+    }, stagedPrevFile ? plan.prev.sha256 : undefined)
     this.pruneEmptyEventDirs(projectFolder, { id: String(plan.event.id), date: String(plan.event.date) }, String(plan.item.id))
   }
   saveLibraryCategory(input: unknown) {
@@ -1534,11 +1557,7 @@ export class WorkPackService {
           createdAt: ver.created_at
         }
       })
-      const recordedVersions = new Set(versions.map(ver => ver.version))
-      const pendingVersions: number[] = []
-      for (let version = 1; version < currentVersion; version++) {
-        if (!recordedVersions.has(version)) pendingVersions.push(version)
-      }
+      const pendingVersions = [...unresolvedVersions(currentVersion, versions)]
       return {
         id: row.id,
         projectId: row.project_id,
@@ -1572,12 +1591,7 @@ export class WorkPackService {
       const currentVersion = Number(output.current_version) || 1
       const rows = versionsByOutput.get(output.id) ?? []
       if (rows.some(row => row.source === 'unverified_legacy')) return true
-      if (currentVersion > 1) {
-        const presentVersions = new Set(rows.map(row => Number(row.version)))
-        for (let version = 1; version < currentVersion; version++) {
-          if (!presentVersions.has(version)) return true
-        }
-      }
+      if (!unresolvedVersions(currentVersion, rows).next().done) return true
     }
     return false
   }
@@ -1590,7 +1604,15 @@ export class WorkPackService {
     try {
       const fullPath = inside(projectFolder, relPath)
       if (!present(fullPath)) return null
-      return createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex')
+      // Startup recovery must also handle large documents without buffering the whole file.
+      const hash = createHash('sha256')
+      const chunk = Buffer.allocUnsafe(1024 * 1024)
+      const fd = fs.openSync(fullPath, 'r')
+      try {
+        let count: number
+        while ((count = fs.readSync(fd, chunk)) > 0) hash.update(chunk.subarray(0, count))
+        return hash.digest('hex')
+      } finally { fs.closeSync(fd) }
     } catch {
       return null
     }

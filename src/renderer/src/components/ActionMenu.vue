@@ -56,6 +56,13 @@ function listen(active: boolean) {
 }
 // Lists can hold hundreds of closed menus; only the open one listens globally.
 watch(open, listen)
+// Editor detection can add actions after the menu has already opened.
+watch(panel, (element, _, onCleanup) => {
+  if (!element) return
+  const observer = new ResizeObserver(() => reposition())
+  observer.observe(element)
+  onCleanup(() => observer.disconnect())
+})
 onBeforeUnmount(() => { if (open.value) listen(false) })
 </script>
 <template>

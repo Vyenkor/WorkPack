@@ -1721,7 +1721,90 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     expect(() => service.resolveTemplateEditTarget({ itemId: fixture.itemId, assetId: randomUUID() })).toThrow('指定的模板文件')
   })
 
-  it('deletes single-version outputs completely from disk, attachments, outputs, and active sessions', async () => {
+  async function createTwoVersions(manager: EditSessionManager) {
+    const { itemId } = makeFixture()
+    const first = await manager.startTemplateEdit({ itemId })
+    fs.writeFileSync(first.draftFullPath, 'first')
+    await manager.commit({ sessionId: first.id, targetName: 'agreement.docx' })
+    const outputId = service.listOutputs()[0].id
+    const original = service.outputPath(outputId)
+    const next = await manager.startOutputEdit({ outputId })
+    fs.writeFileSync(next.draftFullPath, 'second')
+    await manager.commit({ sessionId: next.id })
+    const [v1, v2] = service.listOutputs()[0].versions
+    return { outputId, v1, v2, original, current: service.outputPath(outputId) }
+  }
+
+  it('restores the original current file if SQLite rejects promotion over the same path', async () => {
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const { outputId, current, original, v2 } = await createTwoVersions(manager)
+      expect(current).toBe(original)
+      const copy = vi.spyOn(service, 'copyFile').mockImplementationOnce(() => { throw new Error('copy failed') })
+      try {
+        await expect(manager.deleteOutputVersion({ outputId, versionId: v2.id })).rejects.toThrow('copy failed')
+        expect(fs.readFileSync(current, 'utf8')).toBe('second')
+        expect(service.listOutputs()[0].currentVersion).toBe(2)
+      } finally { copy.mockRestore() }
+      service.db.exec("CREATE TEMP TRIGGER fail_change BEFORE UPDATE ON outputs BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+      await expect(manager.deleteOutputVersion({ outputId, versionId: v2.id })).rejects.toThrow('disk full')
+      expect(fs.readFileSync(current, 'utf8')).toBe('second')
+      expect(service.listOutputs()[0].currentVersion).toBe(2)
+      expect(service.db.prepare('SELECT * FROM pending_operations').all()).toEqual([])
+      expect(fs.readdirSync(path.dirname(current))).toEqual([path.basename(current)])
+    } finally { manager.close() }
+  })
+
+  it('retains the current version until the legacy predecessor matches its recorded digest', async () => {
+    const manager = legacyManager(new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const { outputId, original, current, v2 } = await createTwoVersions(manager)
+      const removeCurrent = () => manager.deleteOutputVersion({ outputId, versionId: v2.id })
+      fs.unlinkSync(original)
+      await expect(removeCurrent()).rejects.toThrow(/重新定位/)
+      fs.writeFileSync(original, 'unrelated')
+      await expect(removeCurrent()).rejects.toThrow(/不一致/)
+      expect(fs.readFileSync(current, 'utf8')).toBe('second')
+      expect(service.listOutputs()[0].currentVersion).toBe(2)
+      fs.writeFileSync(original, 'first')
+      await removeCurrent()
+      expect(service.outputPath(outputId)).toBe(original)
+      expect(fs.existsSync(current)).toBe(false)
+    } finally { manager.close() }
+  })
+
+  it('protects unverified versions from deletion and promotion, including through attachment actions', async () => {
+    const manager = legacyManager(new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const { outputId, v1, v2, original, current } = await createTwoVersions(manager)
+      service.db.prepare("UPDATE output_versions SET source='unverified_legacy' WHERE id=?").run(v1.id)
+      await expect(manager.deleteOutputVersion({ outputId, versionId: v1.id })).rejects.toThrow(/核对/)
+      await expect(manager.deleteAttachment(v1.attachmentId!)).rejects.toThrow(/核对/)
+      await expect(manager.deleteOutputVersion({ outputId, versionId: v2.id })).rejects.toThrow(/核对/)
+      expect(fs.readFileSync(original, 'utf8')).toBe('first')
+      expect(fs.readFileSync(current, 'utf8')).toBe('second')
+      expect(service.listOutputs()[0].currentVersion).toBe(2)
+    } finally { manager.close() }
+  })
+
+  it.each(['version', 'attachment'])('keeps historical paths reserved during %s relocation', async route => {
+    const manager = legacyManager(new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const { v1, v2, original, current } = await createTwoVersions(manager)
+      service.db.prepare('DELETE FROM attachments WHERE id=?').run(v1.attachmentId)
+      fs.unlinkSync(original)
+      const backup = path.join(root, path.basename(original))
+      fs.renameSync(current, backup)
+      if (route === 'version') service.relocateOutputVersion(v2.id, backup)
+      else service.relocateAttachment(v2.attachmentId!, backup)
+      const [first, second] = service.listOutputs()[0].versions
+      expect(first.path).not.toBe(second.path)
+      expect(fs.existsSync(original)).toBe(false)
+      expect(fs.readFileSync(service.outputPath(v2.outputId), 'utf8')).toBe('second')
+    } finally { manager.close() }
+  })
+
+  it('requires explicit draft discard before deleting a single-version output via its attachment', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
     const manager = new EditSessionManager(service, detector)
@@ -1741,6 +1824,10 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const s2DraftPath = path.join(fixture.projectFolder, s2.draftPath)
       expect(fs.existsSync(s2DraftPath)).toBe(true)
 
+      await expect(manager.deleteAttachment(output.attachmentId!)).rejects.toThrow(/草稿/)
+      expect(fs.existsSync(v1DiskPath)).toBe(true)
+      expect(fs.existsSync(s2DraftPath)).toBe(true)
+      await manager.discard(s2.id)
       await manager.deleteAttachment(output.attachmentId!)
 
       expect(fs.existsSync(v1DiskPath)).toBe(false)
@@ -1818,7 +1905,13 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const v2DiskPath = path.join(fixture.projectFolder, afterV2.path)
       expect(path.basename(v2DiskPath)).toBe('合同模板_V2.docx')
 
-      const s3Open = await manager.startOutputEdit({ outputId })
+      const s3Open = await manager.startOutputEdit({ outputId, versionId: afterV2.versions.find(v => v.version === 1)!.id })
+      fs.writeFileSync(s3Open.draftFullPath, 'UNPUBLISHED-V1-EDIT')
+      await expect(manager.deleteOutputVersion({ outputId, versionId: v2.id })).rejects.toThrow(/草稿/)
+      expect(fs.readFileSync(s3Open.draftFullPath, 'utf8')).toBe('UNPUBLISHED-V1-EDIT')
+      expect(service.getEditSession(s3Open.id).outputId).toBe(outputId)
+      expect(fs.readFileSync(v2DiskPath, 'utf8')).toBe('PROMOTE-V2-BODY')
+      await manager.discard(s3Open.id)
       await manager.deleteOutputVersion({ outputId, versionId: v2.id })
 
       expect(fs.existsSync(v2DiskPath)).toBe(false)

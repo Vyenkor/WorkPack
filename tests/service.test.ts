@@ -75,7 +75,33 @@ describe('current service and disk boundaries', () => {
       expect(fs.readFileSync(path.join(f.root, 'outside.txt'), 'utf8')).toBe('private content')
     } finally { f.close() }
   })
-  it('deletes unshared files and attachment edit sessions on removeAttachment while preserving shared disk files', () => {
+  it('recovers interrupted file moves according to the committed deletion state', () => {
+    const f = fixture()
+    try {
+      const queue = (kind: string, relative: string, digit: string) => {
+        const token = `${digit.repeat(8)}-1111-4111-8111-111111111111`
+        const payload = { root: f.projects, relative, token }
+        f.service.db.prepare('INSERT INTO pending_operations VALUES (?, ?, ?)').run(token, kind, JSON.stringify(payload))
+        const staged = path.join(f.projects, '.workpack-delete-' + token)
+        fs.writeFileSync(staged, 'original')
+        return staged
+      }
+      const restore = queue('restore-deleted-file', 'restore.docx', '1')
+      const cleanup = queue('cleanup-deleted-file', 'current.docx', '2')
+      const current = path.join(f.projects, 'current.docx')
+      fs.writeFileSync(current, 'promoted')
+      const reopened = new WorkPackService(path.join(f.root, 'data'), undefined, { projectRoot: f.projects })
+      try {
+        expect(fs.readFileSync(path.join(f.projects, 'restore.docx'), 'utf8')).toBe('original')
+        expect(fs.readFileSync(current, 'utf8')).toBe('promoted')
+        expect(fs.existsSync(restore)).toBe(false)
+        expect(fs.existsSync(cleanup)).toBe(false)
+        expect(reopened.db.prepare('SELECT * FROM pending_operations').all()).toEqual([])
+      } finally { reopened.close() }
+    } finally { f.close() }
+  })
+
+  it('blocks attachment deletion with a draft and only removes unshared files after commit', () => {
     const f = fixture()
     try {
       f.service.saveLibraryFile({ name: '共享件', purpose: '', categoryId: null })
@@ -112,11 +138,19 @@ describe('current service and disk boundaries', () => {
         initialSha256: 'abc'
       })
 
+      expect(() => f.service.removeAttachment(firstAtt.id)).toThrow(/草稿/)
+      expect(fs.readFileSync(draftAbsPath, 'utf8')).toBe('draft-body')
+      const [draft] = f.service.listEditSessions()
+      expect(draft.sourceId).toBe(firstAtt.id)
+      f.service.deleteEditSessionRecord(draft.id)
       f.service.removeAttachment(firstAtt.id)
       expect(fs.existsSync(diskPath)).toBe(true)
-      expect(fs.existsSync(draftAbsPath)).toBe(false)
-      expect(f.service.listEditSessions()).toEqual([])
 
+      f.service.db.exec("CREATE TEMP TRIGGER stop_delete BEFORE DELETE ON attachments BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+      expect(() => f.service.removeAttachment(secondAttId)).toThrow('disk full')
+      expect(fs.readFileSync(diskPath, 'utf8')).toBe('shared-body')
+      expect(f.service.db.prepare('SELECT * FROM pending_operations').all()).toEqual([])
+      f.service.db.exec('DROP TRIGGER stop_delete')
       f.service.removeAttachment(secondAttId)
       expect(fs.existsSync(diskPath)).toBe(false)
     } finally { f.close() }

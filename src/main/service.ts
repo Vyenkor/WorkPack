@@ -38,6 +38,13 @@ const distinctTemplateIds = z.array(id).max(100).refine(ids => new Set(ids).size
 const eventUpdateSchema = z.object({ id, projectId: id, name, date: dateSchema, owner: name, addTemplateIds: distinctTemplateIds.optional() })
 const itemSchema = z.object({ id: id.optional(), eventId: id, name, note: text })
 type Row = Record<string, any>
+type PathExclusions = {
+  versionId?: string
+  entireOutputId?: string
+  outputCurrentId?: string
+  attachmentId?: string
+  attachmentIds?: ReadonlySet<string>
+}
 
 /** Windows limits one path component to 255 UTF-16 code units. */
 const maxFileName = 255
@@ -327,6 +334,18 @@ export class WorkPackService {
   }
   private recover(kind: string, p: Record<string, string>): boolean {
     if (!folderPresent(p.root)) return false
+    if (kind === 'restore-deleted-file' || kind === 'cleanup-deleted-file') {
+      const { file, staged } = this.deletionPaths(p.root, p.relative, p.token)
+      const stat = fs.lstatSync(staged, { throwIfNoEntry: false })
+      if (!stat) return true
+      if (!stat.isFile()) return false
+      if (kind === 'cleanup-deleted-file') unlinkProjectFile(staged)
+      else {
+        if (fs.lstatSync(file, { throwIfNoEntry: false })) return false
+        fs.renameSync(staged, file)
+      }
+      return true
+    }
     if (kind === 'cleanup-edit-draft') {
       const editingRoot = inside(p.root, path.join('.workpack', 'editing'))
       const targetDir = path.resolve(p.draftDir)
@@ -436,13 +455,7 @@ export class WorkPackService {
   private reservedProjectPaths(
     projectId: string,
     root: string,
-    exclude: {
-      versionId?: string
-      outputId?: string
-      outputCurrentId?: string
-      attachmentId?: string
-      attachmentIds?: ReadonlySet<string>
-    } = {}
+    exclude: PathExclusions = {}
   ): Set<string> {
     const reserved = new Set<string>()
     const add = (relPath: unknown) => {
@@ -453,7 +466,7 @@ export class WorkPackService {
       `SELECT v.id, v.output_id, v.attachment_id, v.path FROM output_versions v JOIN outputs o ON o.id = v.output_id WHERE o.project_id=? AND v.path != '' AND v.source != 'deleted'`
     ).all(projectId) as Row[]
     for (const row of versionRows) {
-      if (exclude.outputId && row.output_id === exclude.outputId) continue
+      if (exclude.entireOutputId && row.output_id === exclude.entireOutputId) continue
       if (exclude.versionId && row.id === exclude.versionId) continue
       if (exclude.attachmentId && row.attachment_id === exclude.attachmentId) continue
       if (exclude.attachmentIds?.has(row.attachment_id)) continue
@@ -463,7 +476,7 @@ export class WorkPackService {
       `SELECT id, attachment_id, path FROM outputs WHERE project_id=? AND path != ''`
     ).all(projectId) as Row[]
     for (const row of outputRows) {
-      if (exclude.outputId && row.id === exclude.outputId) continue
+      if (exclude.entireOutputId && row.id === exclude.entireOutputId) continue
       if (exclude.outputCurrentId && row.id === exclude.outputCurrentId) continue
       if (exclude.attachmentId && row.attachment_id === exclude.attachmentId) continue
       if (exclude.attachmentIds?.has(row.attachment_id)) continue
@@ -825,7 +838,7 @@ export class WorkPackService {
     existingPath: string,
     expectedSha256: string,
     source: string,
-    exclude: { versionId?: string; outputId?: string; attachmentId?: string },
+    exclude: PathExclusions,
     onCopied: (baseName: string, relPath: string) => void
   ) {
     let currentVerified = false
@@ -878,7 +891,7 @@ export class WorkPackService {
         existingPath,
         expectedSha256,
         source,
-        { versionId: versionRow?.id, outputId: outputRow?.id, attachmentId: value },
+        { versionId: versionRow?.id, outputCurrentId: outputRow?.id, attachmentId: value },
         (baseName, relPath) => {
           this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(baseName, relPath, value)
           this.db.prepare('UPDATE output_versions SET file_name=?, path=? WHERE attachment_id=?').run(baseName, relPath, value)
@@ -922,7 +935,7 @@ export class WorkPackService {
       String(versionRow.path),
       expectedSha256,
       source,
-      { versionId, attachmentId: versionRow.attachment_id ?? undefined, outputId: isCurrent ? output.id : undefined },
+      { versionId, attachmentId: versionRow.attachment_id ?? undefined, outputCurrentId: isCurrent ? output.id : undefined },
       (baseName, relPath) => {
         this.db.prepare('UPDATE output_versions SET file_name=?, path=? WHERE id=?').run(baseName, relPath, versionId)
         if (versionRow.attachment_id) {
@@ -938,41 +951,34 @@ export class WorkPackService {
     const attachment = this.get('attachments', value)
     const { item, event, project } = this.projectForItem(attachment.item_id)
     const projectFolder = this.resolveProjectFolderIfPresent(project)
-    if (projectFolder) {
-      const reserved = this.reservedProjectPaths(project.id, projectFolder, { attachmentId: attachment.id })
-      this.unlinkUnsharedProjectPaths(projectFolder, [attachment.path], reserved)
+    if (this.db.prepare('SELECT 1 FROM output_versions WHERE attachment_id=? UNION ALL SELECT 1 FROM outputs WHERE attachment_id=?').get(value, value)) {
+      throw new Error('请从产出版本列表删除该文件。')
     }
-    const drafts = this.collectEditSessionDraftsByAttachment([attachment.id], projectFolder)
-    this.db.transaction(() => {
-      this.db.prepare(`DELETE FROM edit_sessions WHERE source_kind='attachment' AND source_id=?`).run(attachment.id)
+    this.assertNoDrafts([value])
+    this.withStagedDeletion(project.id, projectFolder, [attachment.path], { attachmentId: value }, () => {
       this.db.prepare('DELETE FROM attachments WHERE id=?').run(attachment.id)
       this.resetPrepTaskIfNoAttachments(attachment.item_id)
-    })()
+    })
     if (projectFolder) {
-      this.removeDraftDirectories(projectFolder, drafts)
       this.pruneEmptyEventDirs(projectFolder, { id: String(event.id), date: String(event.date) }, String(item.id))
     }
   }
   prepareDeleteOutputVersion(input: { outputId: string; versionId?: string }) {
     const plan = this.resolveOutputDeletionPlan(input)
-    const attachmentIds = plan.kind === 'complete'
-      ? [...new Set([plan.output.attachment_id, ...plan.allVersions.map(ver => ver.attachment_id)].filter(Boolean).map(String))]
-      : plan.kind === 'historical'
-        ? (plan.targetVersion.attachment_id ? [String(plan.targetVersion.attachment_id)] : [])
-        : (plan.targetVersion.attachment_id && plan.targetVersion.attachment_id !== plan.prev.attachment_id
-          ? [String(plan.targetVersion.attachment_id)]
-          : [])
     return {
-      kind: plan.kind,
       projectId: String(plan.project.id),
-      outputId: String(plan.output.id),
-      attachmentIds,
-      prevVersionId: plan.kind === 'promote' ? String(plan.prev.id) : undefined,
-      prevNeedsGitRestore: plan.kind === 'promote' ? plan.prevNeedsGitRestore : false
+      versionId: plan.targetVersion?.id as string | undefined,
+      previous: plan.kind === 'promote' ? {
+        id: String(plan.prev.id), file: plan.prevFile, sha256: String(plan.prev.sha256)
+      } : undefined
     }
   }
-  applyDeleteOutputVersion(input: { outputId: string; versionId?: string; stagedPrevFile?: string }) {
+  applyDeleteOutputVersion(input: {
+    outputId: string; versionId?: string
+    verified?: { id: string; file: string; sha256: string; fingerprint: string | null; fromArchive: boolean }
+  }) {
     const plan = this.resolveOutputDeletionPlan(input)
+    if ((plan.kind === 'promote') !== Boolean(input.verified)) throw new Error('版本已变化，请刷新后重试。')
     if (plan.kind === 'complete') {
       this.deleteOutputCompletely(plan)
       return
@@ -981,10 +987,13 @@ export class WorkPackService {
       this.deleteHistoricalOutputVersion(plan)
       return
     }
-    this.promoteVersionAfterDeletingCurrent(plan, input.stagedPrevFile)
-  }
-  deleteOutputVersion(input: { outputId: string; versionId?: string }) {
-    this.applyDeleteOutputVersion(input)
+    const verified = input.verified
+    if (!verified || verified.id !== plan.prev.id || verified.sha256 !== plan.prev.sha256 ||
+      (verified.fromArchive ? !!plan.prevFile : verified.file !== plan.prevFile) ||
+      !verified.fingerprint || fileFingerprint(verified.file) !== verified.fingerprint) {
+      throw new Error('历史版本已变化，请刷新后重试。')
+    }
+    this.promoteVersionAfterDeletingCurrent(plan, verified.fromArchive ? verified.file : undefined)
   }
   private resolveProjectFolderIfPresent(project: Row): string | null {
     if (!folderPresent(project.folder)) return null
@@ -994,22 +1003,65 @@ export class WorkPackService {
     const remaining = this.db.prepare('SELECT 1 FROM attachments WHERE item_id=? LIMIT 1').get(itemId)
     if (!remaining) this.db.prepare('UPDATE document_tasks SET done=0 WHERE item_id=? AND position=0').run(itemId)
   }
-  private unlinkUnsharedProjectPaths(
-    projectFolder: string | null,
-    relativePaths: unknown[],
-    reserved: ReadonlySet<string>
-  ) {
-    if (!projectFolder) return
-    const seen = new Set<string>()
-    for (const relPath of relativePaths) {
-      if (typeof relPath !== 'string' || !relPath) continue
-      let fullPath: string
-      try { fullPath = inside(projectFolder, relPath) } catch { continue }
-      const key = pathKey(fullPath)
-      if (seen.has(key) || reserved.has(key)) continue
-      seen.add(key)
-      unlinkProjectFile(fullPath)
+  private assertNoDrafts(attachmentIds: Iterable<string>, outputId?: string) {
+    const hasOutputDraft = outputId && this.db.prepare(
+      "SELECT 1 FROM edit_sessions WHERE output_id=? OR (source_kind='output' AND source_id=?)"
+    ).get(outputId, outputId)
+    const attachmentDraft = this.db.prepare("SELECT 1 FROM edit_sessions WHERE source_kind='attachment' AND source_id=?")
+    if (hasOutputDraft || [...attachmentIds].some(id => attachmentDraft.get(id))) {
+      throw new Error('还有未提交的草稿，请先保存到项目或放弃草稿。')
     }
+  }
+  private deletionPaths(root: string, relative: string, token: string) {
+    const file = inside(root, relative)
+    const staged = inside(root, path.join(path.dirname(relative), `.workpack-delete-${id.parse(token)}`))
+    return { file, staged }
+  }
+  // The transaction changes crash recovery from restoring the originals to removing the staged copies.
+  private withStagedDeletion(
+    projectId: string, root: string | null, paths: unknown[],
+    exclude: PathExclusions,
+    action: (files: string[], dirs: string[]) => void
+  ) {
+    if (!root) return this.atomic(action)
+    const reserved = this.reservedProjectPaths(projectId, root, exclude)
+    const moves: Array<{ operation: string; payload: Record<string, string> }> = []
+    const settle = (kind: string) => {
+      for (const { operation, payload } of moves) {
+        try {
+          if (this.recover(kind, payload)) this.endOperation(operation)
+        } catch { /* Retry on the next launch. */ }
+      }
+    }
+    try {
+      for (const relative of paths) {
+        if (typeof relative !== 'string' || !relative) continue
+        const payload = { root, relative, token: randomUUID() }
+        const { file, staged } = this.deletionPaths(root, relative, payload.token)
+        const key = pathKey(file)
+        if (reserved.has(key)) continue
+        reserved.add(key)
+        const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+        if (!stat) continue
+        if (!stat.isFile()) throw new Error('只能删除普通文件。')
+        const operation = this.beginOperation('restore-deleted-file', payload)
+        moves.push({ operation, payload })
+        try { fs.renameSync(file, staged) }
+        catch (error) {
+          if (isBusyFileError(error)) throw new Error('文件正在使用中，请关闭相关程序后重试')
+          throw error
+        }
+      }
+      this.atomic((files, dirs) => {
+        action(files, dirs)
+        const commit = this.db.prepare("UPDATE pending_operations SET kind='cleanup-deleted-file' WHERE id=?")
+        for (const { operation } of moves) commit.run(operation)
+      })
+    } catch (error) {
+      settle('restore-deleted-file')
+      throw error
+    }
+    settle('cleanup-deleted-file')
   }
   private resolveOutputDeletionPlan(input: { outputId: string; versionId?: string }) {
     const data = z.object({ outputId: id, versionId: id.optional() }).parse(input)
@@ -1023,30 +1075,25 @@ export class WorkPackService {
     if (!targetVersion && (data.versionId || allVersions.length > 0)) {
       throw new Error('找不到指定的产出版本，请刷新后重试')
     }
+    if (targetVersion && this.mapVersionStatus(targetVersion.source) !== 'confirmed') {
+      throw new Error('请先核对该版本的原件。')
+    }
+    this.assertNoDrafts([], output.id)
     const remainingVisible = allVersions.filter(
       v => v.id !== targetVersion?.id && v.source !== 'deleted' && v.source !== 'missing_confirmed'
     )
     if (!remainingVisible.length) {
-      return { kind: 'complete' as const, output, item, event, project, allVersions, targetVersion, remainingVisible }
+      return { kind: 'complete' as const, output, item, event, project, allVersions, targetVersion }
     }
     if (targetVersion && Number(targetVersion.version) !== Number(output.current_version)) {
-      return { kind: 'historical' as const, output, item, event, project, allVersions, targetVersion, remainingVisible }
+      return { kind: 'historical' as const, output, item, event, project, targetVersion }
     }
     const prev = remainingVisible[0]
-    const prevStatus = this.mapVersionStatus(prev.source)
-    let prevNeedsGitRestore = false
-    if (prev.git_commit && prevStatus === 'confirmed') {
-      const projectFolder = this.resolveProjectFolderIfPresent(project)
-      const hasPrevDiskFile = Boolean(
-        projectFolder &&
-        prev.path &&
-        (() => {
-          try { return present(inside(projectFolder, String(prev.path))) } catch { return false }
-        })()
-      )
-      prevNeedsGitRestore = !hasPrevDiskFile
-    }
-    return { kind: 'promote' as const, output, item, event, project, allVersions, targetVersion: targetVersion!, prev, prevNeedsGitRestore, remainingVisible }
+    if (this.mapVersionStatus(prev.source) !== 'confirmed' || !prev.sha256) throw new Error('请先核对上一版本的原件。')
+    const file = prev.path && inside(this.root(project), prev.path)
+    const prevFile = file && present(file) ? String(file) : undefined
+    if (!prevFile && !prev.git_commit) throw new Error('找不到上一版本的原件，请先重新定位。')
+    return { kind: 'promote' as const, output, item, event, project, targetVersion: targetVersion!, prev, prevFile }
   }
   private deleteOutputCompletely(plan: Extract<ReturnType<WorkPackService['resolveOutputDeletionPlan']>, { kind: 'complete' }>) {
     const projectFolder = this.resolveProjectFolderIfPresent(plan.project)
@@ -1060,29 +1107,16 @@ export class WorkPackService {
       const att = this.db.prepare('SELECT path FROM attachments WHERE id=?').get(attId) as { path: string } | undefined
       if (att) candidatePaths.push(att.path)
     }
-    if (projectFolder) {
-      const reserved = this.reservedProjectPaths(plan.project.id, projectFolder, {
-        outputId: plan.output.id,
-        attachmentIds
-      })
-      this.unlinkUnsharedProjectPaths(projectFolder, candidatePaths, reserved)
-    }
-    const attachmentList = [...attachmentIds]
-    const drafts = this.collectEditSessionDraftsByOutput(plan.output.id, attachmentList, projectFolder)
-    this.db.transaction(() => {
-      this.db.prepare(`DELETE FROM edit_sessions WHERE output_id=? OR (source_kind='output' AND source_id=?)`).run(plan.output.id, plan.output.id)
-      for (const attId of attachmentList) {
-        this.db.prepare(`DELETE FROM edit_sessions WHERE source_kind='attachment' AND source_id=?`).run(attId)
-      }
+    this.assertNoDrafts(attachmentIds)
+    this.withStagedDeletion(plan.project.id, projectFolder, candidatePaths, { entireOutputId: plan.output.id, attachmentIds }, () => {
       this.db.prepare('DELETE FROM output_versions WHERE output_id=?').run(plan.output.id)
       this.db.prepare('DELETE FROM outputs WHERE id=?').run(plan.output.id)
-      for (const attId of attachmentList) {
+      for (const attId of attachmentIds) {
         this.db.prepare('DELETE FROM attachments WHERE id=?').run(attId)
       }
       this.resetPrepTaskIfNoAttachments(plan.output.item_id)
-    })()
+    })
     if (projectFolder) {
-      this.removeDraftDirectories(projectFolder, drafts)
       this.pruneEmptyEventDirs(projectFolder, { id: String(plan.event.id), date: String(plan.event.date) }, String(plan.item.id))
     }
   }
@@ -1090,26 +1124,19 @@ export class WorkPackService {
     const projectFolder = this.resolveProjectFolderIfPresent(plan.project)
     const attId = plan.targetVersion.attachment_id ? String(plan.targetVersion.attachment_id) : null
     const attRow = attId ? this.db.prepare('SELECT id, path FROM attachments WHERE id=?').get(attId) as Row | undefined : undefined
-    if (projectFolder) {
-      const reserved = this.reservedProjectPaths(plan.project.id, projectFolder, {
-        versionId: plan.targetVersion.id,
-        ...(attId ? { attachmentId: attId } : {})
-      })
-      this.unlinkUnsharedProjectPaths(projectFolder, [plan.targetVersion.path, attRow?.path], reserved)
-    }
-    const drafts = attId ? this.collectEditSessionDraftsByAttachment([attId], projectFolder) : []
-    this.db.transaction(() => {
+    if (attId) this.assertNoDrafts([attId])
+    this.withStagedDeletion(plan.project.id, projectFolder, [plan.targetVersion.path, attRow?.path], {
+      versionId: plan.targetVersion.id, attachmentId: attId ?? undefined
+    }, () => {
       this.db.prepare(`UPDATE output_versions
         SET source='deleted', attachment_id=NULL, path='', git_commit=NULL, git_name=NULL
         WHERE id=?`).run(plan.targetVersion.id)
       if (attId) {
-        this.db.prepare(`DELETE FROM edit_sessions WHERE source_kind='attachment' AND source_id=?`).run(attId)
         this.db.prepare('DELETE FROM attachments WHERE id=?').run(attId)
       }
       this.resetPrepTaskIfNoAttachments(plan.output.item_id)
-    })()
+    })
     if (projectFolder) {
-      this.removeDraftDirectories(projectFolder, drafts)
       this.pruneEmptyEventDirs(projectFolder, { id: String(plan.event.id), date: String(plan.event.date) }, String(plan.item.id))
     }
   }
@@ -1117,10 +1144,7 @@ export class WorkPackService {
     plan: Extract<ReturnType<WorkPackService['resolveOutputDeletionPlan']>, { kind: 'promote' }>,
     stagedPrevFile?: string
   ) {
-    if (plan.prevNeedsGitRestore && (!stagedPrevFile || !present(stagedPrevFile))) {
-      throw new Error('缺少历史版本恢复文件，请重试')
-    }
-    const projectFolder = plan.prevNeedsGitRestore ? this.root(plan.project) : this.resolveProjectFolderIfPresent(plan.project)
+    const projectFolder = this.root(plan.project)
     const rawTargetAttId = plan.targetVersion.attachment_id ? String(plan.targetVersion.attachment_id) : null
     const deletableAttId = rawTargetAttId && rawTargetAttId !== plan.prev.attachment_id ? rawTargetAttId : null
     const attRow = deletableAttId ? this.db.prepare('SELECT id, path FROM attachments WHERE id=?').get(deletableAttId) as Row | undefined : undefined
@@ -1129,17 +1153,14 @@ export class WorkPackService {
       versionId: String(plan.targetVersion.id),
       ...(deletableAttId ? { attachmentId: deletableAttId } : {})
     }
-    if (projectFolder) {
-      const reserved = this.reservedProjectPaths(plan.project.id, projectFolder, exclude)
-      this.unlinkUnsharedProjectPaths(projectFolder, [plan.output.path, plan.targetVersion.path, attRow?.path], reserved)
-    }
-    const drafts = this.collectEditSessionDraftsByOutput(plan.output.id, deletableAttId ? [deletableAttId] : [], projectFolder)
-    this.atomic((files, dirs) => {
+    if (deletableAttId) this.assertNoDrafts([deletableAttId])
+    const paths = [plan.output.path, plan.targetVersion.path, attRow?.path]
+    this.withStagedDeletion(plan.project.id, projectFolder, paths, exclude, (files, dirs) => {
       const now = new Date().toISOString()
       let prevAttId = plan.prev.attachment_id ? String(plan.prev.attachment_id) : null
       let prevFileName = String(plan.prev.file_name || plan.prev.git_name || plan.output.file_name)
       let prevRelPath = String(plan.prev.path || '')
-      if (plan.prevNeedsGitRestore && stagedPrevFile && projectFolder) {
+      if (stagedPrevFile) {
         const targetDir = this.mkdir(projectFolder, path.join('事项', `${plan.event.date}_${plan.event.id}`, plan.item.id), dirs)
         const preferredName = safeFileName(String(plan.prev.file_name || plan.prev.git_name))
         const copied = this.copy(
@@ -1155,14 +1176,10 @@ export class WorkPackService {
         this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(prevAttId, plan.item.id, prevFileName, prevRelPath, now)
         this.db.prepare('UPDATE output_versions SET attachment_id=?, file_name=?, path=? WHERE id=?')
           .run(prevAttId, prevFileName, prevRelPath, plan.prev.id)
-      } else if (!prevAttId && prevRelPath && projectFolder) {
-        let onDisk = false
-        try { onDisk = present(inside(projectFolder, prevRelPath)) } catch { onDisk = false }
-        if (onDisk) {
-          prevAttId = randomUUID()
-          this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(prevAttId, plan.item.id, prevFileName, prevRelPath, now)
-          this.db.prepare('UPDATE output_versions SET attachment_id=? WHERE id=?').run(prevAttId, plan.prev.id)
-        }
+      } else if (!prevAttId) {
+        prevAttId = randomUUID()
+        this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(prevAttId, plan.item.id, prevFileName, prevRelPath, now)
+        this.db.prepare('UPDATE output_versions SET attachment_id=? WHERE id=?').run(prevAttId, plan.prev.id)
       }
       this.db.prepare(`UPDATE output_versions
         SET source='deleted', attachment_id=NULL, path='', git_commit=NULL, git_name=NULL
@@ -1181,17 +1198,12 @@ export class WorkPackService {
           Number(plan.output.current_version)
         )
       if (!update.changes) throw new Error('当前版本已变化，请刷新后重试。')
-      this.db.prepare(`DELETE FROM edit_sessions WHERE output_id=? OR (source_kind='output' AND source_id=?)`).run(plan.output.id, plan.output.id)
       if (deletableAttId) {
-        this.db.prepare(`DELETE FROM edit_sessions WHERE source_kind='attachment' AND source_id=?`).run(deletableAttId)
         this.db.prepare('DELETE FROM attachments WHERE id=?').run(deletableAttId)
       }
       this.resetPrepTaskIfNoAttachments(plan.output.item_id)
     })
-    if (projectFolder) {
-      this.removeDraftDirectories(projectFolder, drafts)
-      this.pruneEmptyEventDirs(projectFolder, { id: String(plan.event.id), date: String(plan.event.date) }, String(plan.item.id))
-    }
+    this.pruneEmptyEventDirs(projectFolder, { id: String(plan.event.id), date: String(plan.event.date) }, String(plan.item.id))
   }
   saveLibraryCategory(input: unknown) {
     const data = z.object({ id: id.optional(), name }).parse(input)
@@ -1384,30 +1396,6 @@ export class WorkPackService {
       const itemDir = inside(eventDir, itemId)
       if (itemDir !== eventDir && folderPresent(itemDir)) fs.rmdirSync(itemDir)
     } catch { /* Keep non-empty or already removed directories. */ }
-  }
-  private resolveDraftEntries(rows: Row[], projectFolder: string | null) {
-    const entries: Array<{ dir: string; file: string }> = []
-    if (!projectFolder) return entries
-    const editingRoot = inside(projectFolder, path.join('.workpack', 'editing'))
-    for (const row of rows) {
-      try {
-        const draftFile = inside(projectFolder, String(row.draft_path))
-        const draftDir = path.dirname(draftFile)
-        if (isSameOrInside(draftDir, editingRoot) && draftDir !== editingRoot) entries.push({ dir: draftDir, file: draftFile })
-      } catch { /* ignore invalid paths */ }
-    }
-    return entries
-  }
-  private collectEditSessionDraftsByAttachment(attachmentIds: string[], projectFolder: string | null) {
-    const rows: Row[] = []
-    for (const attachmentId of new Set(attachmentIds.filter(Boolean))) {
-      rows.push(...(this.db.prepare(`SELECT draft_path FROM edit_sessions WHERE source_kind='attachment' AND source_id=?`).all(attachmentId) as Row[]))
-    }
-    return this.resolveDraftEntries(rows, projectFolder)
-  }
-  private collectEditSessionDraftsByOutput(outputId: string, attachmentIds: string[], projectFolder: string | null) {
-    const rows = this.db.prepare(`SELECT draft_path FROM edit_sessions WHERE output_id=? OR (source_kind='output' AND source_id=?)`).all(outputId, outputId) as Row[]
-    return [...this.resolveDraftEntries(rows, projectFolder), ...this.collectEditSessionDraftsByAttachment(attachmentIds, projectFolder)]
   }
   queueDraftCleanup(projectRoot: string, draftDir: string, draftFile?: string) {
     const payload: Record<string, string> = { root: projectRoot, draftDir }

@@ -10,6 +10,7 @@ export interface OutputLibraryRow {
   eventName: string
   currentVersion: number
   currentVersionLabel?: string
+  canDelete?: boolean
 }
 
 export interface OutputLibraryFilters {

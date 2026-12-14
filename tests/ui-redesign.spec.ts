@@ -404,8 +404,13 @@ test('legacy multi-file menus stay open while scrolling and keep keyboard focus'
   await expect(page.locator('.library-asset')).toHaveCount(files.length)
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
   const trigger = page.getByRole('button', { name: '签收单操作' })
+  // Simulate a short menu growing after editor detection, independent of installed editors.
+  const initialSize = await page.addStyleTag({ content: '.action-menu-panel { max-height: 90px }' })
   await trigger.click()
   const panel = page.locator('.action-menu-panel')
+  await expect(panel).toHaveCSS('max-height', '90px')
+  await initialSize.evaluate(style => { style.parentNode?.removeChild(style) })
+  await expect(panel).toBeInViewport({ ratio: 1 })
   await panel.evaluate(element => { element.scrollTop = element.scrollHeight })
   await expect(panel).toBeVisible()
   await page.keyboard.press('End'); await expect(panel.getByRole('button', { name: '删除模板', exact: true })).toBeFocused()

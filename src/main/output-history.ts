@@ -86,17 +86,21 @@ export class OutputHistory {
 
   async deleteVersion(input: { outputId: string; versionId?: string }) {
     const initial = this.service.prepareDeleteOutputVersion(input)
+    const target = { outputId: input.outputId, versionId: initial.versionId }
     return this.serial(initial.projectId, async () => {
-      const plan = this.service.prepareDeleteOutputVersion(input)
-      if (plan.kind === 'promote' && plan.prevNeedsGitRestore && plan.prevVersionId) {
-        const saved = this.service.savedOutputVersion(plan.prevVersionId)
-        const { store } = await this.repository(plan.projectId)
-        await this.withVerifiedCopy(saved.target, saved.name, async staged => {
-          this.service.applyDeleteOutputVersion({ ...input, stagedPrevFile: staged })
-        }, store)
-        return
+      const { previous, projectId } = this.service.prepareDeleteOutputVersion(target)
+      if (!previous) return this.service.applyDeleteOutputVersion(target)
+      const apply = (file: string, fingerprint: string | null) => this.service.applyDeleteOutputVersion({
+        ...target, verified: { id: previous.id, sha256: previous.sha256, file, fingerprint, fromArchive: !previous.file }
+      })
+      if (previous.file) {
+        const before = fileFingerprint(previous.file)
+        if (await sha256File(previous.file) !== previous.sha256) throw new Error('上一版本的文件内容与记录不一致，请先重新定位原件。')
+        return apply(previous.file, before)
       }
-      this.service.applyDeleteOutputVersion(input)
+      const saved = this.service.savedOutputVersion(previous.id)
+      const { store } = await this.repository(projectId)
+      await this.withVerifiedCopy(saved.target, saved.name, async staged => apply(staged, fileFingerprint(staged)), store)
     })
   }
 

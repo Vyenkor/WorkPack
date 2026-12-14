@@ -160,6 +160,7 @@ const outputLibraryRows = computed<OutputLibraryRow[]>(() => {
     const project = projects.get(output.projectId)
     const event = project?.events.find(entry => entry.id === output.eventId)
     if (!project || !event) return []
+    const current = output.versions.find(version => version.version === output.currentVersion)
     return [{
       id: output.id,
       name: output.name,
@@ -169,7 +170,8 @@ const outputLibraryRows = computed<OutputLibraryRow[]>(() => {
       eventId: event.id,
       eventName: event.name,
       currentVersion: output.currentVersion,
-      currentVersionLabel: output.versions.find(version => version.version === output.currentVersion)?.label ?? ''
+      currentVersionLabel: current?.label ?? '',
+      canDelete: !current || current.status === 'confirmed'
     }]
   })
 })
@@ -715,7 +717,7 @@ async function deleteOutputVersion(input: { outputId: string; versionId?: string
     ? `确定删除产出文件「${input.name}」（${input.versionLabel}）？本地文件与版本记录将一并删除，删除后在产出文件和事项中都不再显示。`
     : input.isCurrent
       ? `确定删除产出文件「${input.name}」的当前版本（${input.versionLabel}）？本地文件将一并删除，并自动恢复上一版本作为当前版本。`
-      : `确定删除产出文件「${input.name}」的历史版本（${input.versionLabel}）？删除后将不再显示。`
+      : `确定删除产出文件「${input.name}」的历史版本（${input.versionLabel}）？删除后将不再显示。若有单独保存的本地文件，也会一并删除。`
   if (!window.confirm(promptText)) return
   await run(() => window.workpack.deleteOutputVersion({ outputId: input.outputId, versionId: input.versionId }), '已删除附件')
 }

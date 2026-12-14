@@ -268,7 +268,7 @@ function canRestore(row: ChecklistFileRow) {
 }
 
 function canDeleteRow(row: ChecklistFileRow) {
-  return Boolean(row.file || row.info)
+  return row.info ? row.info.version.status === 'confirmed' : Boolean(row.file)
 }
 
 function deleteRow(row: ChecklistFileRow) {

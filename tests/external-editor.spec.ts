@@ -922,9 +922,24 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   await historyBanner.getByRole('button', { name: '关联为 Version 1', exact: true }).click()
   await expect(historyBanner).toHaveCount(0)
 
+  // A link inferred during an older upgrade must be confirmed or revoked before deletion.
+  execFileSync(electronExecutable, ['-e', `
+    const db = new (require('better-sqlite3'))(${JSON.stringify(dbPath)});
+    db.exec("UPDATE output_versions SET source='unverified_legacy' WHERE version=1");
+    db.close();
+  `], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } })
+  await page.reload()
+  await reopenedNav.getByRole('button', { name: '项目', exact: true }).click()
+  await page.locator('.project-card-main', { hasText: '旧库升级项目E' }).click()
+  await page.getByRole('button', { name: /方案评审/ }).first().click()
+  await expect(historyBanner).toContainText('待核对 Version 1')
   const wrongLinkedRow = reopenedDrawer.locator('.document-attachment', { hasText: 'Version 1' })
   await wrongLinkedRow.getByRole('button', { name: /附件操作$/ }).click()
-  await reopenedDrawer.getByRole('button', { name: '撤回历史版本关联', exact: true }).click()
+  await expect(wrongLinkedRow.locator('.action-menu-panel')).toBeVisible()
+  await expect(wrongLinkedRow.getByRole('button', { name: '删除附件' })).toHaveCount(0)
+  const unlink = wrongLinkedRow.getByRole('button', { name: '撤回历史版本关联', exact: true })
+  await expect(unlink).toBeInViewport({ ratio: 1 })
+  await unlink.click()
   await expect(historyBanner).toBeVisible()
   await expect(historyBanner).toContainText('待确认 Version 1')
 
@@ -1365,6 +1380,7 @@ test('supports 用模板编辑 per template on multi-template events and 删除�
   })
   await archivedV1Row.locator('.action-menu-panel').getByRole('button', { name: '删除附件', exact: true }).click()
   expect(historicalPrompt).toContain('历史版本')
+  expect(historicalPrompt).toContain('本地文件')
   await expect(archivedV1Row).toHaveCount(0)
   await expect(v2Row).toBeVisible()
 

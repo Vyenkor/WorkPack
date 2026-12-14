@@ -79,7 +79,7 @@ function clearFilters() {
                 <button @click="emit('editNewVersion', row)"><UiIcon name="edit" />编辑新版本</button>
                 <button @click="emit('locate', row)"><UiIcon name="event" />查看事项</button>
                 <hr>
-                <button class="danger" @click="emit('delete', row)">删除附件</button>
+                <button v-if="row.canDelete" class="danger" @click="emit('delete', row)">删除附件</button>
               </ActionMenu>
             </div>
           </td>

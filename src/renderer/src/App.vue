@@ -7,7 +7,7 @@ import OutputLibraryPanel from './components/OutputLibraryPanel.vue'
 import UiIcon from './components/UiIcon.vue'
 import workpackLogo from './assets/workpack-logo.png'
 import polyformLogo from './assets/polyform-logo.png'
-import { defaultOutputLibraryFilters, type OutputLibraryRow } from './output-library'
+import { canDeleteOutputVersion, defaultOutputLibraryFilters, type OutputLibraryRow } from './output-library'
 import { LICENSE_INFO } from './license'
 import {
   formatOutputVersion,
@@ -171,7 +171,7 @@ const outputLibraryRows = computed<OutputLibraryRow[]>(() => {
       eventName: event.name,
       currentVersion: output.currentVersion,
       currentVersionLabel: current?.label ?? '',
-      canDelete: !current || current.status === 'confirmed'
+      canDelete: canDeleteOutputVersion(output, current)
     }]
   })
 })

@@ -1735,6 +1735,36 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     return { outputId, v1, v2, original, current: service.outputPath(outputId) }
   }
 
+  it.each(['upgrade', 'unlink'])('protects an unassigned original after %s until the history is resolved', async scenario => {
+    const manager = legacyManager(new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const { outputId, v1, original } = await createTwoVersions(manager)
+      if (scenario === 'upgrade') {
+        service.db.prepare('DELETE FROM output_versions WHERE id=?').run(v1.id)
+      } else {
+        service.db.prepare("UPDATE output_versions SET source='unverified_legacy' WHERE id=?").run(v1.id)
+        service.resolveOutputVersion({ action: 'unlink', versionId: v1.id })
+      }
+      const attachmentId = v1.attachmentId!
+      expect(service.outputVersionForAttachment(attachmentId)).toBeNull()
+      expect(service.listOutputs()[0].pendingVersions).toEqual([1])
+      await expect(manager.deleteAttachment(attachmentId)).rejects.toThrow(/确认.*历史版本/)
+      expect(fs.readFileSync(original, 'utf8')).toBe('first')
+      expect(service.db.prepare('SELECT id FROM attachments WHERE id=?').get(attachmentId)).toBeTruthy()
+      expect(service.db.prepare('SELECT * FROM pending_operations').all()).toEqual([])
+
+      if (scenario === 'upgrade') {
+        service.resolveOutputVersion({ action: 'dismiss', outputId, version: 1 })
+      } else {
+        // A genuinely missing file still allows removal of the stale attachment record.
+        fs.unlinkSync(original)
+      }
+      await manager.deleteAttachment(attachmentId)
+      expect(fs.existsSync(original)).toBe(false)
+      expect(service.db.prepare('SELECT id FROM attachments WHERE id=?').get(attachmentId)).toBeUndefined()
+    } finally { manager.close() }
+  })
+
   it('recovers an interrupted same-name promotion without deleting an external edit', async () => {
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
     try {

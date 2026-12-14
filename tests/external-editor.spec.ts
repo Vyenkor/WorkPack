@@ -943,11 +943,35 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   await expect(historyBanner).toBeVisible()
   await expect(historyBanner).toContainText('待确认 Version 1')
 
+  // Neither the candidate attachment nor the current version can be deleted across a gap.
+  const currentRow = reopenedDrawer.locator('.document-attachment', { hasText: 'Version 2' })
+  for (const row of [unconfirmedV1Row, currentRow]) {
+    await row.getByRole('button', { name: /附件操作$/ }).click()
+    const menu = row.locator('.action-menu-panel')
+    await expect(menu).toBeVisible()
+    await expect(menu.getByRole('button', { name: '删除附件' })).toHaveCount(0)
+    await expect(menu.locator('hr:last-child')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+  }
+  await reopenedDrawer.getByRole('button', { name: '返回事项' }).click()
+  await reopenedNav.getByRole('button', { name: '文件库', exact: true }).click()
+  await page.getByRole('tab', { name: '产出文件', exact: true }).click()
+  const libraryRow = page.locator('.output-library-table tbody tr')
+  await libraryRow.getByRole('button', { name: /操作$/ }).click()
+  const menu = libraryRow.locator('.action-menu-panel')
+  await expect(menu).toBeVisible()
+  await expect(menu.getByRole('button', { name: '删除附件' })).toHaveCount(0)
+  await expect(menu.locator('hr')).toHaveCount(0)
+  await menu.getByRole('button', { name: '查看事项', exact: true }).click()
+
   // Now link the real V1 attachment -> banner clears and real Version 1 appears under 产出文件.
   await historyBanner.getByRole('combobox', { name: '选择 Version 1 对应的附件' }).selectOption(v1AttId)
   await historyBanner.getByRole('button', { name: '关联为 Version 1', exact: true }).click()
   await expect(historyBanner).toHaveCount(0)
   await expect(reopenedDrawer.locator('.document-attachment', { hasText: 'Version 1' })).toContainText(v1AttName)
+  await currentRow.getByRole('button', { name: /附件操作$/ }).click()
+  await expect(currentRow.getByRole('button', { name: '删除附件' })).toBeVisible()
+  await page.keyboard.press('Escape')
   await expect(reopenedDrawer.locator('.document-attachment', { hasText: 'Version 2' })).toHaveCount(1)
 })
 

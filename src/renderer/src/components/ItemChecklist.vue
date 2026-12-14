@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref } from 'vue'
 import { formatOutputVersion, type DetectedEditor, type EditSession, type Item, type OutputVersion, type ProjectOutput, type ResolveOutputVersionInput, type Template } from '../../../shared/model'
+import { canDeleteOutputVersion } from '../output-library'
 import UiIcon from './UiIcon.vue'
 import ActionMenu from './ActionMenu.vue'
 
@@ -267,8 +268,9 @@ function canRestore(row: ChecklistFileRow) {
   return canExport(row) && (!row.info?.isCurrent || !row.exists || row.contentMismatch)
 }
 
-function canDeleteRow(row: ChecklistFileRow) {
-  return row.info ? row.info.version.status === 'confirmed' : Boolean(row.file)
+function canDeleteRow(row: ChecklistFileRow, itemId: string) {
+  if (row.info) return canDeleteOutputVersion(row.info.output, row.info.version)
+  return Boolean(row.file && (!row.exists || !itemHasPendingHistory(itemId)))
 }
 
 function deleteRow(row: ChecklistFileRow) {
@@ -291,7 +293,7 @@ function deleteRow(row: ChecklistFileRow) {
 }
 
 function hasRowMenuSecondaryActions(row: ChecklistFileRow, itemId: string) {
-  return Boolean(canExport(row) || row.info?.version.reversible || canRelocateRow(row, itemId) || canDeleteRow(row))
+  return Boolean(canExport(row) || row.info?.version.reversible || canRelocateRow(row, itemId) || canDeleteRow(row, itemId))
 }
 
 function hasRowMenu(row: ChecklistFileRow, itemId: string) {
@@ -516,7 +518,7 @@ function toggle(id: string, event: Event) {
                 <button v-if="row.info && canRestore(row)" @click="emit('restoreOutputVersion', row.info.version)">恢复为新版本</button>
                 <button v-if="row.info?.version.reversible" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: row.info.version.id })">撤回历史版本关联</button>
                 <button v-if="canRelocateRow(row, item.id)" @click="relocateRow(row)">重新定位</button>
-                <button v-if="canDeleteRow(row)" class="danger" @click="deleteRow(row)">删除附件</button>
+                <button v-if="canDeleteRow(row, item.id)" class="danger" @click="deleteRow(row)">删除附件</button>
               </ActionMenu>
             </div>
             <div v-if="group.id === 'attachments' && !group.rows.length" class="document-attachment">

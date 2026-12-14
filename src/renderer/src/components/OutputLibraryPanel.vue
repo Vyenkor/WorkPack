@@ -78,8 +78,10 @@ function clearFilters() {
               <ActionMenu :label="`${row.name}操作`" :disabled="busy">
                 <button @click="emit('editNewVersion', row)"><UiIcon name="edit" />编辑新版本</button>
                 <button @click="emit('locate', row)"><UiIcon name="event" />查看事项</button>
-                <hr>
-                <button v-if="row.canDelete" class="danger" @click="emit('delete', row)">删除附件</button>
+                <template v-if="row.canDelete">
+                  <hr>
+                  <button class="danger" @click="emit('delete', row)">删除附件</button>
+                </template>
               </ActionMenu>
             </div>
           </td>

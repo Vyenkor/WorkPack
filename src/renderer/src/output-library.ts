@@ -1,4 +1,14 @@
-import type { Project } from '../../shared/model'
+import type { OutputVersion, Project, ProjectOutput } from '../../shared/model'
+
+export function canDeleteOutputVersion(output: ProjectOutput, version: OutputVersion | undefined) {
+  if (version && version.status !== 'confirmed') return false
+  if (version && version.version !== output.currentVersion) return true
+  if (output.pendingVersions.length) return false
+  const previous = output.versions.filter(v =>
+    v.version < output.currentVersion && v.status !== 'missing' && v.status !== 'deleted'
+  ).at(-1)
+  return previous?.status !== 'unverified'
+}
 
 export interface OutputLibraryRow {
   id: string

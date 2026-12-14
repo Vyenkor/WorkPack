@@ -971,7 +971,12 @@ export class WorkPackService {
       throw new Error('请从产出版本列表删除该文件。')
     }
     this.assertNoDrafts([value])
-    this.withStagedDeletion(project.id, projectFolder, [attachment.path], { attachmentId: value }, () => {
+    const pending = this.itemHasPendingOutputHistory(attachment.item_id)
+    if (pending && projectFolder && fs.lstatSync(inside(projectFolder, attachment.path), { throwIfNoEntry: false })) {
+      throw new Error('请先确认此文件项的历史版本，再删除附件。')
+    }
+    // A missing attachment may reappear between checks. Only remove its record while history is pending.
+    this.withStagedDeletion(project.id, projectFolder, pending ? [] : [attachment.path], { attachmentId: value }, () => {
       this.db.prepare('DELETE FROM attachments WHERE id=?').run(attachment.id)
       this.resetPrepTaskIfNoAttachments(attachment.item_id)
     })

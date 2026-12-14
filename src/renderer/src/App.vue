@@ -88,6 +88,17 @@ async function openExternalLink(kind: ExternalLinkKind) {
 }
 const releaseHistory = [
   {
+    version: 'v0.4.0',
+    date: '2026年12月13日',
+    summary: '外部编辑、版本历史与导出',
+    items: [
+      '用 Word、WPS 或 ONLYOFFICE 编辑草稿，保存到项目后保留模板原件。',
+      '文件库新增「产出文件」，支持按项目、客户或事项筛选。',
+      '选择「导出此版本」可另存一份副本，当前文件和历史记录保持不变。',
+      '最新版保留在事项文件夹。历史版本可以只读查看、接着编辑或「恢复为新版本」。'
+    ]
+  },
+  {
     version: 'v0.3.1',
     date: '2026年11月8日',
     summary: '迁移重试与本机记录容错',
@@ -1192,25 +1203,25 @@ onBeforeUnmount(() => {
           <section class="news-section whats-new" aria-label="本次更新">
             <div class="news-section-head">
               <h3>本次更新</h3>
-              <time datetime="2026-12-13">v0.4.0 · 2026年12月13日</time>
+              <time datetime="2026-12-14">v0.5.0 · 2026年12月14日</time>
             </div>
             <div class="news-card">
               <ul>
                 <li>
-                  <strong>用熟悉的编辑器写草稿</strong>
-                  <p>在事项里选择「用模板编辑」，用 Word、WPS 或 ONLYOFFICE 修改草稿。保存并关闭文档后，点「保存到项目」，模板原件保持不变。</p>
+                  <strong>给版本起个好记的名字</strong>
+                  <p>点版本标签，把 Version 2 改成「客户确认稿」。清空标签就能恢复默认编号，文件名保持不变。</p>
                 </li>
                 <li>
-                  <strong>从文件库找回项目文档</strong>
-                  <p>在「产出文件」中按项目、客户或事项筛选文档，查看当前版本，或回到对应事项继续编辑。</p>
+                  <strong>模板、附件和产出分开看</strong>
+                  <p>勾选模板后，点「用模板编辑」生成草稿。核对文件用「只读打开」，修改附件用「编辑副本」。</p>
                 </li>
                 <li>
-                  <strong>单独导出任一版</strong>
-                  <p>打开版本旁的「···」，选择「导出此版本」。副本默认带版本号，当前文件和历史记录都保持不变。</p>
+                  <strong>删除附件会一并删除项目中的文件</strong>
+                  <p>其他记录仍在使用的文件会保留。删除当前版本前，WorkPack 会先核对上一版。还有草稿或待确认的历史版本时，请先处理。</p>
                 </li>
                 <li>
-                  <strong>从旧稿继续改，或直接恢复</strong>
-                  <p>最新版保留在事项文件夹，历史版本保存在项目内。旧稿可以只读查看、接着编辑，或「恢复为新版本」，中间各版都会保留。</p>
+                  <strong>在当前页面打开设置和许可说明</strong>
+                  <p>点「我的工作空间」调整存储位置和文档编辑器，或查看中英文许可说明。关闭弹窗即可回到原来的页面。</p>
                 </li>
               </ul>
             </div>

@@ -124,27 +124,31 @@ export async function flipRows<T>(container: HTMLElement | null, update: () => T
   return result
 }
 
-function scrollParent(element: HTMLElement) {
+function scrollableAncestors(element: HTMLElement) {
+  const ancestors: HTMLElement[] = []
   for (let parent = element.parentElement; parent; parent = parent.parentElement) {
     const style = getComputedStyle(parent)
-    if (/(auto|scroll)/.test(style.overflowY)) return parent
+    if (/(auto|scroll|overlay)/.test(`${style.overflowX} ${style.overflowY}`)) ancestors.push(parent)
   }
-  return null
+  return ancestors
 }
 
-/** True when bringing `row` into view would not push `focused` out of the same scroller. */
-function scrollKeepsFocusVisible(row: HTMLElement, focused: HTMLElement) {
-  const scroller = scrollParent(row)
-  if (!scroller || !scroller.contains(focused) || focused === row || row.contains(focused)) return true
-  const view = scroller.getBoundingClientRect()
-  const rowBox = row.getBoundingClientRect()
-  const focusBox = focused.getBoundingClientRect()
-  const delta = rowBox.top < view.top ? rowBox.top - view.top : rowBox.bottom > view.bottom ? rowBox.bottom - view.bottom : 0
-  return focusBox.top - delta >= view.top - 1 && focusBox.bottom - delta <= view.bottom + 1
+/** True when `scrollIntoView` on `row` would leave `keep` inside every scroller it shares with the row. */
+function scrollKeepsVisible(row: HTMLElement, keep: HTMLElement) {
+  if (keep === row || row.contains(keep)) return true
+  for (const scroller of scrollableAncestors(row)) {
+    if (!scroller.contains(keep)) continue
+    const view = scroller.getBoundingClientRect()
+    const rowBox = row.getBoundingClientRect()
+    const keepBox = keep.getBoundingClientRect()
+    const delta = rowBox.top < view.top ? rowBox.top - view.top : rowBox.bottom > view.bottom ? rowBox.bottom - view.bottom : 0
+    if (keepBox.top - delta < view.top - 1 || keepBox.bottom - delta > view.bottom + 1) return false
+  }
+  return true
 }
 
 /** After `update`, scrolls to keyed rows that did not exist before and tints them `primary-soft` for 1.2s. */
-export async function highlightAddedRows<T>(container: HTMLElement | null, update: () => Promise<T>) {
+export async function highlightAddedRows<T>(container: HTMLElement | null, update: () => Promise<T>, keep?: HTMLElement | null) {
   if (!container || !enabled.value) return update()
   // An item may appear in the drawer and in the pending list behind it.
   const rows = () => Array.from(container.querySelectorAll<HTMLElement>('[data-flip-key]'))
@@ -154,9 +158,9 @@ export async function highlightAddedRows<T>(container: HTMLElement | null, updat
   if (!container.isConnected) return result
   const added = rows().filter(row => !before.has(row.dataset.flipKey))
   if (!enabled.value || !added.length) return result
-  // The control that opened the form sits above the list. Don't scroll it off screen just to reveal the new row.
-  const focused = document.activeElement
-  if (!(focused instanceof HTMLElement) || scrollKeepsFocusVisible(added[0], focused)) {
+  // While the dialog is still open, focus is on Save. The button that opened it is what comes back next.
+  const anchor = keep?.isConnected ? keep : document.activeElement
+  if (!(anchor instanceof HTMLElement) || scrollKeepsVisible(added[0], anchor)) {
     added[0].scrollIntoView({ block: 'nearest', behavior: pointerMotion() && !reduced.value ? 'smooth' : 'auto' })
   }
   const tint = getComputedStyle(document.documentElement).getPropertyValue('--color-primary-soft')

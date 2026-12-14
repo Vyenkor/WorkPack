@@ -133,6 +133,19 @@ test('menus, modals, drawer and toast animate in and out with motion on', async 
   await page.locator('.modal-card button[type="submit"]').click()
   await expect(drawer.locator('[data-scrolled]')).toContainText('随货附件')
   await expect(page.locator('.pending-row[data-scrolled]')).toHaveCount(0)
+
+  await drawer.locator('.document-card').last().evaluate(card => { card.style.minHeight = '200vh' })
+  const addItem = drawer.getByRole('button', { name: '添加文件项' })
+  const drawerBox = await drawer.boundingBox()
+  await addItem.click()
+  await page.getByRole('textbox', { name: '文件名称' }).fill('屏外附件')
+  await page.locator('.modal-card button[type="submit"]').click()
+  await expect(drawer.locator('.document-card', { hasText: '屏外附件' })).toHaveCount(1)
+  await expect(addItem).toBeFocused()
+  const button = await addItem.boundingBox()
+  expect(button!.y).toBeGreaterThanOrEqual(drawerBox!.y - 1)
+  expect(button!.y + button!.height).toBeLessThanOrEqual(drawerBox!.y + drawerBox!.height + 1)
+  await expect(drawer.locator('[data-scrolled]', { hasText: '屏外附件' })).toHaveCount(0)
 })
 
 test('sidebar icons open on the current page and close when left', async () => {

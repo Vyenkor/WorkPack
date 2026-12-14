@@ -46,7 +46,7 @@ class RendererCopyTest(unittest.TestCase):
 
     def test_error_toast_clears_on_the_next_action(self):
         self.assertIn("function clearToast()", APP)
-        self.assertIn("clearToast()\n  view.value = next", APP)
+        self.assertIn("function go(next: MainView) {\n  clearToast()", APP)
         self.assertIn('@click="requestCloseModal"', APP)
         self.assertNotIn('@click="modal = null"', APP)
         self.assertIn('aria-label="关闭错误提示" @click="dismissError"', APP)

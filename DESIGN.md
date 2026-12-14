@@ -437,32 +437,32 @@ Level 0 为窗口和灰色侧栏，Level 1 为单一浅色工作面板，`rounde
 
 - 加载（P0，已实现）：加载超过 150ms 才显示加载圈，转速 0.8 秒一圈。本机数据不使用骨架屏。
 - 保存中按钮（P0，已实现）：文字淡入淡出并显示 14px 加载圈。
-- 进度条（P1，规划）：宽度变化 `duration-data`，`ease-standard`，百分比数字同步滚动；首次渲染直接显示终值。
-- 状态标签与计数角标（P1，规划）：颜色过渡 200ms；数字变化时新值自下方 `shift-sm` 淡入，`duration-moderate-1`。
-- 提示横幅与弹窗内提示（P1，规划）：高度展开并淡入，`duration-moderate-2`。
-- 复制路径（P1，规划）：复制图标切换为对勾 `duration-fast-2`，1.5 秒后恢复。
-- 编辑中草稿（P2，规划）：状态旁 6px 圆点 2 秒一次淡入淡出循环。
+- 进度条（P1，已实现）：宽度变化 `duration-data`，`ease-standard`，百分比数字同步滚动；首次渲染直接显示终值。
+- 状态标签与计数角标（P1，已实现）：颜色过渡 `duration-moderate-1`；数字变化时新值自下方 `shift-sm` 淡入，`duration-moderate-1`。
+- 提示横幅与弹窗内提示（P1，已实现）：高度展开并淡入，`duration-moderate-2`。
+- 复制路径（P1，已实现）：复制图标切换为对勾 `duration-fast-2`，1.5 秒后恢复。
+- 编辑中草稿（P2，已实现）：状态旁 6px 圆点 2 秒一次淡入淡出循环。
 
-### 页面与布局（P1，规划）
+### 页面与布局（P1，已实现）
 
 - 一级页面切换只做淡入淡出：旧页面 90ms 淡出，新页面 180ms 淡入并上移 `shift-sm`。使用 View Transitions，仅主面板 `.view` 参与，侧栏和顶栏保持静止。
 - 层级跳转（项目列表进入详情，工具栏返回、前进）：按方向平移 `shift-lg` 并淡入淡出，`duration-moderate-2`。键盘触发的跳转直接切换。
-- 侧栏折叠：View Transition 截图动画 240ms，`ease-standard`；底部完整标志与图形标淡入淡出切换。
-- 状态标签栏下划线和分段控件选中块平移，`duration-moderate-2`，`ease-standard`；下方列表只淡入 120ms。
-- 列表：进入页面时前 10 行依次出现，每行间隔 16ms；切换筛选只淡入；新增行高度展开、平滑滚动并以 `primary-soft` 高亮 1.2 秒；删除行淡出收起，后续行 FLIP 上移；切换分组时行 FLIP 移动 240ms。
-- 卡片悬停：阴影过渡至 `workspace-card-shadow-hover` 并上移 1px，`duration-moderate-1`。空状态与错误状态图标自 0.96 放大并淡入。
+- 侧栏折叠：View Transition 截图动画 `duration-slow`，`ease-standard`；底部完整标志与图形标淡入淡出切换。
+- 状态标签栏下划线和分段控件选中块平移，`duration-moderate-2`，`ease-standard`；键盘切换时指示条直接到位。下方列表只淡入 `duration-fast-2`。
+- 列表：进入页面时前 10 行依次出现，每行间隔 16ms；切换筛选只淡入，搜索输入不动画；新增行平滑滚动并以 `primary-soft` 高亮 1.2 秒；删除或切换分组后，仍在列表中的行 FLIP 移动 240ms。
+- 卡片悬停：阴影过渡至 `workspace-card-shadow-hover`，`duration-moderate-1`。行保持原位。空状态与错误状态图标自 0.96 放大并淡入。
 - News 折叠项使用 `::details-content` 与 `interpolate-size` 展开，`duration-moderate-2`。
 
-### 关键时刻（P2，规划）
+### 关键时刻（P2，已实现）
 
 - 共享元素：项目名从列表行过渡为详情标题。
 - 阻止关闭反馈：操作进行中尝试关闭抽屉或弹窗时，水平轻推 4px，`duration-moderate-1`。
 - 资料进度达到 100% 时状态标签切换为已完成并以 300ms 描出对勾，不使用彩带。
-- 设置中提供“界面动效：跟随系统 / 减少 / 关闭”，写入根元素 `data-motion`。
+- 设置中提供“界面动效：跟随系统 / 减少 / 关闭”，写入根元素 `data-motion` 并记在本机。测试模式强制关闭，优先于这项设置。
 
 ### 减少动态效果（已实现）
 
-系统开启“减少动态效果”或根元素 `data-motion="reduce"` 时，移除位移、缩放和依次出现效果，只保留 120ms 以内的淡入淡出；页面加载圈和保存中按钮的加载圈都改为透明度呼吸，不再旋转。根元素 `data-motion="off"` 时所有过渡与动画立即完成，Electron 端到端测试默认使用该模式；录制实机动效时设置环境变量 `WORKPACK_TEST_MOTION=on`。设置页中的动效选项仍为规划。
+系统开启“减少动态效果”或根元素 `data-motion="reduce"` 时，移除位移、缩放和依次出现效果，只保留 120ms 以内的淡入淡出；页面加载圈和保存中按钮的加载圈都改为透明度呼吸，不再旋转。根元素 `data-motion="off"` 时所有过渡与动画立即完成，Electron 端到端测试默认使用该模式；录制实机动效时设置环境变量 `WORKPACK_TEST_MOTION=on`。设置页可以选择跟随系统、减少或关闭，选择记在本机。
 
 ## Content & Copy
 

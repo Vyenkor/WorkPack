@@ -392,6 +392,8 @@ small { font-size: var(--font-body-sm); }
 .editor-option-folder { flex-shrink: 0; font-size: var(--font-caption); font-weight: 500; gap: var(--spacing-xxs); padding: 2px 0; min-height: 24px; }
 .editor-option-folder svg { width: 14px; height: 14px; }
 .editor-custom-row { padding: 14px 16px; min-width: 0; }
+.motion-setting-row { display: grid; justify-items: start; gap: var(--spacing-sm); padding: 14px 16px; }
+.motion-setting-row p { margin: 0; color: var(--color-ink-muted); font-size: var(--font-caption); }
 .output-history-banner { display: grid; gap: var(--spacing-xs); padding: var(--spacing-sm); border: 1px solid var(--color-hairline-strong); border-radius: var(--radius-md); background: var(--color-surface-subtle); }
 .output-history-header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--spacing-sm); }
 .output-history-header strong { font-size: var(--font-body-sm); }

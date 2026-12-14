@@ -358,10 +358,10 @@ function cancelVersionLabelEdit(versionId: string) {
 
 function sessionBadge(session: EditSession) {
   if (!session.fileExists && !session.extraFiles.length) return { label: '找不到草稿', tone: 'danger' }
-  if (session.locked) return { label: '文档占用中', tone: 'orange' }
+  if (session.locked) return { label: '文档占用中', tone: 'orange', live: true }
   if (session.extraFiles.length) return { label: '有另存件', tone: 'orange' }
   if (session.modified) return { label: '草稿已修改', tone: 'green' }
-  return { label: '编辑中', tone: 'neutral' }
+  return { label: '编辑中', tone: 'neutral', live: true }
 }
 
 function sessionHint(session: EditSession) {
@@ -386,7 +386,7 @@ function toggle(id: string, event: Event) {
 </script>
 <template>
   <div class="document-list">
-    <article v-for="item in items" :key="item.id" class="document-card" :data-testid="`item-${item.id}`">
+    <article v-for="item in items" :key="item.id" class="document-card" :data-testid="`item-${item.id}`" :data-flip-key="item.id">
       <div class="document-card-heading"><div><h4>{{ item.name }}</h4><p v-if="item.note">{{ item.note }}</p></div><div class="inline-actions"><button type="button" class="button secondary small" :disabled="busy" @click="emit('upload', item.id)"><UiIcon name="upload" />上传</button><ActionMenu :label="`${item.name}操作`" :disabled="busy"><button @click="emit('edit', item)"><UiIcon name="edit" />编辑</button><template v-if="pendingOutputsForItem(item.id).length || hasReversibleHistoryForItem(item.id)"><hr><button @click="emit('reconcileOutputBackup')">用备份核对历史版本</button><button v-for="entry in reversibleMissingVersionsForItem(item.id)" :key="entry.version.id" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: entry.version.id })">撤回 {{ entry.output.name }} {{ formatOutputVersion(entry.version.version, entry.version.label) }} 的缺失标记</button></template><hr><button class="danger" @click="emit('remove', item)">删除文件项</button></ActionMenu></div></div>
       <div class="document-task-area"><div class="document-tasks"><div v-for="task in item.tasks" :key="task.id" class="document-task"><label><input type="checkbox" :checked="task.done && (task.position !== 0 || item.attachments.some(file => file.exists))" :disabled="busy || (task.position === 0 && !task.done && !item.attachments.some(file => file.exists))" @change="toggle(task.id, $event)"><span>{{ task.name }}</span></label><button v-if="task.position !== 0" class="task-remove" :disabled="busy" :aria-label="`删除${task.name}`" @click.prevent="emit('removeTask', task.id)">×</button></div><button class="link" :disabled="busy" @click="emit('addTask', item)"><UiIcon name="plus" />添加待办</button></div></div>
       <div v-if="itemSessions(item.id).length" class="edit-session-list">
@@ -395,7 +395,7 @@ function toggle(id: string, event: Event) {
             <div class="edit-session-title">
               <UiIcon name="file" />
               <strong>{{ session.fileName }}</strong>
-              <span class="tag" :class="sessionBadge(session).tone">{{ sessionBadge(session).label }}</span>
+              <span class="tag" :class="sessionBadge(session).tone"><i v-if="sessionBadge(session).live" class="editing-dot" aria-hidden="true"></i>{{ sessionBadge(session).label }}</span>
             </div>
             <p class="edit-session-meta">{{ sessionHint(session) }}</p>
             <div class="edit-session-folder">

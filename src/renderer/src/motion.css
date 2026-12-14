@@ -17,10 +17,17 @@
   --motion-scale-press: 0.97;
   --motion-scale-pop: 0.97;
   --motion-scale-leave: 0.98;
+  --motion-scale-icon: 0.96;
   --motion-exit-popover: 100ms;
   --motion-exit-modal: 140ms;
   --motion-exit-drawer: 200ms;
   --motion-enter-toast: 240ms;
+  --motion-exit-page: 90ms;
+  --motion-enter-page: 180ms;
+  --motion-stagger: 16ms;
+  --motion-duration-flip: 240ms;
+  --motion-duration-draw: 300ms;
+  --motion-highlight: 1200ms;
   --motion-drawer-offset: 100%;
   --motion-drawer-from-opacity: 1;
   --motion-loading-delay: 150ms;
@@ -35,12 +42,18 @@
     --motion-exit-modal: 120ms;
     --motion-exit-drawer: 120ms;
     --motion-enter-toast: 120ms;
+    --motion-enter-page: 120ms;
+    --motion-stagger: 0ms;
+    --motion-duration-flip: 0ms;
+    --motion-duration-draw: 0ms;
+    --motion-highlight: 120ms;
     --motion-shift-sm: 0px;
     --motion-shift-md: 0px;
     --motion-shift-lg: 0px;
     --motion-scale-press: 1;
     --motion-scale-pop: 1;
     --motion-scale-leave: 1;
+    --motion-scale-icon: 1;
     --motion-drawer-offset: 0px;
     --motion-drawer-from-opacity: 0;
   }
@@ -53,12 +66,18 @@
   --motion-exit-modal: 120ms;
   --motion-exit-drawer: 120ms;
   --motion-enter-toast: 120ms;
+  --motion-enter-page: 120ms;
+  --motion-stagger: 0ms;
+  --motion-duration-flip: 0ms;
+  --motion-duration-draw: 0ms;
+  --motion-highlight: 120ms;
   --motion-shift-sm: 0px;
   --motion-shift-md: 0px;
   --motion-shift-lg: 0px;
   --motion-scale-press: 1;
   --motion-scale-pop: 1;
   --motion-scale-leave: 1;
+  --motion-scale-icon: 1;
   --motion-drawer-offset: 0px;
   --motion-drawer-from-opacity: 0;
 }
@@ -152,6 +171,89 @@ select:open::picker(select) {
 .action-menu-panel { transform-origin: top right; }
 .action-menu-panel.opens-up { --popover-direction: 1; transform-origin: bottom right; }
 .workspace-popover { transform-origin: top left; }
+
+/* Tab underline and segmented selection slide between options; v-slide-indicator measures the active option. */
+:is(.status-tabs, .segmented) > button { transition: color var(--motion-duration-fast-2) var(--motion-ease-hover); }
+:is(.status-tabs, .segmented)[data-indicator] { position: relative; isolation: isolate; }
+:is(.status-tabs, .segmented)[data-indicator]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  width: 1px;
+  transform: translateX(var(--indicator-x, 0)) scaleX(var(--indicator-scale, 0));
+  transform-origin: left center;
+  pointer-events: none;
+}
+.status-tabs[data-indicator]::after { bottom: 0; height: 2px; background: var(--color-primary); }
+.segmented[data-indicator]::after { top: 0; bottom: 0; z-index: -1; background: var(--color-primary-soft); }
+.status-tabs[data-indicator] > .active { border-bottom-color: transparent; }
+.segmented[data-indicator] > .active { background: transparent; }
+:is(.status-tabs, .segmented)[data-indicator="ready"]::after { transition: transform var(--motion-duration-moderate-2) var(--motion-ease-standard); }
+:root[data-motion-input="keyboard"] :is(.status-tabs, .segmented)[data-indicator="ready"]::after { transition: none; }
+
+/* Data: progress fills and numbers follow the change; first paint shows the final value. */
+:is(.progress-track, .mini-progress) > i { transition: width var(--motion-duration-data) var(--motion-ease-standard); }
+@keyframes wp-number-roll { from { opacity: 0; transform: translateY(var(--motion-shift-sm)); } }
+.motion-number { display: inline-block; }
+.motion-number.is-rolled { animation: wp-number-roll var(--motion-duration-moderate-1) var(--motion-ease-enter); }
+.tag, .availability, .availability i { transition: color var(--motion-duration-moderate-1) var(--motion-ease-standard), background-color var(--motion-duration-moderate-1) var(--motion-ease-standard); }
+.project-card, .event-card { transition: background-color var(--motion-duration-moderate-1) var(--motion-ease-hover), box-shadow var(--motion-duration-moderate-1) var(--motion-ease-hover); }
+.project-card:hover, .event-card:hover { box-shadow: var(--workspace-card-shadow-hover); }
+
+/* Lists: on page entry the first rows arrive one after another. */
+@keyframes wp-row-in { from { opacity: 0; transform: translateY(var(--motion-shift-sm)); } }
+.view.is-entering :is(.attention-row, .project-mini, .project-card, .pending-row, .event-card, .library-table tbody tr):nth-child(-n+12) {
+  animation: wp-row-in var(--motion-duration-moderate-2) var(--motion-ease-enter) both;
+  animation-delay: calc(var(--motion-stagger) * min(sibling-index() - 1, 9));
+}
+@keyframes wp-icon-in { from { opacity: 0; transform: scale(var(--motion-scale-icon)); } }
+.empty-icon { animation: wp-icon-in var(--motion-duration-moderate-2) var(--motion-ease-enter); }
+
+/* Feedback: banners and in-dialog notices open to their height. */
+@keyframes wp-expand { from { opacity: 0; height: 0; padding-block: 0; margin-block: 0; overflow: clip; } }
+:is(.warning-banner, .edit-session-banner, .output-history-banner, .modal-feedback .toast) { interpolate-size: allow-keywords; animation: wp-expand var(--motion-duration-moderate-2) var(--motion-ease-enter); }
+.modal-feedback .wp-toast-enter-from { transform: none; }
+.icon-swap { animation: wp-icon-in var(--motion-duration-fast-2) var(--motion-ease-enter); }
+.news-release { interpolate-size: allow-keywords; }
+.news-release::details-content { height: 0; overflow: clip; transition: height var(--motion-exit-modal) var(--motion-ease-standard), content-visibility var(--motion-exit-modal) allow-discrete; }
+.news-release[open]::details-content { height: auto; transition-duration: var(--motion-duration-moderate-2); }
+
+/* Key moments */
+.editing-dot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; vertical-align: 1px; border-radius: 50%; background: currentColor; animation: wp-pulse 2s ease-in-out infinite; }
+@keyframes wp-draw { from { stroke-dashoffset: 1; } }
+.done-check { width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.done-check path { stroke-dasharray: 1; }
+.done-check.is-drawing path { animation: wp-draw var(--motion-duration-draw) var(--motion-ease-standard) both; }
+:root:active-view-transition-type(wp-forward, wp-back) .shares-title { view-transition-name: wp-project-title; }
+::view-transition-group(wp-project-title) { animation-duration: var(--motion-duration-moderate-2); animation-timing-function: var(--motion-ease-standard); }
+
+/* Page switches: only the main panel takes part, the sidebar and top bar stay live. */
+@keyframes wp-page-out { to { opacity: 0; transform: translate(var(--page-exit-x, 0), 0); } }
+@keyframes wp-page-in { from { opacity: 0; transform: translate(var(--page-enter-x, 0), var(--page-enter-y, 0)); } }
+:root:active-view-transition-type(wp-fade, wp-forward, wp-back) { view-transition-name: none; }
+:root:active-view-transition-type(wp-fade, wp-forward, wp-back) .view { view-transition-name: wp-page; }
+:root:active-view-transition-type(wp-fade) { --page-enter-y: var(--motion-shift-sm); --page-enter-duration: var(--motion-enter-page); }
+:root:active-view-transition-type(wp-forward) { --page-exit-x: calc(var(--motion-shift-lg) * -1); --page-enter-x: var(--motion-shift-lg); }
+:root:active-view-transition-type(wp-back) { --page-exit-x: var(--motion-shift-lg); --page-enter-x: calc(var(--motion-shift-lg) * -1); }
+::view-transition-group(wp-page) { animation: none; overflow: clip; }
+::view-transition-old(wp-page) { animation: wp-page-out var(--motion-exit-page) var(--motion-ease-exit) both; }
+::view-transition-new(wp-page) { animation: wp-page-in var(--page-enter-duration, var(--motion-duration-moderate-2)) var(--motion-ease-enter) both; }
+
+/* Sidebar collapse */
+@keyframes wp-sidebar-out { to { opacity: 0; transform: translateX(calc(var(--motion-shift-lg) * -1)); } }
+@keyframes wp-sidebar-in { from { opacity: 0; transform: translateX(calc(var(--motion-shift-lg) * -1)); } }
+:root:active-view-transition-type(wp-sidebar) .sidebar { view-transition-name: wp-sidebar; }
+:root:active-view-transition-type(wp-sidebar) .sidebar-tools { view-transition-name: wp-sidebar-tools; }
+:root:active-view-transition-type(wp-sidebar) .content-shell { view-transition-name: wp-content; }
+:root:active-view-transition-type(wp-sidebar) .footer-emblem { view-transition-name: wp-emblem; }
+:root:active-view-transition-type(wp-sidebar)::view-transition-group(*) { animation-duration: var(--motion-duration-slow); animation-timing-function: var(--motion-ease-standard); }
+:root:active-view-transition-type(wp-sidebar)::view-transition-old(root),
+:root:active-view-transition-type(wp-sidebar)::view-transition-new(root) { animation: none; }
+:root:active-view-transition-type(wp-sidebar)::view-transition-image-pair(wp-content) { overflow: hidden; }
+:root:active-view-transition-type(wp-sidebar)::view-transition-old(wp-content),
+:root:active-view-transition-type(wp-sidebar)::view-transition-new(wp-content) { width: 100%; height: 100%; object-fit: none; object-position: left top; animation-duration: var(--motion-duration-slow); }
+:root:active-view-transition-type(wp-sidebar)::view-transition-old(wp-sidebar):only-child { animation: wp-sidebar-out var(--motion-exit-drawer) var(--motion-ease-standard) both; }
+:root:active-view-transition-type(wp-sidebar)::view-transition-new(wp-sidebar):only-child { animation: wp-sidebar-in var(--motion-duration-slow) var(--motion-ease-standard) both; }
 
 /* Sidebar navigation icons: closed outline when idle, opened and tinted on the current page. */
 .nav-icon { color: var(--color-ink-muted); transition: color var(--motion-duration-fast-2) var(--motion-ease-hover); }

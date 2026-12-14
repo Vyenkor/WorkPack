@@ -66,7 +66,8 @@ class ReducedMotionTest(unittest.TestCase):
         preload = (SRC / "preload" / "index.ts").read_text(encoding="utf-8")
         self.assertIn("process.env.WORKPACK_TEST_MOTION !== 'on'", main)
         self.assertIn("additionalArguments: testMotionOff ? ['--workpack-motion=off'] : []", main)
-        self.assertIn("document.documentElement.dataset.motion = 'off'", preload)
+        self.assertIn("motion: 'off'", preload)
+        self.assertIn("motionLock: ''", preload)
 
 
 class OverlayMotionTest(unittest.TestCase):
@@ -141,6 +142,65 @@ class NavIconMotionTest(unittest.TestCase):
 
     def test_reduced_motion_keeps_only_color_and_fill_fades(self):
         self.assertIn(':root[data-motion="reduce"] .nav-icon * { transition-property: opacity, color !important; }', MOTION)
+
+
+class PageAndDataMotionTest(unittest.TestCase):
+    def module(self):
+        return (RENDERER / "motion.ts").read_text(encoding="utf-8")
+
+    def test_pointer_pages_animate_and_keyboard_pages_do_not(self):
+        module = self.module()
+        self.assertIn("types: [`wp-${kind}`]", module)
+        self.assertIn("!pointerMotion() || !document.startViewTransition", module)
+        self.assertIn("dataset.motionInput = value", module)
+        self.assertIn(':root[data-motion-input="keyboard"]', MOTION)
+        self.assertRegex(APP, r"playPage\(view\.value === 'project' && next === 'projects' \? 'back' : 'fade', update\)")
+        self.assertIn("playPage(view.value === 'project' ? 'fade' : 'forward', update)", APP)
+        self.assertIn("::view-transition-old(wp-page)", MOTION)
+        self.assertIn("view-transition-name: wp-page", MOTION)
+        self.assertIn("--motion-exit-page: 90ms;", ROOT)
+        self.assertIn("--motion-enter-page: 180ms;", ROOT)
+
+    def test_sidebar_collapse_morphs_the_shell(self):
+        self.assertIn("withViewTransition('sidebar'", APP)
+        self.assertIn("view-transition-name: wp-sidebar", MOTION)
+        self.assertIn("view-transition-name: wp-emblem", MOTION)
+
+    def test_selection_marks_slide_and_keyboard_jumps(self):
+        self.assertGreaterEqual(APP.count("v-slide-indicator"), 6)
+        self.assertIn("translateX(var(--indicator-x, 0)) scaleX(var(--indicator-scale, 0))", MOTION)
+        self.assertIn(':root[data-motion-input="keyboard"] :is(.status-tabs, .segmented)[data-indicator="ready"]::after { transition: none; }', MOTION)
+
+    def test_progress_width_and_numbers_follow_changes(self):
+        number = (RENDERER / "components" / "MotionNumber.vue").read_text(encoding="utf-8")
+        self.assertIn("transition: width var(--motion-duration-data)", MOTION)
+        self.assertIn('mode="roll"', APP)
+        self.assertIn("requestAnimationFrame(tick)", number)
+        self.assertIn("const shown = ref(props.value)", number)
+
+    def test_lists_enter_in_sequence_and_rows_flip(self):
+        self.assertIn("sibling-index()", MOTION)
+        self.assertIn('v-fade-on-change="pendingListKey"', APP)
+        self.assertIn("highlightAddedRows(", APP)
+        self.assertIn("flipRows(", APP)
+        self.assertIn("--motion-highlight: 1200ms;", ROOT)
+        self.assertEqual(MOTION.count("--motion-highlight: 120ms;"), 2)
+        self.assertNotRegex(MOTION, r"\.(?:project-card|event-card):hover\s*\{[^}]*transform")
+        self.assertIn(".project-card:hover, .event-card:hover { box-shadow: var(--workspace-card-shadow-hover); }", MOTION)
+
+    def test_feedback_copy_news_and_blocked_close(self):
+        checklist = (RENDERER / "components" / "ItemChecklist.vue").read_text(encoding="utf-8")
+        check = (RENDERER / "components" / "DoneCheck.vue").read_text(encoding="utf-8")
+        self.assertIn(".news-release::details-content", MOTION)
+        self.assertIn('class="icon-swap"', APP)
+        self.assertIn("nudge(modalCard.value)", APP)
+        self.assertIn("nudge(modal.value ? modalCard.value : drawerCard.value)", APP)
+        self.assertIn('class="editing-dot"', checklist)
+        self.assertIn('class="done-check"', check)
+        self.assertIn("view-transition-name: wp-project-title", MOTION)
+        self.assertIn('aria-label="界面动效"', APP)
+        self.assertIn("localStorage.getItem(preferenceKey)", self.module())
+        self.assertIn("root.dataset.motionLock !== undefined", self.module())
 
 
 if __name__ == "__main__":

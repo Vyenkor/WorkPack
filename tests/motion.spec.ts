@@ -146,3 +146,50 @@ test('reduced motion keeps fades but removes movement', async () => {
   })
   expect(tokens).toEqual(['0px', '1', '120ms', '0px'])
 })
+
+test('pointer navigation, tabs and the motion setting animate; keyboard navigation does not', async () => {
+  await launch('on')
+  await page.evaluate(() => {
+    const kinds: string[] = []
+    const start = document.startViewTransition.bind(document)
+    document.startViewTransition = (callback => {
+      const options = callback as { types?: string[] }
+      kinds.push(...(options.types ?? []))
+      return start(callback)
+    }) as typeof document.startViewTransition
+    Object.assign(window, { __viewKinds: kinds })
+  })
+  const kinds = () => page.evaluate(() => (window as unknown as { __viewKinds: string[] }).__viewKinds)
+
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  await nav.getByRole('button', { name: '项目', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '项目', exact: true })).toBeVisible()
+  await expect.poll(async () => (await kinds()).at(-1)).toBe('wp-fade')
+
+  const segmented = page.getByRole('group', { name: '项目完成状态' })
+  const before = await segmented.evaluate(element => getComputedStyle(element).getPropertyValue('--indicator-x'))
+  await segmented.getByRole('button', { name: '进行中' }).click()
+  await expect.poll(() => segmented.evaluate(element => getComputedStyle(element).getPropertyValue('--indicator-x'))).not.toBe(before)
+  await expect.poll(() => segmented.evaluate(element => getComputedStyle(element, '::after').transitionDuration)).toContain('0.22')
+
+  const count = (await kinds()).length
+  await page.keyboard.press('Alt+ArrowLeft')
+  await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
+  expect((await kinds()).length).toBe(count)
+
+  await page.getByRole('button', { name: '我的工作空间' }).click()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  const copy = page.getByRole('button', { name: '复制项目存储位置' })
+  await copy.click()
+  await expect(copy.locator('path')).toHaveAttribute('d', 'm4.5 12 5 5 10-10')
+  await page.getByRole('tab', { name: '界面' }).click()
+  await page.getByRole('group', { name: '界面动效' }).getByRole('button', { name: '减少' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-motion', 'reduce')
+  await page.getByRole('button', { name: '跟随系统' }).click()
+  await expect(page.locator('html')).not.toHaveAttribute('data-motion')
+  await page.keyboard.press('Escape')
+
+  await page.getByRole('button', { name: '折叠侧栏' }).click()
+  await expect(page.locator('.app-shell')).toHaveClass(/sidebar-collapsed/)
+  await expect.poll(async () => (await kinds()).at(-1)).toBe('wp-sidebar')
+})

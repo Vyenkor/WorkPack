@@ -118,6 +118,21 @@ test('menus, modals, drawer and toast animate in and out with motion on', async 
   await page.keyboard.press('Escape')
   await expect(drawer).toHaveCount(0)
   await expect(page.locator('.drawer-scrim')).toHaveCount(0)
+
+  await nav.getByRole('button', { name: '待处理' }).click()
+  await page.locator('.pending-row').first().click()
+  await drawer.getByRole('button', { name: '添加文件项' }).click()
+  await page.getByRole('textbox', { name: '文件名称' }).fill('随货附件')
+  await page.evaluate(() => {
+    const scroll = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (options) {
+      if (this.hasAttribute('data-flip-key')) this.setAttribute('data-scrolled', '')
+      scroll.call(this, options)
+    }
+  })
+  await page.locator('.modal-card button[type="submit"]').click()
+  await expect(drawer.locator('[data-scrolled]')).toContainText('随货附件')
+  await expect(page.locator('.pending-row[data-scrolled]')).toHaveCount(0)
 })
 
 test('sidebar icons open on the current page and close when left', async () => {
@@ -157,7 +172,20 @@ test('reduced motion keeps fades but removes movement', async () => {
     return names
   })
   expect(await spinnerMotion()).toEqual({ busy: 'wp-pulse', spinner: 'wp-pulse' })
+  await page.evaluate(() => {
+    document.startViewTransition = () => { throw new Error('Unexpected sidebar animation') }
+  })
+  await page.getByRole('button', { name: '折叠侧栏' }).click()
+  await expect(page.locator('.app-shell')).toHaveClass(/sidebar-collapsed/)
   await page.evaluate(() => { document.documentElement.dataset.motion = 'reduce' })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.locator('.sidebar-toggle').click()
+  await expect(page.locator('.app-shell')).not.toHaveClass(/sidebar-collapsed/)
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).focus()
+  await page.keyboard.press('Enter')
+  const options = page.getByRole('group', { name: '项目完成状态' })
+  await options.getByRole('button', { name: '进行中' }).click()
+  await expect.poll(() => options.evaluate(element => getComputedStyle(element, '::after').transitionDuration)).toBe('0s')
   expect(await spinnerMotion()).toEqual({ busy: 'wp-pulse', spinner: 'wp-pulse' })
 })
 

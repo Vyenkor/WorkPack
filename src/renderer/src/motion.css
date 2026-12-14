@@ -83,7 +83,7 @@
   --motion-drawer-offset: 0px;
   --motion-drawer-from-opacity: 0;
 }
-:root[data-motion="off"] *, :root[data-motion="off"] *::before, :root[data-motion="off"] *::after, :root[data-motion="off"] select::picker(select) {
+:root[data-motion="off"] *, :root[data-motion="off"] *::before, :root[data-motion="off"] *::after, :root[data-motion="off"] select::picker(select), :root[data-motion="off"] .news-release::details-content {
   transition-duration: 0s !important;
   transition-delay: 0s !important;
   animation-duration: 0s !important;
@@ -206,7 +206,7 @@ select:open::picker(select) {
 
 /* Lists: on page entry the first rows arrive one after another. */
 @keyframes wp-row-in { from { opacity: 0; transform: translateY(var(--motion-shift-sm)); } }
-.view.is-entering :is(.attention-row, .project-mini, .project-card, .pending-row, .event-card, .library-table tbody tr):nth-child(-n+12) {
+.view.is-entering :is(.attention-row, .project-mini, .project-card, .pending-row, .event-card, .library-table tbody tr):nth-child(-n+10) {
   animation: wp-row-in var(--motion-duration-moderate-2) var(--motion-ease-enter) both;
   animation-delay: calc(var(--motion-stagger) * min(sibling-index() - 1, 9));
 }
@@ -292,3 +292,17 @@ select:open::picker(select) {
   :root:not([data-motion]) .nav-icon * { transition-property: opacity, color !important; }
 }
 :root[data-motion="reduce"] .nav-icon * { transition-property: opacity, color !important; }
+
+/* Keep the final geometry when motion is reduced, including native details panels. */
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion]) :is(.status-tabs, .segmented)[data-indicator]::after,
+  :root:not([data-motion]) :is(.progress-track, .mini-progress) > i,
+  :root:not([data-motion]) .news-release::details-content,
+  :root:not([data-motion]) .news-release-chevron { transition: none; }
+  :root:not([data-motion]) :is(.warning-banner, .edit-session-banner, .output-history-banner, .modal-feedback .toast) { animation-name: wp-fade-in; }
+}
+:root[data-motion="reduce"] :is(.status-tabs, .segmented)[data-indicator]::after,
+:root[data-motion="reduce"] :is(.progress-track, .mini-progress) > i,
+:root[data-motion="reduce"] .news-release::details-content,
+:root[data-motion="reduce"] .news-release-chevron { transition: none; }
+:root[data-motion="reduce"] :is(.warning-banner, .edit-session-banner, .output-history-banner, .modal-feedback .toast) { animation-name: wp-fade-in; }

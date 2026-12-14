@@ -81,7 +81,8 @@ class OverlayMotionTest(unittest.TestCase):
 
     def test_off_mode_removes_leaving_overlays_synchronously(self):
         module = (RENDERER / "motion.ts").read_text(encoding="utf-8")
-        self.assertIn("document.documentElement.dataset.motion !== 'off'", module)
+        self.assertIn("const mode = document.documentElement.dataset.motion", module)
+        self.assertIn("enabled.value = mode !== 'off'", module)
         self.assertIn("attributeFilter: ['data-motion']", module)
         self.assertIn("watchMotionPreference()", (RENDERER / "main.ts").read_text(encoding="utf-8"))
 

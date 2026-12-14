@@ -449,6 +449,7 @@ function requestCloseModal() {
 }
 function focusableElements(root: HTMLElement | null) {
   return Array.from(root?.querySelectorAll<HTMLElement>('button:enabled, input:enabled, textarea:enabled, select:enabled, summary, [tabindex]:not([tabindex="-1"])') ?? [])
+    .filter(element => !element.closest('[inert]') && element.checkVisibility())
 }
 function trapTab(event: KeyboardEvent, root: HTMLElement | null) {
   const elements = focusableElements(root)
@@ -492,7 +493,7 @@ function resolveDrawerFocus(origin: DrawerOrigin | null): HTMLElement | null {
 function restoreDrawerFocus(origin: DrawerOrigin | null) {
   nextTick(() => {
     requestAnimationFrame(() => {
-      if (drawerOpen.value) return
+      if (drawerOpen.value || modal.value) return
       resolveDrawerFocus(origin)?.focus()
     })
   })
@@ -689,7 +690,7 @@ function resetTemplateForm(template?: Template) { Object.assign(templateForm, te
 function openTemplateModal(template?: Template) { clearToast(); resetTemplateForm(template); modal.value = 'template'; markModalClean() }
 async function saveTemplate() {
   if (!templateForm.name.trim()) { showToast('请填写文件名称', 'error'); return }
-  const saved = await highlightAddedRows(() => run(() => window.workpack.saveLibraryFile({ id: templateForm.id || undefined, name: templateForm.name, purpose: templateForm.purpose, categoryId: templateForm.categoryId || null }), '已保存'))
+  const saved = await highlightAddedRows(document.getElementById('library-panel-templates'), () => run(() => window.workpack.saveLibraryFile({ id: templateForm.id || undefined, name: templateForm.name, purpose: templateForm.purpose, categoryId: templateForm.categoryId || null }), '已保存'))
   if (saved) modal.value = null
 }
 async function deleteTemplate(template: Template) {
@@ -720,7 +721,7 @@ function resetItemForm(event: BusinessEvent, item?: Item) { Object.assign(itemFo
 function openItemModal(event: BusinessEvent, item?: Item) { clearToast(); resetItemForm(event, item); modal.value = 'item'; markModalClean() }
 async function saveItem() {
   if (!itemForm.name.trim()) { showToast('请填写文件名称', 'error'); return }
-  const saved = await highlightAddedRows(() => run(() => window.workpack.saveItem({ id: itemForm.id || undefined, eventId: itemForm.eventId, name: itemForm.name, note: itemForm.note }), '已保存'))
+  const saved = await highlightAddedRows(drawerCard.value, () => run(() => window.workpack.saveItem({ id: itemForm.id || undefined, eventId: itemForm.eventId, name: itemForm.name, note: itemForm.note }), '已保存'))
   if (saved) modal.value = null
 }
 function openTaskModal(item: Item) { Object.assign(taskForm,{itemId:item.id,name:''}); modal.value='task'; markModalClean() }
@@ -1022,7 +1023,7 @@ watch(modal, value => {
   }
   else {
     modalBaseline.value = ''
-    if (modalOrigin?.isConnected) nextTick(() => modalOrigin?.focus())
+    if (modalOrigin?.isConnected) nextTick(() => modalOrigin?.focus({ preventScroll: true }))
     else if (drawerOpen.value) focusDrawer()
   }
 })

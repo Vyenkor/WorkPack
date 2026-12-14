@@ -1,6 +1,9 @@
 import { nextTick, readonly, ref, type ObjectDirective } from 'vue'
 
 const enabled = ref(true)
+const systemReduction = matchMedia('(prefers-reduced-motion: reduce)')
+const reduced = ref(false)
+export const reducedMotion = readonly(reduced)
 
 export type MotionPreference = 'system' | 'reduce' | 'off'
 const preferenceKey = 'workpack.motion'
@@ -18,12 +21,17 @@ function applyPreference() {
   else root.dataset.motion = preference.value
 }
 
-function sync() { enabled.value = document.documentElement.dataset.motion !== 'off' }
+function sync() {
+  const mode = document.documentElement.dataset.motion
+  enabled.value = mode !== 'off'
+  reduced.value = mode === 'reduce' || (!mode && systemReduction.matches)
+}
 
 // The preload may mark the root only after the app has mounted, so watch the attribute instead of reading it once.
 export function watchMotionPreference() {
   applyPreference()
   sync()
+  systemReduction.addEventListener('change', sync)
   new MutationObserver(sync).observe(document.documentElement, { attributes: true, attributeFilter: ['data-motion'] })
 }
 
@@ -100,10 +108,10 @@ export const vFadeOnChange: ObjectDirective<HTMLElement, unknown> = {
 /** Records where keyed rows sit, then after `update` slides each row from its old place to its new one. */
 export async function flipRows<T>(container: HTMLElement | null, update: () => T | Promise<T>) {
   const rows = () => Array.from(container?.querySelectorAll<HTMLElement>('[data-flip-key]') ?? [])
-  const before = new Map(enabled.value ? rows().map(row => [row.dataset.flipKey, row.getBoundingClientRect()] as const) : [])
+  const before = new Map(enabled.value && !reduced.value ? rows().map(row => [row.dataset.flipKey, row.getBoundingClientRect()] as const) : [])
   const result = await update()
   await nextTick()
-  if (!before.size) return result
+  if (!before.size || !enabled.value || reduced.value || !container?.isConnected) return result
   const duration = token('--motion-duration-flip')
   for (const row of rows()) {
     const previous = before.get(row.dataset.flipKey)
@@ -116,16 +124,18 @@ export async function flipRows<T>(container: HTMLElement | null, update: () => T
   return result
 }
 
-function flipKeys() { return Array.from(document.querySelectorAll<HTMLElement>('[data-flip-key]')) }
-
 /** After `update`, scrolls to keyed rows that did not exist before and tints them `primary-soft` for 1.2s. */
-export async function highlightAddedRows<T>(update: () => Promise<T>) {
-  const before = new Set(flipKeys().map(row => row.dataset.flipKey))
+export async function highlightAddedRows<T>(container: HTMLElement | null, update: () => Promise<T>) {
+  if (!container || !enabled.value) return update()
+  // An item may appear in the drawer and in the pending list behind it.
+  const rows = () => Array.from(container.querySelectorAll<HTMLElement>('[data-flip-key]'))
+  const before = new Set(rows().map(row => row.dataset.flipKey))
   const result = await update()
   await nextTick()
-  const added = flipKeys().filter(row => !before.has(row.dataset.flipKey))
+  if (!container.isConnected) return result
+  const added = rows().filter(row => !before.has(row.dataset.flipKey))
   if (!enabled.value || !added.length) return result
-  added[0].scrollIntoView({ block: 'nearest', behavior: pointerMotion() ? 'smooth' : 'auto' })
+  added[0].scrollIntoView({ block: 'nearest', behavior: pointerMotion() && !reduced.value ? 'smooth' : 'auto' })
   const tint = getComputedStyle(document.documentElement).getPropertyValue('--color-primary-soft')
   for (const row of added) {
     row.animate([
@@ -142,7 +152,7 @@ export type ViewMotion = 'fade' | 'sidebar'
 
 /** Resolves once the new DOM is committed. The returned transition finishes after the snapshots crossfade. */
 export async function withViewTransition(kind: ViewMotion, update: () => unknown): Promise<ViewTransition | null> {
-  if (!pointerMotion() || !document.startViewTransition) { await update(); return null }
+  if (!pointerMotion() || !document.startViewTransition || reduced.value) { await update(); return null }
   const transition = document.startViewTransition({
     update: async () => { await update(); await nextTick() },
     types: [`wp-${kind}`]

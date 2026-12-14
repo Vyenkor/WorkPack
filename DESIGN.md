@@ -110,6 +110,25 @@ spacing:
   xl: 32px
   xxl: 40px
 
+motion:
+  duration-instant: 0ms
+  duration-fast-1: 80ms
+  duration-fast-2: 120ms
+  duration-moderate-1: 160ms
+  duration-moderate-2: 220ms
+  duration-slow: 280ms
+  duration-data: 480ms
+  ease-standard: "cubic-bezier(0.2, 0, 0, 1)"
+  ease-enter: "cubic-bezier(0.23, 1, 0.32, 1)"
+  ease-exit: "cubic-bezier(0.3, 0, 0.8, 0.15)"
+  ease-drawer: "cubic-bezier(0.32, 0.72, 0, 1)"
+  ease-hover: ease
+  shift-sm: 4px
+  shift-md: 8px
+  shift-lg: 12px
+  scale-press: "0.97"
+  scale-pop: "0.97"
+
 components:
   app-canvas:
     backgroundColor: "{colors.canvas}"
@@ -357,6 +376,77 @@ Level 0 为窗口和灰色侧栏，Level 1 为单一浅色工作面板，`rounde
 - **更多菜单**（已实现）：键盘打开后聚焦首个可用操作，方向键移动，Esc 返回触发按钮，点击外部关闭。
 
 事项中的产出版本按版本号显示。打开版本时提供只读副本。已确认版本的更多菜单提供“导出此版本”，默认文件名包含版本号。导出副本保留原格式，当前版本和历史记录保持不变。历史版本的更多菜单提供“恢复为新版本”，确认后追加版本并保留原有历史。界面显示版本号和文件名，存储细节由应用管理。
+
+## Motion
+
+动效用于说明空间关系、状态变化和操作结果，不做装饰。参考 [Fluent 2](https://fluent2.microsoft.design/motion)、[Material 3](https://m3.material.io/styles/motion/easing-and-duration/tokens-specs)、[Carbon](https://www.carbondesignsystem.com/building-blocks/foundations/motion/overview) 的令牌，以及 Linear 设计工程实践（[Emil Kowalski](https://emilkowal.ski/ui/you-dont-need-animations)）。核对日期为 2026年12月14日。令牌统一定义在 `src/renderer/src/motion.css`，组件只引用 `--motion-*` 变量。
+
+### 原则
+
+- 越高频越克制：行悬停、搜索输入、键盘快捷键（Alt+←/→、Ctrl+K、方向键）不做动画。
+- 进入用减速曲线 `ease-enter`，离开用加速曲线 `ease-exit`，离开时长约为进入的 65%–70%。界面不使用 ease-in 起步。
+- 常规动效不超过 `duration-moderate-2`；抽屉和侧栏可用 `duration-slow`；只有进度与数字使用 `duration-data`。
+- 位移只用 `shift-sm`、`shift-md`、`shift-lg`，缩放不低于 0.96，不从 `scale(0)` 开始。
+- 动画可打断，状态变化优先用 CSS transition。焦点移动和 `inert` 在动画开始时立即生效，不等动画结束。
+- 只动画 `transform` 与 `opacity`；高度动画仅限小容器。不直接动画 `width`、`backdrop-filter` 或大量行的 `box-shadow`。
+
+### 令牌用途
+
+| 令牌 | 用途 |
+|---|---|
+| `duration-instant` | 行悬停、键盘操作、搜索输入 |
+| `duration-fast-1` | 按压缩放，导航悬停 |
+| `duration-fast-2` | 颜色与背景，焦点光晕，复选框，图标切换 |
+| `duration-moderate-1` | 菜单、下拉弹层，标签指示条，各类离开动画 |
+| `duration-moderate-2` | 弹窗进入，页面进入，展开收起 |
+| `duration-slow` | 抽屉进入，侧栏折叠 |
+| `duration-data` | 进度条填充，数字滚动 |
+
+`ease-standard` 用于始终可见的位置或尺寸变化，`ease-drawer` 用于抽屉，`ease-hover` 用于悬停变色。
+
+### 控件（P0，规划）
+
+- 按钮：背景和文字颜色 `duration-fast-2`；按下缩放至 `scale-press`，`duration-fast-1`；禁用态无动画。
+- 输入框、文本域、下拉框：边框和 3px 柔和光晕 `duration-fast-2`；键盘焦点 `outline` 立即出现。
+- 下拉弹层：淡入、上移 `shift-sm`、从 `scale-pop` 放大，`duration-moderate-1`；关闭只淡出，`duration-fast-2` 以内。箭头旋转 `duration-moderate-1`。选项悬停无动画。
+
+### 浮层（P0，规划）
+
+- 更多菜单与工作区菜单：缩放原点为触发按钮所在一角；淡入、上移 `shift-sm`、从 `scale-pop` 放大，`duration-moderate-1`，`ease-enter`；离开只淡出，约 100ms。键盘移动选中项无动画。
+- 弹窗（六类表单、确认、News、许可证、设置）：遮罩淡入 `duration-moderate-2`、淡出 `duration-moderate-1`；卡片上移 `shift-md`、从 `scale-pop` 放大并淡入，`duration-moderate-2`，`ease-enter`；离开缩至 0.98 并淡出，约 140ms，`ease-exit`。News 遮罩只做图层淡入淡出，模糊强度不变。
+- 事项抽屉：自右侧滑入，`duration-slow`，`ease-drawer`，遮罩同步淡入；收回约 200ms，使用 `ease-standard`（抽屉随时会被再次调出）。抽屉打开时切换事项只替换内容，不重新滑入。
+- Toast：自底部上移 `shift-lg` 并淡入，240ms，`ease-enter`；离开下移 `shift-md` 并淡出，`duration-moderate-1`。错误提示不抖动。
+
+### 反馈与数据（规划）
+
+- 加载（P0）：加载超过 150ms 才显示加载圈，转速 0.8 秒一圈。本机数据不使用骨架屏。
+- 保存中按钮（P0）：文字淡入淡出并显示 14px 加载圈。
+- 进度条（P1）：宽度变化 `duration-data`，`ease-standard`，百分比数字同步滚动；首次渲染直接显示终值。
+- 状态标签与计数角标（P1）：颜色过渡 200ms；数字变化时新值自下方 `shift-sm` 淡入，`duration-moderate-1`。
+- 提示横幅与弹窗内提示（P1）：高度展开并淡入，`duration-moderate-2`。
+- 复制路径（P1）：复制图标切换为对勾 `duration-fast-2`，1.5 秒后恢复。
+- 编辑中草稿（P2）：状态旁 6px 圆点 2 秒一次淡入淡出循环。
+
+### 页面与布局（P1，规划）
+
+- 一级页面切换只做淡入淡出：旧页面 90ms 淡出，新页面 180ms 淡入并上移 `shift-sm`。使用 View Transitions，仅主面板 `.view` 参与，侧栏和顶栏保持静止。
+- 层级跳转（项目列表进入详情，工具栏返回、前进）：按方向平移 `shift-lg` 并淡入淡出，`duration-moderate-2`。键盘触发的跳转直接切换。
+- 侧栏折叠：View Transition 截图动画 240ms，`ease-standard`；底部完整标志与图形标淡入淡出切换。
+- 状态标签栏下划线和分段控件选中块平移，`duration-moderate-2`，`ease-standard`；下方列表只淡入 120ms。
+- 列表：进入页面时前 10 行依次出现，每行间隔 16ms；切换筛选只淡入；新增行高度展开、平滑滚动并以 `primary-soft` 高亮 1.2 秒；删除行淡出收起，后续行 FLIP 上移；切换分组时行 FLIP 移动 240ms。
+- 卡片悬停：阴影过渡至 `workspace-card-shadow-hover` 并上移 1px，`duration-moderate-1`。空状态与错误状态图标自 0.96 放大并淡入。
+- News 折叠项使用 `::details-content` 与 `interpolate-size` 展开，`duration-moderate-2`。
+
+### 关键时刻（P2，规划）
+
+- 共享元素：项目名从列表行过渡为详情标题。
+- 阻止关闭反馈：操作进行中尝试关闭抽屉或弹窗时，水平轻推 4px，`duration-moderate-1`。
+- 资料进度达到 100% 时状态标签切换为已完成并以 300ms 描出对勾，不使用彩带。
+- 设置中提供“界面动效：跟随系统 / 减少 / 关闭”，写入根元素 `data-motion`。
+
+### 减少动态效果
+
+系统开启“减少动态效果”或根元素 `data-motion="reduce"` 时，移除位移、缩放和依次出现效果，只保留 120ms 以内的淡入淡出；加载圈改为透明度呼吸。根元素 `data-motion="off"` 时所有过渡与动画立即完成，Electron 端到端测试使用该模式。
 
 ## Content & Copy
 

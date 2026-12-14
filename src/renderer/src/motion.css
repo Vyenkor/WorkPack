@@ -224,6 +224,10 @@ select:open::picker(select) {
 
 /* Key moments */
 .editing-dot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; vertical-align: 1px; border-radius: 50%; background: currentColor; animation: wp-pulse 2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion]) .editing-dot { animation: none; }
+}
+:root[data-motion="reduce"] .editing-dot { animation: none; }
 @keyframes wp-draw { from { stroke-dashoffset: 1; } }
 .done-check { width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .done-check path { stroke-dasharray: 1; }
@@ -253,6 +257,9 @@ select:open::picker(select) {
 :root:active-view-transition-type(wp-sidebar)::view-transition-image-pair(wp-content) { overflow: hidden; }
 :root:active-view-transition-type(wp-sidebar)::view-transition-old(wp-content),
 :root:active-view-transition-type(wp-sidebar)::view-transition-new(wp-content) { width: 100%; height: 100%; object-fit: none; object-position: left top; animation-duration: var(--motion-duration-slow); }
+:root:active-view-transition-type(wp-sidebar)::view-transition-image-pair(wp-emblem) { overflow: hidden; }
+:root:active-view-transition-type(wp-sidebar)::view-transition-old(wp-emblem),
+:root:active-view-transition-type(wp-sidebar)::view-transition-new(wp-emblem) { height: 100%; width: auto; object-fit: none; object-position: left center; }
 :root:active-view-transition-type(wp-sidebar)::view-transition-old(wp-sidebar):only-child { animation: wp-sidebar-out var(--motion-exit-drawer) var(--motion-ease-standard) both; }
 :root:active-view-transition-type(wp-sidebar)::view-transition-new(wp-sidebar):only-child { animation: wp-sidebar-in var(--motion-duration-slow) var(--motion-ease-standard) both; }
 

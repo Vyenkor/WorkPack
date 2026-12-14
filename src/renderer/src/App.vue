@@ -740,7 +740,7 @@ async function removeItem(item: Item) {
     ? `删除文件项「${item.name}」？附件关联和 ${draftCount} 份草稿记录会移除。附件和草稿文件仍保存在项目文件夹中。`
     : `删除文件项「${item.name}」？附件关联会一并移除。`
   if (!window.confirm(message + historyRemovalNotice('itemId', item.id))) return
-  await run(() => window.workpack.deleteItem(item.id), '已删除')
+  await flipRows(document.querySelector<HTMLElement>('.document-list'), () => run(() => window.workpack.deleteItem(item.id), '已删除'))
 }
 async function removeEvent(event: BusinessEvent) {
   const hasDrafts = snapshot.value.editSessions.some(session => session.eventId === event.id)

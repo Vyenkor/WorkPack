@@ -169,26 +169,31 @@ test('pointer navigation, tabs and the motion setting animate; keyboard navigati
     document.startViewTransition = (callback => {
       const options = callback as { types?: string[] }
       kinds.push(...(options.types ?? []))
-      return start(callback)
+      const transition = start(callback)
+      if (options.types?.includes('wp-page')) {
+        const captured = transition.ready.then(() => {
+          const style = (layer: string) => getComputedStyle(document.documentElement, `::view-transition-${layer}(wp-page)`)
+          return [style('group').animationName, style('old').animationDuration, style('new').animationDuration,
+            style('old').mixBlendMode, style('new').mixBlendMode]
+        })
+        Object.assign(window, { captured })
+      }
+      return transition
     }) as typeof document.startViewTransition
     Object.assign(window, { __viewKinds: kinds })
   })
   const kinds = () => page.evaluate(() => (window as unknown as { __viewKinds: string[] }).__viewKinds)
 
   const nav = page.getByRole('navigation', { name: '主导航' })
-  const pageFades = () => page.evaluate(() => (window as unknown as { __pageFades: string[] }).__pageFades)
-  await page.evaluate(() => {
-    const fades: string[] = []
-    document.addEventListener('transitionrun', event => {
-      const target = event.target as HTMLElement
-      if (target.classList?.contains('page-section') && event.propertyName === 'opacity') fades.push(getComputedStyle(target).transitionDuration)
-    }, true)
-    Object.assign(window, { __pageFades: fades })
-  })
+  const viewport = page.locator('main.view')
+  const initialBox = await viewport.boundingBox()
   await nav.getByRole('button', { name: '项目', exact: true }).click()
   await expect(page.getByRole('heading', { name: '项目', exact: true })).toBeVisible()
-  await expect.poll(async () => (await pageFades()).some(duration => duration.includes('0.2'))).toBe(true)
-  expect(await kinds()).toEqual([])
+  expect(await page.evaluate(() => (window as unknown as { captured: Promise<string[]> }).captured))
+    .toEqual(['none', '0.2s', '0.2s', 'plus-lighter', 'plus-lighter'])
+  expect(await kinds()).toEqual(['wp-page'])
+  await expect(viewport.locator(':scope > .page-section')).toHaveCount(1)
+  expect(await viewport.boundingBox()).toEqual(initialBox)
 
   const segmented = page.getByRole('group', { name: '项目完成状态' })
   const before = await segmented.evaluate(element => getComputedStyle(element).getPropertyValue('--indicator-x'))
@@ -216,4 +221,26 @@ test('pointer navigation, tabs and the motion setting animate; keyboard navigati
   await page.getByRole('button', { name: '折叠侧栏' }).click()
   await expect(page.locator('.app-shell')).toHaveClass(/sidebar-collapsed/)
   await expect.poll(async () => (await kinds()).at(-1)).toBe('wp-sidebar')
+})
+
+test('rapid page switches keep the last destination and reset the scrolled viewport', async () => {
+  await launch('on')
+  const viewport = page.locator('main.view')
+  await viewport.evaluate(element => {
+    const home = element.querySelector<HTMLElement>('.home-page')!
+    home.style.minHeight = '300vh'
+    element.scrollTop = 400
+  })
+  await expect(viewport).toHaveJSProperty('scrollTop', 400)
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  await nav.evaluate(element => {
+    const buttons = element.querySelectorAll('button')
+    for (const index of [1, 2, 3, 1, 0, 2]) buttons[index].click()
+  })
+  await expect(viewport.locator('.pending-page')).toBeVisible()
+  await expect(viewport).toHaveJSProperty('scrollTop', 0)
+  await expect(viewport.locator('.page-section')).toHaveCount(1)
+  await page.keyboard.press('Alt+ArrowLeft')
+  await expect(viewport.locator('.home-page')).toBeVisible()
+  await expect(page.locator(':root:active-view-transition-type(wp-page)')).toHaveCount(0)
 })

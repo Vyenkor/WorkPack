@@ -228,11 +228,17 @@ select:open::picker(select) {
 .done-check { width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .done-check path { stroke-dasharray: 1; }
 .done-check.is-drawing path { animation: wp-draw var(--motion-duration-draw) var(--motion-ease-standard) both; }
-/* Page switches crossfade the whole page. The leaving page stays pinned, so shared content does not travel, and nothing replays after the fade. */
-.view { position: relative; }
-.wp-page-enter-active { transition: opacity var(--motion-enter-page) var(--motion-ease-enter); }
-.wp-page-leave-active { transition: opacity var(--motion-exit-page) var(--motion-ease-exit); pointer-events: none; }
-.wp-page-enter-from, .wp-page-leave-to { opacity: 0; }
+/* Page switches capture the fixed-size viewport, including its scroll clip. Keep navigation live. */
+:root:active-view-transition-type(wp-page) { view-transition-name: none; }
+:root:active-view-transition-type(wp-page) .view { view-transition-name: wp-page; }
+:root:active-view-transition-type(wp-page)::view-transition { pointer-events: none; }
+::view-transition-group(wp-page) { animation: none; }
+::view-transition-old(wp-page), ::view-transition-new(wp-page) {
+  animation-fill-mode: both;
+  mix-blend-mode: plus-lighter;
+  animation-duration: var(--motion-enter-page);
+  animation-timing-function: var(--motion-ease-standard);
+}
 
 /* Sidebar collapse */
 @keyframes wp-sidebar-out { to { opacity: 0; transform: translateX(calc(var(--motion-shift-lg) * -1)); } }

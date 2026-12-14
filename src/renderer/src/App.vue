@@ -312,7 +312,8 @@ watch([view, activeProjectId], () => {
   pageLocationIndex.value = pageLocations.value.length - 1
 }, { flush: 'post' })
 const pageEntering = ref(false)
-const pageCrossfade = ref(false)
+let pageRequest = 0
+let pageTransition: ViewTransition | null = null
 let pageEnteringTimer: ReturnType<typeof setTimeout> | undefined
 function beginPageEnter() {
   if (!pointerMotion()) return
@@ -320,22 +321,28 @@ function beginPageEnter() {
   clearTimeout(pageEnteringTimer)
   pageEnteringTimer = setTimeout(() => { pageEntering.value = false }, 600)
 }
-function holdLeavingPage(element: Element) {
-  if (!pageCrossfade.value) return
-  const page = element as HTMLElement
-  const box = page.getBoundingClientRect()
-  Object.assign(page.style, {
-    position: 'fixed', left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`,
-    margin: '0', zIndex: '2', overflow: 'hidden', pointerEvents: 'none'
+function playPage(update: () => void, changed = true) {
+  const request = ++pageRequest
+  pageTransition?.skipTransition()
+  pageTransition = null
+  if (!changed) { update(); return }
+
+  const commit = async () => {
+    // A skipped transition can still run its update after a newer navigation.
+    if (request !== pageRequest) return
+    pageEntering.value = false
+    clearTimeout(pageEnteringTimer)
+    update()
+    await nextTick()
+    document.querySelector('main.view')?.scrollTo(0, 0)
+  }
+  if (!pointerMotion() || !document.startViewTransition) return commit()
+  const transition = document.startViewTransition({ types: ['wp-page'], update: commit })
+  pageTransition = transition
+  void transition.finished.finally(() => {
+    if (pageTransition === transition) pageTransition = null
   })
-  const view = page.closest('main.view')
-  if (view instanceof HTMLElement) view.scrollTop = 0
-}
-function playPage(update: () => unknown) {
-  pageEntering.value = false
-  clearTimeout(pageEnteringTimer)
-  pageCrossfade.value = pointerMotion()
-  update()
+  return transition.updateCallbackDone
 }
 function availablePageIndex(direction: -1 | 1) {
   const current = pageLocations.value[pageLocationIndex.value]
@@ -355,15 +362,13 @@ async function travelPage(direction: -1 | 1) {
   clearToast()
   workspaceMenu.value = false
   closeDrawer()
-  pageEntering.value = false
-  clearTimeout(pageEnteringTimer)
-  pageCrossfade.value = pointerMotion()
-  restoringPage = true
-  pageLocationIndex.value = index
-  const location = pageLocations.value[index]
-  view.value = location.view
-  activeProjectId.value = location.projectId
-  await nextTick()
+  await playPage(() => {
+    restoringPage = true
+    pageLocationIndex.value = index
+    const location = pageLocations.value[index]
+    view.value = location.view
+    activeProjectId.value = location.projectId
+  })
   restoringPage = false
   if (document.activeElement?.matches('button:disabled')) document.querySelector<HTMLElement>('main.view')?.focus()
 }
@@ -613,8 +618,7 @@ function go(next: MainView) {
     view.value = next
     if (next !== 'project') activeProjectId.value = null
   }
-  if (next === view.value) update()
-  else playPage(update)
+  void playPage(update, next !== view.value)
 }
 function openProject(project: Project) {
   clearToast()
@@ -623,8 +627,7 @@ function openProject(project: Project) {
     activeProjectId.value = project.id
     view.value = 'project'
   }
-  if (view.value === 'project' && activeProjectId.value === project.id) update()
-  else playPage(update)
+  void playPage(update, view.value !== 'project' || activeProjectId.value !== project.id)
 }
 function showEventDrawer(project: Project, event: BusinessEvent) {
   clearToast()
@@ -1094,7 +1097,7 @@ onBeforeUnmount(() => {
         <div v-if="loading" class="loading-state"><span class="spinner"></span><p>加载中…</p></div>
         <div v-else-if="errorMessage" class="error-state"><div class="empty-icon"><UiIcon name="error" /></div><h2>读取失败</h2><p>{{ errorMessage }}</p><button class="button primary" @click="refresh">重试</button></div>
 
-        <Transition v-else name="wp-page" :css="pageCrossfade" @before-leave="holdLeavingPage">
+        <template v-else>
           <section v-if="view === 'home'" key="home" class="page-section home-page">
             <div class="page-heading"><h1>工作台</h1><button class="button primary" @click="openProjectModal()"><UiIcon name="plus" />新建项目</button></div>
             <div class="home-grid">
@@ -1175,7 +1178,7 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-        </Transition>
+        </template>
       </main>
       <Transition name="wp-scrim" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="drawerOpen" class="drawer-scrim" @click="requestCloseDrawer"></div></Transition>
     </section>

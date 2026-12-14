@@ -47,14 +47,14 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     expect(await nav.evaluate(el => parseFloat(getComputedStyle(el).borderTopWidth))).toBeGreaterThan(0)
     await workspace.click()
     await expect(workspace).toHaveAttribute('aria-expanded', 'true')
-    await expect(page.locator('.workspace-popover > button')).toHaveCount(2)
+    await expect(page.locator('.workspace-popover > button')).toHaveCount(3)
     await expect(page.getByRole('heading', { name: '更新动态' })).toHaveCount(0)
     const compactMenu = (await page.locator('.workspace-popover').boundingBox())!
     const triggerBox = (await workspace.boundingBox())!
     expect(compactMenu.x).toBeCloseTo(triggerBox.x, 3)
     expect(compactMenu.y).toBeCloseTo(triggerBox.y + triggerBox.height + 4, 3)
     expect(compactMenu.width).toBe(184)
-    expect(compactMenu.height).toBeLessThanOrEqual(80)
+    expect(compactMenu.height).toBeLessThanOrEqual(120)
     await page.screenshot({ path: info.outputPath('workspace-menu.png'), scale: 'css' })
     await page.keyboard.press('Tab')
     const news = page.getByRole('button', { name: 'News', exact: true })
@@ -66,6 +66,7 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     const newsModal = page.locator('.modal-card.news-modal')
     await expect(newsBackdrop).toBeVisible()
     await expect(newsModal).toBeVisible()
+    const newsModalBox = (await newsModal.boundingBox())!
     const titleBar = (await page.locator('.topbar').boundingBox())!
     expect((await newsBackdrop.boundingBox())!.y).toBeCloseTo(titleBar.y + titleBar.height, 2)
     await page.mouse.click(titleBar.x + 80, titleBar.y + titleBar.height / 2)
@@ -120,9 +121,125 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
         if (desc) Object.defineProperty(shell, 'openExternal', desc)
       })
     }
+    const newsBody = newsModal.locator('.news-modal-body')
+    for (const card of await newsModal.locator('.news-card').all()) {
+      const cardMetrics = await card.evaluate(el => ({ scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }))
+      expect(cardMetrics.scrollHeight).toBeLessThanOrEqual(cardMetrics.clientHeight + 2)
+    }
+    const newsBodyMetrics = await newsBody.evaluate(el => ({ scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }))
+    expect(newsBodyMetrics.scrollHeight).toBeGreaterThan(newsBodyMetrics.clientHeight)
+    const newsBodyBox = (await newsBody.boundingBox())!
+    await page.mouse.move(newsBodyBox.x + newsBodyBox.width / 2, newsBodyBox.y + newsBodyBox.height / 2)
+    await page.mouse.wheel(0, 400)
+    await expect.poll(async () => await newsBody.evaluate(el => el.scrollTop), { timeout: 5000 }).toBeGreaterThan(0)
+    await newsBody.evaluate(el => { el.scrollTop = 0 })
     await page.screenshot({ path: info.outputPath('workspace-news.png'), scale: 'css' })
     await page.keyboard.press('Escape')
     await expect(newsModal).toHaveCount(0)
+    await expect(workspace).toBeFocused()
+    await expect(workspace).toHaveAttribute('aria-expanded', 'false')
+    await workspace.click()
+    await page.getByRole('button', { name: '许可说明', exact: true }).click()
+    await expect(workspace).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.locator('.workspace-popover')).toHaveCount(0)
+    const licenseBackdrop = page.locator('.modal-backdrop.news-backdrop')
+    const licenseModal = page.locator('.modal-card.news-modal.license-modal')
+    await expect(licenseBackdrop).toBeVisible()
+    await expect(licenseModal).toBeVisible()
+    const licenseModalBox = (await licenseModal.boundingBox())!
+    expect(licenseModalBox.height).toBeCloseTo(newsModalBox.height, 0)
+    expect(await licenseBackdrop.evaluate(el => getComputedStyle(el).backdropFilter)).toContain('blur(')
+    await expect(licenseModal.getByRole('heading', { name: '许可说明' })).toBeVisible()
+    await expect(licenseModal).toContainText('PolyForm Noncommercial License 1.0.0')
+    await expect(licenseModal).toContainText('Required Notice: Copyright 2026 Vyenkor (https://github.com/Vyenkor/WorkPack)')
+    await expect(licenseModal.getByRole('heading', { name: 'Acceptance', exact: true })).toBeVisible()
+    await expect(licenseModal.getByRole('heading', { name: 'Definitions', exact: true })).toBeVisible()
+    await expect(licenseModal.getByRole('heading', { name: 'PolyForm 非商业许可证 1.0.0', exact: true })).toBeVisible()
+    await expect(licenseModal.getByRole('heading', { name: '接受条款', exact: true })).toBeVisible()
+    await expect(licenseModal.getByRole('heading', { name: '定义', exact: true })).toBeVisible()
+    const blocks = licenseModal.locator('.license-block')
+    await expect(blocks).toHaveCount(2)
+    const enBox = (await blocks.nth(0).boundingBox())!
+    const zhBox = (await blocks.nth(1).boundingBox())!
+    expect(enBox.y).toBeLessThan(zhBox.y)
+    const licenseText = await licenseModal.innerText()
+    for (const label of ['英文版', '中文版', '英文原文', '中文译文']) {
+      expect(licenseText).not.toContain(label)
+    }
+    const licenseLinkBtn = licenseModal.getByRole('button', { name: '查看协议', exact: true })
+    await expect(licenseLinkBtn).toBeVisible()
+    const brandLogo = licenseModal.locator('.license-brand-logo')
+    await expect(brandLogo).toBeVisible()
+    await expect(brandLogo).toHaveAttribute('alt', 'PolyForm')
+    const logoImageState = await brandLogo.evaluate(el => {
+      const img = el as HTMLImageElement
+      return { complete: img.complete, naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight }
+    })
+    expect(logoImageState).toEqual({ complete: true, naturalWidth: 1792, naturalHeight: 408 })
+    const logoBox = (await brandLogo.boundingBox())!
+    const licenseBtnBox = (await licenseLinkBtn.boundingBox())!
+    const overviewMetaBox = (await licenseModal.locator('.license-overview-top .news-link-meta').boundingBox())!
+    expect(logoBox.height).toBeCloseTo(26, 1)
+    expect(logoBox.width / logoBox.height).toBeCloseTo(1792 / 408, 1)
+    expect(logoBox.x + logoBox.width).toBeLessThanOrEqual(licenseBtnBox.x - 8)
+    expect(logoBox.y + logoBox.height).toBeLessThanOrEqual(overviewMetaBox.y)
+    await application.evaluate(({ shell }) => {
+      const opened: string[] = []
+      ;(globalThis as Record<string, unknown>).__workpackOpenedLicenseUrls = opened
+      ;(globalThis as Record<string, unknown>).__workpackOrigLicenseOpenExternalDesc = Object.getOwnPropertyDescriptor(shell, 'openExternal')
+      Object.defineProperty(shell, 'openExternal', {
+        configurable: true,
+        value: async (url: string) => {
+          opened.push(url)
+        }
+      })
+    })
+    try {
+      await licenseLinkBtn.click()
+      await expect.poll(async () =>
+        await application.evaluate(() => ((globalThis as Record<string, unknown>).__workpackOpenedLicenseUrls as string[]).length),
+        { timeout: 5000 }
+      ).toBe(1)
+      const openedLicenseUrls = await application.evaluate(() => (globalThis as Record<string, unknown>).__workpackOpenedLicenseUrls as string[])
+      expect(openedLicenseUrls).toEqual(['https://polyformproject.org/licenses/noncommercial/1.0.0'])
+    } finally {
+      await application.evaluate(({ shell }) => {
+        const desc = (globalThis as Record<string, unknown>).__workpackOrigLicenseOpenExternalDesc as PropertyDescriptor | undefined
+        if (desc) Object.defineProperty(shell, 'openExternal', desc)
+      })
+    }
+    await page.screenshot({ path: info.outputPath('workspace-license.png'), scale: 'css' })
+    const docMetrics = await licenseModal.locator('.license-document').evaluate(el => ({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight
+    }))
+    expect(docMetrics.scrollHeight).toBeLessThanOrEqual(docMetrics.clientHeight + 2)
+    const licenseBody = licenseModal.locator('.news-modal-body')
+    const licenseBodyMetrics = await licenseBody.evaluate(el => ({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight
+    }))
+    expect(licenseBodyMetrics.scrollHeight).toBeGreaterThan(licenseBodyMetrics.clientHeight + 1000)
+    const licenseBodyBox = (await licenseBody.boundingBox())!
+    await page.mouse.move(licenseBodyBox.x + licenseBodyBox.width / 2, licenseBodyBox.y + licenseBodyBox.height / 2)
+    await page.mouse.wheel(0, 800)
+    await expect.poll(async () => await licenseBody.evaluate(el => el.scrollTop), { timeout: 5000 }).toBeGreaterThan(0)
+    const zhHeading = licenseModal.getByRole('heading', { name: 'PolyForm 非商业许可证 1.0.0', exact: true })
+    await zhHeading.evaluate(el => el.scrollIntoView({ block: 'start' }))
+    await expect.poll(async () => {
+      const box = await zhHeading.boundingBox()
+      return Boolean(box && box.y >= licenseBodyBox.y - 1 && box.y + box.height <= licenseBodyBox.y + licenseBodyBox.height + 1)
+    }, { timeout: 5000 }).toBe(true)
+    await page.screenshot({ path: info.outputPath('workspace-license-zh.png'), scale: 'css' })
+    const definitionsSection = blocks.nth(1).locator('.license-clause').last()
+    await expect(definitionsSection.getByRole('heading', { name: '定义', exact: true })).toBeVisible()
+    await definitionsSection.scrollIntoViewIfNeeded()
+    await expect.poll(async () => {
+      const box = await definitionsSection.boundingBox()
+      return Boolean(box && box.y >= licenseBodyBox.y - 1 && box.y + box.height <= licenseBodyBox.y + licenseBodyBox.height + 1)
+    }, { timeout: 5000 }).toBe(true)
+    await page.keyboard.press('Escape')
+    await expect(licenseModal).toHaveCount(0)
     await expect(workspace).toBeFocused()
     await expect(workspace).toHaveAttribute('aria-expanded', 'false')
     await workspace.click()
@@ -133,20 +250,36 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     await expect(news).toBeVisible()
     await expect(page.getByRole('heading', { name: '更新动态' })).toHaveCount(0)
     await page.getByRole('button', { name: '设置', exact: true }).click()
-    await expect(page.getByRole('heading', { name: '设置' })).toBeVisible()
-    await expect(page.locator('.storage-row')).toHaveCount(3)
-    const migrationNotice = page.locator('.migration-notice')
+    await expect(workspace).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.locator('.workspace-popover')).toHaveCount(0)
+    const settingsBackdrop = page.locator('.modal-backdrop.news-backdrop')
+    const settingsModal = page.locator('.modal-card.news-modal.settings-modal')
+    await expect(settingsBackdrop).toBeVisible()
+    await expect(settingsModal).toBeVisible()
+    const settingsStorageModalBox = (await settingsModal.boundingBox())!
+    expect(settingsStorageModalBox.height).toBeCloseTo(newsModalBox.height, 0)
+    expect(await settingsBackdrop.evaluate(el => getComputedStyle(el).backdropFilter)).toContain('blur(')
+    await expect(settingsModal.getByRole('heading', { name: '设置' })).toBeVisible()
+    await expect(settingsModal.locator('.storage-row')).toHaveCount(3)
+    const migrationNotice = settingsModal.locator('.migration-notice')
     const noticeBox = (await migrationNotice.boundingBox())!
-    const storageRowBox = (await page.locator('.storage-row').first().boundingBox())!
-    expect(noticeBox.width).toBeCloseTo(storageRowBox.width, 3)
+    const storageCardBox = (await settingsModal.locator('.settings-storage-card').boundingBox())!
+    expect(noticeBox.width).toBeCloseTo(storageCardBox.width, 3)
     expect(noticeBox.height).toBeLessThanOrEqual(68)
     await expect(migrationNotice.locator('strong')).toHaveCSS('font-size', '13px')
     await expect(migrationNotice.locator('p').first()).toHaveCSS('font-size', '12px')
     await expect(migrationNotice.locator('details')).toHaveCount(0)
     await expect(migrationNotice).not.toContainText('查看迁移说明')
-    await page.screenshot({ path: info.outputPath('compact-migration-notice.png'), scale: 'css' })
-    const popoverShadow = await page.locator('.workspace-popover').count()
-    expect(popoverShadow).toBe(0)
+    await page.screenshot({ path: info.outputPath('workspace-settings-storage.png'), scale: 'css' })
+    await settingsModal.getByRole('tab', { name: '文档编辑器', exact: true }).click()
+    await expect(settingsModal.getByRole('heading', { name: '默认文档编辑器' })).toBeVisible()
+    const settingsEditorsModalBox = (await settingsModal.boundingBox())!
+    expect(settingsEditorsModalBox.height).toBeCloseTo(newsModalBox.height, 0)
+    await page.screenshot({ path: info.outputPath('workspace-settings-editors.png'), scale: 'css' })
+    await page.keyboard.press('Escape')
+    await expect(settingsModal).toHaveCount(0)
+    await expect(workspace).toBeFocused()
+    await expect(workspace).toHaveAttribute('aria-expanded', 'false')
     await nav.getByRole('button', { name: '文件库' }).click()
     await expect(nav.getByRole('button', { name: '文件库' })).toHaveAttribute('aria-current', 'page')
     await expect(page.getByRole('heading', { name: '文件库', exact: true })).toBeVisible()

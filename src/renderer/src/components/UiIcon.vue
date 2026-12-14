@@ -1,5 +1,5 @@
 <script setup lang="ts">
-defineProps<{ name: 'inbox' | 'cube' | 'library' | 'project' | 'clock' | 'event' | 'back' | 'forward' | 'sidebar' | 'sidebar-collapsed' | 'check' | 'plus' | 'search' | 'file' | 'info' | 'warning' | 'error' | 'close' | 'settings' | 'chevron-down' | 'chevrons-up-down' | 'more' | 'copy' | 'edit' | 'arrow' | 'upload' | 'news' | 'external' }>()
+defineProps<{ name: 'inbox' | 'cube' | 'library' | 'project' | 'clock' | 'event' | 'back' | 'forward' | 'sidebar' | 'sidebar-collapsed' | 'check' | 'plus' | 'search' | 'file' | 'info' | 'warning' | 'error' | 'close' | 'settings' | 'chevron-down' | 'chevrons-up-down' | 'more' | 'copy' | 'edit' | 'arrow' | 'upload' | 'news' | 'license' | 'external' }>()
 </script>
 
 <template>
@@ -55,6 +55,10 @@ defineProps<{ name: 'inbox' | 'cube' | 'library' | 'project' | 'clock' | 'event'
       <circle cx="12" cy="12" r="9" />
       <ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(-45 12 12)" />
       <path d="M5.64 5.64 18.36 18.36" />
+    </template>
+    <template v-else-if="name === 'license'">
+      <path d="M12 3v17M7 20h10M5 7h14" />
+      <path d="m6 7-3 7a3.2 3.2 0 0 0 6 0L6 7Zm12 0-3 7a3.2 3.2 0 0 0 6 0l-3-7Z" />
     </template>
     <template v-else-if="name === 'external'">
       <path d="M14 4h6v6M10 14 20 4M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5" />

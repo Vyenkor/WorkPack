@@ -116,7 +116,7 @@ test('issue 51: a rejected task toggle leaves each checkbox matching the saved s
   await app.evaluate(({ dialog }, picks) => {
     const queue = [...picks]
     Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: false, filePaths: [queue.shift()] }) })
-  }, [projects, source])
+  }, [projects, source, source])
   const attachment = await page.evaluate(async () => {
     await window.workpack.chooseStorageLocation('project')
     const projectId = await window.workpack.saveProject({ name: '勾选失败', customer: '测试客户', owner: '负责人', contact: '', note: '' })
@@ -125,8 +125,10 @@ test('issue 51: a rejected task toggle leaves each checkbox matching the saved s
     await window.workpack.importLibraryFile(template.id)
     await window.workpack.createLibraryEvent({ projectId, templateIds: [template.id], name: '借用设备', date: '2026-11-07', owner: '经办人' })
     const project = (await window.workpack.snapshot()).projects[0], item = project.events[0].items[0]
+    await window.workpack.importAttachments(item.id)
+    const updatedItem = (await window.workpack.snapshot()).projects[0].events[0].items[0]
     await window.workpack.saveDocumentTask({ itemId: item.id, name: '签字' })
-    return { folder: project.folder, path: item.attachments[0].path }
+    return { folder: project.folder, path: updatedItem.attachments[0].path }
   })
   const savedTasks = () => page.evaluate(async () => (await window.workpack.snapshot()).projects[0].events[0].items[0].tasks.map(task => task.done))
   await page.reload()

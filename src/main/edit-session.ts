@@ -4,6 +4,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type {
   CommitEditSessionInput,
+  DeleteOutputVersionInput,
   EditSession,
   ReopenEditSessionInput,
   StartAttachmentEditInput,
@@ -619,6 +620,50 @@ export class EditSessionManager {
     if (fileFingerprint(chosenFile) === fingerprint) {
       await this.removeHandledFileAndPruneEmpty(chosenFile, resolved.sessionDir, resolved.projectRoot)
     }
+  }
+
+  private async stopMatchingWatchers(predicate: (session: EditSession) => boolean) {
+    const closing: Array<Promise<unknown>> = []
+    for (const session of this.service.listEditSessions()) {
+      if (!predicate(session)) continue
+      const entry = this.watchers.get(session.id)
+      if (entry) {
+        if (entry.timer) clearTimeout(entry.timer)
+        this.watchers.delete(session.id)
+        try { closing.push(Promise.resolve(entry.watcher.close())) } catch { /* Already closed. */ }
+      }
+      this.lockedState.delete(session.id)
+      this.extraFilesState.delete(session.id)
+    }
+    if (closing.length) await Promise.allSettled(closing)
+  }
+
+  async deleteAttachment(attachmentId: string): Promise<void> {
+    const linkedVersion = this.service.outputVersionForAttachment(attachmentId)
+    if (linkedVersion) {
+      await this.deleteOutputVersion({ outputId: linkedVersion.outputId, versionId: linkedVersion.id })
+      return
+    }
+    const linkedOutput = this.service.outputForAttachment(attachmentId)
+    if (linkedOutput) {
+      await this.deleteOutputVersion({ outputId: linkedOutput.id })
+      return
+    }
+    await this.stopMatchingWatchers(session => session.sourceKind === 'attachment' && session.sourceId === attachmentId)
+    this.service.removeAttachment(attachmentId)
+    this.pruneWatchers()
+  }
+
+  async deleteOutputVersion(input: DeleteOutputVersionInput): Promise<void> {
+    const plan = this.service.prepareDeleteOutputVersion(input)
+    const attachmentIds = new Set(plan.attachmentIds)
+    await this.stopMatchingWatchers(session => {
+      if (session.sourceKind === 'attachment' && attachmentIds.has(session.sourceId)) return true
+      if (plan.kind === 'historical') return false
+      return session.outputId === plan.outputId || (session.sourceKind === 'output' && session.sourceId === plan.outputId)
+    })
+    await this.history.deleteVersion(input)
+    this.pruneWatchers()
   }
 
   async discard(sessionId: string): Promise<void> {

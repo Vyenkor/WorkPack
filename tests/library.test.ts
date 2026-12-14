@@ -31,9 +31,12 @@ describe('file library and event checklists', () => {
       const event = service.snapshot().projects[0].events[0]
       expect(event.id).toBe(eventId)
       expect(event.items.map(item => item.name)).toEqual(['发货清单', '签收表'])
-      expect(event.items[0].attachments[0].exists).toBe(true)
+      expect(event.items[0].attachments).toEqual([])
+      expect(event.items[1].attachments).toEqual([])
       expect(event.items[0].tasks?.map(task => task.name)).toEqual(['准备文件'])
+      expect(() => service.setDocumentTaskDone({ id: event.items[0].tasks![0].id, done: true })).toThrow('请先添加文件')
       expect(() => service.setDocumentTaskDone({ id: event.items[1].tasks![0].id, done: true })).toThrow('请先添加文件')
+      service.importAttachments(event.items[0].id, [source])
       service.setDocumentTaskDone({ id: event.items[0].tasks![0].id, done: true })
       service.saveDocumentTask({ itemId: event.items[0].id, name: '签字' })
       const updated = service.snapshot().projects[0].events[0]
@@ -69,6 +72,8 @@ describe('file library and event checklists', () => {
       const eventId = service.createLibraryEvent({ projectId, templateIds: [original.id], name: '发货', date: '2026-11-04', owner: '张三' })
       const getEvent = () => service.snapshot().projects[0].events[0]
       const originalItem = getEvent().items[0]
+      expect(originalItem.attachments).toEqual([])
+      service.importAttachments(originalItem.id, [path.join(root, '原模板.docx')])
       service.setDocumentTaskDone({ id: originalItem.tasks[0].id, done: true })
       const folder = service.projectPath(projectId)
       const previousDir = path.join(folder, '事项', `2026-11-04_${eventId}`)
@@ -87,13 +92,11 @@ describe('file library and event checklists', () => {
       expect(updated).toMatchObject({ name: update.name, date: update.date, owner: update.owner, templateIds: [original.id, added.id] })
       expect(updated.items).toHaveLength(2)
       expect(updated.items[0]).toMatchObject({ id: originalItem.id, tasks: [{ id: originalItem.tasks[0].id, done: true }] })
-      expect(updated.items[1]).toMatchObject({ templateId: added.id, tasks: [{ name: '准备文件', done: false }] })
+      expect(updated.items[1]).toMatchObject({ templateId: added.id, attachments: [], tasks: [{ name: '准备文件', done: false }] })
       expect(fs.existsSync(previousDir)).toBe(false)
-      for (const item of updated.items) {
-        const copy = path.join(folder, item.attachments[0].path)
-        expect(path.dirname(path.dirname(copy))).toBe(newDir)
-        expect(fs.readFileSync(copy, 'utf8')).toBe(item.name)
-      }
+      const movedCopy = path.join(folder, updated.items[0].attachments[0].path)
+      expect(path.dirname(path.dirname(movedCopy))).toBe(newDir)
+      expect(fs.readFileSync(movedCopy, 'utf8')).toBe('原模板')
     } finally { service.close(); fs.rmSync(root, { recursive: true, force: true }) }
   })
 

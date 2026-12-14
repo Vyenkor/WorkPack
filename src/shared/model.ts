@@ -9,7 +9,7 @@ export interface Project { id: string; name: string; customer: string; contact: 
 export type EditorKind = 'system' | 'word' | 'wps' | 'onlyoffice' | 'libreoffice' | 'custom'
 export interface DetectedEditor { id: string; kind: EditorKind; name: string; executablePath: string | null; available: boolean; source: 'system' | 'registry' | 'path' | 'custom' }
 export interface EditorPreference { preferredEditorId: string; customEditorPath: string }
-export type ExternalLinkKind = 'repo' | 'releases'
+export type ExternalLinkKind = 'repo' | 'releases' | 'license'
 export type EditSourceKind = 'template' | 'attachment' | 'output'
 export interface EditSession {
   id: string; projectId: string; eventId: string; itemId: string
@@ -19,11 +19,11 @@ export interface EditSession {
   extraFiles: string[]
   createdAt: string; updatedAt: string
 }
-export type OutputVersionStatus = 'confirmed' | 'unverified' | 'missing'
+export type OutputVersionStatus = 'confirmed' | 'unverified' | 'missing' | 'deleted'
 export interface OutputVersion {
   archived?: boolean
   archiveMissing?: boolean
-  id: string; outputId: string; version: number; attachmentId: string | null
+  id: string; outputId: string; version: number; label?: string; attachmentId: string | null
   fileName: string; path: string; sha256: string; exists: boolean; contentMismatch: boolean; status: OutputVersionStatus; reversible: boolean; createdAt: string
 }
 export interface ProjectOutput {
@@ -32,16 +32,22 @@ export interface ProjectOutput {
   versions: OutputVersion[]; pendingVersions: number[]
   createdAt: string; updatedAt: string
 }
-export function formatOutputVersion(version: number): string {
-  return `Version ${version}`
+export function formatOutputVersion(version: number, label?: string | null): string {
+  const custom = label?.trim()
+  return custom || `Version ${version}`
 }
 export type ResolveOutputVersionInput =
   | { action: 'confirm'; versionId: string }
   | { action: 'unlink'; versionId: string }
   | { action: 'assign'; outputId: string; version: number; attachmentId: string }
   | { action: 'dismiss'; outputId: string; version: number }
+
+export type DeleteOutputVersionInput = {
+  outputId: string
+  versionId?: string
+}
 export interface BackupReconcileResult { confirmed: number; revoked: number; mismatched: number; remainingPending: number }
-export interface StartTemplateEditInput { itemId?: string; eventId?: string; templateId?: string; editorId?: string; fileName?: string }
+export interface StartTemplateEditInput { itemId?: string; eventId?: string; templateId?: string; assetId?: string; editorId?: string; fileName?: string }
 export interface StartAttachmentEditInput { attachmentId: string; editorId?: string }
 export interface StartOutputEditInput { outputId: string; versionId?: string; editorId?: string }
 export interface ReopenEditSessionInput { sessionId: string; editorId?: string }
@@ -104,6 +110,8 @@ export interface WorkPackAPI {
   commitEditSession(input: CommitEditSessionInput): Promise<void>
   discardEditSession(sessionId: string): Promise<void>
   resolveOutputVersion(input: ResolveOutputVersionInput): Promise<void>
+  deleteOutputVersion(input: DeleteOutputVersionInput): Promise<void>
+  updateOutputVersionLabel(input: { versionId: string; label: string }): Promise<void>
   reconcileOutputHistoryFromBackup(): Promise<BackupReconcileResult | null>
   onEditSessionChanged(listener: (session: EditSession) => void): () => void
 }

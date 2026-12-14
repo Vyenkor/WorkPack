@@ -84,6 +84,22 @@ export class OutputHistory {
     }))
   }
 
+  async deleteVersion(input: { outputId: string; versionId?: string }) {
+    const initial = this.service.prepareDeleteOutputVersion(input)
+    return this.serial(initial.projectId, async () => {
+      const plan = this.service.prepareDeleteOutputVersion(input)
+      if (plan.kind === 'promote' && plan.prevNeedsGitRestore && plan.prevVersionId) {
+        const saved = this.service.savedOutputVersion(plan.prevVersionId)
+        const { store } = await this.repository(plan.projectId)
+        await this.withVerifiedCopy(saved.target, saved.name, async staged => {
+          this.service.applyDeleteOutputVersion({ ...input, stagedPrevFile: staged })
+        }, store)
+        return
+      }
+      this.service.applyDeleteOutputVersion(input)
+    })
+  }
+
   async exportVersion(versionId: string, choose: (suggested: string) => Promise<string | undefined>) {
     const { target, name } = this.service.savedOutputVersion(versionId)
     const store = target.archive && await this.openArchive(target.archive)
@@ -123,7 +139,8 @@ export class OutputHistory {
         .get(outputId, itemId, projectId) as Previous | undefined
       if (input.outputId && !previous) throw new Error('找不到当前产出版本，请刷新后重试。')
       const { store, head } = await this.repository(projectId)
-      const version = (previous?.version ?? 0) + 1
+      const maxRow = db.prepare('SELECT COALESCE(MAX(version), 0) AS maxVersion FROM output_versions WHERE output_id=?').get(outputId) as { maxVersion: number }
+      const version = Math.max(previous?.version ?? 0, Number(maxRow?.maxVersion) || 0) + 1
       const fingerprint = fileFingerprint(staged)
       const prepared = await store.prepare(staged, {
         projectId, outputId, version, sha256, operationId: randomUUID(),
@@ -144,7 +161,13 @@ export class OutputHistory {
           (input.draft && fileFingerprint(input.draft.file) !== input.draft.fingerprint)) {
           throw new Error('保存期间稿件已变化，请确认后重新保存。')
         }
-        current = this.service.recordOutput(staged, { ...input, outputId, version, prepared })
+        current = this.service.recordOutput(staged, {
+          ...input,
+          outputId,
+          version,
+          previousVersion: previous?.version ?? 0,
+          prepared
+        })
       } catch (error) {
         await this.repository(projectId).catch(() => { /* The journal remains for recovery. */ })
         throw error

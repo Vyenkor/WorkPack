@@ -42,7 +42,11 @@ describe('current service and disk boundaries', () => {
       f.service.setDocumentTaskDone({ id: item.tasks[0].id, done: true })
       expect(f.service.snapshot().projects[0].events[0].items[0].tasks[0].done).toBe(true)
       const attachment = f.service.snapshot().projects[0].events[0].items[0].attachments[0]
+      const copiedDiskPath = path.join(f.service.snapshot().projects[0].folder, attachment.path)
+      expect(fs.existsSync(copiedDiskPath)).toBe(true)
       f.service.removeAttachment(attachment.id)
+      expect(fs.existsSync(copiedDiskPath)).toBe(false)
+      expect(f.service.snapshot().projects[0].events[0].items[0].attachments).toEqual([])
       expect(f.service.snapshot().projects[0].events[0].items[0].tasks[0].done).toBe(false)
     } finally { f.close() }
   })
@@ -69,6 +73,52 @@ describe('current service and disk boundaries', () => {
       expect(f.service.snapshot().templates[0].assets[0].exists).toBe(false)
       expect(() => f.service.exportTemplates(['d69dc626-b91b-4bc7-95d8-fbe39674ebca'], f.root)).toThrow('超出项目目录')
       expect(fs.readFileSync(path.join(f.root, 'outside.txt'), 'utf8')).toBe('private content')
+    } finally { f.close() }
+  })
+  it('deletes unshared files and attachment edit sessions on removeAttachment while preserving shared disk files', () => {
+    const f = fixture()
+    try {
+      f.service.saveLibraryFile({ name: '共享件', purpose: '', categoryId: null })
+      const template = f.service.snapshot().templates[0]
+      const projectId = f.service.saveProject({ name: '共享项目', customer: '客户', contact: '', owner: '经办', note: '' })
+      f.service.createLibraryEvent({ projectId, templateIds: [template.id], name: '排查事项', date: '2026-12-10', owner: '经办' })
+      const item = f.service.snapshot().projects[0].events[0].items[0]
+      const source = path.join(f.root, '共享附件.docx')
+      fs.writeFileSync(source, 'shared-body')
+      f.service.importAttachments(item.id, [source])
+      const firstAtt = f.service.snapshot().projects[0].events[0].items[0].attachments[0]
+      const projectFolder = f.service.snapshot().projects[0].folder
+      const diskPath = path.join(projectFolder, firstAtt.path)
+
+      // Simulate another attachment pointing to the same relative path inside the project folder.
+      const secondAttId = '11111111-1111-4111-8111-111111111111'
+      f.service.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(
+        secondAttId, item.id, firstAtt.name, firstAtt.path, new Date().toISOString()
+      )
+      const draftRelPath = path.join('.workpack', 'editing', 'att-draft', '共享附件.docx')
+      const draftAbsPath = path.join(projectFolder, draftRelPath)
+      fs.mkdirSync(path.dirname(draftAbsPath), { recursive: true })
+      fs.writeFileSync(draftAbsPath, 'draft-body')
+      f.service.createEditSession({
+        id: '22222222-2222-4222-8222-222222222222',
+        projectId,
+        eventId: f.service.snapshot().projects[0].events[0].id,
+        itemId: item.id,
+        sourceKind: 'attachment',
+        sourceId: firstAtt.id,
+        fileName: firstAtt.name,
+        draftPath: draftRelPath,
+        editorId: 'system',
+        initialSha256: 'abc'
+      })
+
+      f.service.removeAttachment(firstAtt.id)
+      expect(fs.existsSync(diskPath)).toBe(true)
+      expect(fs.existsSync(draftAbsPath)).toBe(false)
+      expect(f.service.listEditSessions()).toEqual([])
+
+      f.service.removeAttachment(secondAttId)
+      expect(fs.existsSync(diskPath)).toBe(false)
     } finally { f.close() }
   })
 })

@@ -9,6 +9,7 @@ export interface OutputLibraryRow {
   eventId: string
   eventName: string
   currentVersion: number
+  currentVersionLabel?: string
 }
 
 export interface OutputLibraryFilters {

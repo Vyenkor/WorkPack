@@ -9,6 +9,7 @@ import { WorkPackService } from '../src/main/service'
 import { GitOutputStore } from '../src/main/git-output-store'
 import { developmentGit } from '../src/main/output-history'
 import { fileDigest } from '../src/main/storage'
+import { formatOutputVersion } from '../src/shared/model'
 
 let root: string
 let dataDir: string
@@ -135,8 +136,8 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       // New edited file is saved inside project folder AND registered in snapshot.outputs.
       const after = service.snapshot()
       const item = after.projects[0].events[0].items[0]
-      expect(item.attachments).toHaveLength(2)
-      const savedAttachment = item.attachments[1]
+      expect(item.attachments).toHaveLength(1)
+      const savedAttachment = item.attachments[0]
       const savedFullPath = path.join(fixture.projectFolder, savedAttachment.path)
       expect(fs.readFileSync(savedFullPath, 'utf8')).toBe('PROJECT-A-CUSTOMIZED-CONTRACT')
       expect(item.tasks.find(task => task.position === 0)?.done).toBe(true)
@@ -233,7 +234,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('preserves draft files on disk when deleting an item that has an active edit session', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    const manager = new EditSessionManager(service, detector)
+    let manager = new EditSessionManager(service, detector)
     try {
       const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
       const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
@@ -254,7 +255,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('persists uncommitted edit sessions across restart and cleans deferred draft folders on recovery', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    const manager = new EditSessionManager(service, detector)
+    let manager = new EditSessionManager(service, detector)
     const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
     const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
     fs.writeFileSync(draftFullPath, Buffer.from('EDITED-BEFORE-RESTART'))
@@ -346,7 +347,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('requires explicit selection when secondary Save-As exists in draft dir and preserves unsubmitted files', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    const manager = new EditSessionManager(service, detector)
+    let manager = new EditSessionManager(service, detector)
     try {
       const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
       const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
@@ -387,7 +388,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const detector = new EditorDetector({
       openWithSystem: async filePath => { openedPaths.push(filePath) }
     })
-    const manager = new EditSessionManager(service, detector)
+    let manager = new EditSessionManager(service, detector)
     let previewFile = ''
     try {
       const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
@@ -418,7 +419,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('detects and preserves Save-As files inside nested draft subfolders on both commit and discard', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    const manager = new EditSessionManager(service, detector)
+    let manager = new EditSessionManager(service, detector)
     try {
       // Case A: Commit original tracked draft while a newer file exists inside a subfolder -> subfolder file preserved.
       const sessionA = await manager.startTemplateEdit({ itemId: fixture.itemId })
@@ -489,7 +490,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const detector = new EditorDetector({
       openWithSystem: async filePath => { openedPaths.push(filePath) }
     })
-    const manager = new EditSessionManager(service, detector)
+    let manager = new EditSessionManager(service, detector)
     const previewFiles: string[] = []
     try {
       // Commit V1
@@ -631,6 +632,10 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const version = service.listOutputs()[0].versions[0]
       const projectId = service.saveProject({ name: '项目B', customer: '乙', owner: '乙', contact: '', note: '' })
       service.createLibraryEvent({ projectId, templateIds: [fixture.templateId], name: '签约', date: '2026-12-10', owner: '乙' })
+      const targetItem = service.snapshot().projects.find(p => p.id === projectId)!.events[0].items[0]
+      const seedDoc = path.join(root, '项目B原附件.docx')
+      fs.writeFileSync(seedDoc, 'seed-doc')
+      service.importAttachments(targetItem.id, [seedDoc])
       const project = service.snapshot().projects.find(p => p.id === projectId)!
       const attachment = project.events[0].items[0].attachments[0]
       const missing = service.attachmentPath(attachment.id)
@@ -753,7 +758,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       await manager.commit({ sessionId: v2.id })
       expect(fs.readFileSync(marker, 'utf8')).toBe('ref: refs/heads/user')
       expect(service.listOutputs()[0].fileName).toBe(first.fileName)
-      expect(fs.readdirSync(path.dirname(service.outputPath(first.id)))).toHaveLength(2) // template copy + current
+      expect(fs.readdirSync(path.dirname(service.outputPath(first.id)))).toEqual(['合同模板.docx'])
       manager.close()
       service.close()
       service = new WorkPackService(dataDir, undefined, { projectRoot })
@@ -868,6 +873,9 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const detector = new EditorDetector({
       openWithSystem: async filePath => { openedPaths.push(filePath) }
     })
+    const preSeed = path.join(root, '旧预置附件.docx')
+    fs.writeFileSync(preSeed, Buffer.from('PRE-SEED-PLAIN-ATTACHMENT'))
+    service.importAttachments(fixture.itemId, [preSeed])
     const initialAttachmentId = service.snapshot().projects[0].events[0].items[0].attachments[0].id
     const manager = legacyManager(detector)
     let v1AttachmentId = ''
@@ -973,7 +981,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const v1AttachmentId = afterV1.attachmentId!
 
       // Remove V1 attachment record, upload an unrelated different-name file, then create V2.
-      service.removeAttachment(v1AttachmentId)
+      service.db.prepare('DELETE FROM attachments WHERE id=?').run(v1AttachmentId)
       const unrelated = path.join(root, '说明材料.docx')
       fs.writeFileSync(unrelated, Buffer.from('UNRELATED-DOC'))
       service.importAttachments(fixture.itemId, [unrelated])
@@ -1595,7 +1603,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const fixture = makeFixture()
     const originalTemplateHash = await fileDigest(fixture.templateAssetPath)
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    const manager = new EditSessionManager(service, detector)
+    let manager = new EditSessionManager(service, detector)
     const readOnlyPathsToRestore: string[] = []
     try {
       // 1. Mark template original read-only (0o444).
@@ -1642,6 +1650,206 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       for (const filePath of readOnlyPathsToRestore) {
         try { if (fs.existsSync(filePath)) fs.chmodSync(filePath, 0o666) } catch { /* ignore */ }
       }
+      manager.close()
+    }
+  })
+
+  it('persists custom output version labels across reopen, validates input, and preserves prior labels on new versions', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    let manager = new EditSessionManager(service, detector)
+    try {
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('CUSTOM-LABEL-V1'))
+      await manager.commit({ sessionId: s1.id, completePrepTask: true })
+
+      const output1 = service.snapshot().outputs[0]
+      const v1 = output1.versions[0]
+      expect(v1.label).toBe('')
+      expect(formatOutputVersion(v1.version, v1.label)).toBe('Version 1')
+
+      // Validation: reject newline, control char, overlong strings, and unknown version ID.
+      expect(() => service.updateOutputVersionLabel({ versionId: v1.id, label: '含换行\n标签' })).toThrow(/版本标签/)
+      expect(() => service.updateOutputVersionLabel({ versionId: v1.id, label: 'x'.repeat(41) })).toThrow()
+      expect(() => service.updateOutputVersionLabel({ versionId: randomUUID(), label: '有效标签' })).toThrow()
+
+      // Save custom label and verify persistence across closing & reopening service.
+      service.updateOutputVersionLabel({ versionId: v1.id, label: '  客户初稿  ' })
+      manager.close()
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      manager = new EditSessionManager(service, detector)
+      const reopenedOutput = service.snapshot().outputs.find(o => o.id === output1.id)!
+      expect(reopenedOutput.versions[0].label).toBe('客户初稿')
+      expect(formatOutputVersion(reopenedOutput.versions[0].version, reopenedOutput.versions[0].label)).toBe('客户初稿')
+
+      // Saving Version 2 preserves Version 1's custom label.
+      const s2 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('CUSTOM-LABEL-V2'))
+      await manager.commit({ sessionId: s2.id, completePrepTask: true })
+
+      const afterV2 = service.snapshot().outputs.find(o => o.id === output1.id)!
+      expect(afterV2.versions.find(v => v.version === 1)!.label).toBe('客户初稿')
+
+      // Clearing resets custom label back to empty / default Version N display.
+      service.updateOutputVersionLabel({ versionId: v1.id, label: '   ' })
+      const clearedV1 = service.snapshot().outputs.find(o => o.id === output1.id)!.versions.find(v => v.version === 1)!
+      expect(clearedV1.label).toBe('')
+      expect(formatOutputVersion(clearedV1.version, clearedV1.label)).toBe('Version 1')
+    } finally {
+      manager.close()
+    }
+  })
+
+  it('resolves explicit template assetId when a template has multiple assets and rejects mismatched assetId', () => {
+    const fixture = makeFixture()
+    const secondAssetRelPath = path.join(fixture.templateId, '交付清单附件.docx')
+    const secondAssetAbsPath = path.join(service.templateRoot, secondAssetRelPath)
+    fs.writeFileSync(secondAssetAbsPath, Buffer.from('TEMPLATE-SECOND-ASSET'))
+    const secondAssetId = randomUUID()
+    service.db.prepare('INSERT INTO assets VALUES (?, ?, ?, ?)').run(
+      secondAssetId,
+      fixture.templateId,
+      '交付清单附件.docx',
+      secondAssetRelPath
+    )
+
+    const resolved = service.resolveTemplateEditTarget({ itemId: fixture.itemId, assetId: secondAssetId })
+    expect(resolved.originalFileName).toBe('交付清单附件.docx')
+    expect(resolved.sourceFile).toBe(secondAssetAbsPath)
+
+    expect(() => service.resolveTemplateEditTarget({ itemId: fixture.itemId, assetId: randomUUID() })).toThrow('指定的模板文件')
+  })
+
+  it('deletes single-version outputs completely from disk, attachments, outputs, and active sessions', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    try {
+      expect(service.snapshot().projects[0].events[0].items[0].attachments).toEqual([])
+
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('SINGLE-OUTPUT-V1'))
+      await manager.commit({ sessionId: s1.id, completePrepTask: true })
+
+      const output = service.snapshot().outputs[0]
+      expect(output.fileName).toBe('合同模板.docx')
+      const v1DiskPath = path.join(fixture.projectFolder, output.path)
+      expect(fs.existsSync(v1DiskPath)).toBe(true)
+
+      const s2 = await manager.startOutputEdit({ outputId: output.id })
+      const s2DraftPath = path.join(fixture.projectFolder, s2.draftPath)
+      expect(fs.existsSync(s2DraftPath)).toBe(true)
+
+      await manager.deleteAttachment(output.attachmentId!)
+
+      expect(fs.existsSync(v1DiskPath)).toBe(false)
+      expect(fs.existsSync(s2DraftPath)).toBe(false)
+      const after = service.snapshot()
+      expect(after.outputs).toEqual([])
+      expect(after.editSessions).toEqual([])
+      expect(after.projects[0].events[0].items[0].attachments).toEqual([])
+      expect(after.projects[0].events[0].items[0].tasks[0].done).toBe(false)
+      expect(service.db.prepare('SELECT * FROM output_versions WHERE output_id=?').all(output.id)).toEqual([])
+    } finally {
+      manager.close()
+    }
+  })
+
+  it('deletes archived historical versions without false pending gaps, then removes the output when deleting its last version', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    try {
+      expect(service.snapshot().projects[0].events[0].items[0].attachments).toEqual([])
+
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('HISTORY-V1'))
+      await manager.commit({ sessionId: s1.id, completePrepTask: true })
+      const outputId = service.snapshot().outputs[0].id
+
+      const s2 = await manager.startOutputEdit({ outputId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('HISTORY-V2'))
+      await manager.commit({ sessionId: s2.id, completePrepTask: true })
+
+      const afterV2 = service.snapshot().outputs[0]
+      const v1 = afterV2.versions.find(v => v.version === 1)!
+      const v2 = afterV2.versions.find(v => v.version === 2)!
+      const v2DiskPath = path.join(fixture.projectFolder, afterV2.path)
+      expect(v1.archived).toBe(true)
+
+      await manager.deleteOutputVersion({ outputId, versionId: v1.id })
+
+      const afterDeleteV1 = service.snapshot().outputs[0]
+      expect(afterDeleteV1.currentVersion).toBe(2)
+      expect(afterDeleteV1.pendingVersions).toEqual([])
+      expect(service.itemHasPendingOutputHistory(fixture.itemId)).toBe(false)
+      expect(afterDeleteV1.versions.find(v => v.id === v1.id)!.status).toBe('deleted')
+      expect(fs.existsSync(v2DiskPath)).toBe(true)
+
+      await manager.deleteOutputVersion({ outputId, versionId: v2.id })
+      expect(fs.existsSync(v2DiskPath)).toBe(false)
+      expect(service.snapshot().outputs).toEqual([])
+      expect(service.snapshot().projects[0].events[0].items[0].tasks[0].done).toBe(false)
+      expect(service.db.prepare('SELECT * FROM output_versions WHERE output_id=?').all(outputId)).toEqual([])
+    } finally {
+      manager.close()
+    }
+  })
+
+  it('promotes the previous Git-archived version to disk when deleting current version and advances future saves to Version 3', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = new EditSessionManager(service, detector)
+    try {
+      expect(service.snapshot().projects[0].events[0].items[0].attachments).toEqual([])
+
+      const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('PROMOTE-V1-BODY'))
+      await manager.commit({ sessionId: s1.id, completePrepTask: true })
+      const outputId = service.snapshot().outputs[0].id
+
+      const s2 = await manager.startOutputEdit({ outputId })
+      fs.writeFileSync(path.join(fixture.projectFolder, s2.draftPath), Buffer.from('PROMOTE-V2-BODY'))
+      await manager.commit({ sessionId: s2.id, targetName: '合同模板_V2.docx', completePrepTask: true })
+
+      const afterV2 = service.snapshot().outputs[0]
+      const v2 = afterV2.versions.find(v => v.version === 2)!
+      const v2DiskPath = path.join(fixture.projectFolder, afterV2.path)
+      expect(path.basename(v2DiskPath)).toBe('合同模板_V2.docx')
+
+      const s3Open = await manager.startOutputEdit({ outputId })
+      await manager.deleteOutputVersion({ outputId, versionId: v2.id })
+
+      expect(fs.existsSync(v2DiskPath)).toBe(false)
+      expect(service.listEditSessions()).toEqual([])
+      expect(fs.existsSync(path.join(fixture.projectFolder, s3Open.draftPath))).toBe(false)
+
+      const afterPromote = service.snapshot().outputs[0]
+      expect(afterPromote.currentVersion).toBe(1)
+      expect(afterPromote.pendingVersions).toEqual([])
+      expect(afterPromote.versions.find(v => v.version === 2)!.status).toBe('deleted')
+      const promotedV1 = afterPromote.versions.find(v => v.version === 1)!
+      expect(promotedV1.status).toBe('confirmed')
+      expect(promotedV1.attachmentId).toBeTruthy()
+      expect(afterPromote.attachmentId).toBe(promotedV1.attachmentId)
+      const restoredV1DiskPath = path.join(fixture.projectFolder, afterPromote.path)
+      expect(fs.existsSync(restoredV1DiskPath)).toBe(true)
+      expect(fs.readFileSync(restoredV1DiskPath, 'utf8')).toBe('PROMOTE-V1-BODY')
+
+      // Editing after deletion must advance to Version 3 without colliding on tombstoned Version 2.
+      const sNext = await manager.startOutputEdit({ outputId })
+      fs.writeFileSync(path.join(fixture.projectFolder, sNext.draftPath), Buffer.from('PROMOTE-V3-BODY'))
+      await manager.commit({ sessionId: sNext.id, completePrepTask: true })
+
+      const afterV3 = service.snapshot().outputs[0]
+      expect(afterV3.currentVersion).toBe(3)
+      expect(afterV3.pendingVersions).toEqual([])
+      expect(afterV3.versions.find(v => v.version === 1)!.archived).toBe(true)
+      expect(afterV3.versions.find(v => v.version === 2)!.status).toBe('deleted')
+      expect(afterV3.versions.find(v => v.version === 3)!.status).toBe('confirmed')
+      expect(fs.readFileSync(path.join(fixture.projectFolder, afterV3.path), 'utf8')).toBe('PROMOTE-V3-BODY')
+    } finally {
       manager.close()
     }
   })

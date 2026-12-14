@@ -27,7 +27,7 @@ async function recordRuns() {
     Object.assign(window, { __motionRuns: runs })
     document.addEventListener('transitionrun', event => {
       const target = event.target as HTMLElement
-      runs.push({ target: target.className, property: event.propertyName, duration: getComputedStyle(target).transitionDuration })
+      runs.push({ target: target.getAttribute('class') ?? '', property: event.propertyName, duration: getComputedStyle(target).transitionDuration })
     }, true)
   })
 }
@@ -118,6 +118,23 @@ test('menus, modals, drawer and toast animate in and out with motion on', async 
   await page.keyboard.press('Escape')
   await expect(drawer).toHaveCount(0)
   await expect(page.locator('.drawer-scrim')).toHaveCount(0)
+})
+
+test('sidebar icons open on the current page and close when left', async () => {
+  await launch('on')
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  const fill = (name: string) => nav.getByRole('button', { name, exact: true }).locator('.nav-fill')
+  await expect(fill('工作台')).toHaveCSS('opacity', '0.18')
+  await expect(fill('项目')).toHaveCSS('opacity', '0')
+  await recordRuns()
+  await nav.getByRole('button', { name: '项目', exact: true }).click()
+  await expect(fill('项目')).toHaveCSS('opacity', '0.18')
+  await expect(fill('工作台')).toHaveCSS('opacity', '0')
+  await expect(nav.getByRole('button', { name: '项目', exact: true }).locator('svg')).toHaveCSS('color', 'rgb(80, 91, 199)')
+  const runs = await takeRuns()
+  expect(ranOn(runs, 'nav-cube-flap-left', 'd')).toBe(true)
+  expect(ranOn(runs, 'nav-inbox-letter', 'transform')).toBe(true)
+  await expect(nav.getByRole('button', { name: '项目', exact: true }).locator('.nav-cube-flap-left')).toHaveCSS('d', 'path("M 3.75 7.35 L 1.15 6.35 L 9.4 1.75 L 12 2.75")')
 })
 
 test('reduced motion keeps fades but removes movement', async () => {

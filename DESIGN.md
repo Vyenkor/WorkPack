@@ -410,6 +410,22 @@ Level 0 为窗口和灰色侧栏，Level 1 为单一浅色工作面板，`rounde
 - 输入框、文本域、下拉框：边框和 3px 柔和光晕 `duration-fast-2`；键盘焦点 `outline` 立即出现。
 - 下拉弹层：淡入、上移 `shift-sm`、从 `scale-pop` 放大，`duration-moderate-1`；关闭只淡出，`duration-fast-2` 以内。箭头旋转 `duration-moderate-1`。选项悬停无动画。
 
+### 侧栏导航图标（已实现）
+
+四个主导航图标各有两种形态，由按钮的 `aria-current="page"` 切换，绘制在 `src/renderer/src/components/NavIcon.vue`，状态与过渡定义在 `motion.css`。
+
+| 入口 | 未选中（关闭） | 选中（打开） | 切换过渡 |
+|---|---|---|---|
+| 工作台 | 空收件箱线框 | 托盘浅色填充，一封信从托盘口升起 | 信件上移 6px，被托盘口裁切 |
+| 项目 | 闭合立方体线框 | 正面浅色填充，顶部两片盒盖向外翻开 | 盒盖路径 `d` 变形 |
+| 待处理 | 时钟线框 | 表盘浅色填充 | 分针顺时针扫过一圈，`duration-slow`；离开时立即复位，不倒转 |
+| 文件库 | 文档与笔线框 | 文档浅色填充，笔移到书写位置并写出一行 | 笔平移 1.5px，新行以描边动画写出 |
+
+- 未选中图标使用 `ink-muted`，悬停使用 `ink-secondary`，选中使用 `primary`，颜色过渡 `duration-fast-2`。
+- 选中时填充层不透明度 0.18，进入 `duration-fast-2`，离开 `duration-moderate-1`。
+- 打开动作使用 `duration-moderate-2` 与 `ease-enter`，关闭使用 `duration-moderate-1` 与 `ease-standard`，因此切换页面时新入口打开，旧入口同时更快收起。
+- 减少动态效果时只保留颜色与填充淡入淡出，形态直接切换。
+
 ### 浮层（P0，已实现）
 
 - 更多菜单与工作区菜单：缩放原点为触发按钮所在一角；淡入、上移 `shift-sm`、从 `scale-pop` 放大，`duration-moderate-1`，`ease-enter`；离开只淡出，约 100ms。键盘移动选中项无动画。

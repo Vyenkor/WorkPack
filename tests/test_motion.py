@@ -105,5 +105,37 @@ class OverlayMotionTest(unittest.TestCase):
         self.assertRegex(MOTION, r"\.button[^{]*:active:not\(:disabled\) \{ transform: scale\(var\(--motion-scale-press\)\); \}")
 
 
+class NavIconMotionTest(unittest.TestCase):
+    NAV_ICON = (RENDERER / "components" / "NavIcon.vue").read_text(encoding="utf-8")
+
+    def test_every_main_nav_entry_uses_a_two_state_icon(self):
+        nav = APP.split('<nav class="nav" aria-label="主导航">', 1)[1].split("</nav>", 1)[0]
+        for name in ("home", "projects", "pending", "library"):
+            with self.subTest(icon=name):
+                self.assertIn(f'<NavIcon class="nav-icon" name="{name}" />', nav)
+        self.assertNotIn("<UiIcon", nav)
+        self.assertEqual(self.NAV_ICON.count('class="nav-fill"'), 4)
+
+    def test_open_state_is_keyed_on_current_page(self):
+        for part in ("nav-fill", "nav-inbox-letter", "nav-cube-flap-left", "nav-cube-flap-right", "nav-clock-minute", "nav-library-line", "nav-library-pen"):
+            with self.subTest(part=part):
+                self.assertIn(f'class="{part}"', self.NAV_ICON)
+                self.assertRegex(MOTION, rf'\.nav button\[aria-current="page"\][^{{]*\.{part}')
+
+    def test_cube_flaps_morph_between_paths_with_matching_commands(self):
+        for side in ("left", "right"):
+            paths = re.findall(rf'\.nav-cube-flap-{side} \{{ d: path\("([^"]+)"\); \}}', MOTION)
+            self.assertEqual(len(paths), 2, side)
+            self.assertEqual(re.findall(r"[A-Za-z]", paths[0]), re.findall(r"[A-Za-z]", paths[1]))
+
+    def test_opening_is_slower_than_closing_and_clock_never_rewinds(self):
+        self.assertRegex(MOTION, r'\.nav button\[aria-current="page"\] \.nav-icon :is\([^)]*\) \{\s*transition-duration: var\(--motion-duration-moderate-2\);\s*transition-timing-function: var\(--motion-ease-enter\);')
+        idle = MOTION.split(".nav-icon :is(", 1)[1].split(")", 1)[0]
+        self.assertNotIn("nav-clock-minute", idle)
+
+    def test_reduced_motion_keeps_only_color_and_fill_fades(self):
+        self.assertIn(':root[data-motion="reduce"] .nav-icon * { transition-property: opacity, color !important; }', MOTION)
+
+
 if __name__ == "__main__":
     unittest.main()

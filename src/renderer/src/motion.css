@@ -152,3 +152,33 @@ select:open::picker(select) {
 .action-menu-panel { transform-origin: top right; }
 .action-menu-panel.opens-up { --popover-direction: 1; transform-origin: bottom right; }
 .workspace-popover { transform-origin: top left; }
+
+/* Sidebar navigation icons: closed outline when idle, opened and tinted on the current page. */
+.nav-icon { color: var(--color-ink-muted); transition: color var(--motion-duration-fast-2) var(--motion-ease-hover); }
+.nav button:hover .nav-icon { color: var(--color-ink-secondary); }
+.nav button[aria-current="page"] .nav-icon { color: var(--color-primary); }
+.nav-icon .nav-fill { fill: currentColor; stroke: none; opacity: 0; transition: opacity var(--motion-duration-moderate-1) var(--motion-ease-standard); }
+.nav button[aria-current="page"] .nav-fill { opacity: .18; transition-duration: var(--motion-duration-fast-2); }
+.nav-icon :is(.nav-inbox-letter, .nav-cube-flap-left, .nav-cube-flap-right, .nav-library-pen, .nav-library-line) {
+  transition: d var(--motion-duration-moderate-1) var(--motion-ease-standard), transform var(--motion-duration-moderate-1) var(--motion-ease-standard), stroke-dashoffset var(--motion-duration-moderate-1) var(--motion-ease-standard);
+}
+.nav button[aria-current="page"] .nav-icon :is(.nav-inbox-letter, .nav-cube-flap-left, .nav-cube-flap-right, .nav-library-pen, .nav-library-line) {
+  transition-duration: var(--motion-duration-moderate-2);
+  transition-timing-function: var(--motion-ease-enter);
+}
+.nav-inbox-letter { transform: translateY(6px); }
+.nav button[aria-current="page"] .nav-inbox-letter { transform: none; }
+.nav-cube-flap-left { d: path("M3.75 7.35 L3.75 7.35 L12 2.75 L12 2.75"); }
+.nav-cube-flap-right { d: path("M20.25 7.35 L20.25 7.35 L12 2.75 L12 2.75"); }
+.nav button[aria-current="page"] .nav-cube-flap-left { d: path("M3.75 7.35 L1.15 6.35 L9.4 1.75 L12 2.75"); }
+.nav button[aria-current="page"] .nav-cube-flap-right { d: path("M20.25 7.35 L22.85 6.35 L14.6 1.75 L12 2.75"); }
+.nav-clock-minute { transform-origin: 12px 12px; }
+/* Leaving the page resets the hand at once so it never sweeps backwards. */
+.nav button[aria-current="page"] .nav-clock-minute { transform: rotate(360deg); transition: transform var(--motion-duration-slow) var(--motion-ease-standard); }
+.nav-library-line { stroke-dasharray: 1; stroke-dashoffset: 1; }
+.nav button[aria-current="page"] .nav-library-line { stroke-dashoffset: 0; }
+.nav button[aria-current="page"] .nav-library-pen { transform: translate(-1.5px, 1.5px); }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion]) .nav-icon * { transition-property: opacity, color !important; }
+}
+:root[data-motion="reduce"] .nav-icon * { transition-property: opacity, color !important; }

@@ -52,6 +52,12 @@ class ReducedMotionTest(unittest.TestCase):
         media = MOTION.split("@media (prefers-reduced-motion: reduce) {", 1)[1].split("\n}\n", 1)[0]
         self.assertEqual(sorted(re.findall(r"--motion-[\w-]+: [^;]+;", media)), sorted(re.findall(r"--motion-[\w-]+: [^;]+;", self.reduce_block())))
 
+    def test_reduced_motion_turns_every_spinner_into_a_pulse(self):
+        pulse = "animation: wp-pulse 1.6s ease-in-out infinite;"
+        self.assertIn(':root:not([data-motion]) :is(.spinner, .button.is-busy::before) { ' + pulse, MOTION)
+        self.assertIn(':root[data-motion="reduce"] :is(.spinner, .button.is-busy::before) { ' + pulse, MOTION)
+        self.assertNotRegex(MOTION, r'data-motion="reduce"[^{]*\.button\.is-busy::before[^{]*spin')
+
     def test_off_mode_settles_everything_immediately(self):
         self.assertRegex(MOTION, r':root\[data-motion="off"\] \*[^{]*\{[^}]*transition-duration: 0s !important;[^}]*animation-duration: 0s !important;')
 

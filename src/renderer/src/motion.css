@@ -145,9 +145,9 @@ select:open::picker(select) {
 /* Loading appears only when it lasts long enough to be noticed. */
 .loading-state { animation: wp-fade-in var(--motion-duration-fast-2) var(--motion-ease-enter) var(--motion-loading-delay) both; }
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion]) .spinner { animation: wp-pulse 1.6s ease-in-out infinite; }
+  :root:not([data-motion]) :is(.spinner, .button.is-busy::before) { animation: wp-pulse 1.6s ease-in-out infinite; }
 }
-:root[data-motion="reduce"] .spinner { animation: wp-pulse 1.6s ease-in-out infinite; }
+:root[data-motion="reduce"] :is(.spinner, .button.is-busy::before) { animation: wp-pulse 1.6s ease-in-out infinite; }
 
 .action-menu-panel { transform-origin: top right; }
 .action-menu-panel.opens-up { --popover-direction: 1; transform-origin: bottom right; }

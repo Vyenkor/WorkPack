@@ -18,6 +18,8 @@ const MIN_WINDOW_HEIGHT = 700
 const stringId = z.string().uuid()
 // The test instance uses an isolated local database and never touches production data.
 if (process.env.WORKPACK_TEST_DATA) app.setPath('userData', path.resolve(process.env.WORKPACK_TEST_DATA))
+// End-to-end runs settle every transition at once unless a recording asks for real motion.
+const testMotionOff = Boolean(process.env.WORKPACK_TEST_DATA) && process.env.WORKPACK_TEST_MOTION !== 'on'
 const rendererFile = path.join(__dirname, '../renderer/index.html')
 const devURL = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
 function validRendererFrame(url: string) {
@@ -236,7 +238,7 @@ if (!hasInstanceLock) {
           height: 44
         }
       } : {}),
-      webPreferences: { preload: path.join(__dirname, '../preload/index.js'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true }
+      webPreferences: { preload: path.join(__dirname, '../preload/index.js'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, additionalArguments: testMotionOff ? ['--workpack-motion=off'] : [] }
     })
     window.removeMenu()
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))

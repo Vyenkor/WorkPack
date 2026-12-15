@@ -160,8 +160,32 @@ class DesignMdTest(unittest.TestCase):
         self.assertLess(priority.index("文件名称"), priority.index("状态"))
         self.assertNotIn("密度适中", CONTENT)
 
+    def test_motion_tokens_are_fast_and_well_formed(self):
+        motion = TOKENS["motion"]
+        durations = {name: int(value.removesuffix("ms")) for name, value in motion.items() if name.startswith("duration-")}
+        self.assertEqual(list(durations.values()), sorted(durations.values()))
+        for name, value in durations.items():
+            with self.subTest(duration=name):
+                self.assertLessEqual(value, 300 if name != "duration-data" else 500)
+        for name in ("ease-standard", "ease-enter", "ease-exit", "ease-drawer"):
+            with self.subTest(easing=name):
+                self.assertRegex(motion[name], r"^cubic-bezier\([\d.]+, [\d.]+, [\d.]+, [\d.]+\)$")
+        for name in ("scale-press", "scale-pop"):
+            with self.subTest(scale=name):
+                self.assertGreaterEqual(float(motion[name]), 0.96)
+
+    def test_motion_section_covers_principles_and_reduced_motion(self):
+        section = CONTENT.split("## Motion\n", 1)[1].split("\n## Content & Copy\n", 1)[0]
+        for phrase in ("越高频越克制", "ease-enter", "ease-exit", "减少动态效果", 'data-motion="off"', "src/renderer/src/motion.css"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, section)
+        for name in TOKENS["motion"]:
+            if name.startswith("duration-"):
+                with self.subTest(token=name):
+                    self.assertIn(f"`{name}`", section)
+
     def test_documents_required_sections(self):
-        for section in ["Overview", "Colors", "Typography", "Layout", "Elevation & Depth", "Shapes", "Components", "Interaction Patterns", "Content & Copy", "Do's and Don'ts", "Responsive Behavior", "Agent Prompt Guide", "Iteration Guide", "Known Gaps"]:
+        for section in ["Overview", "Colors", "Typography", "Layout", "Elevation & Depth", "Shapes", "Components", "Interaction Patterns", "Motion", "Content & Copy", "Do's and Don'ts", "Responsive Behavior", "Agent Prompt Guide", "Iteration Guide", "Known Gaps"]:
             with self.subTest(section=section):
                 self.assertRegex(CONTENT, rf"(?m)^## {re.escape(section)}$")
 

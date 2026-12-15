@@ -117,8 +117,10 @@ test('toolbar stays available when collapsed and follows page navigation branche
   await expect(page.locator('.sidebar')).toBeVisible()
   await expect(tools().locator('.sidebar-toggle svg')).toHaveAttribute('data-icon', 'sidebar')
   await expect(nav('待处理')).toHaveAttribute('aria-current', 'page')
-  const restoredEmblem = (await page.locator('.footer-emblem').boundingBox())!
-  expect(Math.abs(restoredEmblem.width - expandedEmblem.width)).toBeLessThan(1)
+  await expect.poll(async () => {
+    const restored = (await page.locator('.footer-emblem').boundingBox())!
+    return Math.abs(restored.width - expandedEmblem.width)
+  }).toBeLessThan(1)
   await page.screenshot({ path: info.outputPath('expanded.png'), scale: 'css' })
 })
 
@@ -183,6 +185,8 @@ test('integrated title bar keeps drag regions, clear control spacing, and zero o
 
   const hwnd = process.platform === 'win32' ? await nativeWindowHandle() : null
   async function verifyTopbarGeometry(label: string) {
+    // The native hit test runs in another process. Sample coordinates only once the toolbar stops moving.
+    await page.locator('.app-shell').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
     const metrics = await page.evaluate(() => {
       const overlayApi = (navigator as unknown as {
         windowControlsOverlay?: { visible: boolean; getTitlebarAreaRect(): DOMRect }

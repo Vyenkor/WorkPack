@@ -39,13 +39,9 @@ defineProps<{ name: 'inbox' | 'cube' | 'library' | 'project' | 'clock' | 'event'
     <template v-else-if="name === 'forward'">
       <path d="m9.5 5.5 6.5 6.5-6.5 6.5" />
     </template>
-    <template v-else-if="name === 'sidebar'">
+    <template v-else-if="name === 'sidebar' || name === 'sidebar-collapsed'">
       <rect x="3" y="4.5" width="18" height="15" rx="3.5" />
-      <rect x="6" y="7.5" width="4.5" height="9" rx="1.1" fill="currentColor" stroke="none" />
-    </template>
-    <template v-else-if="name === 'sidebar-collapsed'">
-      <rect x="3" y="4.5" width="18" height="15" rx="3.5" />
-      <path d="M7.25 8v8" stroke-width="1.9" />
+      <rect class="sidebar-mark" x="6" y="7.5" width="4.5" height="9" rx="1.1" fill="currentColor" stroke="none" />
     </template>
     <template v-else-if="name === 'settings'">
       <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z" />

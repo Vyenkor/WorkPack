@@ -49,6 +49,7 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     await expect(workspace).toHaveAttribute('aria-expanded', 'true')
     await expect(page.locator('.workspace-popover > button')).toHaveCount(3)
     await expect(page.getByRole('heading', { name: '更新动态' })).toHaveCount(0)
+    await expect(page.locator('.workspace-popover')).toHaveCSS('transform', 'none')
     const compactMenu = (await page.locator('.workspace-popover').boundingBox())!
     const triggerBox = (await workspace.boundingBox())!
     expect(compactMenu.x).toBeCloseTo(triggerBox.x, 3)
@@ -66,6 +67,7 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     const newsModal = page.locator('.modal-card.news-modal')
     await expect(newsBackdrop).toBeVisible()
     await expect(newsModal).toBeVisible()
+    await expect(newsModal).toHaveCSS('transform', 'none')
     const newsModalBox = (await newsModal.boundingBox())!
     const titleBar = (await page.locator('.topbar').boundingBox())!
     expect((await newsBackdrop.boundingBox())!.y).toBeCloseTo(titleBar.y + titleBar.height, 2)
@@ -150,6 +152,7 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     const licenseModal = page.locator('.modal-card.news-modal.license-modal')
     await expect(licenseBackdrop).toBeVisible()
     await expect(licenseModal).toBeVisible()
+    await expect(licenseModal).toHaveCSS('transform', 'none')
     const licenseModalBox = (await licenseModal.boundingBox())!
     expect(licenseModalBox.height).toBeCloseTo(newsModalBox.height, 0)
     expect(await licenseBackdrop.evaluate(el => getComputedStyle(el).backdropFilter)).toContain('blur(')
@@ -260,6 +263,7 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     const settingsModal = page.locator('.modal-card.news-modal.settings-modal')
     await expect(settingsBackdrop).toBeVisible()
     await expect(settingsModal).toBeVisible()
+    await expect(settingsModal).toHaveCSS('transform', 'none')
     const settingsStorageModalBox = (await settingsModal.boundingBox())!
     expect(settingsStorageModalBox.height).toBeCloseTo(newsModalBox.height, 0)
     expect(await settingsBackdrop.evaluate(el => getComputedStyle(el).backdropFilter)).toContain('blur(')
@@ -300,6 +304,7 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
       await application.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size as [number, number]), [width, height])
       await workspace.click()
       const trigger = (await workspace.boundingBox())!
+      await expect(page.locator('.workspace-popover')).toHaveCSS('transform', 'none')
       const popup = (await page.locator('.workspace-popover').boundingBox())!
       expect(popup.x).toBeCloseTo(trigger.x, 3)
       expect(popup.y).toBeCloseTo(trigger.y + trigger.height + 4, 3)

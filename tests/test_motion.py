@@ -111,8 +111,9 @@ class OverlayMotionTest(unittest.TestCase):
         self.assertEqual(APP.count(":class=\"{ 'is-busy': busy }\""), 4)
         self.assertIn(".button.is-busy::before", MOTION)
 
-    def test_buttons_scale_on_press(self):
-        self.assertRegex(MOTION, r"\.button[^{]*:active:not\(:disabled\) \{ transform: scale\(var\(--motion-scale-press\)\); \}")
+    def test_press_keeps_the_button_hit_area(self):
+        self.assertIn(":active:not(:disabled) > :is(svg, span)", MOTION)
+        self.assertNotRegex(MOTION, r":active:not\(:disabled\)\s*\{[^}]*scale")
 
 
 class NavIconMotionTest(unittest.TestCase):
@@ -153,27 +154,20 @@ class PageAndDataMotionTest(unittest.TestCase):
 
     def test_pointer_pages_animate_and_keyboard_pages_do_not(self):
         module = self.module()
-        self.assertIn("types: [`wp-${kind}`]", module)
-        self.assertIn("!pointerMotion() || !document.startViewTransition", module)
         self.assertIn("dataset.motionInput = value", module)
-        self.assertIn(':root[data-motion-input="keyboard"]', MOTION)
-        self.assertIn("types: ['wp-page']", APP)
-        self.assertNotIn("holdLeavingPage", APP)
-        self.assertIn(".view { view-transition-name: wp-page; }", MOTION)
-        self.assertIn("::view-transition-group(wp-page) { animation: none; }", MOTION)
-        self.assertIn("mix-blend-mode: plus-lighter", MOTION)
-        self.assertNotIn("wp-project-title", MOTION)
-        self.assertIn("--motion-exit-page: 200ms;", ROOT)
+        self.assertIn("if (!pointerMotion()) return", APP)
+        self.assertIn("querySelector(':scope > .page-section')?.animate", APP)
+        self.assertNotIn("startViewTransition", APP + module)
         self.assertIn("--motion-enter-page: 200ms;", ROOT)
 
-    def test_sidebar_collapse_morphs_the_shell(self):
-        self.assertIn("withViewTransition('sidebar'", APP)
-        self.assertIn("view-transition-name: wp-sidebar", MOTION)
-        self.assertIn("view-transition-name: wp-emblem", MOTION)
+    def test_sidebar_uses_one_linear_slide(self):
+        self.assertIn("transition: --sidebar-fold var(--motion-duration-slow) linear", MOTION)
+        self.assertIn("sidebarCollapsed || drawerOpen || Boolean(modal)", APP)
+        self.assertNotIn("view-transition-name", MOTION)
 
     def test_selection_marks_slide_and_keyboard_jumps(self):
         self.assertGreaterEqual(APP.count("v-slide-indicator"), 6)
-        self.assertIn("translateX(var(--indicator-x, 0)) scaleX(var(--indicator-scale, 0))", MOTION)
+        self.assertIn("clip-path: inset(0 calc(100% - var(--indicator-end)) 0 var(--indicator-x))", MOTION)
         self.assertIn(':root[data-motion-input="keyboard"] :is(.status-tabs, .segmented)[data-indicator="ready"]::after { transition: none; }', MOTION)
 
     def test_progress_width_and_numbers_follow_changes(self):
@@ -206,10 +200,7 @@ class PageAndDataMotionTest(unittest.TestCase):
         self.assertIn("flipRows(document.querySelector<HTMLElement>('.document-list')", APP)
         self.assertIn("scrollableAncestors", self.module())
         self.assertEqual(APP.count(", modalOrigin)"), 2)
-        self.assertIn("::view-transition-old(wp-emblem)", MOTION)
-        self.assertIn("object-fit: none; object-position: left center;", MOTION)
         self.assertIn('class="done-check"', check)
-        self.assertNotIn("translate(", MOTION.split("Page switches", 1)[1].split("Sidebar collapse", 1)[0])
         self.assertIn('aria-label="界面动效"', APP)
         self.assertIn("localStorage.getItem(preferenceKey)", self.module())
         self.assertIn("root.dataset.motionLock !== undefined", self.module())

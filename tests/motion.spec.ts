@@ -10,12 +10,12 @@ let root: string
 
 type Run = { target: string; property: string; duration: string }
 
-async function launch(motion: 'on' | 'default') {
+async function launch(motion: 'on' | 'default', flags: string[] = []) {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-ui-'))
   const env: Record<string, string> = { ...process.env as Record<string, string>, WORKPACK_TEST_DATA: path.join(root, 'data') }
   if (motion === 'on') env.WORKPACK_TEST_MOTION = 'on'
   else delete env.WORKPACK_TEST_MOTION
-  application = await _electron.launch({ executablePath: electronExecutable, args: ['.'], env })
+  application = await _electron.launch({ executablePath: electronExecutable, args: [...flags, '.'], env })
   page = await application.firstWindow()
   await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
   await page.emulateMedia({ reducedMotion: 'no-preference' })
@@ -205,34 +205,23 @@ test('reduced motion keeps fades but removes movement', async () => {
 test('pointer navigation, tabs and the motion setting animate; keyboard navigation does not', async () => {
   await launch('on')
   await page.evaluate(() => {
-    const kinds: string[] = []
-    const start = document.startViewTransition.bind(document)
-    document.startViewTransition = (callback => {
-      const options = callback as { types?: string[] }
-      kinds.push(...(options.types ?? []))
-      const transition = start(callback)
-      if (options.types?.includes('wp-page')) {
-        const captured = transition.ready.then(() => {
-          const style = (layer: string) => getComputedStyle(document.documentElement, `::view-transition-${layer}(wp-page)`)
-          return [style('group').animationName, style('old').animationDuration, style('new').animationDuration,
-            style('old').mixBlendMode, style('new').mixBlendMode]
-        })
-        Object.assign(window, { captured })
-      }
-      return transition
-    }) as typeof document.startViewTransition
-    Object.assign(window, { __viewKinds: kinds })
+    const fades: number[] = []
+    const animate = Element.prototype.animate
+    Element.prototype.animate = function (frames, options) {
+      const animation = animate.call(this, frames, options)
+      if (this.matches('.page-section')) fades.push(Number(animation.effect?.getTiming().duration))
+      return animation
+    }
+    Object.assign(window, { fades })
   })
-  const kinds = () => page.evaluate(() => (window as unknown as { __viewKinds: string[] }).__viewKinds)
+  const fades = () => page.evaluate(() => (window as unknown as { fades: number[] }).fades)
 
   const nav = page.getByRole('navigation', { name: '主导航' })
   const viewport = page.locator('main.view')
   const initialBox = await viewport.boundingBox()
   await nav.getByRole('button', { name: '项目', exact: true }).click()
   await expect(page.getByRole('heading', { name: '项目', exact: true })).toBeVisible()
-  expect(await page.evaluate(() => (window as unknown as { captured: Promise<string[]> }).captured))
-    .toEqual(['none', '0.2s', '0.2s', 'plus-lighter', 'plus-lighter'])
-  expect(await kinds()).toEqual(['wp-page'])
+  expect(await fades()).toEqual([200])
   await expect(viewport.locator(':scope > .page-section')).toHaveCount(1)
   expect(await viewport.boundingBox()).toEqual(initialBox)
 
@@ -242,10 +231,9 @@ test('pointer navigation, tabs and the motion setting animate; keyboard navigati
   await expect.poll(() => segmented.evaluate(element => getComputedStyle(element).getPropertyValue('--indicator-x'))).not.toBe(before)
   await expect.poll(() => segmented.evaluate(element => getComputedStyle(element, '::after').transitionDuration)).toContain('0.22')
 
-  const count = (await kinds()).length
   await page.keyboard.press('Alt+ArrowLeft')
   await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
-  expect((await kinds()).length).toBe(count)
+  expect(await fades()).toEqual([200])
 
   await page.getByRole('button', { name: '我的工作空间' }).click()
   await page.getByRole('button', { name: '设置', exact: true }).click()
@@ -261,7 +249,114 @@ test('pointer navigation, tabs and the motion setting animate; keyboard navigati
 
   await page.getByRole('button', { name: '折叠侧栏' }).click()
   await expect(page.locator('.app-shell')).toHaveClass(/sidebar-collapsed/)
-  await expect.poll(async () => (await kinds()).at(-1)).toBe('wp-sidebar')
+  await expect(page.locator('.sidebar')).toBeHidden()
+})
+
+test('sidebar slides linearly without blocking the toggle or search', async () => {
+  await launch('on')
+  const button = page.locator('.sidebar-toggle')
+  const box = (await button.boundingBox())!
+  const toggle = () => page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  // Hold the transition mid-flight. Locator.click() would wait for stability and mask dropped clicks.
+  const sample = () => page.locator('.app-shell').evaluate(shell => {
+    const slide = shell.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === '--sidebar-fold')!
+    slide.pause()
+    const duration = Number(slide.effect!.getTiming().duration)
+    return [0, .5, .9].map(progress => {
+      slide.currentTime = duration * progress
+      const icon = shell.querySelector('.sidebar-toggle svg')!
+      const panel = shell.querySelector('.sidebar')!.getBoundingClientRect()
+      const rect = icon.getBoundingClientRect()
+      return { x: rect.x, width: panel.right, live: icon.contains(document.elementFromPoint(rect.x + 5, rect.y + 5)) }
+    })
+  })
+  await toggle()
+  const [start, mid, end] = await sample()
+  expect(start.x).toBeGreaterThan(mid.x)
+  expect(mid.x).toBeGreaterThan(end.x)
+  expect(mid.width / start.width).toBeCloseTo(.5, 2)
+  expect((start.x - mid.x) / (start.x - end.x)).toBeCloseTo(.5 / .9, 2)
+  expect([start, mid, end].every(frame => frame.live)).toBe(true)
+  await toggle()
+  await expect(button).toHaveAttribute('aria-expanded', 'true')
+  await page.locator('.app-shell').evaluate(el => el.getAnimations().forEach(a => a.finish()))
+  await toggle()
+  await sample()
+  const search = page.locator('.global-search input')
+  const field = (await search.boundingBox())!
+  await page.mouse.click(field.x + 10, field.y + field.height / 2)
+  await expect(search).toBeFocused()
+})
+
+test('the project page accepts a mouse click during its entrance', async () => {
+  await launch('on')
+  await page.locator('.nav').getByRole('button', { name: '项目', exact: true }).click()
+  const action = page.getByRole('button', { name: '新建项目', exact: true })
+  const box = await action.evaluate(el => {
+    const fade = el.closest('.page-section')!.getAnimations()[0]
+    fade.pause()
+    fade.currentTime = 100
+    const { x, y, width, height } = el.getBoundingClientRect()
+    return { x: x + width / 2, y: y + height / 2 }
+  })
+  await page.mouse.click(box.x, box.y)
+  await expect(page.locator('.modal-card')).toBeVisible()
+})
+
+test('pressing the edge of the workspace switch keeps the original hit box', async () => {
+  await launch('on')
+  const button = page.locator('.workspace-switch')
+  for (const mode of ['system', 'off']) {
+    if (mode === 'off') await page.evaluate(() => { document.documentElement.dataset.motion = 'off' })
+    const bounds = (await button.boundingBox())!
+    await page.mouse.move(bounds.x + 2, bounds.y + bounds.height / 2)
+    await page.mouse.down()
+    await button.evaluate(el => el.getAnimations({ subtree: true }).forEach(a => a.finish()))
+    expect(await button.boundingBox()).toEqual(bounds)
+    await page.mouse.up()
+    await expect(button).toHaveAttribute('aria-expanded', 'true')
+    await page.keyboard.press('Escape')
+    await expect(button).toHaveAttribute('aria-expanded', 'false')
+  }
+})
+
+test('selected backgrounds and underlines end at the button edges at 150% DPI', async ({}, info) => {
+  await launch('on', ['--force-device-scale-factor=1.5'])
+  async function check(groupName: string, label: string, underline = false) {
+    const group = page.getByRole('group', { name: groupName, exact: true })
+    const button = group.getByRole('button', { name: label, exact: true })
+    await button.click()
+    await expect(button).toHaveClass(/active/)
+    const bounds = (await group.boundingBox())!
+    const active = (await button.boundingBox())!
+    // Sample the painted strip away from text. CSS geometry alone misses pixel snapping.
+    const png = await group.screenshot({ path: info.outputPath(label + '.png'), animations: 'disabled' })
+    const [left, right, width] = await application.evaluate(({ nativeImage }, { data, underline }) => {
+      const image = nativeImage.createFromBuffer(Buffer.from(data, 'base64'))
+      const { width, height } = image.getSize()
+      const pixels = image.toBitmap()
+      const y = underline ? height - 3 : Math.floor(height * .16)
+      const selected = []
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4
+        if (Math.abs(pixels[i] - pixels[i + 2]) > (underline ? 60 : 14)) selected.push(x)
+      }
+      return [selected[0], selected[selected.length - 1] + 1, width]
+    }, { data: png.toString('base64'), underline })
+    const scale = width / bounds.width
+    expect(Math.abs(left / scale - (active.x - bounds.x))).toBeLessThan(2)
+    expect(Math.abs(right / scale - (active.x + active.width - bounds.x))).toBeLessThan(2)
+  }
+  await page.locator('.nav button').nth(1).click()
+  await check('项目完成状态', '进行中')
+  await page.locator('.nav button').nth(2).click()
+  await check('完成状态', '已完成', true)
+  await page.locator('.workspace-switch').click()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.getByRole('tab', { name: '界面' }).click()
+  await expect(page.locator('.settings-modal')).toHaveCSS('transform', 'none')
+  await check('界面动效', '跟随系统')
+  await check('界面动效', '减少')
 })
 
 test('rapid page switches keep the last destination and reset the scrolled viewport', async () => {

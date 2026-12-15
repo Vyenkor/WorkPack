@@ -11,7 +11,7 @@ import workpackLogo from './assets/workpack-logo.png'
 import polyformLogo from './assets/polyform-logo.png'
 import { canDeleteOutputVersion, defaultOutputLibraryFilters, type OutputLibraryRow } from './output-library'
 import { LICENSE_INFO } from './license'
-import { flipRows, highlightAddedRows, inertOnLeave, motionEnabled, motionPreference, nudge, pointerMotion, setMotionPreference, type MotionPreference, vFadeOnChange, vSlideIndicator, withViewTransition } from './motion'
+import { flipRows, highlightAddedRows, inertOnLeave, motionEnabled, motionPreference, nudge, pointerMotion, setMotionPreference, type MotionPreference, vFadeOnChange, vSlideIndicator, token } from './motion'
 import {
   formatOutputVersion,
   gaps,
@@ -312,8 +312,7 @@ watch([view, activeProjectId], () => {
   pageLocationIndex.value = pageLocations.value.length - 1
 }, { flush: 'post' })
 const pageEntering = ref(false)
-let pageRequest = 0
-let pageTransition: ViewTransition | null = null
+let pageFade: Animation | undefined
 let pageEnteringTimer: ReturnType<typeof setTimeout> | undefined
 function beginPageEnter() {
   if (!pointerMotion()) return
@@ -321,28 +320,20 @@ function beginPageEnter() {
   clearTimeout(pageEnteringTimer)
   pageEnteringTimer = setTimeout(() => { pageEntering.value = false }, 600)
 }
-function playPage(update: () => void, changed = true) {
-  const request = ++pageRequest
-  pageTransition?.skipTransition()
-  pageTransition = null
-  if (!changed) { update(); return }
-
-  const commit = async () => {
-    // A skipped transition can still run its update after a newer navigation.
-    if (request !== pageRequest) return
-    pageEntering.value = false
-    clearTimeout(pageEnteringTimer)
-    update()
-    await nextTick()
-    document.querySelector('main.view')?.scrollTo(0, 0)
-  }
-  if (!pointerMotion() || !document.startViewTransition) return commit()
-  const transition = document.startViewTransition({ types: ['wp-page'], update: commit })
-  pageTransition = transition
-  void transition.finished.finally(() => {
-    if (pageTransition === transition) pageTransition = null
-  })
-  return transition.updateCallbackDone
+async function playPage(update: () => void, changed = true) {
+  update()
+  if (!changed) return
+  pageEntering.value = false
+  clearTimeout(pageEnteringTimer)
+  await nextTick()
+  const viewport = document.querySelector('main.view')
+  viewport?.scrollTo(0, 0)
+  pageFade?.cancel()
+  if (!pointerMotion()) return
+  // Animate the live page so its controls receive clicks from the first frame.
+  pageFade = viewport?.querySelector(':scope > .page-section')?.animate(
+    { opacity: [0, 1] }, { duration: token('--motion-enter-page'), easing: 'ease-out' }
+  )
 }
 function availablePageIndex(direction: -1 | 1) {
   const current = pageLocations.value[pageLocationIndex.value]
@@ -374,7 +365,7 @@ async function travelPage(direction: -1 | 1) {
 }
 function toggleSidebar() {
   workspaceMenu.value = false
-  void withViewTransition('sidebar', () => { sidebarCollapsed.value = !sidebarCollapsed.value })
+  sidebarCollapsed.value = !sidebarCollapsed.value
 }
 
 const allEvents = computed(() => snapshot.value.projects.flatMap(project => project.events.map(event => ({ project, event }))))
@@ -1063,6 +1054,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', searchShortcut)
   if (toastTimer) clearTimeout(toastTimer)
   clearTimeout(pageEnteringTimer)
+  pageFade?.cancel()
   clearTimeout(copiedPathTimer)
 })
 </script>
@@ -1074,7 +1066,7 @@ onBeforeUnmount(() => {
       <button class="icon-button" type="button" aria-label="返回上一步" title="返回上一步（Alt+←）" :disabled="previousPageIndex < 0 || busy || loading" @click="travelPage(-1)"><UiIcon name="back" /></button>
       <button class="icon-button" type="button" aria-label="前进一步" title="前进一步（Alt+→）" :disabled="nextPageIndex < 0 || busy || loading" @click="travelPage(1)"><UiIcon name="forward" /></button>
     </nav>
-    <aside v-show="!sidebarCollapsed" id="workspace-sidebar" class="sidebar" :inert="drawerOpen || Boolean(modal)">
+    <aside id="workspace-sidebar" class="sidebar" :inert="sidebarCollapsed || drawerOpen || Boolean(modal)">
       <div class="workspace-control" @focusout="workspaceFocusOut">
         <button ref="workspaceTrigger" type="button" class="workspace-switch" aria-controls="workspace-menu" :aria-expanded="workspaceMenu" @click="toggleWorkspaceMenu" @keydown.esc.stop.prevent="closeWorkspaceMenu"><span class="workspace-name">我的工作空间</span><UiIcon name="chevrons-up-down" /></button>
         <Transition name="wp-popover" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="workspaceMenu" id="workspace-menu" class="workspace-popover" @click.stop @keydown.esc.stop.prevent="workspaceEscape">

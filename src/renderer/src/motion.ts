@@ -75,18 +75,21 @@ const indicatorObservers = new WeakMap<HTMLElement, ResizeObserver>()
 
 function placeIndicator(group: HTMLElement) {
   const active = group.querySelector<HTMLElement>(':scope > .active')
-  group.style.setProperty('--indicator-x', `${active?.offsetLeft ?? 0}px`)
-  group.style.setProperty('--indicator-scale', String(active?.offsetWidth ?? 0))
+  const left = active?.offsetLeft ?? 0
+  const right = left + (active?.offsetWidth ?? 0)
+  group.style.setProperty('--indicator-x', `${left}px`)
+  group.style.setProperty('--indicator-end', `${right}px`)
 }
 
 /** Draws one shared selection mark under a group's `.active` child so it can slide between options. */
 export const vSlideIndicator: ObjectDirective<HTMLElement> = {
   mounted(group) {
-    placeIndicator(group)
     group.dataset.indicator = ''
+    placeIndicator(group)
     requestAnimationFrame(() => { group.dataset.indicator = 'ready' })
     const observer = new ResizeObserver(() => placeIndicator(group))
     observer.observe(group)
+    for (const button of Array.from(group.children)) observer.observe(button)
     indicatorObservers.set(group, observer)
   },
   updated(group) { placeIndicator(group) },
@@ -173,17 +176,4 @@ export async function highlightAddedRows<T>(container: HTMLElement | null, updat
     ], { duration: token('--motion-highlight'), easing: 'ease-out' })
   }
   return result
-}
-
-export type ViewMotion = 'fade' | 'sidebar'
-
-/** Resolves once the new DOM is committed. The returned transition finishes after the snapshots crossfade. */
-export async function withViewTransition(kind: ViewMotion, update: () => unknown): Promise<ViewTransition | null> {
-  if (!pointerMotion() || !document.startViewTransition || reduced.value) { await update(); return null }
-  const transition = document.startViewTransition({
-    update: async () => { await update(); await nextTick() },
-    types: [`wp-${kind}`]
-  })
-  await transition.updateCallbackDone
-  return transition
 }

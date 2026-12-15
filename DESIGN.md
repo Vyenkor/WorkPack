@@ -406,7 +406,7 @@ Level 0 为窗口和灰色侧栏，Level 1 为单一浅色工作面板，`rounde
 
 ### 控件（P0，已实现）
 
-- 按钮：背景和文字颜色 `duration-fast-2`；按下缩放至 `scale-press`，`duration-fast-1`；禁用态无动画。
+- 按钮：背景和文字颜色 `duration-fast-2`；按下时仅缩放内部图标和标签至 `scale-press`，时长 `duration-fast-1`，按钮点击范围保持固定；禁用态无动画。
 - 输入框、文本域、下拉框：边框和 3px 柔和光晕 `duration-fast-2`；键盘焦点 `outline` 立即出现。
 - 下拉弹层：淡入、上移 `shift-sm`、从 `scale-pop` 放大，`duration-moderate-1`；关闭只淡出，`duration-fast-2` 以内。箭头旋转 `duration-moderate-1`。选项悬停无动画。
 
@@ -445,9 +445,9 @@ Level 0 为窗口和灰色侧栏，Level 1 为单一浅色工作面板，`rounde
 
 ### 页面与布局（P1，已实现）
 
-- 页面切换（一级页面、进入项目详情、工具栏返回和前进）是整页交叉淡化，200ms，元素不会从旧位置挪到新位置。淡入淡出结束后不再重播列表进入动画。侧栏和顶栏保持静止。键盘触发的跳转直接切换。
-- 侧栏折叠：View Transition 截图动画 `duration-slow`，`ease-standard`；底部完整标志与图形标淡入淡出切换，标志按高度对齐后裁切，不被压扁。
-- 状态标签栏下划线和分段控件选中块平移，`duration-moderate-2`，`ease-standard`；键盘切换时指示条直接到位。下方列表只淡入 `duration-fast-2`。
+- 页面切换（一级页面、进入项目详情、工具栏返回和前进）时立即显示新页面并淡入 200ms。页面从第一帧起可点击，列表不再重播进入动画。侧栏和顶栏保持静止。键盘触发的跳转直接切换。
+- 侧栏在 `duration-slow` 内线性收展，折叠图标同步左右平移，点击区域固定。再次点击可立即反向。底部标志随侧栏裁切，图形标始终可见。
+- 状态标签栏下划线和分段控件选中块按当前按钮的左右边界裁切并平移，`duration-moderate-2`，`ease-standard`；键盘切换时指示条直接到位。下方列表只淡入 `duration-fast-2`。
 - 列表：首次载入时前 10 行依次出现，每行间隔 16ms；页面切换不再重播这次进入。切换筛选只淡入，搜索输入不动画；新增行平滑滚动并以 `primary-soft` 高亮 1.2 秒；若滚动会把当前焦点按钮带出画面，则不滚动。删除或切换分组后，仍在列表中的行 FLIP 移动 240ms。
 - 卡片悬停：阴影过渡至 `workspace-card-shadow-hover`，`duration-moderate-1`。行保持原位。空状态与错误状态图标自 0.96 放大并淡入。
 - News 折叠项使用 `::details-content` 与 `interpolate-size` 展开，`duration-moderate-2`。

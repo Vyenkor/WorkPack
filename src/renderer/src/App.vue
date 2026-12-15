@@ -11,7 +11,7 @@ import workpackLogo from './assets/workpack-logo.png'
 import polyformLogo from './assets/polyform-logo.png'
 import { canDeleteOutputVersion, defaultOutputLibraryFilters, type OutputLibraryRow } from './output-library'
 import { LICENSE_INFO } from './license'
-import { flipRows, highlightAddedRows, inertOnLeave, motionEnabled, motionPreference, nudge, pointerMotion, setMotionPreference, type MotionPreference, vFadeOnChange, vSlideIndicator, token } from './motion'
+import { flipRows, highlightAddedRows, inertOnLeave, motionEnabled, motionPreference, nudge, pointerMotion, reducedMotion, setMotionPreference, type MotionPreference, vFadeOnChange, vSlideIndicator, token } from './motion'
 import {
   formatOutputVersion,
   gaps,
@@ -1406,7 +1406,9 @@ onBeforeUnmount(() => {
               <div class="news-section-head"><h3>界面动效</h3></div>
               <div class="news-card motion-setting-row">
                 <div v-slide-indicator class="segmented" role="group" aria-label="界面动效"><button v-for="option in motionOptions" :key="option.value" type="button" :aria-pressed="motionPreference === option.value" :class="{ active: motionPreference === option.value }" @click="setMotionPreference(option.value)">{{ option.label }}</button></div>
-                <p>“减少”只保留短暂的淡入淡出；“关闭”时界面直接切换。</p>
+                <p v-if="motionPreference === 'off'">界面直接切换，所有动效已关闭。</p>
+                <p v-else-if="reducedMotion">{{ motionPreference === 'system' ? '系统已开启减少动态效果。' : '' }}仅保留淡入淡出，侧栏和选中标记不会滑动。</p>
+                <p v-else>侧栏展开和收起时平滑移动，选中标记会滑到新选项。</p>
               </div>
             </section>
           </div>

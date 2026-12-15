@@ -98,10 +98,10 @@
 .button, .icon-button, .modal-close, .toast-close {
   transition: background-color var(--motion-duration-fast-2) var(--motion-ease-hover), border-color var(--motion-duration-fast-2) var(--motion-ease-hover), color var(--motion-duration-fast-2) var(--motion-ease-hover);
 }
-:is(.button, .icon-button, .modal-close, .toast-close, .workspace-switch) > :is(svg, span) {
+:is(.button, .icon-button:not(.sidebar-toggle), .modal-close, .toast-close, .workspace-switch) > :is(svg, span) {
   transition: scale var(--motion-duration-fast-1) var(--motion-ease-standard);
 }
-:root:not([data-motion]) :is(.button, .icon-button, .modal-close, .toast-close, .workspace-switch):active:not(:disabled) > :is(svg, span) {
+:root:not([data-motion]) :is(.button, .icon-button:not(.sidebar-toggle), .modal-close, .toast-close, .workspace-switch):active:not(:disabled) > :is(svg, span) {
   scale: var(--motion-scale-press);
 }
 .nav button { transition: background-color var(--motion-duration-fast-1) var(--motion-ease-hover); }
@@ -243,9 +243,10 @@ select:open::picker(select) {
   initial-value: 0;
 }
 .sidebar-collapsed { --sidebar-fold: 1; }
-.sidebar-toggle svg { transform: translateX(calc(4px - 8px * var(--sidebar-fold))); }
 .sidebar-mark { transform-origin: 6px center; transform: scaleX(calc(1 - .58 * var(--sidebar-fold))); }
 @media (prefers-reduced-motion: no-preference) {
+  /* Only slide the glyph with an animated pane. Keep the button and its hit area fixed. */
+  :root:not([data-motion]) .sidebar-toggle svg { transform: translateX(calc(4px - 8px * var(--sidebar-fold))); }
   :root[data-motion-input="pointer"]:not([data-motion]) .app-shell { transition: --sidebar-fold var(--motion-duration-slow) linear; }
   :root[data-motion-input="pointer"]:not([data-motion]) .sidebar { transition: visibility var(--motion-duration-slow) linear; }
 }

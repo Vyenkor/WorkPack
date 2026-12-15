@@ -188,12 +188,16 @@ test('reduced motion keeps fades but removes movement', async () => {
   await page.evaluate(() => {
     document.startViewTransition = () => { throw new Error('Unexpected sidebar animation') }
   })
+  const icon = page.locator('.sidebar-toggle svg')
+  const initialIcon = await icon.boundingBox()
   await page.getByRole('button', { name: '折叠侧栏' }).click()
   await expect(page.locator('.app-shell')).toHaveClass(/sidebar-collapsed/)
+  expect(await icon.boundingBox()).toEqual(initialIcon)
   await page.evaluate(() => { document.documentElement.dataset.motion = 'reduce' })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.locator('.sidebar-toggle').click()
   await expect(page.locator('.app-shell')).not.toHaveClass(/sidebar-collapsed/)
+  expect(await icon.boundingBox()).toEqual(initialIcon)
   await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).focus()
   await page.keyboard.press('Enter')
   const options = page.getByRole('group', { name: '项目完成状态' })
@@ -252,6 +256,41 @@ test('pointer navigation, tabs and the motion setting animate; keyboard navigati
   await expect(page.locator('.sidebar')).toBeHidden()
 })
 
+test('restoring system motion slides both selections between their endpoints after restart', async () => {
+  await launch('on')
+  await page.evaluate(() => localStorage.setItem('workpack.motion', 'reduce'))
+  await page.reload()
+  await page.locator('.workspace-switch').click()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.getByRole('tab', { name: '界面' }).click()
+  await expect(page.locator('.motion-setting-row')).toContainText('不会滑动')
+  await page.getByRole('button', { name: '跟随系统', exact: true }).click()
+  await expect(page.locator('.motion-setting-row')).toContainText('会滑到新选项')
+  await page.reload()
+  await expect(page.locator('html')).not.toHaveAttribute('data-motion')
+
+  for (const [view, name] of [['项目', '项目完成状态'], ['待处理', '完成状态']]) {
+    await page.locator('.nav').getByRole('button', { name: view, exact: true }).click()
+    const group = page.getByRole('group', { name, exact: true })
+    await expect(group).toHaveAttribute('data-indicator', 'ready')
+    const edges = await group.evaluate(el => {
+      const position = () => getComputedStyle(el, '::after').clipPath
+      const from = position()
+      el.querySelector<HTMLButtonElement>('button:last-child')!.click()
+      return new Promise<string[]>(resolve => requestAnimationFrame(() => {
+        const slide = el.getAnimations({ subtree: true }).find(a => a instanceof CSSTransition && a.transitionProperty === 'clip-path')
+        if (!slide) return resolve([from, position(), position()])
+        slide.pause()
+        slide.currentTime = Number(slide.effect!.getTiming().duration) / 2
+        const middle = position()
+        slide.finish()
+        resolve([from, middle, position()])
+      }))
+    })
+    expect(new Set(edges).size, name).toBe(3)
+  }
+})
+
 test('sidebar slides linearly without blocking the toggle or search', async () => {
   await launch('on')
   const button = page.locator('.sidebar-toggle')
@@ -270,7 +309,10 @@ test('sidebar slides linearly without blocking the toggle or search', async () =
       return { x: rect.x, width: panel.right, live: icon.contains(document.elementFromPoint(rect.x + 5, rect.y + 5)) }
     })
   })
-  await toggle()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await expect(button.locator('svg')).toHaveCSS('scale', 'none')
+  await page.mouse.up()
   const [start, mid, end] = await sample()
   expect(start.x).toBeGreaterThan(mid.x)
   expect(mid.x).toBeGreaterThan(end.x)

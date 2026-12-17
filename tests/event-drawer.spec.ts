@@ -137,6 +137,23 @@ test('drop an output, cancel or choose a new output or an existing version witho
   await session.detach()
 })
 
+test('drawer actions stay aligned when folding removes the scrollbar', async () => {
+  const names = ['签收表', '装箱清单', '调试记录', '验收报告']
+  await createEvent(names, names)
+  const drawer = page.locator('.event-drawer')
+  const layout = () => drawer.evaluate(element => ({
+    scrollable: element.scrollHeight > element.clientHeight,
+    buttons: Array.from(element.querySelectorAll('.event-actions button, .checklist-heading button, .document-card-heading button'),
+      button => button.getBoundingClientRect().x)
+  }))
+  const expanded = await layout()
+  expect(expanded.scrollable).toBe(true)
+  await drawer.getByRole('button', { name: '全部折叠' }).click()
+  expect(await layout()).toEqual({ scrollable: false, buttons: expanded.buttons })
+  await drawer.getByRole('button', { name: '全部展开' }).click()
+  expect(await layout()).toEqual(expanded)
+})
+
 test('file cards fold independently and reopen with their controls intact', async () => {
   await createEvent(['签收表'], ['签收表'])
   const drawer = page.locator('.event-drawer')

@@ -22,7 +22,8 @@ const emit = defineEmits<{
   edit: [item: Item]
   remove: [item: Item]
   addAttachments: [id: string, files?: File[]]
-  importOutput: [itemId: string, outputId: string | null]
+  importOutput: [itemId: string, outputId: string | null, file?: File]
+  dropError: [message: string]
   open: [id: string]
   openOutput: [id: string]
   openOutputVersion: [versionId: string]
@@ -46,24 +47,45 @@ const emit = defineEmits<{
 }>()
 
 const dropTarget = ref<string | null>(null)
+const pendingOutput = ref<{ itemId: string; file: File } | null>(null)
+
+function overOutputs(event: DragEvent) {
+  return event.target instanceof Element && !!event.target.closest('.output-drop-zone')
+}
+
+function droppedOutput(id: string) {
+  return pendingOutput.value?.itemId === id ? pendingOutput.value.file : undefined
+}
+
+function clearDrop(id: string) {
+  if (pendingOutput.value?.itemId === id) pendingOutput.value = null
+}
 
 function dragOver(event: DragEvent, id: string) {
   if (!event.dataTransfer?.types.includes('Files')) return
   event.preventDefault()
   event.dataTransfer.dropEffect = props.busy ? 'none' : 'copy'
-  dropTarget.value = props.busy ? null : id
+  dropTarget.value = props.busy ? null : overOutputs(event) ? `output:${id}` : id
 }
 
 function dragLeave(event: DragEvent, id: string) {
   if (event.relatedTarget instanceof Node && (event.currentTarget as HTMLElement).contains(event.relatedTarget)) return
-  if (dropTarget.value === id) dropTarget.value = null
+  if (dropTarget.value === id || dropTarget.value === `output:${id}`) dropTarget.value = null
 }
 
 function dropFiles(event: DragEvent, id: string) {
   dropTarget.value = null
   if (!event.dataTransfer?.types.includes('Files')) return
   event.preventDefault()
-  if (!props.busy) emit('addAttachments', id, Array.from(event.dataTransfer.files))
+  if (props.busy) return
+  pendingOutput.value = null
+  const files = Array.from(event.dataTransfer.files)
+  if (!overOutputs(event)) return emit('addAttachments', id, files)
+  if (files.length !== 1) return emit('dropError', '请每次拖入一份产出文件。')
+  if (event.dataTransfer.items[0]?.webkitGetAsEntry()?.isDirectory) {
+    return emit('dropError', '请拖入文件，暂不支持文件夹。')
+  }
+  pendingOutput.value = { itemId: id, file: files[0] }
 }
 
 const selectedFiles = reactive<Record<string, string>>({})
@@ -465,19 +487,25 @@ function toggle(id: string, event: Event) {
             <span v-if="!itemTemplate(item)?.assets.length" class="muted">未导入模板文件</span>
           </div>
         </section>
-        <section v-for="group in attachmentGroups(item)" :key="group.id" class="document-file-group" :aria-label="group.title">
+        <section v-for="group in attachmentGroups(item)" :key="group.id" class="document-file-group" :aria-label="group.title"
+          :class="{ 'output-drop-zone': group.id === 'outputs', 'drop-target': group.id === 'outputs' && dropTarget === 'output:' + item.id }">
           <div v-if="group.id === 'outputs'" class="output-group-heading">
             <h5>{{ group.title }}</h5>
-            <ActionMenu label="添加产出文件" :disabled="busy">
-              <template #trigger><UiIcon name="plus" />添加产出文件</template>
-              <button @click="emit('importOutput', item.id, null)"><UiIcon name="plus" />新增产出文件</button>
+            <ActionMenu label="添加产出文件" :disabled="busy" :open-request="droppedOutput(item.id)" @close="clearDrop(item.id)">
+              <template #trigger><UiIcon name="plus" />{{ dropTarget === 'output:' + item.id ? '松开选择归属' : '添加产出文件' }}</template>
+              <div v-if="droppedOutput(item.id)" class="output-import-caption">{{ droppedOutput(item.id)?.name }}</div>
+              <button @click="emit('importOutput', item.id, null, droppedOutput(item.id))"><UiIcon name="plus" />新增产出文件</button>
               <template v-if="itemOutputs(item.id).length">
                 <hr>
                 <div class="output-import-caption">作为已有产出的新版本</div>
                 <button v-for="output in itemOutputs(item.id)" :key="output.id"
-                  @click="emit('importOutput', item.id, output.id)">
+                  @click="emit('importOutput', item.id, output.id, droppedOutput(item.id))">
                   <span>{{ output.name }}<br><small class="muted">{{ output.fileName }} · V{{ output.currentVersion }}</small></span>
                 </button>
+              </template>
+              <template v-if="droppedOutput(item.id)">
+                <hr>
+                <button type="button">取消</button>
               </template>
             </ActionMenu>
           </div>

@@ -34,7 +34,11 @@ const api: WorkPackAPI = {
   openOutput: id => call('openOutput', id),
   openOutputVersion: id => call('openOutputVersion', id),
   exportOutputVersion: id => call('exportOutputVersion', id),
-  importOutput: (itemId, outputId) => call('importOutput', { itemId, outputId }),
+  importOutput: async (itemId, outputId, file) => {
+    const source = file === undefined ? undefined : webUtils.getPathForFile(file)
+    if (source === '') throw new Error('请拖入本机文件，或点击「添加产出文件」选择文件。')
+    return call('importOutput', { itemId, outputId, source })
+  },
   restoreOutputVersion: id => call('restoreOutputVersion', id),
   relocateAttachment: id => call('relocateAttachment', id),
   relocateOutputVersion: id => call('relocateOutputVersion', id),

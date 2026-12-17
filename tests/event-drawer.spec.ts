@@ -88,6 +88,55 @@ test('add an independent output or append a signed file to the chosen output', a
   expect(outputs.find(o => o.name === '独立回执')?.currentVersion).toBe(1)
 })
 
+test('drop an output, cancel or choose a new output or an existing version without a picker', async () => {
+  await createEvent()
+  const group = page.getByRole('region', { name: '产出文件' })
+  const trigger = group.getByRole('button', { name: '添加产出文件' })
+  const menu = group.locator('.action-menu-panel')
+  const session = await page.context().newCDPSession(page)
+  const drop = async (target: typeof group, ...names: string[]) => {
+    const files = names.map(name => path.join(root, name))
+    files.forEach((file, index) => fs.writeFileSync(file, names[index]))
+    await target.scrollIntoViewIfNeeded()
+    const { x, y } = (await target.boundingBox())!
+    for (const type of ['dragEnter', 'dragOver', 'drop'] as const) {
+      if (type === 'drop') {
+        await expect(group).toHaveClass(/drop-target/)
+        await expect(page.locator('.document-card')).not.toHaveClass(/drop-target/)
+      }
+      await session.send('Input.dispatchDragEvent', { type, x: x + 5, y: y + 5, data: { items: [], files, dragOperationsMask: 1 } })
+    }
+    await expect(group).not.toHaveClass(/drop-target/)
+  }
+  await drop(trigger, '取消.pdf')
+  await expect(menu).toContainText('取消.pdf')
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
+  await trigger.click()
+  await expect(menu).not.toContainText('取消.pdf')
+  await page.keyboard.press('Escape')
+  await drop(group.locator('h5'), '甲.pdf', '乙.pdf')
+  await expect(page.getByRole('alert')).toContainText('每次拖入一份')
+  await expect(menu).toHaveCount(0)
+  await drop(group.locator('h5'), '客户签收单.docx')
+  await expect(menu).toContainText('客户签收单.docx')
+  const before = await page.evaluate(() => window.workpack.snapshot())
+  expect(before.outputs).toHaveLength(0)
+  expect(before.projects[0].events[0].items[0].attachments).toHaveLength(0)
+  await menu.getByRole('button', { name: '新增产出文件' }).click()
+  await expect(group.locator('.version-tag-button')).toHaveText('添加文件1')
+  await drop(group.locator('button.attachment-name'), '已盖章.pdf')
+  await expect(menu).toContainText('已盖章.pdf')
+  await menu.getByRole('button', { name: /客户签收单/ }).click()
+  await expect(group.locator('.version-tag-button')).toHaveCount(2)
+  const after = await page.evaluate(() => window.workpack.snapshot())
+  expect(after.outputs).toHaveLength(1)
+  expect(after.outputs[0]).toMatchObject({ currentVersion: 2, fileName: '已盖章.pdf' })
+  expect(after.outputs[0].versions.map(v => v.label)).toEqual(['添加文件1', '添加文件2'])
+  await expect(page.getByRole('region', { name: '附件', exact: true }).locator('button.attachment-name')).toHaveCount(0)
+  await session.detach()
+})
+
 test('drop files on the intended card without overwriting same-name attachments', async () => {
   await createEvent(['签收表'], ['签收表'])
   const target = page.locator('.document-card').filter({ hasText: '签收表' })

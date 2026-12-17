@@ -34,6 +34,7 @@ const api: WorkPackAPI = {
   openOutput: id => call('openOutput', id),
   openOutputVersion: id => call('openOutputVersion', id),
   exportOutputVersion: id => call('exportOutputVersion', id),
+  importOutput: (itemId, outputId) => call('importOutput', { itemId, outputId }),
   restoreOutputVersion: id => call('restoreOutputVersion', id),
   relocateAttachment: id => call('relocateAttachment', id),
   relocateOutputVersion: id => call('relocateOutputVersion', id),

@@ -22,6 +22,7 @@ const emit = defineEmits<{
   edit: [item: Item]
   remove: [item: Item]
   addAttachments: [id: string, files?: File[]]
+  importOutput: [itemId: string, outputId: string | null]
   open: [id: string]
   openOutput: [id: string]
   openOutputVersion: [versionId: string]
@@ -230,7 +231,7 @@ function attachmentGroups(item: Item) {
       rows: attachments,
       visible: attachments.length > 0 || (!hasTemplate && item.attachments.length === 0 && outputs.length === 0 && !itemHasPendingHistory(item.id))
     },
-    { id: 'outputs', title: '产出文件', rows: outputs, visible: outputs.length > 0 || itemHasPendingHistory(item.id) }
+    { id: 'outputs', title: '产出文件', rows: outputs, visible: true }
   ].filter(group => group.visible)
 }
 
@@ -465,7 +466,22 @@ function toggle(id: string, event: Event) {
           </div>
         </section>
         <section v-for="group in attachmentGroups(item)" :key="group.id" class="document-file-group" :aria-label="group.title">
-          <h5>{{ group.title }}</h5>
+          <div v-if="group.id === 'outputs'" class="output-group-heading">
+            <h5>{{ group.title }}</h5>
+            <ActionMenu label="添加产出文件" :disabled="busy">
+              <template #trigger><UiIcon name="plus" />添加产出文件</template>
+              <button @click="emit('importOutput', item.id, null)"><UiIcon name="plus" />新增产出文件</button>
+              <template v-if="itemOutputs(item.id).length">
+                <hr>
+                <div class="output-import-caption">作为已有产出的新版本</div>
+                <button v-for="output in itemOutputs(item.id)" :key="output.id"
+                  @click="emit('importOutput', item.id, output.id)">
+                  <span>{{ output.name }}<br><small class="muted">{{ output.fileName }} · V{{ output.currentVersion }}</small></span>
+                </button>
+              </template>
+            </ActionMenu>
+          </div>
+          <h5 v-else>{{ group.title }}</h5>
           <div v-if="group.id === 'outputs' && pendingOutputsForItem(item.id).length" class="output-history-banner">
             <div class="output-history-header">
               <div>

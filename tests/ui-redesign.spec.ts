@@ -338,7 +338,7 @@ test('all pages and dialogs fit supported window sizes with real content', async
     await page.locator('.event-card').click()
     const drawer = page.locator('.event-drawer')
     await expect(drawer.getByRole('button', { name: '返回事项' })).toBeFocused()
-    await page.keyboard.press('Shift+Tab'); await expect(drawer.getByRole('button', { name: '添加待办', exact: true })).toBeFocused()
+    await page.keyboard.press('Shift+Tab'); await expect(drawer.getByRole('button', { name: '添加产出文件', exact: true })).toBeFocused()
     await page.keyboard.press('Tab'); await expect(drawer.getByRole('button', { name: '返回事项' })).toBeFocused()
     await fits('.event-drawer'); await shot(`${width}-drawer`)
     for (const [button, name] of [['添加文件项', 'item'], ['添加待办', 'task']]) {

@@ -106,6 +106,11 @@ function registerIPC() {
     await editSessions.openAttachmentPreview(attachmentId)
   })
   handle('openOutput', async value => { await editSessions.openOutputPreview(stringId.parse(value)) })
+  handle('importOutput', async value => {
+    const { itemId, outputId } = z.object({ itemId: stringId, outputId: stringId.nullable() }).parse(value)
+    const [file] = await selectFiles(false)
+    return file ? editSessions.history.importFile(itemId, outputId, file) : false
+  })
   handle('restoreOutputVersion', value => editSessions.history.restore(stringId.parse(value)))
   handle('openOutputVersion', async value => { await editSessions.openOutputVersionPreview(stringId.parse(value)) })
   handle('exportOutputVersion', value => editSessions.history.exportVersion(stringId.parse(value), async defaultPath => {

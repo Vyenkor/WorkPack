@@ -278,9 +278,13 @@ export class WorkPackService {
     this.db.exec('ALTER TABLE edit_sessions ADD COLUMN output_id TEXT')
   }
   private ensureOutputVersions() {
+    const outputColumns = this.db.prepare('PRAGMA table_info(outputs)').all() as Array<{ name: string }>
     const columns = this.db.prepare('PRAGMA table_info(output_versions)').all() as Array<{ name: string }>
     const addingSourceColumn = !columns.some(column => column.name === 'source')
     this.db.transaction(() => {
+      if (!outputColumns.some(column => column.name === 'import_count')) {
+        this.db.exec('ALTER TABLE outputs ADD COLUMN import_count INTEGER NOT NULL DEFAULT 0')
+      }
       if (!columns.some(column => column.name === 'git_commit')) {
         this.db.exec('ALTER TABLE output_versions ADD COLUMN git_commit TEXT')
         this.db.exec('ALTER TABLE output_versions ADD COLUMN git_name TEXT')
@@ -2203,9 +2207,22 @@ export class WorkPackService {
     if (!unlinkUnchangedCopy(numbered, replacement.fingerprint)) return
     remove.run(previous.attachmentId, itemId, replacement.path)
   }
+  outputImportTarget(itemId: string, outputId: string | null, source: string) {
+    const { project } = this.projectForItem(itemId)
+    this.checkOutputType(safeFileName(path.basename(source)))
+    if (outputId) {
+      const output = this.get('outputs', outputId)
+      if (output.item_id !== itemId || output.project_id !== project.id) throw new Error('请选择当前文件项下的产出。')
+      this.assertNoDrafts([output.attachment_id], outputId)
+      const current = this.db.prepare('SELECT source, sha256 FROM output_versions WHERE output_id=? AND version=?')
+        .get(outputId, output.current_version) as Row | undefined
+      if (!current?.sha256 || this.mapVersionStatus(current.source) !== 'confirmed') throw new Error('请先核对当前版本的原件。')
+    }
+    return project.id as string
+  }
   recordOutput(stagedFile: string, input: {
     sessionId?: string; itemId: string; projectId: string; outputId: string; version: number; previousVersion?: number
-    sha256: string; completePrepTask?: boolean; prepared?: PreparedOutput
+    sha256: string; completePrepTask?: boolean; prepared?: PreparedOutput; imported?: boolean
   }): OutputCopy {
     const { item, event, project } = this.projectForItem(input.itemId)
     const { sessionId, outputId, version, sha256, prepared } = input
@@ -2224,23 +2241,30 @@ export class WorkPackService {
       const fileName = path.basename(copied)
       const attachmentId = randomUUID()
       this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(attachmentId, item.id, fileName, relativePath, now)
-      if (version === 1 && session && !session.output_id) {
+      if (version === 1 && (input.imported || (session && !session.output_id))) {
         this.db.prepare(`INSERT INTO outputs
           (id, project_id, event_id, item_id, attachment_id, name, file_name, path, sha256, current_version, source_kind, source_id, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`)
           .run(outputId, project.id, event.id, item.id, attachmentId, path.parse(originalName).name.trim() || item.name,
-            fileName, relativePath, sha256, session.source_kind, session.source_id, now, now)
+            fileName, relativePath, sha256, session?.source_kind ?? 'import', session?.source_id ?? attachmentId, now, now)
       } else {
         const update = this.db.prepare(`UPDATE outputs SET attachment_id=?, file_name=?, path=?, sha256=?, current_version=?, updated_at=?
           WHERE id=? AND item_id=? AND current_version=?`)
           .run(attachmentId, fileName, relativePath, sha256, version, now, outputId, item.id, previousVersion)
         if (!update.changes) throw new Error('当前版本已变化，请刷新后重试。')
       }
+      // Keep numbering independent of edits, restores, label changes and deleted versions.
+      let label: string | null = null
+      if (input.imported) {
+        const counter = this.db.prepare('UPDATE outputs SET import_count=import_count+1 WHERE id=? RETURNING import_count')
+          .get(outputId) as { import_count: number }
+        label = `添加文件${counter.import_count}`
+      }
       this.db.prepare(`INSERT INTO output_versions
-        (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source, git_commit, git_name)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?)`)
+        (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source, git_commit, git_name, label)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?)`)
         .run(randomUUID(), outputId, version, attachmentId, fileName, relativePath, sha256, now,
-          prepared?.commit ?? null, prepared?.manifest.originalName ?? null)
+          prepared?.commit ?? null, prepared?.manifest.originalName ?? null, label)
       if (prepared) {
         // The current file switches atomically with its history record. If cleanup
         // is interrupted, the old attachment stays available as an extra copy.

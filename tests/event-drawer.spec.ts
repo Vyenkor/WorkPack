@@ -59,6 +59,35 @@ async function createEvent(extraTemplates: string[] = [], selected: string[] = [
   await page.locator('.modal-card button[type="submit"]').click()
 }
 
+test('add an independent output or append a signed file to the chosen output', async () => {
+  await createEvent()
+  const group = page.getByRole('region', { name: '产出文件' })
+  const choose = async (name: string | null, target?: string) => {
+    const file = name && path.join(root, name)
+    if (file) fs.writeFileSync(file, name!)
+    await application.evaluate(({ dialog }, file) => {
+      Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () =>
+        ({ canceled: !file, filePaths: file ? [file] : [] }) })
+    }, file)
+    await group.getByRole('button', { name: '添加产出文件' }).click()
+    const panel = group.locator('.action-menu-panel')
+    if (target) await expect(panel).toContainText('作为已有产出的新版本')
+    await panel.getByRole('button', { name: target || '新增产出文件' }).click()
+    await expect(group.getByRole('button', { name: '添加产出文件' })).toBeEnabled()
+  }
+  await choose(null)
+  await expect(group.locator('.document-attachment')).toHaveCount(0)
+  await choose('客户签收单.docx')
+  await expect(group.locator('.version-tag-button')).toHaveText('添加文件1')
+  await choose('独立回执.pdf')
+  await expect(group.locator('.version-tag-button')).toHaveCount(2)
+  await choose('签字扫描件.pdf', '客户签收单')
+  await expect(group.locator('.document-attachment').filter({ hasText: '签字扫描件.pdf' })).toContainText('添加文件2')
+  const outputs = await page.evaluate(async () => (await window.workpack.snapshot()).outputs)
+  expect(outputs.find(o => o.name === '客户签收单')?.currentVersion).toBe(2)
+  expect(outputs.find(o => o.name === '独立回执')?.currentVersion).toBe(1)
+})
+
 test('drop files on the intended card without overwriting same-name attachments', async () => {
   await createEvent(['签收表'], ['签收表'])
   const target = page.locator('.document-card').filter({ hasText: '签收表' })

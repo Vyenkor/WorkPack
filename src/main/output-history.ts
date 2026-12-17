@@ -7,6 +7,7 @@ import { fileFingerprint, inside, safeFileName, suffixedFileName, type ArchiveLo
 
 type Head = { head: string | null; pending: string | null }
 type Save = {
+  imported?: boolean
   projectId: string; itemId: string; outputId: string | null; sessionId?: string
   sha256: string; completePrepTask?: boolean; draft?: { file: string; fingerprint: string }
 }
@@ -74,6 +75,19 @@ export class OutputHistory {
       const sha256 = await sha256File(staged)
       this.service.verifyOutputCopy(target, sha256)
       return await use(staged)
+    } finally { await fs.promises.rm(directory, { recursive: true, force: true }) }
+  }
+
+  async importFile(itemId: string, outputId: string | null, file: string) {
+    const projectId = this.service.outputImportTarget(itemId, outputId, file)
+    if (!(await fs.promises.stat(file)).isFile()) throw new Error('请选择一个文件。')
+    const before = fileFingerprint(file)
+    const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-import-'))
+    try {
+      const staged = path.join(directory, path.basename(file))
+      await fs.promises.copyFile(file, staged, fs.constants.COPYFILE_EXCL)
+      if (!before || fileFingerprint(file) !== before) throw new Error('文件在复制期间发生变化，请重新添加。')
+      return await this.save(staged, { projectId, itemId, outputId, imported: true, sha256: await sha256File(staged) })
     } finally { await fs.promises.rm(directory, { recursive: true, force: true }) }
   }
 

@@ -1461,5 +1461,6 @@ test('supports 用模板编辑 per template on multi-template events and 删除�
   await page.locator('.project-card-main', { hasText: '多模板与删除验证项目' }).click()
   await page.locator('.event-card', { hasText: '联合办理事项' }).click()
   await expect(drawer).toBeVisible()
-  await expect(cardBReopenedOutputs).toHaveCount(0)
+  await expect(cardBReopenedOutputs.locator('.document-attachment')).toHaveCount(0)
+  await expect(cardBReopenedOutputs.getByRole('button', { name: '添加产出文件' })).toBeEnabled()
 })

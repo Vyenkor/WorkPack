@@ -71,7 +71,7 @@ onBeforeUnmount(() => { if (open.value) listen(false) })
 </script>
 <template>
   <div ref="root" class="action-menu" @keydown="keys" @focusout="focusOut" @click.stop>
-    <button ref="trigger" type="button" class="icon-button menu-trigger" :aria-label="label" :aria-expanded="open" :disabled="disabled" @click="toggle"><UiIcon name="more" /></button>
+    <button ref="trigger" type="button" :class="$slots.trigger ? 'button secondary small' : 'icon-button menu-trigger'" :aria-label="label" :aria-expanded="open" :disabled="disabled" @click="toggle"><slot name="trigger"><UiIcon name="more" /></slot></button>
     <Transition name="wp-popover" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="open" ref="panel" class="action-menu-panel" :class="{ 'opens-up': opensUp }" :style="position" role="group" :aria-label="label" @click="select"><slot /></div></Transition>
   </div>
 </template>

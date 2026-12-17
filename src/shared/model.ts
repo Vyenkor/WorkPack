@@ -77,7 +77,7 @@ export interface WorkPackAPI {
   deleteEvent(id: string): Promise<void>
   saveItem(input: ItemInput): Promise<void>
   deleteItem(id: string): Promise<void>
-  importAttachments(id: string): Promise<boolean>
+  importAttachments(id: string, files?: File[]): Promise<boolean>
   openAttachment(id: string): Promise<void>
   openOutput(id: string): Promise<void>
   openOutputVersion(id: string): Promise<void>

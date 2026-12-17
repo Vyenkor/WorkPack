@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { EditSession, WorkPackAPI } from '../shared/model'
 
 async function call(channel: string, input?: unknown) {
@@ -24,7 +24,12 @@ const api: WorkPackAPI = {
   deleteEvent: id => call('deleteEvent', id),
   saveItem: input => call('saveItem', input),
   deleteItem: id => call('deleteItem', id),
-  importAttachments: id => call('importAttachments', id),
+  importAttachments: async (id, files) => {
+    if (files === undefined) return call('importAttachments', id)
+    const paths = Array.from(files, file => webUtils.getPathForFile(file))
+    if (!paths.length || paths.some(file => !file)) throw new Error('请拖入本机文件，或点击「添加附件」选择文件。')
+    return call('importDroppedAttachments', { id, paths })
+  },
   openAttachment: id => call('openAttachment', id),
   openOutput: id => call('openOutput', id),
   openOutputVersion: id => call('openOutputVersion', id),

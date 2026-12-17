@@ -19,7 +19,7 @@ test.afterEach(async () => {
   if (root && path.basename(root).startsWith('workpack-ui-')) fs.rmSync(root, { recursive: true, force: true })
 })
 
-async function createEvent(extraTemplates: string[] = []) {
+async function createEvent(extraTemplates: string[] = [], selected: string[] = []) {
   const projects = path.join(root, 'projects')
   fs.mkdirSync(projects)
   await application.evaluate(({ dialog }, folder) => {
@@ -55,8 +55,44 @@ async function createEvent(extraTemplates: string[] = []) {
   await page.getByRole('button', { name: '新建事项' }).first().click()
   await page.getByRole('textbox', { name: '事项名称' }).fill('第一批')
   await page.getByRole('checkbox', { name: /发货清单/ }).check()
+  for (const name of selected) await page.getByRole('checkbox', { name: new RegExp(name) }).check()
   await page.locator('.modal-card button[type="submit"]').click()
 }
+
+test('drop files on the intended card without overwriting same-name attachments', async () => {
+  await createEvent(['签收表'], ['签收表'])
+  const target = page.locator('.document-card').filter({ hasText: '签收表' })
+  const other = page.locator('.document-card').filter({ hasText: '发货清单' })
+  const sources = [path.join(root, '资料.txt'), path.join(root, 'data', '资料.txt')]
+  sources.forEach((file, i) => fs.writeFileSync(file, String(i)))
+  const session = await page.context().newCDPSession(page)
+  const drag = async (type: 'dragEnter' | 'dragOver' | 'drop', card: typeof target, files = sources) => {
+    const { x, y } = (await card.locator('h4').boundingBox())!
+    await session.send('Input.dispatchDragEvent', { type, x: x + 5, y: y + 5, data: { items: [], files, dragOperationsMask: 1 } })
+  }
+  await drag('dragEnter', other)
+  await drag('dragOver', other)
+  await expect(other).toHaveClass(/drop-target/)
+  await drag('dragOver', target)
+  await expect(other).not.toHaveClass(/drop-target/)
+  await expect(target).toHaveClass(/drop-target/)
+  await drag('drop', target)
+  await expect(target).not.toHaveClass(/drop-target/)
+  await expect(target.locator('button.attachment-name')).toHaveCount(2)
+  await expect(other.locator('button.attachment-name')).toHaveCount(0)
+  await expect(target.locator('.document-task input').first()).not.toBeChecked()
+  const project = await page.evaluate(async () => (await window.workpack.snapshot()).projects[0])
+  const copies = project.events[0].items.find(item => item.name === '签收表')!.attachments
+  expect(copies.map(a => fs.readFileSync(path.join(project.folder, a.path), 'utf8')).sort()).toEqual(['0', '1'])
+  expect(sources.map(file => fs.readFileSync(file, 'utf8'))).toEqual(['0', '1'])
+  const mixed = [sources[0], path.join(root, 'data')]
+  await drag('dragEnter', other, mixed)
+  await drag('dragOver', other, mixed)
+  await drag('drop', other, mixed)
+  await expect(page.getByRole('alert')).toContainText('暂不支持文件夹')
+  await expect(other.locator('button.attachment-name')).toHaveCount(0)
+  await session.detach()
+})
 
 test('event drawer shows an independent checklist and keeps the project page', async () => {
   await createEvent()

@@ -91,6 +91,11 @@ function registerIPC() {
   handle('deleteEvent', value => { stringId.parse(value); service.deleteEvent(value); editSessions?.pruneWatchers() })
   handle('saveItem', value => service.saveItem(value))
   handle('deleteItem', value => { service.deleteItem(stringId.parse(value)); editSessions?.pruneWatchers() })
+  handle('importDroppedAttachments', value => {
+    const { id, paths } = z.object({ id: stringId, paths: z.array(z.string().refine(path.isAbsolute)).min(1) }).parse(value)
+    service.importAttachments(id, paths)
+    return true
+  })
   handle('importAttachments', async value => { stringId.parse(value); const files = await selectFiles(); if (!files.length) return false; service.importAttachments(value, files); return true })
   handle('openAttachment', async value => {
     const attachmentId = stringId.parse(value)

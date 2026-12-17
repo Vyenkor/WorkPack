@@ -62,7 +62,7 @@ test('issue 35: busy drawer rejects Escape, back and scrim until the operation c
       return { ok: true, value: false }
     })
   })
-  const upload = drawer.getByRole('button', { name: '上传', exact: true })
+  const upload = drawer.getByRole('button', { name: '添加附件', exact: true })
   await upload.click()
   await expect(upload).toBeDisabled()
   await drawer.getByRole('button', { name: '返回事项', exact: true }).focus()

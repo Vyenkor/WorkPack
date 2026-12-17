@@ -21,7 +21,7 @@ const emit = defineEmits<{
   removeTask: [id: string]
   edit: [item: Item]
   remove: [item: Item]
-  upload: [id: string]
+  addAttachments: [id: string, files?: File[]]
   open: [id: string]
   openOutput: [id: string]
   openOutputVersion: [versionId: string]
@@ -43,6 +43,27 @@ const emit = defineEmits<{
   updateOutputVersionLabel: [versionId: string, label: string, restoreFocus?: boolean]
   reconcileOutputBackup: []
 }>()
+
+const dropTarget = ref<string | null>(null)
+
+function dragOver(event: DragEvent, id: string) {
+  if (!event.dataTransfer?.types.includes('Files')) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = props.busy ? 'none' : 'copy'
+  dropTarget.value = props.busy ? null : id
+}
+
+function dragLeave(event: DragEvent, id: string) {
+  if (event.relatedTarget instanceof Node && (event.currentTarget as HTMLElement).contains(event.relatedTarget)) return
+  if (dropTarget.value === id) dropTarget.value = null
+}
+
+function dropFiles(event: DragEvent, id: string) {
+  dropTarget.value = null
+  if (!event.dataTransfer?.types.includes('Files')) return
+  event.preventDefault()
+  if (!props.busy) emit('addAttachments', id, Array.from(event.dataTransfer.files))
+}
 
 const selectedFiles = reactive<Record<string, string>>({})
 const pendingAssignments = reactive<Record<string, string>>({})
@@ -386,8 +407,12 @@ function toggle(id: string, event: Event) {
 </script>
 <template>
   <div class="document-list">
-    <article v-for="item in items" :key="item.id" class="document-card" :data-testid="`item-${item.id}`" :data-flip-key="item.id">
-      <div class="document-card-heading"><div><h4>{{ item.name }}</h4><p v-if="item.note">{{ item.note }}</p></div><div class="inline-actions"><button type="button" class="button secondary small" :disabled="busy" @click="emit('upload', item.id)"><UiIcon name="upload" />上传</button><ActionMenu :label="`${item.name}操作`" :disabled="busy"><button @click="emit('edit', item)"><UiIcon name="edit" />编辑</button><template v-if="pendingOutputsForItem(item.id).length || hasReversibleHistoryForItem(item.id)"><hr><button @click="emit('reconcileOutputBackup')">用备份核对历史版本</button><button v-for="entry in reversibleMissingVersionsForItem(item.id)" :key="entry.version.id" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: entry.version.id })">撤回 {{ entry.output.name }} {{ formatOutputVersion(entry.version.version, entry.version.label) }} 的缺失标记</button></template><hr><button class="danger" @click="emit('remove', item)">删除文件项</button></ActionMenu></div></div>
+    <article v-for="item in items" :key="item.id" class="document-card"
+      :class="{ 'drop-target': dropTarget === item.id }"
+      @dragenter="dragOver($event, item.id)" @dragover="dragOver($event, item.id)"
+      @dragleave="dragLeave($event, item.id)" @drop="dropFiles($event, item.id)"
+      :data-testid="`item-${item.id}`" :data-flip-key="item.id">
+      <div class="document-card-heading"><div><h4>{{ item.name }}</h4><p v-if="item.note">{{ item.note }}</p></div><div class="inline-actions"><button type="button" class="button secondary small" :disabled="busy" title="选择文件，或将文件拖到此卡片" @click="emit('addAttachments', item.id)"><UiIcon name="plus" />{{ dropTarget === item.id ? '松开添加' : '添加附件' }}</button><ActionMenu :label="`${item.name}操作`" :disabled="busy"><button @click="emit('edit', item)"><UiIcon name="edit" />编辑</button><template v-if="pendingOutputsForItem(item.id).length || hasReversibleHistoryForItem(item.id)"><hr><button @click="emit('reconcileOutputBackup')">用备份核对历史版本</button><button v-for="entry in reversibleMissingVersionsForItem(item.id)" :key="entry.version.id" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: entry.version.id })">撤回 {{ entry.output.name }} {{ formatOutputVersion(entry.version.version, entry.version.label) }} 的缺失标记</button></template><hr><button class="danger" @click="emit('remove', item)">删除文件项</button></ActionMenu></div></div>
       <div class="document-task-area"><div class="document-tasks"><div v-for="task in item.tasks" :key="task.id" class="document-task"><label><input type="checkbox" :checked="task.done && (task.position !== 0 || item.attachments.some(file => file.exists))" :disabled="busy || (task.position === 0 && !task.done && !item.attachments.some(file => file.exists))" @change="toggle(task.id, $event)"><span>{{ task.name }}</span></label><button v-if="task.position !== 0" class="task-remove" :disabled="busy" :aria-label="`删除${task.name}`" @click.prevent="emit('removeTask', task.id)">×</button></div><button class="link" :disabled="busy" @click="emit('addTask', item)"><UiIcon name="plus" />添加待办</button></div></div>
       <div v-if="itemSessions(item.id).length" class="edit-session-list">
         <div v-for="session in itemSessions(item.id)" :key="session.id" class="edit-session-banner" :data-testid="`edit-session-${session.id}`">
@@ -523,7 +548,7 @@ function toggle(id: string, event: Event) {
             </div>
             <div v-if="group.id === 'attachments' && !group.rows.length" class="document-attachment">
               <UiIcon name="file" />
-              <span class="attachment-name muted">未上传</span>
+              <span class="attachment-name muted">暂无附件</span>
             </div>
           </div>
         </section>

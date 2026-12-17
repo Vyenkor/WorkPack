@@ -828,6 +828,7 @@ export class WorkPackService {
   }
   importAttachments(value: string, sources: string[]) {
     const { item, event, project } = this.projectForItem(value), root = this.root(project)
+    if (sources.some(source => !present(source))) throw new Error('请添加可读取的文件，暂不支持文件夹。')
     this.atomic((files, dirs) => {
       const reserved = this.reservedProjectPaths(project.id, root)
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)

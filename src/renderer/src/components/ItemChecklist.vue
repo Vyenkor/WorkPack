@@ -16,6 +16,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  addItem: []
   task: [id: string, done: boolean, control: HTMLElement]
   addTask: [item: Item]
   removeTask: [id: string]
@@ -47,6 +48,12 @@ const emit = defineEmits<{
 }>()
 
 const collapsedItems = reactive(new Set<string>())
+const allCollapsed = computed(() => props.items.every(item => collapsedItems.has(item.id)))
+const allExpanded = computed(() => props.items.every(item => !collapsedItems.has(item.id)))
+
+function collapseAll() {
+  for (const item of props.items) collapsedItems.add(item.id)
+}
 
 function toggleItem(id: string) {
   if (collapsedItems.has(id)) collapsedItems.delete(id)
@@ -436,6 +443,16 @@ function toggle(id: string, event: Event) {
 }
 </script>
 <template>
+  <div class="checklist-heading">
+    <h3>文件清单</h3>
+    <div class="heading-actions">
+      <template v-if="items.length > 1">
+        <button type="button" class="link" :aria-disabled="allCollapsed" @click="!allCollapsed && collapseAll()">全部折叠</button>
+        <button type="button" class="link" :aria-disabled="allExpanded" @click="!allExpanded && collapsedItems.clear()">全部展开</button>
+      </template>
+      <button type="button" class="button primary small" @click="emit('addItem')"><UiIcon name="plus" />添加文件项</button>
+    </div>
+  </div>
   <div class="document-list">
     <article v-for="item in items" :key="item.id" class="document-card"
       :class="{ 'drop-target': dropTarget === item.id }"

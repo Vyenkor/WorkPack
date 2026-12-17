@@ -226,6 +226,20 @@ select:open::picker(select) {
 .news-release::details-content { height: 0; overflow: clip; transition: height var(--motion-exit-modal) var(--motion-ease-standard), content-visibility var(--motion-exit-modal) allow-discrete; }
 .news-release[open]::details-content { height: auto; transition-duration: var(--motion-duration-moderate-2); }
 
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion]) .document-card-body {
+    interpolate-size: allow-keywords;
+    transition: height var(--motion-duration-moderate-2) var(--motion-ease-enter);
+  }
+  :root:not([data-motion]) .document-card-body[inert] {
+    transition: height var(--motion-duration-moderate-1) var(--motion-ease-standard),
+      visibility 0s var(--motion-duration-moderate-1);
+  }
+  :root:not([data-motion]) .document-fold svg {
+    transition: rotate var(--motion-duration-moderate-1) var(--motion-ease-standard);
+  }
+}
+
 /* Key moments */
 .editing-dot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; vertical-align: 1px; border-radius: 50%; background: currentColor; animation: wp-pulse 2s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) {

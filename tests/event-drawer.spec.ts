@@ -137,6 +137,32 @@ test('drop an output, cancel or choose a new output or an existing version witho
   await session.detach()
 })
 
+test('file cards fold independently and reopen with their controls intact', async () => {
+  await createEvent(['签收表'], ['签收表'])
+  const drawer = page.locator('.event-drawer')
+  const card = drawer.locator('.document-card').filter({ hasText: '发货清单' })
+  const other = drawer.locator('.document-card').filter({ hasText: '签收表' })
+  const fold = card.getByRole('button', { name: '收起文件项：发货清单' })
+  await expect(fold).toHaveAttribute('aria-expanded', 'true')
+  const height = (await card.boundingBox())!.height
+  await fold.click()
+  const expand = card.getByRole('button', { name: '展开文件项：发货清单' })
+  await expect(expand).toHaveAttribute('aria-expanded', 'false')
+  await expect(card.locator('.document-card-body')).toHaveAttribute('inert', '')
+  await expect(card.locator('.document-card-body')).toHaveCSS('height', '0px')
+  expect((await card.boundingBox())!.height).toBeLessThan(height / 2)
+  await expect(card.getByRole('button', { name: '添加附件' })).toBeVisible()
+  await expect(card.getByRole('button', { name: '添加待办' })).toHaveCount(0)
+  await expect(other.getByRole('button', { name: '添加待办' })).toBeVisible()
+  await expand.press('Enter')
+  await expect(card.getByRole('button', { name: '添加待办' })).toBeVisible()
+  await fold.press('Space')
+  await expect(expand).toBeFocused()
+  await page.keyboard.press('Escape')
+  await page.locator('.event-card').click()
+  await expect(fold).toHaveAttribute('aria-expanded', 'true')
+})
+
 test('drop files on the intended card without overwriting same-name attachments', async () => {
   await createEvent(['签收表'], ['签收表'])
   const target = page.locator('.document-card').filter({ hasText: '签收表' })

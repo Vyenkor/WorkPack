@@ -160,6 +160,16 @@ small { font-size: var(--font-body-sm); }
 .action-menu-panel button:hover { background: var(--color-surface-hover); }
 .action-menu-panel hr { border: 0; border-top: 1px solid var(--color-hairline); margin: var(--spacing-xs); }
 .home-page { min-height: 100%; }
+.home-page h2 { font: 600 var(--font-page-title)/1.25 var(--font-display); }
+.home-projects { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(240px, (100% - 3 * var(--spacing-md)) / 4), 1fr)); gap: var(--spacing-md); }
+.home-project { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-xs); min-width: 0; padding: var(--spacing-lg) var(--spacing-md); background: white; border: 1px solid var(--color-hairline); border-radius: var(--radius-xl); }
+.home-project:hover { border-color: var(--color-hairline-strong); background: var(--color-surface-subtle); }
+.home-project-name { max-width: 100%; overflow-wrap: anywhere; font: 600 var(--font-card-title)/1.4 var(--font-display); }
+.home-project small { color: var(--color-ink-muted); }
+.progress-ring { display: grid; place-items: center; margin-bottom: var(--spacing-xs); }
+.progress-ring svg, .progress-ring strong { grid-area: 1 / 1; }
+.progress-ring svg { width: 96px; height: 96px; }
+.progress-ring strong { font: 650 var(--font-stat-number)/1.2 var(--font-display); font-variant-numeric: tabular-nums; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-md); min-height: 34px; padding-bottom: var(--spacing-xs); }
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--spacing-sm); min-height: 190px; padding: var(--spacing-lg); text-align: center; }
 .empty h3, .empty > strong { font: 450 var(--font-body-sm)/1.5 var(--font-family); color: var(--color-ink-muted); }

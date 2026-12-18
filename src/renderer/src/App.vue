@@ -383,6 +383,7 @@ function toggleSidebar() {
 const allEvents = computed(() => snapshot.value.projects.flatMap(project => project.events.map(event => ({ project, event }))))
 const itemRows = computed(() => allEvents.value.flatMap(({ project, event }) => event.items.map(item => ({ project, event, item, gaps: gaps(item) }))))
 const navPending = computed(() => itemRows.value.filter(row => row.gaps.length).length)
+const homeProjects = computed(() => snapshot.value.projects.map(project => ({ project, summary: projectProgress(project) })))
 const filteredProjects = computed(() => {
   const keyword = projectFilter.keyword.trim().toLowerCase()
   return snapshot.value.projects.filter(project => {
@@ -1121,7 +1122,28 @@ onBeforeUnmount(() => {
         <div v-else-if="errorMessage" class="error-state"><div class="empty-icon"><UiIcon name="error" /></div><h2>读取失败</h2><p>{{ errorMessage }}</p><button class="button primary" @click="refresh">重试</button></div>
 
         <template v-else>
-          <section v-if="view === 'home'" key="home" class="page-section home-page" aria-label="工作台"></section>
+          <section v-if="view === 'home'" key="home" class="page-section home-page" aria-label="工作台">
+            <div class="page-heading">
+              <div class="title-with-count"><h2>项目进度</h2><span v-if="homeProjects.length" class="count-badge">{{ homeProjects.length }}</span></div>
+            </div>
+            <div v-if="homeProjects.length" class="home-projects">
+              <button v-for="{ project, summary } in homeProjects" :key="project.id" type="button"
+                class="home-project" :title="project.name" @click="openProject(project)">
+                <span class="progress-ring">
+                  <svg viewBox="0 0 100 100" aria-hidden="true" fill="none" stroke-width="8">
+                    <circle cx="50" cy="50" r="45" stroke="var(--color-status-na-soft)" />
+                    <circle v-if="summary.percent" class="progress-arc" cx="50" cy="50" r="45" pathLength="100"
+                      transform="rotate(-90 50 50)" stroke="var(--color-primary)" stroke-linecap="round"
+                      stroke-dasharray="100" :stroke-dashoffset="100 - summary.percent" />
+                  </svg>
+                  <strong><MotionNumber :value="summary.percent" />%</strong>
+                </span>
+                <strong class="home-project-name">{{ project.name }}</strong>
+                <small>{{ summary.total ? `已完成 ${summary.done} 项，共 ${summary.total} 项` : '暂无待办' }}</small>
+              </button>
+            </div>
+            <div v-else class="empty"><UiIcon name="cube" class="empty-icon" /><h3>暂无项目</h3></div>
+          </section>
 
           <section v-else-if="view === 'projects'" key="projects" class="page-section projects-page">
             <div class="page-heading"><h1>项目</h1><button class="button primary" @click="openProjectModal()"><UiIcon name="plus" />新建项目</button></div>

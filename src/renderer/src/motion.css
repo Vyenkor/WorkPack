@@ -200,6 +200,7 @@ select:open::picker(select) {
 :root[data-motion-input="keyboard"] :is(.status-tabs, .segmented)[data-indicator="ready"]::after { transition: none; }
 
 /* Data: progress fills and numbers follow the change; first paint shows the final value. */
+.progress-arc { transition: stroke-dashoffset var(--motion-duration-data) var(--motion-ease-standard); }
 .progress-track > i { transition: width var(--motion-duration-data) var(--motion-ease-standard); }
 @keyframes wp-number-roll { from { opacity: 0; transform: translateY(var(--motion-shift-sm)); } }
 .motion-number { display: inline-block; }
@@ -299,12 +300,14 @@ select:open::picker(select) {
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-motion]) :is(.status-tabs, .segmented)[data-indicator]::after,
   :root:not([data-motion]) .progress-track > i,
+  :root:not([data-motion]) .progress-arc,
   :root:not([data-motion]) .news-release::details-content,
   :root:not([data-motion]) .news-release-chevron { transition: none; }
   :root:not([data-motion]) :is(.warning-banner, .edit-session-banner, .output-history-banner, .modal-feedback .toast) { animation-name: wp-fade-in; }
 }
 :root[data-motion="reduce"] :is(.status-tabs, .segmented)[data-indicator]::after,
 :root[data-motion="reduce"] .progress-track > i,
+:root[data-motion="reduce"] .progress-arc,
 :root[data-motion="reduce"] .news-release::details-content,
 :root[data-motion="reduce"] .news-release-chevron { transition: none; }
 :root[data-motion="reduce"] :is(.warning-banner, .edit-session-banner, .output-history-banner, .modal-feedback .toast) { animation-name: wp-fade-in; }

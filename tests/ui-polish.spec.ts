@@ -35,7 +35,7 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
     await expect(selected).toHaveCSS('background-color', selectedFill)
     await expect(selected).toHaveCSS('font-weight', '500')
     const messages = page.locator('.empty h3, .empty > strong')
-    if (name === '工作台') await expect(page.locator('.home-page')).toBeEmpty()
+    if (name === '工作台') await expect(page.locator('.home-page .empty')).toHaveText('暂无项目')
     else expect(await messages.count()).toBeGreaterThan(0)
     for (const message of await messages.all()) {
       await expect(message).toHaveCSS('font-size', '13px')
@@ -64,7 +64,7 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
   await nav('项目').click()
   await expect(page.locator('.projects-page .empty-icon')).toHaveAttribute('data-icon', 'cube')
   await nav('工作台').click()
-  await expect(page.locator('.home-page')).toBeEmpty()
+  await expect(page.locator('.home-page .empty')).toHaveText('暂无项目')
   await page.screenshot({ path: info.outputPath('navigation-icons.png'), scale: 'css' })
 })
 
@@ -101,8 +101,13 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
   await clip('.project-overview-grid', 'project-overview.png', info)
 
   await nav('工作台').click()
-  await expect(page.locator('.home-page')).toBeEmpty()
-  await expect(page.locator('.view button')).toHaveCount(0)
+  const card = page.locator('.home-project')
+  await expect(card).toContainText('圆角检查')
+  await expect(card.locator('.progress-ring')).toHaveText('0%')
+  await expect(card.locator('.progress-arc')).toHaveCount(0)
+  await expect(card).toContainText('暂无待办')
+  await card.press('Enter')
+  await expect(page.locator('.project-heading')).toHaveText('圆角检查')
 
   await nav('项目').click()
   await page.locator('.project-card-footer').hover()

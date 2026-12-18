@@ -33,7 +33,9 @@ WorkPack 通过 GitHub Release 分发安装包。保留 `build.publish: null`，
 
 `electron-builder` 固定为 `27.0.0-alpha.17`，以使用修复了已知漏洞的 `tar 8`、`minimatch 11` 和 `@electron/asar 4` 依赖线；配置已迁移到 v27 的 `fileOptions` 和 `asar.unpack`，并明确保留 `win.sign: false`。每次升级都必须通过 Windows 安装、启动和卸载检查。
 
-CI 执行 `npm ls --all --parseable` 禁止无效依赖树，并执行 `npm audit --audit-level=critical` 拦截关键漏洞。当前上游范围仍残留一项 high（`@electron/rebuild 4.2.1` 要求 `node-gyp 12`、进而要求 `tar 7`）和五项 moderate（其中包括 `app-builder-lib` 的 `semver ~7.7.3`）。这些版本没有兼容的已修复释放，因此不使用跨主版本 override 掩盖 `npm ls` 错误；上游发布兼容修复后应继续升级并运行完整 `npm audit`。
+构建依赖有两项定向覆盖。`@electron/rebuild` 请求的 `node-gyp 12` 使用 `13.2.0`，`app-builder-lib` 请求的 `semver ~7.7.3` 使用 `7.8.6`。直接给 `node-gyp 12` 替换 `tar 8` 会导致首次下载头文件时解压失败。`node-gyp 13` 已适配新接口。测试会检查实际加载的版本，并验证头文件的流式解压和过滤。
+
+CI 运行 `npm ls --all --parseable` 检查依赖树，并用 `npm audit --audit-level=critical` 拦截严重漏洞。升级构建工具时，检查上游是否已支持修复版，移除不再需要的覆盖，再执行 `npm ci`、完整的 `npm audit` 和 Windows 安装测试。
 
 ## 测试
 

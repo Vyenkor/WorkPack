@@ -101,5 +101,13 @@
         }
       ]
     }
+  },
+  "overrides": {
+    "@electron/rebuild": {
+      "node-gyp@12": "13.2.0"
+    },
+    "app-builder-lib": {
+      "semver@~7.7.3": "7.8.6"
+    }
   }
 }

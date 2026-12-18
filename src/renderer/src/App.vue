@@ -820,7 +820,7 @@ async function deleteOutputVersion(input: { outputId: string; versionId?: string
       ? `确定删除产出文件「${input.name}」的当前版本（${input.versionLabel}）？本地文件将一并删除，并自动恢复上一版本作为当前版本。`
       : `确定删除产出文件「${input.name}」的历史版本（${input.versionLabel}）？删除后将不再显示。若有单独保存的本地文件，也会一并删除。`
   if (!window.confirm(`${promptText}\n\n注意：项目 .workpack 中的 Git 历史会保留，删除不等于安全擦除。`)) return
-  await run(() => window.workpack.deleteOutputVersion({ outputId: input.outputId, versionId: input.versionId }), '已删除产出记录')
+  await run(() => window.workpack.deleteOutputVersion({ outputId: input.outputId, versionId: input.versionId }), '已删除附件')
 }
 async function deleteOutputFromLibrary(row: OutputLibraryRow) {
   const output = snapshot.value.outputs.find(entry => entry.id === row.id)

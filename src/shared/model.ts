@@ -130,7 +130,7 @@ export function progress(items: Item[]) {
 }
 export function unfinished(items: Item[]): number { return items.filter(item => gaps(item).length > 0).length }
 export type CompletionFilter = 'all' | 'open' | 'done'
-export interface PendingFilterQuery { keyword: string; projectId: string; customer: string; owner: string; status: CompletionFilter }
+export interface PendingFilterQuery { keyword: string; projectId: string; eventId: string; customer: string; owner: string; status: CompletionFilter }
 /** Uses the same gaps as the pending page; the rounded percentage is for display only. */
 export function projectComplete(project: Project) {
   const items = project.events.flatMap(event => event.items)
@@ -149,6 +149,7 @@ export function gaps(item: Item): string[] {
 }
 export function matchesPendingQuery(row: { project: Project; event: BusinessEvent; item: Item }, query: PendingFilterQuery) {
   if (query.projectId && row.project.id !== query.projectId) return false
+  if (query.eventId && row.event.id !== query.eventId) return false
   if (query.customer.trim() && row.project.customer.trim() !== query.customer.trim()) return false
   if (query.owner.trim() && row.event.owner.trim() !== query.owner.trim()) return false
   if (query.status !== 'all') {
@@ -171,11 +172,11 @@ export function findSearchTarget(projects: readonly Project[], keyword: string):
     ?? events.find(({ event }) => event.items.some(item => [item.name, ...item.attachments.map(file => file.name)].some(matches)))
     ?? null
 }
-export type PendingGroupBy = 'project' | 'owner' | 'none'
+export type PendingGroupBy = 'project' | 'event' | 'owner' | 'none'
 export interface PendingGroup<T> { key: string; label: string; rows: T[] }
 export interface PendingViewState { filter: PendingFilterQuery; groupBy: PendingGroupBy }
 export const PENDING_VIEW_PREFERENCE_KEY = 'pending.view'
-export function defaultPendingFilter(): PendingFilterQuery { return { keyword: '', projectId: '', customer: '', owner: '', status: 'open' } }
+export function defaultPendingFilter(): PendingFilterQuery { return { keyword: '', projectId: '', eventId: '', customer: '', owner: '', status: 'open' } }
 export function defaultPendingViewState(): PendingViewState { return { filter: defaultPendingFilter(), groupBy: 'project' } }
 function storedString(value: unknown) { return typeof value === 'string' ? value : '' }
 export function parsePendingViewState(raw: unknown): PendingViewState {
@@ -187,24 +188,27 @@ export function parsePendingViewState(raw: unknown): PendingViewState {
   const filter = record.filter && typeof record.filter === 'object' && !Array.isArray(record.filter) ? record.filter as Record<string, unknown> : {}
   return {
     filter: {
-      keyword: storedString(filter.keyword), projectId: storedString(filter.projectId), customer: storedString(filter.customer), owner: storedString(filter.owner),
+      keyword: storedString(filter.keyword), projectId: storedString(filter.projectId), eventId: storedString(filter.eventId), customer: storedString(filter.customer), owner: storedString(filter.owner),
       status: filter.status === 'all' || filter.status === 'open' || filter.status === 'done' ? filter.status : fallback.filter.status
     },
-    groupBy: record.groupBy === 'owner' || record.groupBy === 'none' ? record.groupBy : 'project'
+    groupBy: record.groupBy === 'event' || record.groupBy === 'owner' || record.groupBy === 'none' ? record.groupBy : 'project'
   }
 }
 export function serializePendingViewState(state: PendingViewState) { return JSON.stringify(parsePendingViewState(state)) }
-export function normalizePendingViewState(state: PendingViewState, existing: { projectIds: readonly string[] }): PendingViewState {
+export function normalizePendingViewState(state: PendingViewState, existing: { projectIds: readonly string[]; eventProjectId?: string }): PendingViewState {
   const parsed = parsePendingViewState(state)
-  return { ...parsed, filter: { ...parsed.filter, projectId: existing.projectIds.includes(parsed.filter.projectId) ? parsed.filter.projectId : '' } }
+  const projectId = existing.projectIds.includes(parsed.filter.projectId) ? parsed.filter.projectId : ''
+  const eventId = existing.eventProjectId && (!projectId || existing.eventProjectId === projectId) ? parsed.filter.eventId : ''
+  return { ...parsed, filter: { ...parsed.filter, projectId, eventId } }
 }
-export function groupPendingRows<T extends { project: Pick<Project, 'id' | 'name'>; event: Pick<BusinessEvent, 'owner'> }>(rows: readonly T[], groupBy: PendingGroupBy): PendingGroup<T>[] {
+export function groupPendingRows<T extends { project: Pick<Project, 'id' | 'name'>; event: Pick<BusinessEvent, 'id' | 'name' | 'owner'> }>(rows: readonly T[], groupBy: PendingGroupBy): PendingGroup<T>[] {
   if (!rows.length) return []
   if (groupBy === 'none') return [{ key: '', label: '', rows: [...rows] }]
   const groups: PendingGroup<T>[] = [], index = new Map<string, PendingGroup<T>>()
   for (const row of rows) {
-    const byOwner = groupBy === 'owner', key = byOwner ? row.event.owner.trim() : row.project.id
-    const label = byOwner ? key || '未填写经办人' : row.project.name.trim() || '未命名项目'
+    const byOwner = groupBy === 'owner', byEvent = groupBy === 'event'
+    const key = byOwner ? row.event.owner.trim() : byEvent ? row.event.id : row.project.id
+    const label = byOwner ? key || '未填写经办人' : byEvent ? row.event.name : row.project.name.trim() || '未命名项目'
     const existing = index.get(key)
     if (existing) existing.rows.push(row)
     else { const group = { key, label, rows: [row] }; index.set(key, group); groups.push(group) }

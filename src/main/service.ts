@@ -571,7 +571,7 @@ export class WorkPackService {
     return { projects, templates: templates.map(template => ({ id: template.id, name: template.name, purpose: template.purpose, categoryId: template.categoryId, assets: template.assets })), categories: this.all('library_categories') as {id:string;name:string}[], pendingView: this.reconcilePendingView(), editSessions: this.listEditSessions(), outputs: this.listOutputs() }
   }
   savePendingView(input: unknown): PendingViewState {
-    const normalized = normalizePendingViewState(parsePendingViewState(input), this.pendingFilterIds())
+    const normalized = this.normalizePendingView(input)
     this.writePreference(PENDING_VIEW_PREFERENCE_KEY, serializePendingViewState(normalized))
     return normalized
   }
@@ -599,12 +599,17 @@ export class WorkPackService {
       throw error
     }
   }
-  private pendingFilterIds() {
-    return { projectIds: (this.db.prepare('SELECT id FROM projects').all() as Array<{ id: string }>).map(row => row.id) }
+  private normalizePendingView(raw: unknown) {
+    const state = parsePendingViewState(raw)
+    const projectIds = (this.db.prepare('SELECT id FROM projects').all() as Array<{ id: string }>).map(row => row.id)
+    const event = state.filter.eventId
+      ? this.db.prepare('SELECT project_id FROM events WHERE id=?').get(state.filter.eventId) as { project_id: string } | undefined
+      : undefined
+    return normalizePendingViewState(state, { projectIds, eventProjectId: event?.project_id })
   }
   private reconcilePendingView(): PendingViewState {
     const raw = this.preference(PENDING_VIEW_PREFERENCE_KEY)
-    const normalized = normalizePendingViewState(parsePendingViewState(raw), this.pendingFilterIds())
+    const normalized = this.normalizePendingView(raw)
     const serialized = serializePendingViewState(normalized)
     if (raw !== null && raw !== serialized) this.writePreference(PENDING_VIEW_PREFERENCE_KEY, serialized)
     return normalized

@@ -231,6 +231,7 @@ test('event drawer shows an independent checklist and keeps the project page', a
   await createEvent()
   const drawer = page.locator('.event-drawer')
   await expect(drawer).toBeVisible()
+  await expect(drawer).toHaveCSS('border-radius', '0px')
   await expect(page.locator('.project-detail h1')).toHaveText('抽屉项目')
   await expect(drawer.locator('.document-card')).toHaveCount(1)
   const prepared = drawer.locator('.document-task input').first()

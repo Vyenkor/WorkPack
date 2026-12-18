@@ -167,7 +167,8 @@ small { font-size: var(--font-body-sm); }
 .empty-icon { width: 24px; height: 24px; color: var(--color-ink-muted); }
 .event-card::after { content: ""; position: absolute; right: 0; bottom: 0; left: 0; height: 1px; background: var(--color-hairline); }
 .event-card:hover::after, .event-card:has(+ .event-card:hover)::after { background: transparent; }
-.pending-row:hover { background: var(--color-surface-hover); }
+.project-card, .pending-row { border-radius: var(--radius-md); }
+.project-card:hover, .pending-row:hover { background: var(--color-surface-hover); }
 .pending-row .project-title, .output-library-table .project-title { padding-left: 0; }
 .pending-gaps { display: flex; flex-wrap: wrap; gap: var(--spacing-xs); }
 .filter-bar { display: flex; align-items: center; gap: var(--spacing-xs); margin-bottom: var(--spacing-md); flex-wrap: wrap; }
@@ -181,7 +182,6 @@ small { font-size: var(--font-body-sm); }
 .project-columns { min-height: 32px; color: var(--color-ink-muted); }
 .project-columns > span:first-child { padding-left: var(--spacing-sm); }
 .project-card { min-height: 48px; border-bottom: 0; }
-.project-card:hover { background: var(--color-surface-hover); }
 .project-card-main { display: grid; grid-template-columns: subgrid; grid-column: 1 / -2; align-items: center; min-height: 46px; min-width: 0; padding: var(--spacing-xs) 0; text-align: left; border-radius: var(--radius-md); }
 .project-mark { color: var(--color-primary); }
 .project-title { display: flex; align-items: center; gap: var(--spacing-xs); padding-left: var(--spacing-sm); min-width: 0; overflow-wrap: anywhere; }
@@ -209,7 +209,7 @@ small { font-size: var(--font-body-sm); }
 .group-control { display: flex; align-items: center; gap: var(--spacing-md); margin-left: auto; }
 .pending-table-head, .pending-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(130px, 1.2fr) minmax(80px, .55fr); align-items: center; gap: var(--spacing-md); width: 100%; text-align: left; padding: var(--spacing-xs) var(--spacing-sm); }
 .pending-table-head { color: var(--color-ink-muted); font-size: var(--font-body-sm); border-bottom: 1px solid var(--color-hairline); }
-.pending-row { border-radius: var(--radius-md); font-size: var(--font-body-sm); }
+.pending-row { font-size: var(--font-body-sm); }
 .pending-row > span { min-width: 0; overflow-wrap: anywhere; }
 .pending-file { display: flex; align-items: center; gap: var(--spacing-sm); }
 .pending-event { display: flex; align-items: center; gap: var(--spacing-xs); }

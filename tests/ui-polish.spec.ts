@@ -105,6 +105,8 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
   await expect(page.locator('.view button')).toHaveCount(0)
 
   await nav('项目').click()
+  await page.locator('.project-card-footer').hover()
+  await expect(page.locator('.project-card')).toHaveCSS('border-radius', '8px')
   const headerPositions = await page.locator('.project-columns > span').evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().left))
   const rowPositions = await page.locator('.project-card-main > span').evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().left))
   expect(rowPositions).toEqual(headerPositions.slice(0, -1))

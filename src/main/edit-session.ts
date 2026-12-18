@@ -322,6 +322,7 @@ export class EditSessionManager {
       const editingRoot = inside(projectRoot, path.join('.workpack', 'editing'))
       sessionDir = inside(projectRoot, path.join('.workpack', 'editing', sessionId))
       const safeName = normalizeDraftFileName(params.fileName, path.basename(params.sourceFile))
+      if (!isSupportedDocumentName(safeName)) throw new Error('请在项目文件夹中核对并打开此文件。')
       const draftFile = inside(projectRoot, path.join('.workpack', 'editing', sessionId, safeName))
       const draftRelativePath = path.relative(projectRoot, draftFile)
 
@@ -464,6 +465,7 @@ export class EditSessionManager {
     const current = this.service.getEditSession(input.sessionId)
     const resolved = this.resolveDraftFile(current)
     if (!resolved || !filePresent(resolved.draftFile)) throw new Error('找不到草稿。放弃后可重新开始编辑。')
+    if (!isSupportedDocumentName(resolved.draftFile)) throw new Error('请在草稿文件夹中处理此文件。')
     const preference = this.service.editorPreference()
     const editor = await this.detector.resolve(input.editorId ?? current.editorId, preference)
     await ensureWritable(resolved.draftFile)

@@ -62,6 +62,7 @@ export interface ItemInput { id?: string; eventId: string; name: string; note: s
 export interface WorkPackAPI {
   snapshot(): Promise<Snapshot>
   checkEventOutputContents(eventId: string | null): Promise<ProjectOutput[]>
+  checkLibraryOutputContents(): Promise<ProjectOutput[]>
   copyPath(value: string): Promise<void>
   openExternalLink(kind: ExternalLinkKind): Promise<void>
   savePendingView(input: PendingViewState): Promise<PendingViewState>

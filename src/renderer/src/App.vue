@@ -1068,15 +1068,17 @@ watch(modal, value => {
 })
 watch(drawerOpen, open => { if (open) focusDrawer() })
 const outputCheckEventId = computed(() => drawerOpen.value ? activeEventId.value : null)
-watch([outputCheckEventId, snapshot], ([eventId, current], [previousEventId], onCleanup) => {
-  if (!eventId || !current.outputs.some(output => output.eventId === eventId)) {
-    if (previousEventId) void window.workpack.checkEventOutputContents(null).catch(() => {})
-    return
-  }
+watch([outputCheckEventId, showingOutputs, snapshot], ([eventId, inLibrary, current], _, onCleanup) => {
+  if (!eventId && !inLibrary) return
+  if (!current.outputs.some(output => !eventId || output.eventId === eventId)) return
   let active = true
-  onCleanup(() => { active = false })
-  void window.workpack.checkEventOutputContents(eventId).then(outputs => {
-    if (!active || current !== snapshot.value || eventId !== outputCheckEventId.value) return
+  onCleanup(() => {
+    active = false
+    void window.workpack.checkEventOutputContents(null).catch(() => {})
+  })
+  const check = eventId ? window.workpack.checkEventOutputContents(eventId) : window.workpack.checkLibraryOutputContents()
+  void check.then(outputs => {
+    if (!active || current !== snapshot.value || eventId !== outputCheckEventId.value || inLibrary !== showingOutputs.value) return
     const checked = new Map(outputs.map(output => [output.id, output]))
     current.outputs = current.outputs.map(output => checked.get(output.id) ?? output)
   }).catch(() => {})

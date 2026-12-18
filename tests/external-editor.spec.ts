@@ -430,11 +430,22 @@ test('starts controlled template editing from File Library, enforces source form
   await expect(drawer).toContainText('蓝海现场验收表.docx')
   await expect(drawer).toContainText('Version 1')
 
-  // Verify output appears in File Library -> 产出文件.
+  // A file replaced outside WorkPack must be detected without revisiting the event.
   await page.keyboard.press('Escape')
   await nav.getByRole('button', { name: '文件库' }).click()
+  const output = (await page.evaluate(() => window.workpack.snapshot())).outputs[0]
+  const outputPath = path.join(projectsDir, '验收项目B', output.path)
+  const original = fs.readFileSync(outputPath)
+  fs.writeFileSync(outputPath, 'replaced')
   await page.getByRole('tab', { name: '产出文件' }).click()
-  await expect(page.getByRole('tabpanel', { name: '产出文件' }).locator('.output-library-table')).toContainText('蓝海现场验收表')
+  const table = page.getByRole('tabpanel', { name: '产出文件' }).locator('.output-library-table')
+  await expect(table).toContainText('蓝海现场验收表')
+  await expect(table).toContainText('内容不一致')
+  await expect(table.getByRole('button', { name: '只读打开' })).toBeDisabled()
+  await page.getByRole('tab', { name: '模板文件' }).click()
+  fs.writeFileSync(outputPath, original)
+  await page.getByRole('tab', { name: '产出文件' }).click()
+  await expect(table.getByRole('button', { name: '只读打开' })).toBeEnabled()
 
   // Start another edit session and verify deleting the checklist item keeps the draft file on disk
   // and explicitly mentions draft preservation in the confirmation dialog.

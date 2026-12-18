@@ -180,11 +180,11 @@ export class WorkPackService {
     this.projectRoot = locations.projectRoot
     if (!locations.templateRoot) fs.mkdirSync(this.templateRoot, { recursive: true })
     this.db = new Database(path.join(dataDirectory, libraryDatabaseFile), { fileMustExist: Boolean(locations.databaseMustExist) })
+    const version = this.db.pragma('user_version', { simple: true }) as number
+    if (version > currentSchemaVersion) { this.db.close(); throw new Error('数据来自更新版本，请使用新版 WorkPack 打开') }
     this.db.pragma('foreign_keys = ON')
     // WAL keeps recent commits in workpack-v3.sqlite-wal. Copying only the main file while this connection is open can miss them.
     this.db.pragma('journal_mode = WAL')
-    const version = this.db.pragma('user_version', { simple: true }) as number
-    if (version > currentSchemaVersion) { this.db.close(); throw new Error('数据来自更新版本，请使用新版 WorkPack 打开') }
     if (version < 1) this.db.transaction(() => {
       // Keep the v3 schema compatible with databases created by earlier builds.
       // The former workflow/status columns are inert placeholders for existing rows.
@@ -1476,25 +1476,37 @@ export class WorkPackService {
     return source === 'unverified_legacy' || source === 'user_confirmed' || source === 'missing_confirmed'
   }
   async checkEventOutputContents(eventId: string | null): Promise<ProjectOutput[]> {
+    if (!eventId) {
+      this.outputCheck?.abort()
+      return []
+    }
+    this.get('events', eventId)
+    return this.checkOutputContents(eventId)
+  }
+  async checkLibraryOutputContents(): Promise<ProjectOutput[]> {
+    return this.checkOutputContents()
+  }
+  private async checkOutputContents(eventId?: string): Promise<ProjectOutput[]> {
     this.outputCheck?.abort()
-    this.outputCheck = null
-    if (!eventId) return []
-
-    const event = this.get('events', eventId)
-    const project = this.get('projects', event.project_id)
-    let folder: string
-    try { folder = this.root(project) } catch { return this.listOutputs(eventId) }
-    const records = this.db.prepare(`
-      SELECT path FROM outputs WHERE event_id=? AND sha256 != ''
+    // The library only displays current files. Historical copies are checked in the event drawer.
+    const records = (eventId ? this.db.prepare(`
+      SELECT project_id, path FROM outputs WHERE event_id=? AND sha256 != ''
       UNION
-      SELECT v.path FROM output_versions v JOIN outputs o ON o.id=v.output_id
+      SELECT o.project_id, v.path FROM output_versions v JOIN outputs o ON o.id=v.output_id
         WHERE o.event_id=? AND v.path != '' AND v.sha256 != '' AND v.source NOT IN ('unverified_legacy', 'missing_confirmed', 'deleted')
-    `).all(eventId, eventId) as { path: string }[]
+    `).all(eventId, eventId) : this.db.prepare("SELECT project_id, path FROM outputs WHERE sha256 != ''").all()) as { project_id: string; path: string }[]
+    const folders = new Map<string, string | null>()
     const controller = new AbortController()
     this.outputCheck = controller
     try {
       for (const record of records) {
         if (controller.signal.aborted) return []
+        if (!folders.has(record.project_id)) {
+          try { folders.set(record.project_id, this.root(this.get('projects', record.project_id))) }
+          catch { folders.set(record.project_id, null) }
+        }
+        const folder = folders.get(record.project_id)
+        if (!folder) continue
         try {
           const file = inside(folder, record.path)
           const key = pathKey(file)

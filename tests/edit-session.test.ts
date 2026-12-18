@@ -179,6 +179,28 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     expect(service.snapshot().projects[0].events[0].items[0].attachments).toHaveLength(attachmentCount)
   })
 
+  it('keeps unsupported legacy drafts on disk without launching the editor', async () => {
+    const fixture = makeFixture()
+    const launch = vi.fn(async () => {})
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: launch }))
+    const id = randomUUID()
+    const draftPath = path.join('.workpack', 'editing', id, '旧稿.md')
+    const file = path.join(fixture.projectFolder, draftPath)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, 'legacy')
+    service.createEditSession({
+      id, projectId: fixture.projectId, eventId: fixture.eventId, itemId: fixture.itemId,
+      sourceKind: 'template', sourceId: fixture.templateId, editorId: 'system',
+      draftPath, fileName: path.basename(file), initialSha256: await fileDigest(file)
+    })
+    try {
+      await expect(manager.reopen({ sessionId: id })).rejects.toThrow('草稿文件夹')
+      expect(launch).not.toHaveBeenCalled()
+      expect(service.getEditSession(id).fileExists).toBe(true)
+      expect(fs.readFileSync(file, 'utf8')).toBe('legacy')
+    } finally { manager.close() }
+  })
+
   it('rejects an unsupported Save-As file before preparing output history and preserves the draft', async () => {
     const fixture = makeFixture()
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))

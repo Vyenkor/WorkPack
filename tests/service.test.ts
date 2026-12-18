@@ -111,9 +111,15 @@ describe('current service and disk boundaries', () => {
       const databaseFile = initial.db.name
       initial.close()
       const database = new Database(databaseFile)
+      database.pragma('journal_mode = DELETE')
       database.pragma('user_version = 4')
       database.close()
       expect(() => new WorkPackService(data, undefined, { projectRoot: projects })).toThrow('数据来自更新版本')
+      const untouched = new Database(databaseFile, { readonly: true })
+      try {
+        expect(untouched.pragma('user_version', { simple: true })).toBe(4)
+        expect(untouched.pragma('journal_mode', { simple: true })).toBe('delete')
+      } finally { untouched.close() }
     } finally { fs.rmSync(root, { recursive: true, force: true }) }
   })
 

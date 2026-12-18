@@ -19,7 +19,7 @@ test.afterEach(async () => {
   if (root && path.basename(root).startsWith('workpack-ui-')) fs.rmSync(root, { recursive: true, force: true })
 })
 
-async function createEvent(extraTemplates: string[] = [], selected: string[] = []) {
+async function setProjectFolder() {
   const projects = path.join(root, 'projects')
   fs.mkdirSync(projects)
   await application.evaluate(({ dialog }, folder) => {
@@ -33,7 +33,10 @@ async function createEvent(extraTemplates: string[] = [], selected: string[] = [
   await expect(changeBtn).toBeEnabled()
   await page.keyboard.press('Escape')
   await expect(page.locator('.settings-modal')).toHaveCount(0)
+}
 
+async function createEvent(extraTemplates: string[] = [], selected: string[] = []) {
+  await setProjectFolder()
   const nav = page.getByRole('navigation', { name: '主导航' })
   await page.evaluate(async names => {
     for (const name of names) await window.workpack.saveLibraryFile({ name, purpose: '核对资料', categoryId: null })
@@ -45,7 +48,15 @@ async function createEvent(extraTemplates: string[] = [], selected: string[] = [
   await page.locator('.modal-card button[type="submit"]').click()
   await expect(page.locator('.library-table tbody tr')).toHaveCount(1 + extraTemplates.length)
 
-  await nav.getByRole('button', { name: '项目', exact: true }).click()
+  await openNewEvent()
+  await page.getByRole('textbox', { name: '事项名称' }).fill('第一批')
+  await page.getByRole('checkbox', { name: /发货清单/ }).check()
+  for (const name of selected) await page.getByRole('checkbox', { name: new RegExp(name) }).check()
+  await page.locator('.modal-card button[type="submit"]').click()
+}
+
+async function openNewEvent() {
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).click()
   await page.getByRole('button', { name: '新建项目' }).first().click()
   await page.getByRole('textbox', { name: '项目名称' }).fill('抽屉项目')
   await page.getByRole('textbox', { name: '客户名称' }).fill('测试客户')
@@ -53,11 +64,36 @@ async function createEvent(extraTemplates: string[] = [], selected: string[] = [
   await page.locator('.modal-card button[type="submit"]').click()
   await expect(page.locator('.project-detail h1')).toHaveText('抽屉项目')
   await page.getByRole('button', { name: '新建事项' }).first().click()
-  await page.getByRole('textbox', { name: '事项名称' }).fill('第一批')
-  await page.getByRole('checkbox', { name: /发货清单/ }).check()
-  for (const name of selected) await page.getByRole('checkbox', { name: new RegExp(name) }).check()
-  await page.locator('.modal-card button[type="submit"]').click()
 }
+
+test('only the event name is required with an empty template library', async () => {
+  await setProjectFolder()
+  await openNewEvent()
+  const modal = page.locator('.modal-card')
+  const submit = modal.locator('button[type="submit"]')
+  const name = modal.getByRole('textbox', { name: '事项名称' })
+  await expect(modal.locator('input:required')).toHaveCount(1)
+  await expect(name).toHaveAttribute('required', '')
+  await modal.locator('input[type=date]').fill('')
+  await modal.getByRole('textbox', { name: /经办人/ }).fill('')
+  await name.fill('   ')
+  await submit.click()
+  await expect(modal.getByRole('alert')).toContainText('请填写事项名称')
+  await name.fill('来件核对')
+  await submit.click()
+  const drawer = page.locator('.event-drawer')
+  await expect(drawer.locator('#event-drawer-title')).toHaveText('来件核对')
+  await expect(drawer.locator('.event-title p')).toHaveCount(0)
+  await expect(drawer.locator('.document-card')).toHaveCount(0)
+  await drawer.getByRole('button', { name: '添加文件项' }).click()
+  await modal.getByRole('textbox', { name: '文件名称' }).fill('客户原稿')
+  await submit.click()
+  await expect(drawer.getByRole('button', { name: '添加附件' })).toBeVisible()
+  await drawer.locator('.event-actions').getByRole('button', { name: '编辑', exact: true }).click()
+  await name.fill('来件确认')
+  await submit.click()
+  await expect(drawer.locator('#event-drawer-title')).toHaveText('来件确认')
+})
 
 test('add an independent output or append a signed file to the chosen output', async () => {
   await createEvent()

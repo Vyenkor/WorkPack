@@ -100,7 +100,7 @@ test('Linear light empty pages, six dialogs and minimum desktop window', async (
   await expect(queuedFile).toBeVisible()
   await queuedFile.click(); await expect(drawer.getByRole('heading', { name: '第一批交付' })).toBeVisible()
   await drawer.locator('.event-actions').getByRole('button', { name: '编辑', exact: true }).click()
-  await page.getByRole('textbox', { name: '经办人', exact: true }).fill('测试经办人')
+  await page.getByRole('textbox', { name: '经办人（可选）', exact: true }).fill('测试经办人')
   await submit()
   await expect(drawer).toContainText('测试经办人')
   await page.keyboard.press('Escape'); await expect(queuedFile).toBeFocused()

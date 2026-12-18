@@ -35,7 +35,9 @@ const id = z.string().uuid()
 const projectSchema = z.object({ id: id.optional(), name, customer: name, contact: text, owner: name, note: text })
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => { const date = new Date(value); return !isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value }, '日期无效')
 const distinctTemplateIds = z.array(id).max(100).refine(ids => new Set(ids).size === ids.length)
-const eventUpdateSchema = z.object({ id, projectId: id, name, date: dateSchema, owner: name, addTemplateIds: distinctTemplateIds.optional() })
+const eventFields = z.object({ projectId: id, name, date: dateSchema.or(z.literal('')), owner: z.string().trim().max(100) })
+const eventCreateSchema = eventFields.partial({ date: true, owner: true }).extend({ templateIds: distinctTemplateIds.default([]) })
+const eventUpdateSchema = eventFields.extend({ id, addTemplateIds: distinctTemplateIds.optional() })
 const itemSchema = z.object({ id: id.optional(), eventId: id, name, note: text })
 type Row = Record<string, any>
 type PathExclusions = {
@@ -1266,13 +1268,13 @@ export class WorkPackService {
     }
   }
   createLibraryEvent(input: unknown) {
-    const data = z.object({ projectId: id, templateIds: distinctTemplateIds.refine(ids => ids.length > 0), name, date: dateSchema, owner: name }).parse(input)
+    const data = eventCreateSchema.parse(input)
     const project = this.get('projects', data.projectId)
     this.root(project)
     const templates = data.templateIds.map(templateId => this.get('templates', templateId))
     const eventId = randomUUID()
     this.atomic(() => {
-      this.db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)').run(eventId, data.projectId, data.templateIds[0], '事项', data.name, data.date, data.owner)
+      this.db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)').run(eventId, data.projectId, data.templateIds[0] ?? '', '事项', data.name, data.date ?? '', data.owner ?? '')
       this.addEventTemplateItems(eventId, templates)
     })
     return eventId

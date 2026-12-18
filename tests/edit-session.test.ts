@@ -60,6 +60,37 @@ function legacyManager(detector: EditorDetector) {
 
 // These scenarios launch real Git processes and Windows file-lock probes for multiple versions.
 describe('EditSessionManager', { timeout: 30_000 }, () => {
+  it('creates a name-only event and edits an attachment without a template', async () => {
+    const projectId = service.saveProject({ name: '收件', customer: '客户', contact: '', owner: '负责人', note: '' })
+    expect(() => service.createLibraryEvent({ projectId, name: '   ' })).toThrow()
+    expect(() => service.createLibraryEvent({ projectId, name: '签收', date: '2026-02-30' })).toThrow()
+    const eventId = service.createLibraryEvent({ projectId, name: '签收' })
+    const event = () => service.snapshot().projects[0].events[0]
+    expect(event()).toMatchObject({ name: '签收', templateId: '', templateIds: [], items: [], date: '', owner: '' })
+    service.saveItem({ eventId, name: '客户签收单', note: '' })
+    const source = path.join(root, '客户签收单.docx')
+    fs.writeFileSync(source, 'original')
+    service.importAttachments(event().items[0].id, [source])
+    const attachmentId = event().items[0].attachments[0].id
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const draft = await manager.startAttachmentEdit({ attachmentId })
+      fs.writeFileSync(draft.draftFullPath, 'edited')
+      await manager.commit({ sessionId: draft.id })
+      const output = service.listOutputs()[0]
+      expect(output.currentVersion).toBe(1)
+      service.saveLibraryFile({ name: '回执', purpose: '' })
+      const templateId = service.snapshot().templates[0].id
+      for (const date of ['2026-12-18', '']) {
+        service.updateEvent({ id: eventId, projectId, name: '签收确认', date, owner: '', addTemplateIds: [templateId] })
+        expect(event().items).toHaveLength(2)
+        expect(event().templateId).toBe(templateId)
+        expect(fs.readFileSync(service.attachmentPath(attachmentId), 'utf8')).toBe('original')
+        expect(fs.readFileSync(service.outputPath(output.id), 'utf8')).toBe('edited')
+      }
+      expect(fs.readFileSync(source, 'utf8')).toBe('original')
+    } finally { manager.close() }
+  })
   it('archives signed copies across formats and counts imports separately for each output', async () => {
     const { itemId } = makeFixture()
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))

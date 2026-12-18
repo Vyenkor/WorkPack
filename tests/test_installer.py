@@ -125,6 +125,9 @@ class InstallerConfigTest(unittest.TestCase):
                 self.assertIn(size, sizes)
 
     def test_packaging_never_publishes(self):
+        # v27 infers an update feed from git even with --publish never unless explicitly null.
+        self.assertIsNone(BUILD["publish"])
+        self.assertNotEqual(BUILD["win"].get("verifyUpdateCodeSignature"), False)
         for script in ["pack", "dist"]:
             with self.subTest(script=script):
                 self.assertIn("--publish never", SCRIPTS[script])

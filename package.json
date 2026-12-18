@@ -42,6 +42,7 @@
   },
   "build": {
     "appId": "com.workpack.desktop",
+    "publish": null,
     "productName": "WorkPack",
     "directories": {
       "output": "release",

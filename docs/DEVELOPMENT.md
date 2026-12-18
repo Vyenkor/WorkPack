@@ -29,6 +29,8 @@ Vue 3 与 TypeScript 负责界面，Electron 主进程通过固定 IPC 接口操
 
 ## 依赖与审计
 
+WorkPack 通过 GitHub Release 分发安装包。保留 `build.publish: null`，防止 electron-builder 27 从 Git 远端推断自动更新源并生成 `app-update.yml`。`--publish never` 只控制上传。
+
 `electron-builder` 固定为 `27.0.0-alpha.17`，以使用修复了已知漏洞的 `tar 8`、`minimatch 11` 和 `@electron/asar 4` 依赖线；配置已迁移到 v27 的 `fileOptions` 和 `asar.unpack`，并明确保留 `win.sign: false`。每次升级都必须通过 Windows 安装、启动和卸载检查。
 
 CI 执行 `npm ls --all --parseable` 禁止无效依赖树，并执行 `npm audit --audit-level=critical` 拦截关键漏洞。当前上游范围仍残留一项 high（`@electron/rebuild 4.2.1` 要求 `node-gyp 12`、进而要求 `tar 7`）和五项 moderate（其中包括 `app-builder-lib` 的 `semver ~7.7.3`）。这些版本没有兼容的已修复释放，因此不使用跨主版本 override 掩盖 `npm ls` 错误；上游发布兼容修复后应继续升级并运行完整 `npm audit`。

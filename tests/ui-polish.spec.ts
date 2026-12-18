@@ -45,6 +45,8 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
     await expect(page.locator('.breadcrumb')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
     await expect(page.locator('.breadcrumb')).toHaveCSS('border-radius', '0px')
     await expect(page.locator('.breadcrumb-current')).toHaveText(name)
+    const icon = await selected.locator('svg').getAttribute('data-icon')
+    await expect(page.locator('.breadcrumb-icon')).toHaveAttribute('data-icon', icon!)
   }
   await expect(nav('工作台').locator('svg')).toHaveAttribute('data-icon', 'inbox')
   await expect(nav('项目').locator('svg')).toHaveAttribute('data-icon', 'cube')

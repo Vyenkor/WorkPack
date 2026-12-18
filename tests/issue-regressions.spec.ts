@@ -221,7 +221,7 @@ test('issue 40: opening a project folder does not reload the whole workspace unl
   const snapshots = () => app.evaluate(() => (globalThis as unknown as { snapshots: number }).snapshots)
   await expect.poll(snapshots).toBeGreaterThan(0)
   const before = await snapshots()
-  const open = page.locator('.project-folder').getByRole('button', { name: '打开文件夹', exact: true })
+  const open = page.getByRole('button', { name: '打开项目文件夹', exact: true })
   await open.click()
   await expect(open).toBeEnabled()
   expect(await snapshots()).toBe(before)

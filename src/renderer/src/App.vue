@@ -418,7 +418,10 @@ function clearPendingFilters() {
 const filteredPending = computed(() => itemRows.value.filter(row =>
   matchesPendingQuery(row, pendingFilter)))
 const pendingGroups = computed(() => groupPendingRows(filteredPending.value, pendingGroupBy.value))
+const breadcrumbIcons = { home: 'inbox', projects: 'cube', project: 'cube', pending: 'clock', templates: 'library' } as const
+const showingOutputs = computed(() => view.value === 'templates' && libraryTab.value === 'outputs')
 const currentBreadcrumb = computed(() => {
+  if (showingOutputs.value) return '产出文件'
   if (view.value !== 'project') return ({ home: '工作台', projects: '项目', pending: '待处理', templates: '文件库' } as Record<Exclude<MainView, 'project'>, string>)[view.value]
   return activeProject.value?.name ?? '项目详情'
 })
@@ -1102,7 +1105,16 @@ onBeforeUnmount(() => {
     </aside>
 
     <section class="content-shell" :aria-hidden="drawerOpen ? 'true' : undefined">
-      <header class="topbar" :inert="drawerOpen || Boolean(modal)"><div class="breadcrumb"><button v-if="view === 'project'" class="breadcrumb-link" @click="go('projects')">项目</button><UiIcon v-if="view === 'project'" name="back" class="breadcrumb-divider" /><component :is="view === 'home' && !loading && !errorMessage ? 'h1' : 'span'" class="breadcrumb-current" :title="currentBreadcrumb">{{ currentBreadcrumb }}</component></div><div class="topbar-actions"><label class="global-search"><UiIcon name="search" class="search-icon" /><input ref="globalSearchInput" v-model="search" type="search" placeholder="搜索项目或任意内容" aria-label="搜索项目或任意内容" @keyup.enter="runGlobalSearch"><kbd>Ctrl K</kbd></label></div></header>
+      <header class="topbar" :inert="drawerOpen || Boolean(modal)">
+        <div class="breadcrumb">
+          <UiIcon class="breadcrumb-icon" :name="breadcrumbIcons[view]" />
+          <button v-if="view === 'project'" class="breadcrumb-link" @click="go('projects')">项目</button>
+          <span v-else-if="showingOutputs">文件库</span>
+          <UiIcon v-if="view === 'project' || showingOutputs" name="back" class="breadcrumb-divider" />
+          <UiIcon v-if="showingOutputs" name="file" class="breadcrumb-icon" />
+          <component :is="view === 'home' && !loading && !errorMessage ? 'h1' : 'span'" class="breadcrumb-current" :title="currentBreadcrumb">{{ currentBreadcrumb }}</component>
+        </div>
+        <div class="topbar-actions"><label class="global-search"><UiIcon name="search" class="search-icon" /><input ref="globalSearchInput" v-model="search" type="search" placeholder="搜索项目或任意内容" aria-label="搜索项目或任意内容" @keyup.enter="runGlobalSearch"><kbd>Ctrl K</kbd></label></div></header>
 
       <main class="view" :class="{ 'is-entering': pageEntering }" :inert="drawerOpen || Boolean(modal)" tabindex="-1">
         <div v-if="loading" class="loading-state"><span class="spinner"></span><p>加载中…</p></div>
@@ -1160,17 +1172,16 @@ onBeforeUnmount(() => {
             <div class="detail-heading">
               <div class="page-heading detail-title-row">
                 <div class="project-identity">
-                  <h1 class="project-folder" :aria-label="activeProject.name">
-                    <button type="button" :disabled="busy" aria-label="打开文件夹" :title="'打开文件夹 · ' + activeProject.folder" @click="openProjectFolder(activeProject)">
-                      <UiIcon name="project" /><span>{{ activeProject.name }}</span>
-                    </button>
-                  </h1>
+                  <h1 class="project-heading"><UiIcon name="cube" class="project-mark" /><span>{{ activeProject.name }}</span></h1>
                   <div class="project-metadata">
                     <span class="owner-avatar">{{ activeProject.owner.slice(0, 1) }}</span>
                     <span>负责人 {{ activeProject.owner }}</span>
                     <span v-if="activeProject.customer" class="customer-name">{{ activeProject.customer }}</span>
                     <span v-if="activeProject.contact">{{ activeProject.contact }}</span>
                   </div>
+                  <button type="button" class="link project-folder" :disabled="busy" :title="activeProject.folder" @click="openProjectFolder(activeProject)">
+                    <UiIcon name="project" />打开项目文件夹
+                  </button>
                 </div>
                 <div class="heading-actions"><ActionMenu label="项目操作" :disabled="busy"><button @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button><button v-if="!activeProject.folderExists" @click="relocateProject(activeProject)">重新定位</button><button class="danger" @click="deleteProject(activeProject)">删除项目</button></ActionMenu><button class="button secondary" @click="openProjectModal(activeProject)"><UiIcon name="edit" />编辑项目</button></div>
               </div>

@@ -49,6 +49,8 @@ async function addProject() {
 }
 
 test('Linear light empty pages, six dialogs and minimum desktop window', async ({}, info) => {
+  // Let Electron paint the resized window before capturing its first frame.
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
   await page.screenshot({ path: info.outputPath('01-home.png'), scale: 'css' })
   const shell = await page.evaluate(() => ({ color: getComputedStyle(document.body).color, background: getComputedStyle(document.querySelector('.app-shell')!).backgroundColor, left: document.querySelector('.sidebar')!.getBoundingClientRect().left, radius: getComputedStyle(document.querySelector('.sidebar')!).borderRadius }))
   expect(shell).toMatchObject({ background: 'rgb(237, 237, 238)', left: 0, radius: '0px' })
@@ -72,13 +74,16 @@ test('Linear light empty pages, six dialogs and minimum desktop window', async (
   await page.keyboard.press('Escape')
   await addProject(); await page.screenshot({ path: info.outputPath('05-project.png'), scale: 'css' })
   await expect(page.locator('.project-detail aside, .project-detail .availability')).toHaveCount(0)
-  await expect(page.locator('.project-folder')).toHaveText('山职陶瓷展会')
+  await expect(page.locator('.project-heading')).toHaveText('山职陶瓷展会')
   const centerY = (selector: string) => page.locator(selector).evaluate(el => {
     const rect = el.getBoundingClientRect()
     return rect.top + rect.height / 2
   })
-  expect(Math.abs(await centerY('.project-folder') - await centerY('.owner-avatar'))).toBeLessThan(1)
-  await expect(page.locator('.project-folder').getByRole('button', { name: '打开文件夹', exact: true })).toBeVisible()
+  expect(Math.abs(await centerY('.project-heading') - await centerY('.owner-avatar'))).toBeLessThan(1)
+  await expect(page.locator('.project-heading [data-icon="cube"]')).toBeVisible()
+  await expect(page.locator('.project-heading button')).toHaveCount(0)
+  await expect(page.locator('.breadcrumb > [data-icon="cube"]')).toBeVisible()
+  await expect(page.getByRole('button', { name: '打开项目文件夹', exact: true }).locator('[data-icon="project"]')).toBeVisible()
   await page.evaluate(() => window.workpack.copyPath('山职陶瓷展会'))
   await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toContain('山职陶瓷展会')
   const copied = await app.evaluate(({ clipboard }) => clipboard.readText())
@@ -259,6 +264,8 @@ test('file library switches views and keeps independent filters for the session'
   await templateSearch.fill('签收')
   await templateTab.focus(); await templateTab.press('ArrowRight')
   await expect(outputTab).toBeFocused()
+  await expect(page.locator('.breadcrumb-current')).toHaveText('产出文件')
+  await expect(page.locator('.breadcrumb [data-icon="file"]')).toBeVisible()
   await expect(outputTab).toHaveAttribute('aria-selected', 'true')
   await expect(output.getByRole('heading', { name: '暂无产出文件' })).toBeVisible()
   await expect(output.getByRole('table')).toHaveCount(0)

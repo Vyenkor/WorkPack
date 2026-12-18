@@ -192,7 +192,7 @@ class DesignMdTest(unittest.TestCase):
     def test_parser_matches_front_matter_shape(self):
         self.assertEqual(TOKENS["name"], "WorkPack")
         self.assertEqual(TOKENS["components"]["button-primary"]["backgroundColor"], "{colors.primary}")
-        self.assertEqual(TOKENS["typography"]["body"]["fontSize"], "15px")
+        self.assertEqual(TOKENS["typography"]["body"]["fontSize"], "14px")
 
     def test_parser_rejects_unsupported_yaml(self):
         for snippet in ["colors:\n  - primary\n", "description: |\n  text\n", "colors: [a, b]\n"]:

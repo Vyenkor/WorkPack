@@ -392,12 +392,20 @@ test('selected backgrounds and underlines end at the button edges at 150% DPI', 
       const image = nativeImage.createFromBuffer(Buffer.from(data, 'base64'))
       const { width, height } = image.getSize()
       const pixels = image.toBitmap()
-      const y = underline ? height - 3 : Math.floor(height * .16)
+      // At 150% scale the screenshot may include a fractional row below the border.
+      const start = underline ? height - 6 : Math.floor(height * .16)
+      const end = underline ? height : start + 1
       const selected = []
       for (let x = 0; x < width; x++) {
-        const i = (y * width + x) * 4
-        if (Math.abs(pixels[i] - pixels[i + 2]) > (underline ? 60 : 14)) selected.push(x)
+        for (let y = start; y < end; y++) {
+          const i = (y * width + x) * 4
+          if (Math.abs(pixels[i] - pixels[i + 2]) > (underline ? 60 : 14)) {
+            selected.push(x)
+            break
+          }
+        }
       }
+      if (!selected.length) throw new Error('Missing painted selection indicator')
       return [selected[0], selected[selected.length - 1] + 1, width]
     }, { data: png.toString('base64'), underline })
     const scale = width / bounds.width

@@ -34,25 +34,25 @@ colors:
 typography:
   page-title:
     fontFamily: "Inter Variable, SF Pro Display, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Oxygen, Ubuntu, Cantarell, Open Sans, Helvetica Neue, sans-serif"
-    fontSize: 18px
+    fontSize: 16px
     fontWeight: 600
     lineHeight: 1.35
     letterSpacing: 0
   section-title:
     fontFamily: "Inter Variable, SF Pro Display, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Oxygen, Ubuntu, Cantarell, Open Sans, Helvetica Neue, sans-serif"
-    fontSize: 15px
+    fontSize: 14px
     fontWeight: 600
     lineHeight: 1.4
     letterSpacing: 0
   card-title:
     fontFamily: "Inter Variable, SF Pro Display, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Oxygen, Ubuntu, Cantarell, Open Sans, Helvetica Neue, sans-serif"
-    fontSize: 15px
+    fontSize: 14px
     fontWeight: 600
     lineHeight: 1.45
     letterSpacing: 0
   body:
     fontFamily: "Inter Variable, SF Pro Display, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Oxygen, Ubuntu, Cantarell, Open Sans, Helvetica Neue, sans-serif"
-    fontSize: 15px
+    fontSize: 14px
     fontWeight: 450
     lineHeight: 1.6
     letterSpacing: 0
@@ -82,7 +82,7 @@ typography:
     letterSpacing: 0
   stat-number:
     fontFamily: "Inter Variable, SF Pro Display, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Oxygen, Ubuntu, Cantarell, Open Sans, Helvetica Neue, sans-serif"
-    fontSize: 20px
+    fontSize: 18px
     fontWeight: 600
     lineHeight: 1.1
     letterSpacing: 0
@@ -300,7 +300,7 @@ components:
 
 使用 Linear 当前应用的字体栈，英文及数字优先使用随应用打包的 Inter Variable 4.1。后续回退依次为 SF Pro Display、Apple 系统字体、Segoe UI、Roboto、Oxygen、Ubuntu、Cantarell、Open Sans、Helvetica Neue 和 sans-serif。中文由系统选择该栈支持的 CJK 字体。中文保留默认字距。
 
-字号采用 Linear 的应用级比例。正文和项目名称 15px，辅助文字、输入控件及按钮 13px，标签 12px，页面标题 18px。正文默认字重 450，操作与列表名称 500，分区标题 600。各页面空状态提示统一为 13px、450 字重，行高 1.5。正文行高 1.5，进度数字采用等宽数字。长路径使用 13px 的等宽系统字体。
+字号采用 Linear 的应用级比例。页面标题 16px，进度数字 18px。正文、导航、页签和分区标题 14px。项目、待处理和文件库的列表文字，以及事项中的模板、附件和产出文件名统一为 13px，文件名字重 500。筛选、辅助文字和按钮 13px，标签 12px。正文默认字重 450，操作与列表名称 500，分区标题 600。各页面空状态提示统一为 13px、450 字重，行高 1.5。正文行高 1.5，进度数字采用等宽数字。长路径使用 13px 的等宽系统字体。
 
 来源为 [Linear 应用样式](https://static.linear.app/client/assets/style-nDwjYmzh.css)及其登录页的字体声明，核对日期为 2026年11月7日。Inter 的 OFL 许可随应用保存在 `licenses/Inter-OFL.txt`。
 

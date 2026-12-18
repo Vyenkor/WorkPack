@@ -45,6 +45,8 @@ test('pending filters match the custom checklist model', async () => {
     await expect(page.locator('.pending-table-head > span')).toHaveText(['文件', '事项', '项目', '待办状态', '经办人'])
     await expect(page.locator('.pending-row > span').nth(1)).toHaveText('第一批')
     await expect(page.locator('.pending-row > span').nth(2)).toHaveText('筛选甲')
+    await expect(page.locator('.pending-file strong')).toHaveCSS('font-size', '13px')
+    await expect(page.locator('.pending-file strong')).toHaveCSS('font-weight', '500')
     await page.locator('.pending-row').hover()
     await expect(page.locator('.pending-row')).toHaveCSS('border-radius', '8px')
     const eventCell = page.locator('.pending-event')

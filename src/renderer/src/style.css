@@ -28,15 +28,15 @@
   --color-danger: #a23845;
   --color-danger-soft: #f9e8eb;
   --color-overlay: rgba(34, 34, 37, 0.28);
-  --font-page-title: 18px;
-  --font-section-title: 15px;
-  --font-card-title: 15px;
-  --font-body: 15px;
+  --font-page-title: 16px;
+  --font-section-title: 14px;
+  --font-card-title: 14px;
+  --font-body: 14px;
   --font-body-sm: 13px;
   --font-label: 13px;
   --font-caption: 12px;
   --font-button: 13px;
-  --font-stat-number: 20px;
+  --font-stat-number: 18px;
   --font-mono: 13px;
   --radius-sm: 4px;
   --radius-md: 8px;
@@ -137,6 +137,9 @@ small { font-size: var(--font-body-sm); }
 .global-search kbd { border: 1px solid var(--color-hairline); background: var(--color-surface-subtle); padding: 0 6px; white-space: nowrap; border-radius: var(--radius-sm); color: var(--color-ink-muted); font: inherit; font-size: var(--font-caption); }
 .view { margin: 0 var(--spacing-xs) 0 calc(var(--spacing-xs) * var(--sidebar-fold)); padding: var(--spacing-md) var(--spacing-lg) var(--spacing-xl); flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; background: var(--color-surface); border: 1px solid var(--color-hairline); border-radius: var(--radius-shell); }
 .page-section { max-width: 1440px; margin: 0 auto; }
+.filter-bar, .list-tools, .pending-page .title-with-count > span,
+.project-list, .pending-row, .library-table, .document-file-group .attachment-name { font-size: var(--font-body-sm); }
+.pending-file strong, .title-button, .document-file-group .attachment-name { font-weight: 500; }
 .page-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-lg); margin-bottom: var(--spacing-md); min-height: 36px; }
 .heading-actions, .inline-actions { display: flex; align-items: center; gap: var(--spacing-xs); flex-shrink: 0; }
 .button { display: inline-flex; align-items: center; justify-content: center; gap: var(--spacing-xs); min-height: var(--control-height); line-height: 1.2; padding: var(--spacing-xxs) var(--spacing-sm); border-radius: var(--radius-md); font-size: var(--font-button); font-weight: 500; white-space: nowrap; border: 1px solid var(--color-control-border); }
@@ -205,7 +208,7 @@ small { font-size: var(--font-body-sm); }
 .project-folder-warning { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--spacing-xs); padding-left: var(--spacing-sm); color: var(--color-status-pending); }
 .project-list > .empty { grid-column: 1 / -1; }
 .list-footer { padding-top: var(--spacing-sm); color: var(--color-ink-muted); font-size: var(--font-body-sm); }
-.title-button { padding: 0; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
+.title-button { padding: 0; text-align: left; overflow-wrap: anywhere; }
 .title-button:hover { color: var(--color-primary); }
 .title-with-count { display: flex; align-items: center; gap: var(--spacing-md); }
 .title-with-count > span { color: var(--color-ink-muted); }
@@ -219,7 +222,6 @@ small { font-size: var(--font-body-sm); }
 .group-control { display: flex; align-items: center; gap: var(--spacing-md); margin-left: auto; }
 .pending-table-head, .pending-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(130px, 1.2fr) minmax(80px, .55fr); align-items: center; gap: var(--spacing-md); width: 100%; text-align: left; padding: var(--spacing-xs) var(--spacing-sm); }
 .pending-table-head { color: var(--color-ink-muted); font-size: var(--font-body-sm); border-bottom: 1px solid var(--color-hairline); }
-.pending-row { font-size: var(--font-body-sm); }
 .pending-row > span { min-width: 0; overflow-wrap: anywhere; }
 .pending-file { display: flex; align-items: center; gap: var(--spacing-sm); }
 .pending-event { display: flex; align-items: center; gap: var(--spacing-xs); }
@@ -335,7 +337,7 @@ small { font-size: var(--font-body-sm); }
 .document-card-body[inert] { height: 0; visibility: hidden; }
 .document-card-body > :first-child { margin-top: var(--spacing-md); }
 .document-card-note { margin-bottom: var(--spacing-sm); }
-.document-card h4 { font: 700 var(--font-card-title)/1.4 var(--font-display); }
+.document-card h4 { font: 600 var(--font-card-title)/1.4 var(--font-display); }
 .document-card p { font-size: var(--font-body-sm); color: var(--color-ink-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .document-tasks { display: flex; align-items: flex-start; flex-direction: column; gap: var(--spacing-xs); margin-bottom: var(--spacing-lg); }
 .document-task { display: flex; align-items: center; gap: var(--spacing-sm); min-height: 28px; width: 100%; }

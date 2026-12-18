@@ -21,7 +21,7 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     const platformFonts = await fontSession.send('CSS.getPlatformFontsForNode', { nodeId: latinNode.nodeId })
     expect(platformFonts.fonts.some(font => font.isCustomFont && /Inter/.test(font.familyName))).toBe(true)
     await fontSession.detach()
-    await expect(page.locator('body')).toHaveCSS('font-size', '15px')
+    await expect(page.locator('body')).toHaveCSS('font-size', '14px')
     await expect(page.locator('.home-page .empty')).toHaveText('暂无项目')
     const nav = page.getByRole('navigation', { name: '主导航' })
     await expect(nav.locator('button')).toHaveCount(4)

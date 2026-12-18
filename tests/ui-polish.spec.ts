@@ -30,6 +30,11 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
   for (const name of ['工作台', '项目', '待处理', '文件库']) {
     const selected = nav(name)
     await selected.click()
+    if (name !== '工作台') {
+      await expect(page.locator('.page-heading h1')).toHaveCSS('font-size', '16px')
+      await expect(page.locator('.filter-search input')).toHaveCSS('font-size', '13px')
+      await expect(page.locator('.filter-search')).toHaveCSS('height', '34px')
+    }
     await selected.hover()
     await expect(selected).toHaveAttribute('aria-current', 'page')
     await expect(selected).toHaveCSS('background-color', selectedFill)
@@ -110,6 +115,8 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
   await expect(page.locator('.project-heading')).toHaveText('圆角检查')
 
   await nav('项目').click()
+  await expect(page.locator('.project-columns')).toHaveCSS('font-size', '13px')
+  await expect(page.locator('.project-title strong')).toHaveCSS('font-size', '13px')
   await page.locator('.project-card-footer').hover()
   await expect(page.locator('.project-card')).toHaveCSS('border-radius', '8px')
   const headerPositions = await page.locator('.project-columns > span').evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().left))
@@ -122,6 +129,8 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
   await expect(filter).toHaveCSS('outline-style', 'none')
   await clip('.pending-filters', 'pending-search-focus.png', info)
   const projectSelect = page.getByRole('combobox', { name: '项目' })
+  await expect(projectSelect).toHaveCSS('font-size', '13px')
+  await expect(page.locator('.group-control > span')).toHaveCSS('font-size', '13px')
   await expect(projectSelect).toHaveCSS('appearance', 'base-select')
   await projectSelect.click()
   const picker = await projectSelect.evaluate(select => ({ open: select.matches(':open'), radius: getComputedStyle(select, '::picker(select)').borderTopLeftRadius }))

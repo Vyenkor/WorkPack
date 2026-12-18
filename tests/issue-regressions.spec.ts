@@ -229,7 +229,7 @@ test('issue 40: opening a project folder does not reload the whole workspace unl
   await open.click()
   await expect(page.locator('.toast.error')).toContainText('项目文件夹已失效')
   expect(await snapshots()).toBe(before + 1)
-  await expect(page.locator('.project-folder .availability')).toHaveText('目录不可用')
+  await expect(page.locator('.warning-banner').getByRole('button', { name: '重新定位' })).toBeVisible()
 })
 
 test('issue 37: Escape dismisses the open category picker before the dirty template dialog', async () => {

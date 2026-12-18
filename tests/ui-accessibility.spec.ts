@@ -22,7 +22,7 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     expect(platformFonts.fonts.some(font => font.isCustomFont && /Inter/.test(font.familyName))).toBe(true)
     await fontSession.detach()
     await expect(page.locator('body')).toHaveCSS('font-size', '15px')
-    await expect(page.getByRole('button', { name: '新建项目' })).toHaveCSS('font-size', '13px')
+    await expect(page.locator('.home-page')).toBeEmpty()
     const nav = page.getByRole('navigation', { name: '主导航' })
     await expect(nav.locator('button')).toHaveCount(4)
     await expect(nav.getByRole('button', { name: '工作台' })).toHaveAttribute('aria-current', 'page')

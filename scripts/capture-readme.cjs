@@ -150,8 +150,8 @@ async function capture() {
   }
   await page.reload()
   await page.evaluate(() => document.fonts.ready)
-  await expect(page.locator('.project-mini')).toHaveCount(4)
-  await expect(page.locator('.attention-row')).toHaveCount(5)
+  await expect(page.locator('.home-page')).toBeEmpty()
+  await expect(page.locator('.nav-count')).toBeVisible()
   await page.screenshot({ path: path.join(output, 'workbench.png'), scale: 'css' })
   const nav = name => page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name, exact: true })
   await nav('项目').click()

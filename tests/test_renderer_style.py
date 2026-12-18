@@ -44,11 +44,8 @@ class RendererStyleTest(unittest.TestCase):
 
     def test_target_pages_use_spacing_tokens_for_layout(self):
         selectors = [
-            ".home-grid",
-            ".attention-panel, .recent-panel",
-            ".attention-row",
-            ".attention-columns, .attention-row",
-            ".project-mini",
+            ".pending-table-head, .pending-row",
+            ".project-title",
             ".project-list",
             ".project-card-main",
             ".project-card-footer",

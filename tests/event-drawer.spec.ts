@@ -285,7 +285,7 @@ test('event drawer shows an independent checklist and keeps the project page', a
   await expect(page.locator('.pending-row')).toHaveCount(1)
   await page.locator('.pending-row').click()
   await expect(drawer).toBeVisible()
-  await expect(page.locator('.content-shell h1')).toHaveText('待处理')
+  await expect(page.locator('.content-shell h1')).toHaveText('待处理事项')
 })
 
 test('a matter can add a missed template and rename by mouse, including after a long save error', async () => {

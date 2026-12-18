@@ -7,11 +7,11 @@
 
 **在 Windows 上管理项目资料、文件待办和文档版本。**
 
-一份设备交付清单，从起草到客户签字，往往要改好几次。WorkPack 把模板、草稿、每次保存的版本和待办放在同一个事项里。打开工作台，就能看到哪份资料还要复核、哪份在等签字。
+一份设备交付清单，从起草到客户签字，往往要改好几次。WorkPack 把模板、草稿、每次保存的版本和待办放在同一个事项里。打开「待处理」，就能看到哪份资料还要复核、哪份在等签字。
 
 [下载 Windows x64 版](https://github.com/Vyenkor/WorkPack/releases/latest) · [更新日志](https://github.com/Vyenkor/WorkPack/releases) · [使用指南](docs/USAGE.md) · [开发指南](docs/DEVELOPMENT.md)
 
-![工作台列出待处理文件、下一步待办和最近项目的资料进度](docs/assets/workbench.png)
+![工作台侧栏和顶部全局搜索](docs/assets/workbench.png)
 
 ## 从客户原稿或模板开始
 

@@ -35,7 +35,8 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
     await expect(selected).toHaveCSS('background-color', selectedFill)
     await expect(selected).toHaveCSS('font-weight', '500')
     const messages = page.locator('.empty h3, .empty > strong')
-    expect(await messages.count()).toBeGreaterThan(0)
+    if (name === '工作台') await expect(page.locator('.home-page')).toBeEmpty()
+    else expect(await messages.count()).toBeGreaterThan(0)
     for (const message of await messages.all()) {
       await expect(message).toHaveCSS('font-size', '13px')
       await expect(message).toHaveCSS('font-weight', '450')
@@ -61,7 +62,7 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
   await nav('项目').click()
   await expect(page.locator('.projects-page .empty-icon')).toHaveAttribute('data-icon', 'cube')
   await nav('工作台').click()
-  await expect(page.locator('.recent-panel .empty-icon')).toHaveAttribute('data-icon', 'cube')
+  await expect(page.locator('.home-page')).toBeEmpty()
   await page.screenshot({ path: info.outputPath('navigation-icons.png'), scale: 'css' })
 })
 
@@ -98,11 +99,8 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
   await clip('.project-overview-grid', 'project-overview.png', info)
 
   await nav('工作台').click()
-  const recent = page.locator('.project-mini').first()
-  await recent.hover()
-  await expect(recent).toHaveCSS('border-top-left-radius', '8px')
-  await expect(recent).toHaveCSS('background-color', 'rgb(233, 233, 237)')
-  await clip('.recent-panel', 'recent-hover.png', info)
+  await expect(page.locator('.home-page')).toBeEmpty()
+  await expect(page.locator('.view button')).toHaveCount(0)
 
   await nav('项目').click()
   const headerPositions = await page.locator('.project-columns > span').evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().left))
@@ -125,7 +123,7 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
   await page.keyboard.press('Escape')
   for (const [width, height] of [[1600, 1000], [1280, 800], [1050, 700]]) {
     await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size as [number, number]), [width, height])
-    await nav('工作台').click()
+    await nav('项目').click()
     const anchor = (await page.getByRole('button', { name: '新建项目', exact: true }).boundingBox())!
     for (const destination of ['项目', 'detail', '文件库']) {
       if (destination === 'detail') await page.locator('.project-card-main').click()

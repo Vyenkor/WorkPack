@@ -111,7 +111,7 @@ test('toolbar stays available when collapsed and follows page navigation branche
   await back().click()
   await expect(page.getByRole('heading', { name: '项目', exact: true })).toBeVisible()
   await forward().click()
-  await expect(page.getByRole('heading', { name: '待处理', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '待处理事项', exact: true })).toBeVisible()
   await page.screenshot({ path: info.outputPath('collapsed.png'), scale: 'css' })
   await tools().getByRole('button', { name: '展开侧栏' }).click()
   await expect(page.locator('.sidebar')).toBeVisible()
@@ -245,6 +245,8 @@ test('integrated title bar keeps drag regions, clear control spacing, and zero o
   // Minimum window size (1050x700), both expanded and collapsed sidebar.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
   await verifyTopbarGeometry('min-width-expanded')
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).click()
+  await expect(page.getByRole('button', { name: '新建项目' })).toHaveCSS('font-size', '13px')
   await page.getByRole('button', { name: '新建项目', exact: true }).first().click()
   const projectDialog = page.getByRole('dialog', { name: '新建项目' })
   await expect(projectDialog).toBeVisible()

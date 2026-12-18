@@ -4,9 +4,36 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { WorkPackService } from '../src/main/service'
 import { defaultOutputLibraryFilters, filterOutputLibrary, outputEventOptions, type OutputLibraryRow } from '../src/renderer/src/output-library'
+import { recentActivity, summarizePending } from '../src/renderer/src/workbench'
 import { gaps, progress, type Project } from '../src/shared/model'
 
 describe('file library and event checklists', () => {
+  it('counts distinct files per pending group and drops stale actions after undo or deletion', () => {
+    expect(summarizePending([{ gaps: ['待审核', '待审核', '待签字'] }, { gaps: ['待签字'] }, { gaps: [] }]))
+      .toEqual([{ label: '待签字', count: 2 }, { label: '待审核', count: 1 }])
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-activity-'))
+    const projectRoot = path.join(root, 'projects')
+    fs.mkdirSync(projectRoot)
+    const data = path.join(root, 'data')
+    let service = new WorkPackService(data, undefined, { projectRoot })
+    try {
+      const projectId = service.saveProject({ name: '交付', customer: '客户', owner: '甲', contact: '', note: '' })
+      service.saveLibraryFile({ name: '清单', categoryId: null, purpose: '' })
+      const eventId = service.createLibraryEvent({ projectId, templateIds: [service.snapshot().templates[0].id], name: '验收', date: '', owner: '甲' })
+      const item = service.snapshot().projects[0].events[0].items[0]
+      service.saveDocumentTask({ itemId: item.id, name: '复核' })
+      const id = service.snapshot().projects[0].events[0].items[0].tasks[1].id
+      service.setDocumentTaskDone({ id, done: true })
+      service.close()
+      service = new WorkPackService(data, undefined, { projectRoot })
+      expect(recentActivity(service.snapshot()).map(row => row.icon).sort()).toEqual(['check', 'cube', 'event'])
+      service.setDocumentTaskDone({ id, done: false })
+      expect(recentActivity(service.snapshot()).some(row => row.icon === 'check')).toBe(false)
+      service.deleteEvent(eventId)
+      expect(recentActivity(service.snapshot()).map(row => row.icon)).toEqual(['cube'])
+    } finally { service.close(); fs.rmSync(root, { recursive: true, force: true }) }
+  })
+
   it('starts empty without touching the previous database, copies selected files, and keeps each checklist independent', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-library-'))
     const data = path.join(root, 'data'), projects = path.join(root, 'projects')

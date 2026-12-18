@@ -589,7 +589,7 @@ export class EditSessionManager {
     const submittingTrackedDraft = path.resolve(chosenFile) === path.resolve(resolved.draftFile)
     if (submittingTrackedDraft && !latest.modified) {
       const extraHint = extras.length ? `也可以选择草稿目录中的另存件（${extras.join('、')}）。` : ''
-      throw new Error(`草稿内容未变（${resolved.draftFile}）。请按 Ctrl+S 保存后关闭文档。${extraHint}另存到其他位置的文件可在事项中上传。`)
+      throw new Error(`草稿内容未变（${resolved.draftFile}）。请按 Ctrl+S 保存后关闭文档。${extraHint}另存到其他位置的文件可在事项中添加为附件。`)
     }
 
     const stagingDir = inside(resolved.projectRoot, path.join('.workpack', 'editing', `.commit-${randomUUID()}`))

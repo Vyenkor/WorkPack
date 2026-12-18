@@ -7,9 +7,10 @@ import MotionNumber from './components/MotionNumber.vue'
 import NavIcon from './components/NavIcon.vue'
 import OutputLibraryPanel from './components/OutputLibraryPanel.vue'
 import UiIcon from './components/UiIcon.vue'
+import Workbench from './components/Workbench.vue'
 import workpackLogo from './assets/workpack-logo.png'
 import polyformLogo from './assets/polyform-logo.png'
-import { canDeleteOutputVersion, defaultOutputLibraryFilters, type OutputLibraryRow } from './output-library'
+import { canDeleteOutputVersion, defaultOutputLibraryFilters, outputEventOptions, type OutputLibraryRow } from './output-library'
 import { LICENSE_INFO } from './license'
 import { flipRows, highlightAddedRows, inertOnLeave, motionEnabled, motionPreference, nudge, pointerMotion, reducedMotion, setMotionPreference, type MotionPreference, vFadeOnChange, vSlideIndicator, token } from './motion'
 import {
@@ -247,9 +248,17 @@ function searchShortcut(event: KeyboardEvent) {
 
 const projectFilter = reactive({ keyword: '', status: 'all' as CompletionFilter })
 const pendingFilter = reactive<PendingFilterQuery>(defaultPendingFilter())
+// A workbench shortcut has its own filters so it never overwrites the saved view.
+const shortcut = ref<{ label: string; filter: PendingFilterQuery } | null>(null)
+const visibleFilter = computed(() => shortcut.value?.filter ?? pendingFilter)
+function openPendingGroup(label: string) {
+  shortcut.value = { label, filter: defaultPendingFilter() }
+  go('pending')
+}
+watch(view, next => { if (next !== 'pending') shortcut.value = null })
 const pendingGroupBy = ref<PendingGroupBy>('project')
 const pendingTable = ref<HTMLElement | null>(null)
-const pendingListKey = computed(() => [pendingFilter.status, pendingFilter.projectId, pendingFilter.customer, pendingFilter.owner].join('\n'))
+const pendingListKey = computed(() => [visibleFilter.value.status, visibleFilter.value.projectId, visibleFilter.value.eventId, visibleFilter.value.customer, visibleFilter.value.owner].join('\n'))
 function setPendingGroupBy(groupBy: PendingGroupBy) {
   if (groupBy !== pendingGroupBy.value) void flipRows(pendingTable.value, () => { pendingGroupBy.value = groupBy })
 }
@@ -277,9 +286,10 @@ async function flushPendingView() {
       }
       if (pendingViewDirty) continue
       const projectChanged = saved.filter.projectId !== pendingFilter.projectId
-      if (!projectChanged) continue
+      if (!projectChanged && saved.filter.eventId === pendingFilter.eventId) continue
       applyingPendingView = true
-      if (projectChanged) pendingFilter.projectId = saved.filter.projectId
+      pendingFilter.projectId = saved.filter.projectId
+      pendingFilter.eventId = saved.filter.eventId
       applyingPendingView = false
     } while (pendingViewDirty)
   } catch { /* This session still filters and groups when the database write fails. */ }
@@ -381,9 +391,7 @@ function toggleSidebar() {
 
 const allEvents = computed(() => snapshot.value.projects.flatMap(project => project.events.map(event => ({ project, event }))))
 const itemRows = computed(() => allEvents.value.flatMap(({ project, event }) => event.items.map(item => ({ project, event, item, gaps: gaps(item) }))))
-const pendingRows = computed(() => itemRows.value.filter(row => row.gaps.length))
-const navPending = computed(() => pendingRows.value.length)
-const recentProjects = computed(() => [...snapshot.value.projects].sort((a, b) => projectActivity(b).localeCompare(projectActivity(a))).slice(0, 4))
+const navPending = computed(() => itemRows.value.filter(row => row.gaps.length).length)
 const filteredProjects = computed(() => {
   const keyword = projectFilter.keyword.trim().toLowerCase()
   return snapshot.value.projects.filter(project => {
@@ -400,22 +408,34 @@ function withSelected(options: string[], selected: string) {
 }
 const pendingProjectOptions = computed(() => {
   const names = new Map(itemRows.value.map(row => [row.project.id, row.project.name]))
-  if (pendingFilter.projectId && !names.has(pendingFilter.projectId)) {
-    const project = snapshot.value.projects.find(item => item.id === pendingFilter.projectId)
+  if (visibleFilter.value.projectId && !names.has(visibleFilter.value.projectId)) {
+    const project = snapshot.value.projects.find(item => item.id === visibleFilter.value.projectId)
     if (project) names.set(project.id, project.name)
   }
   return [...names.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
 })
-const pendingCustomerOptions = computed(() => withSelected(sortedUnique(itemRows.value.map(row => row.project.customer)), pendingFilter.customer))
-const pendingOwnerOptions = computed(() => withSelected(sortedUnique(itemRows.value.map(row => row.event.owner)), pendingFilter.owner))
-const pendingFiltersActive = computed(() => Boolean(pendingFilter.keyword.trim() || pendingFilter.projectId || pendingFilter.customer.trim() || pendingFilter.owner.trim() || pendingFilter.status !== defaultPendingFilter().status))
+const pendingEventOptions = computed(() => outputEventOptions(snapshot.value.projects, visibleFilter.value))
+watch(pendingEventOptions, options => {
+  if (visibleFilter.value.eventId && !options.some(option => option.id === visibleFilter.value.eventId)) visibleFilter.value.eventId = ''
+})
+const pendingCustomerOptions = computed(() => withSelected(sortedUnique(itemRows.value.map(row => row.project.customer)), visibleFilter.value.customer))
+const pendingOwnerOptions = computed(() => withSelected(sortedUnique(itemRows.value.map(row => row.event.owner)), visibleFilter.value.owner))
+const pendingFiltersActive = computed(() => Boolean(shortcut.value || visibleFilter.value.keyword.trim() || visibleFilter.value.projectId || visibleFilter.value.eventId || visibleFilter.value.customer.trim() || visibleFilter.value.owner.trim() || visibleFilter.value.status !== defaultPendingFilter().status))
 function clearPendingFilters() {
+  if (shortcut.value) { shortcut.value = null; return }
   Object.assign(pendingFilter, defaultPendingFilter())
 }
-const filteredPending = computed(() => itemRows.value.filter(row =>
-  matchesPendingQuery(row, pendingFilter)))
+const filteredPending = computed(() => {
+  const scope = shortcut.value
+  return itemRows.value.filter(row => scope
+    ? row.gaps.includes(scope.label) && matchesPendingQuery(row, scope.filter)
+    : matchesPendingQuery(row, pendingFilter))
+})
 const pendingGroups = computed(() => groupPendingRows(filteredPending.value, pendingGroupBy.value))
+const breadcrumbIcons = { home: 'inbox', projects: 'cube', project: 'cube', pending: 'clock', templates: 'library' } as const
+const showingOutputs = computed(() => view.value === 'templates' && libraryTab.value === 'outputs')
 const currentBreadcrumb = computed(() => {
+  if (showingOutputs.value) return '产出文件'
   if (view.value !== 'project') return ({ home: '工作台', projects: '项目', pending: '待处理', templates: '文件库' } as Record<Exclude<MainView, 'project'>, string>)[view.value]
   return activeProject.value?.name ?? '项目详情'
 })
@@ -472,9 +492,9 @@ let drawerOrigin: DrawerOrigin | null = null
 function captureDrawerOrigin() {
   const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
   if (!active || active === document.body || active === document.documentElement || active.closest('.event-drawer, .modal-backdrop')) return
-  const item = active.closest<HTMLElement>('.event-card, .pending-row, .attention-row')
+  const item = active.closest<HTMLElement>('.event-card, .pending-row')
   const list = item?.parentElement ?? null
-  const itemSelector = item?.classList.contains('event-card') ? ':scope > .event-card' : item?.classList.contains('pending-row') ? ':scope > .pending-row' : item?.classList.contains('attention-row') ? ':scope > .attention-row' : ''
+  const itemSelector = item?.classList.contains('event-card') ? ':scope > .event-card' : item?.classList.contains('pending-row') ? ':scope > .pending-row' : ''
   const items = list && itemSelector ? Array.from(list.querySelectorAll<HTMLElement>(itemSelector)) : []
   drawerOrigin = { element: item ?? active, list, itemSelector, index: item ? items.indexOf(item) : -1 }
 }
@@ -672,7 +692,7 @@ async function saveProject() {
 function resetEventForm(project: Project, event?: BusinessEvent) { Object.assign(eventForm, event ? { id: event.id, projectId: project.id, templateIds: [...event.templateIds], name: event.name, date: event.date, owner: event.owner } : { id: '', projectId: project.id, templateIds: [], name: '', date: localDateInput(), owner: project.owner }) }
 function openEventModal(project = activeProject.value, event?: BusinessEvent) { if (!project) return; clearToast(); resetEventForm(project, event); modal.value = 'event'; markModalClean() }
 async function saveEvent() {
-  if (!eventForm.name.trim() || (!eventForm.id && !eventForm.templateIds.length) || !eventForm.owner.trim()) { showToast('请填写事项名称、选择文件并填写经办人', 'error'); return }
+  if (!eventForm.name.trim()) { showToast('请填写事项名称', 'error'); return }
   const saved = eventForm.id
     ? await run(() => window.workpack.updateEvent({
         id: eventForm.id, projectId: eventForm.projectId, name: eventForm.name, date: eventForm.date, owner: eventForm.owner,
@@ -760,7 +780,7 @@ async function keepFocus<T>(action: () => Promise<T>, control: HTMLElement | nul
   if (control?.isConnected && !control.hasAttribute('disabled')) control.focus({ preventScroll: true })
   return result
 }
-async function importAttachments(id: string) { await run(() => window.workpack.importAttachments(id), '上传完成') }
+async function importAttachments(id: string, files?: File[]) { await run(() => window.workpack.importAttachments(id, files), '已添加附件') }
 async function openAttachment(id: string) { await run(() => window.workpack.openAttachment(id), undefined, { readOnly: true }) }
 async function openOutput(id: string) { await run(() => window.workpack.openOutput(id), undefined, { readOnly: true }) }
 async function openOutputVersion(id: string) { await run(() => window.workpack.openOutputVersion(id), undefined, { readOnly: true }) }
@@ -770,6 +790,10 @@ function locateOutput(row: OutputLibraryRow) {
   if (project && event) openEvent(project, event, { projectPage: true })
 }
 async function relocateAttachment(id: string) { await run(() => window.workpack.relocateAttachment(id), '已重新关联') }
+async function importOutput(itemId: string, outputId: string | null, file?: File) {
+  const number = await run(() => window.workpack.importOutput(itemId, outputId, file))
+  if (typeof number === 'number') showToast(outputId ? `已添加为第 ${number} 版` : '已新增产出文件')
+}
 async function exportOutputVersion(id: string) {
   await run(() => window.workpack.exportOutputVersion(id), '已导出此版本', { readOnly: true })
 }
@@ -1095,39 +1119,24 @@ onBeforeUnmount(() => {
     </aside>
 
     <section class="content-shell" :aria-hidden="drawerOpen ? 'true' : undefined">
-      <header class="topbar" :inert="drawerOpen || Boolean(modal)"><div class="breadcrumb"><button v-if="view === 'project'" class="breadcrumb-link" @click="go('projects')">项目</button><UiIcon v-if="view === 'project'" name="back" class="breadcrumb-divider" /><span class="breadcrumb-current" :title="currentBreadcrumb">{{ currentBreadcrumb }}</span></div><div class="topbar-actions"><label class="global-search"><UiIcon name="search" class="search-icon" /><input ref="globalSearchInput" v-model="search" type="search" placeholder="搜索项目或任意内容" aria-label="搜索项目或任意内容" @keyup.enter="runGlobalSearch"><kbd>Ctrl K</kbd></label></div></header>
+      <header class="topbar" :inert="drawerOpen || Boolean(modal)">
+        <div class="breadcrumb">
+          <UiIcon class="breadcrumb-icon" :name="breadcrumbIcons[view]" />
+          <button v-if="view === 'project'" class="breadcrumb-link" @click="go('projects')">项目</button>
+          <span v-else-if="showingOutputs">文件库</span>
+          <UiIcon v-if="view === 'project' || showingOutputs" name="back" class="breadcrumb-divider" />
+          <UiIcon v-if="showingOutputs" name="file" class="breadcrumb-icon" />
+          <component :is="view === 'home' && !loading && !errorMessage ? 'h1' : 'span'" class="breadcrumb-current" :title="currentBreadcrumb">{{ currentBreadcrumb }}</component>
+        </div>
+        <div class="topbar-actions"><label class="global-search"><UiIcon name="search" class="search-icon" /><input ref="globalSearchInput" v-model="search" type="search" placeholder="搜索项目或任意内容" aria-label="搜索项目或任意内容" @keyup.enter="runGlobalSearch"><kbd>Ctrl K</kbd></label></div></header>
 
       <main class="view" :class="{ 'is-entering': pageEntering }" :inert="drawerOpen || Boolean(modal)" tabindex="-1">
         <div v-if="loading" class="loading-state"><span class="spinner"></span><p>加载中…</p></div>
         <div v-else-if="errorMessage" class="error-state"><div class="empty-icon"><UiIcon name="error" /></div><h2>读取失败</h2><p>{{ errorMessage }}</p><button class="button primary" @click="refresh">重试</button></div>
 
         <template v-else>
-          <section v-if="view === 'home'" key="home" class="page-section home-page">
-            <div class="page-heading"><h1>工作台</h1><button class="button primary" @click="openProjectModal()"><UiIcon name="plus" />新建项目</button></div>
-            <div class="home-grid">
-              <section class="attention-panel">
-                <div class="panel-heading"><div class="title-with-count"><h2>待处理文件</h2><span class="count-badge"><MotionNumber :value="navPending" mode="roll" /></span></div><button class="link muted" @click="go('pending')">查看全部<UiIcon name="arrow" /></button></div>
-                <div v-if="!pendingRows.length" class="empty compact"><UiIcon name="check" class="empty-icon" /><strong>暂无待处理文件</strong></div>
-                <template v-else>
-                  <div class="attention-columns"><span>文件</span><span>项目及事项</span><span>待办状态</span></div>
-                  <button v-for="row in pendingRows.slice(0, 5)" :key="row.item.id" class="attention-row" @click="openEvent(row.project, row.event)">
-                    <span class="pending-file"><UiIcon name="file" /><strong>{{ row.item.name }}</strong></span>
-                    <span class="attention-main"><strong>{{ row.project.name }}</strong><small>{{ row.event.name }}</small></span>
-                    <span class="attention-tags"><span v-for="gap in row.gaps.slice(0, 2)" :key="gap" class="tag orange">{{ gap }}</span></span>
-                  </button>
-                </template>
-              </section>
-              <section class="recent-panel">
-                <div class="panel-heading"><h2>最近项目</h2><button class="link muted" @click="go('projects')">全部项目<UiIcon name="arrow" /></button></div>
-                <div v-if="!snapshot.projects.length" class="empty compact"><UiIcon name="cube" class="empty-icon" /><strong>还没有项目</strong></div>
-                <button v-for="project in recentProjects" :key="project.id" class="project-mini" @click="openProject(project)">
-                  <UiIcon name="cube" /><span><strong>{{ project.name }}</strong><small>{{ project.customer }}</small></span>
-                  <span class="mini-progress"><i :style="{ width: `${projectProgress(project).percent}%` }"></i></span><b><MotionNumber :value="projectProgress(project).percent" />%</b>
-                </button>
-              </section>
-            </div>
-          </section>
-
+          <Workbench v-if="view === 'home'" key="home" :snapshot="snapshot" :rows="itemRows"
+            @project="openProject" @event="openEvent" @pending="openPendingGroup" />
           <section v-else-if="view === 'projects'" key="projects" class="page-section projects-page">
             <div class="page-heading"><h1>项目</h1><button class="button primary" @click="openProjectModal()"><UiIcon name="plus" />新建项目</button></div>
             <div class="filter-bar project-filters"><label class="filter-search"><UiIcon name="search" /><input v-model="projectFilter.keyword" type="search" aria-label="搜索项目" placeholder="搜索项目、客户或负责人"></label><div v-slide-indicator class="segmented" role="group" aria-label="项目完成状态"><button v-for="option in statusOptions" :key="option.value" :aria-pressed="projectFilter.status === option.value" :class="{ active: projectFilter.status === option.value }" @click="projectFilter.status = option.value">{{ option.value === 'open' ? '进行中' : option.label }}</button></div></div>
@@ -1145,11 +1154,11 @@ onBeforeUnmount(() => {
           </section>
 
           <section v-else-if="view === 'pending'" key="pending" class="page-section pending-page">
-            <div class="page-heading"><div class="title-with-count"><h1>待处理</h1><span>{{ filteredPending.length }} 项</span></div></div>
-            <div v-slide-indicator class="status-tabs" role="group" aria-label="完成状态"><button v-for="option in statusOptions" :key="option.value" :aria-pressed="pendingFilter.status === option.value" :class="{ active: pendingFilter.status === option.value }" @click="pendingFilter.status = option.value">{{ option.label }}</button></div>
-            <div class="filter-bar pending-filters"><label class="filter-search"><UiIcon name="search" /><input v-model="pendingFilter.keyword" type="search" aria-label="搜索待处理" placeholder="搜索项目、事项或文件"></label><select v-model="pendingFilter.projectId" aria-label="项目"><option value="">全部项目</option><option v-for="option in pendingProjectOptions" :key="option.id" :value="option.id">{{ option.name }}</option></select><select v-model="pendingFilter.customer" aria-label="客户"><option value="">全部客户</option><option v-for="customer in pendingCustomerOptions" :key="customer" :value="customer">{{ customer }}</option></select><select v-model="pendingFilter.owner" aria-label="经办人" title="事项经办人"><option value="">全部经办人</option><option v-for="owner in pendingOwnerOptions" :key="owner" :value="owner">{{ owner }}</option></select></div>
-            <div class="list-tools"><span>共 {{ filteredPending.length }} 项</span><button v-if="pendingFiltersActive" class="link" @click="clearPendingFilters">清除</button><div class="group-control"><span>分组方式</span><div v-slide-indicator class="pending-group-by segmented" role="group" aria-label="分组"><button :aria-pressed="pendingGroupBy === 'project'" :class="{ active: pendingGroupBy === 'project' }" @click="setPendingGroupBy('project')">项目</button><button :aria-pressed="pendingGroupBy === 'owner'" :class="{ active: pendingGroupBy === 'owner' }" @click="setPendingGroupBy('owner')">经办人</button><button :aria-pressed="pendingGroupBy === 'none'" :class="{ active: pendingGroupBy === 'none' }" @click="setPendingGroupBy('none')">不分组</button></div></div></div>
-            <div ref="pendingTable" v-fade-on-change="pendingListKey" class="pending-table" tabindex="-1"><div v-if="!filteredPending.length" class="empty"><UiIcon name="clock" class="empty-icon" /><h3>{{ pendingFiltersActive ? '没有符合条件的待处理项' : itemRows.length ? '暂无待处理文件' : '暂无事项' }}</h3><button v-if="itemRows.length && pendingFiltersActive" class="button secondary" @click="clearPendingFilters">清除筛选</button><button v-else class="button secondary accent" @click="go('projects')">查看项目<UiIcon name="arrow" /></button></div><template v-else><div class="pending-table-head"><span>文件</span><span>项目及事项</span><span>待办状态</span><span title="事项经办人">经办人</span></div><section v-for="group in pendingGroups" :key="`${pendingGroupBy}:${group.key}`" class="pending-group"><h2 v-if="pendingGroupBy !== 'none'" class="pending-group-head"><span>{{ group.label }}</span><span class="pending-group-count">{{ group.rows.length }} 项</span></h2><button v-for="row in group.rows" :key="row.item.id" :data-flip-key="row.item.id" class="pending-row" @click="openEvent(row.project, row.event)"><span class="pending-file"><UiIcon name="file" /><strong>{{ row.item.name }}</strong></span><span><strong>{{ row.project.name }}</strong><small>{{ row.project.customer }} · {{ row.event.name }}</small></span><span class="pending-gaps"><span v-for="gap in row.gaps" :key="gap" class="tag orange">{{ gap }}</span><span v-if="!row.gaps.length" class="tag green">已完成</span></span><span>{{ row.event.owner }}</span></button></section></template></div>
+            <div class="page-heading"><div class="title-with-count"><h1>待处理事项</h1><span>{{ filteredPending.length }} 项</span></div></div>
+            <div v-if="!shortcut" v-slide-indicator class="status-tabs" role="group" aria-label="完成状态"><button v-for="option in statusOptions" :key="option.value" :aria-pressed="visibleFilter.status === option.value" :class="{ active: visibleFilter.status === option.value }" @click="visibleFilter.status = option.value">{{ option.label }}</button></div>
+            <div class="filter-bar pending-filters"><label class="filter-search"><UiIcon name="search" /><input v-model="visibleFilter.keyword" type="search" aria-label="搜索待处理" placeholder="搜索项目、事项或文件"></label><select v-model="visibleFilter.projectId" aria-label="项目"><option value="">全部项目</option><option v-for="option in pendingProjectOptions" :key="option.id" :value="option.id">{{ option.name }}</option></select><select v-model="visibleFilter.eventId" aria-label="事项"><option value="">全部事项</option><option v-for="option in pendingEventOptions" :key="option.id" :value="option.id">{{ option.name }}</option></select><select v-model="visibleFilter.customer" aria-label="客户"><option value="">全部客户</option><option v-for="customer in pendingCustomerOptions" :key="customer" :value="customer">{{ customer }}</option></select><select v-model="visibleFilter.owner" aria-label="经办人" title="事项经办人"><option value="">全部经办人</option><option v-for="owner in pendingOwnerOptions" :key="owner" :value="owner">{{ owner }}</option></select></div>
+            <div class="list-tools"><button v-if="shortcut" class="shortcut-filter" :aria-label="'取消筛选 ' + shortcut.label" @click="shortcut = null">{{ shortcut.label }}<UiIcon name="close" /></button><span>共 {{ filteredPending.length }} 项</span><button v-if="pendingFiltersActive && !shortcut" class="link" @click="clearPendingFilters">清除</button><div class="group-control"><span>分组方式</span><div v-slide-indicator class="pending-group-by segmented" role="group" aria-label="分组"><button :aria-pressed="pendingGroupBy === 'project'" :class="{ active: pendingGroupBy === 'project' }" @click="setPendingGroupBy('project')">项目</button><button :aria-pressed="pendingGroupBy === 'event'" :class="{ active: pendingGroupBy === 'event' }" @click="setPendingGroupBy('event')">事项</button><button :aria-pressed="pendingGroupBy === 'owner'" :class="{ active: pendingGroupBy === 'owner' }" @click="setPendingGroupBy('owner')">经办人</button><button :aria-pressed="pendingGroupBy === 'none'" :class="{ active: pendingGroupBy === 'none' }" @click="setPendingGroupBy('none')">不分组</button></div></div></div>
+            <div ref="pendingTable" v-fade-on-change="pendingListKey" class="pending-table" tabindex="-1"><div v-if="!filteredPending.length" class="empty"><UiIcon name="clock" class="empty-icon" /><h3>{{ pendingFiltersActive ? '没有符合条件的待处理事项' : '暂无待处理事项' }}</h3><button v-if="itemRows.length && pendingFiltersActive" class="button secondary" @click="clearPendingFilters">清除筛选</button><button v-else class="button secondary accent" @click="go('projects')">查看项目<UiIcon name="arrow" /></button></div><template v-else><div class="pending-table-head"><span>文件</span><span>事项</span><span>项目</span><span>待办状态</span><span title="事项经办人">经办人</span></div><section v-for="group in pendingGroups" :key="`${pendingGroupBy}:${group.key}`" class="pending-group"><h2 v-if="pendingGroupBy !== 'none'" class="pending-group-head"><span>{{ group.label }}</span><span class="pending-group-count">{{ group.rows.length }} 项</span></h2><button v-for="row in group.rows" :key="row.item.id" :data-flip-key="row.item.id" class="pending-row" :title="row.event.name" @click="openEvent(row.project, row.event)"><span class="pending-file"><UiIcon name="file" /><strong>{{ row.item.name }}</strong></span><span class="pending-event"><UiIcon name="event" />{{ row.event.name }}</span><span class="project-title"><UiIcon name="cube" class="project-mark" /><strong>{{ row.project.name }}</strong></span><span class="pending-gaps"><span v-for="gap in row.gaps" :key="gap" class="tag orange">{{ gap }}</span><span v-if="!row.gaps.length" class="tag green">已完成</span></span><span>{{ row.event.owner || '未填写经办人' }}</span></button></section></template></div>
           </section>
 
           <section v-else-if="view === 'templates'" key="templates" class="page-section library-page">
@@ -1174,12 +1183,27 @@ onBeforeUnmount(() => {
           </section>
 
           <section v-else-if="view === 'project' && activeProject" :key="activeProject.id" class="page-section project-detail">
-            <div class="detail-heading"><div class="page-heading detail-title-row"><h1>{{ activeProject.name }}</h1><div class="heading-actions"><ActionMenu label="项目操作" :disabled="busy"><button @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button><button v-if="!activeProject.folderExists" @click="relocateProject(activeProject)">重新定位</button><button class="danger" @click="deleteProject(activeProject)">删除项目</button></ActionMenu><button class="button secondary" @click="openProjectModal(activeProject)"><UiIcon name="edit" />编辑项目</button></div></div><div class="project-metadata"><span class="owner-avatar">{{ activeProject.owner.slice(0, 1) }}</span><span>负责人 {{ activeProject.owner }}</span><span v-if="activeProject.customer" class="customer-name">{{ activeProject.customer }}</span><span v-if="activeProject.contact">{{ activeProject.contact }}</span></div><p v-if="activeProject.note" class="project-note">{{ activeProject.note }}</p></div>
+            <div class="detail-heading">
+              <div class="page-heading detail-title-row">
+                <div class="project-identity">
+                  <h1 class="project-heading">{{ activeProject.name }}</h1>
+                  <div class="project-metadata">
+                    <span class="owner-avatar">{{ activeProject.owner.slice(0, 1) }}</span>
+                    <span>负责人 {{ activeProject.owner }}</span>
+                    <span v-if="activeProject.customer" class="customer-name">{{ activeProject.customer }}</span>
+                    <span v-if="activeProject.contact">{{ activeProject.contact }}</span>
+                  </div>
+                  <button type="button" class="link project-folder" :disabled="busy" :title="activeProject.folder" @click="openProjectFolder(activeProject)">
+                    <UiIcon name="project" />打开项目文件夹
+                  </button>
+                </div>
+                <div class="heading-actions"><ActionMenu label="项目操作" :disabled="busy"><button @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button><button v-if="!activeProject.folderExists" @click="relocateProject(activeProject)">重新定位</button><button class="danger" @click="deleteProject(activeProject)">删除项目</button></ActionMenu><button class="button secondary" @click="openProjectModal(activeProject)"><UiIcon name="edit" />编辑项目</button></div>
+              </div>
+              <p v-if="activeProject.note" class="project-note">{{ activeProject.note }}</p>
+            </div>
             <div v-if="!activeProject.folderExists" class="warning-banner"><UiIcon name="warning" /><span>项目目录不可用</span><button class="button secondary small" @click="relocateProject(activeProject)">重新定位</button></div>
             <div class="project-overview-grid"><article><span>整体资料进度</span><strong><MotionNumber :value="projectProgress(activeProject).percent" />%</strong><div class="progress-track"><i :style="{ width: `${projectProgress(activeProject).percent}%` }"></i></div></article><article><span>文件清单</span><strong>{{ activeProject.events.reduce((total, event) => total + event.items.length, 0) }} 个</strong></article><article><span>业务事项</span><strong>{{ activeProject.events.length }} 个</strong></article></div>
-            <div class="project-body"><div class="event-list-section" tabindex="-1"><div class="section-heading"><div class="title-with-count"><h2>业务事项</h2><span class="count-badge"><MotionNumber :value="activeProject.events.length" mode="roll" /></span></div><button class="button primary" @click="openEventModal(activeProject)"><UiIcon name="plus" />新建事项</button></div><div v-if="!activeProject.events.length" class="empty"><UiIcon name="event" class="empty-icon" /><h3>从第一件事项开始</h3></div><div v-else class="event-cards"><article v-for="event in activeProject.events" :key="event.id" :data-flip-key="event.id" class="event-card" tabindex="0" role="button" @click="openEvent(activeProject, event)" @keydown.enter.prevent="openEvent(activeProject, event)" @keydown.space.prevent="openEvent(activeProject, event)"><div class="event-card-head"><UiIcon name="event" /><h3>{{ event.name }}</h3><span class="tag" :class="eventPending(event) || !event.items.length ? 'orange' : 'green'"><DoneCheck :done="!eventPending(event) && event.items.length > 0" />{{ eventPending(event) || !event.items.length ? '未完成' : '已完成' }}</span></div><div class="event-card-meta"><span>{{ formatDate(event.date) }}</span><span>{{ event.owner }}</span><span>{{ event.items.length }} 个文件</span></div><div class="progress-meta"><div class="progress-track"><i :style="{ width: `${eventProgress(event).percent}%` }"></i></div><strong><MotionNumber :value="eventProgress(event).percent" />%</strong></div></article></div></div>
-              <aside class="project-folder"><div class="section-heading"><h2>项目文件夹</h2></div><div class="folder-name"><UiIcon name="project" /><strong>{{ activeProject.name }}</strong></div><span class="availability" :class="activeProject.folderExists ? 'ok' : 'warning'"><i></i>{{ activeProject.folderExists ? '目录可访问' : '目录不可用' }}</span><button class="button secondary" :title="activeProject.folder" @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button></aside>
-            </div>
+            <div class="event-list-section" tabindex="-1"><div class="section-heading"><div class="title-with-count"><h2>业务事项</h2><span class="count-badge"><MotionNumber :value="activeProject.events.length" mode="roll" /></span></div><button class="button primary" @click="openEventModal(activeProject)"><UiIcon name="plus" />新建事项</button></div><div v-if="!activeProject.events.length" class="empty"><UiIcon name="event" class="empty-icon" /><h3>从第一件事项开始</h3></div><div v-else class="event-cards"><article v-for="event in activeProject.events" :key="event.id" :data-flip-key="event.id" class="event-card" tabindex="0" role="button" @click="openEvent(activeProject, event)" @keydown.enter.prevent="openEvent(activeProject, event)" @keydown.space.prevent="openEvent(activeProject, event)"><div class="event-card-head"><UiIcon name="event" /><h3>{{ event.name }}</h3><span class="tag" :class="eventPending(event) || !event.items.length ? 'orange' : 'green'"><DoneCheck :done="!eventPending(event) && event.items.length > 0" />{{ eventPending(event) || !event.items.length ? '未完成' : '已完成' }}</span></div><div class="event-card-meta"><span v-if="event.date">{{ formatDate(event.date) }}</span><span v-if="event.owner">{{ event.owner }}</span><span>{{ event.items.length }} 个文件</span></div><div class="progress-meta"><div class="progress-track"><i :style="{ width: `${eventProgress(event).percent}%` }"></i></div><strong><MotionNumber :value="eventProgress(event).percent" />%</strong></div></article></div></div>
           </section>
 
         </template>
@@ -1189,7 +1213,7 @@ onBeforeUnmount(() => {
 
     <Transition name="wp-drawer" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="drawerOpen && activeProject && activeEvent" ref="drawerCard" class="event-drawer" role="dialog" aria-modal="true" aria-labelledby="event-drawer-title" :aria-hidden="modal ? 'true' : undefined" tabindex="-1" @keydown="handleDrawerKeydown">
       <div class="event-detail">
-        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p>{{ formatDate(activeEvent.date) }} · {{ activeEvent.owner }}</p></div><div :key="activeEvent.id" class="event-progress-large"><strong><DoneCheck :done="eventProgress(activeEvent).percent === 100" /><MotionNumber :value="eventProgress(activeEvent).percent" />%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><div class="checklist-heading"><div><h3>文件清单</h3></div><div class="heading-actions"><button class="button primary small" @click="openItemModal(activeEvent)"><UiIcon name="plus" />添加文件项</button></div></div><ItemChecklist :saving-session-id="savingSessionId" :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @upload="importAttachments" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
+        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p v-if="activeEvent.date || activeEvent.owner">{{ [formatDate(activeEvent.date), activeEvent.owner].filter(Boolean).join(' · ') }}</p></div><div :key="activeEvent.id" class="event-progress-large"><strong><DoneCheck :done="eventProgress(activeEvent).percent === 100" /><MotionNumber :value="eventProgress(activeEvent).percent" />%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><ItemChecklist @add-item="openItemModal(activeEvent)" :saving-session-id="savingSessionId" :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @add-attachments="importAttachments" @import-output="importOutput" @drop-error="message => showToast(message, 'error')" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
       </div>
     </div></Transition>
 
@@ -1204,20 +1228,19 @@ onBeforeUnmount(() => {
         <form @submit.prevent="saveEvent">
           <fieldset class="form-grid" :disabled="busy">
             <label class="full-width">事项名称<input v-model="eventForm.name" required maxlength="100"></label>
-            <fieldset class="full-width">
-              <legend>{{ eventForm.id ? '模板文件' : '需要的模板文件' }}</legend>
-              <p v-if="eventForm.id && snapshot.templates.length" class="form-help template-help">勾选需要补加的模板。已加入的文件项在事项清单中管理。</p>
+            <fieldset v-if="snapshot.templates.length" class="full-width">
+              <legend>模板文件（可选）</legend>
+              <p v-if="eventForm.id" class="form-help template-help">勾选需要补加的模板。已加入的文件项在事项清单中管理。</p>
               <div class="template-checks">
                 <label v-for="file in snapshot.templates" :key="file.id" class="template-check">
                   <input v-model="eventForm.templateIds" type="checkbox" :value="file.id" :disabled="linkedEventTemplates.has(file.id)">
                   <span class="template-icon"><UiIcon name="file" /></span>
                   <span><strong>{{ file.name }}</strong><small v-if="file.purpose">{{ file.purpose }}</small></span>
                 </label>
-                <span v-if="!snapshot.templates.length" class="form-help">请先在文件库添加模板。</span>
               </div>
             </fieldset>
-            <label>日期<input v-model="eventForm.date" required type="date"></label>
-            <label>经办人<input v-model="eventForm.owner" required maxlength="100"></label>
+            <label>日期（可选）<input v-model="eventForm.date" type="date"></label>
+            <label>经办人（可选）<input v-model="eventForm.owner" maxlength="100"></label>
             <div class="modal-actions full-width">
               <button type="button" class="button secondary" @click="requestCloseModal">取消</button>
               <button type="submit" class="button primary" :class="{ 'is-busy': busy }" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '保存中…' : eventForm.id ? '保存' : '创建' }}</span></button>
@@ -1232,7 +1255,7 @@ onBeforeUnmount(() => {
 
       <template v-else-if="modal === 'item'"><div class="modal-heading"><div><h2 id="modal-title">{{ itemForm.id ? '编辑清单项' : '添加文件项' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveItem"><fieldset class="form-grid" :disabled="busy"><label class="full-width">文件名称<input v-model="itemForm.name" required maxlength="100"></label><label class="full-width">文件说明<textarea v-model="itemForm.note" rows="3" maxlength="4000"></textarea></label><div class="modal-actions"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :class="{ 'is-busy': busy }" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '保存中…' : '保存' }}</span></button></div></fieldset></form></template>
 
-      <template v-else-if="modal === 'templateEdit'"><div class="modal-heading"><div><h2 id="modal-title">用模板新建草稿</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="submitTemplateEditModal"><fieldset class="form-grid" :disabled="busy"><label class="full-width">模板名称<input :value="templateEditForm.templateName" readonly></label><label>项目<select v-model="templateEditForm.projectId" required><option v-for="project in templateEditProjects" :key="project.id" :value="project.id">{{ project.name }}</option></select></label><label>事项<select v-model="templateEditForm.eventId" required><option v-for="event in templateEditEvents" :key="event.id" :value="event.id">{{ event.name }}（{{ event.date }}）</option></select></label><label>编辑器<select v-model="templateEditForm.editorId"><option v-for="editor in availableEditors" :key="editor.id" :value="editor.id">{{ editor.name }}</option></select></label><label>产出文件名<input v-model="templateEditForm.fileName" maxlength="255" placeholder="默认使用模板文件名"></label><p class="full-width form-help">重命名时请保留原扩展名。</p><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :class="{ 'is-busy': busy }" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '打开中…' : '创建并打开草稿' }}</span></button></div></fieldset></form></template>
+      <template v-else-if="modal === 'templateEdit'"><div class="modal-heading"><div><h2 id="modal-title">用模板新建草稿</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="submitTemplateEditModal"><fieldset class="form-grid" :disabled="busy"><label class="full-width">模板名称<input :value="templateEditForm.templateName" readonly></label><label>项目<select v-model="templateEditForm.projectId" required><option v-for="project in templateEditProjects" :key="project.id" :value="project.id">{{ project.name }}</option></select></label><label>事项<select v-model="templateEditForm.eventId" required><option v-for="event in templateEditEvents" :key="event.id" :value="event.id">{{ event.name }}{{ event.date ? '（' + event.date + '）' : '' }}</option></select></label><label>编辑器<select v-model="templateEditForm.editorId"><option v-for="editor in availableEditors" :key="editor.id" :value="editor.id">{{ editor.name }}</option></select></label><label>产出文件名<input v-model="templateEditForm.fileName" maxlength="255" placeholder="默认使用模板文件名"></label><p class="full-width form-help">重命名时请保留原扩展名。</p><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :class="{ 'is-busy': busy }" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '打开中…' : '创建并打开草稿' }}</span></button></div></fieldset></form></template>
 
       <template v-else-if="modal === 'news'">
         <div class="news-modal-head">

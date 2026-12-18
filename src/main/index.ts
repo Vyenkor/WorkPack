@@ -91,6 +91,11 @@ function registerIPC() {
   handle('deleteEvent', value => { stringId.parse(value); service.deleteEvent(value); editSessions?.pruneWatchers() })
   handle('saveItem', value => service.saveItem(value))
   handle('deleteItem', value => { service.deleteItem(stringId.parse(value)); editSessions?.pruneWatchers() })
+  handle('importDroppedAttachments', value => {
+    const { id, paths } = z.object({ id: stringId, paths: z.array(z.string().refine(path.isAbsolute)).min(1) }).parse(value)
+    service.importAttachments(id, paths)
+    return true
+  })
   handle('importAttachments', async value => { stringId.parse(value); const files = await selectFiles(); if (!files.length) return false; service.importAttachments(value, files); return true })
   handle('openAttachment', async value => {
     const attachmentId = stringId.parse(value)
@@ -101,6 +106,13 @@ function registerIPC() {
     await editSessions.openAttachmentPreview(attachmentId)
   })
   handle('openOutput', async value => { await editSessions.openOutputPreview(stringId.parse(value)) })
+  handle('importOutput', async value => {
+    const { itemId, outputId, source } = z.object({
+      itemId: stringId, outputId: stringId.nullable(), source: z.string().refine(path.isAbsolute).optional()
+    }).parse(value)
+    const file = source ?? (await selectFiles(false))[0]
+    return file ? editSessions.history.importFile(itemId, outputId, file) : false
+  })
   handle('restoreOutputVersion', value => editSessions.history.restore(stringId.parse(value)))
   handle('openOutputVersion', async value => { await editSessions.openOutputVersionPreview(stringId.parse(value)) })
   handle('exportOutputVersion', value => editSessions.history.exportVersion(stringId.parse(value), async defaultPath => {

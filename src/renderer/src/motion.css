@@ -200,7 +200,8 @@ select:open::picker(select) {
 :root[data-motion-input="keyboard"] :is(.status-tabs, .segmented)[data-indicator="ready"]::after { transition: none; }
 
 /* Data: progress fills and numbers follow the change; first paint shows the final value. */
-:is(.progress-track, .mini-progress) > i { transition: width var(--motion-duration-data) var(--motion-ease-standard); }
+.progress-arc { transition: stroke-dashoffset var(--motion-duration-data) var(--motion-ease-standard); }
+.progress-track > i { transition: width var(--motion-duration-data) var(--motion-ease-standard); }
 @keyframes wp-number-roll { from { opacity: 0; transform: translateY(var(--motion-shift-sm)); } }
 .motion-number { display: inline-block; }
 .motion-number.is-rolled { animation: wp-number-roll var(--motion-duration-moderate-1) var(--motion-ease-enter); }
@@ -210,7 +211,7 @@ select:open::picker(select) {
 
 /* Lists: on page entry the first rows arrive one after another. */
 @keyframes wp-row-in { from { opacity: 0; transform: translateY(var(--motion-shift-sm)); } }
-.view.is-entering :is(.attention-row, .project-mini, .project-card, .pending-row, .event-card, .library-table tbody tr):nth-child(-n+10) {
+.view.is-entering :is(.project-card, .pending-row, .event-card, .library-table tbody tr):nth-child(-n+10) {
   animation: wp-row-in var(--motion-duration-moderate-2) var(--motion-ease-enter) both;
   animation-delay: calc(var(--motion-stagger) * min(sibling-index() - 1, 9));
 }
@@ -225,6 +226,20 @@ select:open::picker(select) {
 .news-release { interpolate-size: allow-keywords; }
 .news-release::details-content { height: 0; overflow: clip; transition: height var(--motion-exit-modal) var(--motion-ease-standard), content-visibility var(--motion-exit-modal) allow-discrete; }
 .news-release[open]::details-content { height: auto; transition-duration: var(--motion-duration-moderate-2); }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion]) .document-card-body {
+    interpolate-size: allow-keywords;
+    transition: height var(--motion-duration-moderate-2) var(--motion-ease-enter);
+  }
+  :root:not([data-motion]) .document-card-body[inert] {
+    transition: height var(--motion-duration-moderate-1) var(--motion-ease-standard),
+      visibility 0s var(--motion-duration-moderate-1);
+  }
+  :root:not([data-motion]) .document-fold svg {
+    transition: rotate var(--motion-duration-moderate-1) var(--motion-ease-standard);
+  }
+}
 
 /* Key moments */
 .editing-dot { display: inline-block; width: 6px; height: 6px; margin-right: 6px; vertical-align: 1px; border-radius: 50%; background: currentColor; animation: wp-pulse 2s ease-in-out infinite; }
@@ -284,13 +299,15 @@ select:open::picker(select) {
 /* Keep the final geometry when motion is reduced, including native details panels. */
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-motion]) :is(.status-tabs, .segmented)[data-indicator]::after,
-  :root:not([data-motion]) :is(.progress-track, .mini-progress) > i,
+  :root:not([data-motion]) .progress-track > i,
+  :root:not([data-motion]) .progress-arc,
   :root:not([data-motion]) .news-release::details-content,
   :root:not([data-motion]) .news-release-chevron { transition: none; }
   :root:not([data-motion]) :is(.warning-banner, .edit-session-banner, .output-history-banner, .modal-feedback .toast) { animation-name: wp-fade-in; }
 }
 :root[data-motion="reduce"] :is(.status-tabs, .segmented)[data-indicator]::after,
-:root[data-motion="reduce"] :is(.progress-track, .mini-progress) > i,
+:root[data-motion="reduce"] .progress-track > i,
+:root[data-motion="reduce"] .progress-arc,
 :root[data-motion="reduce"] .news-release::details-content,
 :root[data-motion="reduce"] .news-release-chevron { transition: none; }
 :root[data-motion="reduce"] :is(.warning-banner, .edit-session-banner, .output-history-banner, .modal-feedback .toast) { animation-name: wp-fade-in; }

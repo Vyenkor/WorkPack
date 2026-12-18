@@ -30,12 +30,18 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
   for (const name of ['工作台', '项目', '待处理', '文件库']) {
     const selected = nav(name)
     await selected.click()
+    if (name !== '工作台') {
+      await expect(page.locator('.page-heading h1')).toHaveCSS('font-size', '16px')
+      await expect(page.locator('.filter-search input')).toHaveCSS('font-size', '13px')
+      await expect(page.locator('.filter-search')).toHaveCSS('height', '34px')
+    }
     await selected.hover()
     await expect(selected).toHaveAttribute('aria-current', 'page')
     await expect(selected).toHaveCSS('background-color', selectedFill)
     await expect(selected).toHaveCSS('font-weight', '500')
     const messages = page.locator('.empty h3, .empty > strong')
-    expect(await messages.count()).toBeGreaterThan(0)
+    if (name === '工作台') await expect(page.locator('.home-page .empty')).toHaveText('暂无项目')
+    else expect(await messages.count()).toBeGreaterThan(0)
     for (const message of await messages.all()) {
       await expect(message).toHaveCSS('font-size', '13px')
       await expect(message).toHaveCSS('font-weight', '450')
@@ -44,6 +50,8 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
     await expect(page.locator('.breadcrumb')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
     await expect(page.locator('.breadcrumb')).toHaveCSS('border-radius', '0px')
     await expect(page.locator('.breadcrumb-current')).toHaveText(name)
+    const icon = await selected.locator('svg').getAttribute('data-icon')
+    await expect(page.locator('.breadcrumb-icon')).toHaveAttribute('data-icon', icon!)
   }
   await expect(nav('工作台').locator('svg')).toHaveAttribute('data-icon', 'inbox')
   await expect(nav('项目').locator('svg')).toHaveAttribute('data-icon', 'cube')
@@ -61,7 +69,7 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
   await nav('项目').click()
   await expect(page.locator('.projects-page .empty-icon')).toHaveAttribute('data-icon', 'cube')
   await nav('工作台').click()
-  await expect(page.locator('.recent-panel .empty-icon')).toHaveAttribute('data-icon', 'cube')
+  await expect(page.locator('.home-page .empty')).toHaveText('暂无项目')
   await page.screenshot({ path: info.outputPath('navigation-icons.png'), scale: 'css' })
 })
 
@@ -98,13 +106,19 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
   await clip('.project-overview-grid', 'project-overview.png', info)
 
   await nav('工作台').click()
-  const recent = page.locator('.project-mini').first()
-  await recent.hover()
-  await expect(recent).toHaveCSS('border-top-left-radius', '8px')
-  await expect(recent).toHaveCSS('background-color', 'rgb(233, 233, 237)')
-  await clip('.recent-panel', 'recent-hover.png', info)
+  const card = page.locator('.home-project')
+  await expect(card).toContainText('圆角检查')
+  await expect(card.locator('.progress-ring')).toHaveText('0%')
+  await expect(card.locator('.progress-arc')).toHaveCount(0)
+  await expect(card).toContainText('暂无待办')
+  await card.press('Enter')
+  await expect(page.locator('.project-heading')).toHaveText('圆角检查')
 
   await nav('项目').click()
+  await expect(page.locator('.project-columns')).toHaveCSS('font-size', '13px')
+  await expect(page.locator('.project-title strong')).toHaveCSS('font-size', '13px')
+  await page.locator('.project-card-footer').hover()
+  await expect(page.locator('.project-card')).toHaveCSS('border-radius', '8px')
   const headerPositions = await page.locator('.project-columns > span').evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().left))
   const rowPositions = await page.locator('.project-card-main > span').evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().left))
   expect(rowPositions).toEqual(headerPositions.slice(0, -1))
@@ -115,6 +129,8 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
   await expect(filter).toHaveCSS('outline-style', 'none')
   await clip('.pending-filters', 'pending-search-focus.png', info)
   const projectSelect = page.getByRole('combobox', { name: '项目' })
+  await expect(projectSelect).toHaveCSS('font-size', '13px')
+  await expect(page.locator('.group-control > span')).toHaveCSS('font-size', '13px')
   await expect(projectSelect).toHaveCSS('appearance', 'base-select')
   await projectSelect.click()
   const picker = await projectSelect.evaluate(select => ({ open: select.matches(':open'), radius: getComputedStyle(select, '::picker(select)').borderTopLeftRadius }))
@@ -125,7 +141,7 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
   await page.keyboard.press('Escape')
   for (const [width, height] of [[1600, 1000], [1280, 800], [1050, 700]]) {
     await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size as [number, number]), [width, height])
-    await nav('工作台').click()
+    await nav('项目').click()
     const anchor = (await page.getByRole('button', { name: '新建项目', exact: true }).boundingBox())!
     for (const destination of ['项目', 'detail', '文件库']) {
       if (destination === 'detail') await page.locator('.project-card-main').click()

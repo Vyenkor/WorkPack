@@ -68,7 +68,7 @@ function clearFilters() {
       <tbody>
         <tr v-for="row in visibleRows" :key="row.id">
           <td><div class="library-name"><span class="file-tile"><UiIcon name="file" /></span><button type="button" class="title-button" title="打开只读副本" :disabled="busy" @click="emit('open', row.id)">{{ row.name }}</button></div></td>
-          <td>{{ row.projectName }}</td>
+          <td><span class="project-title"><UiIcon name="cube" class="project-mark" />{{ row.projectName }}</span></td>
           <td>{{ row.customer || '—' }}</td>
           <td>{{ row.eventName }}</td>
           <td><span class="tag green">{{ formatOutputVersion(row.currentVersion, row.currentVersionLabel) }}</span></td>

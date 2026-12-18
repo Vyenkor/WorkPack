@@ -2,16 +2,27 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import UiIcon from './UiIcon.vue'
 import { inertOnLeave, motionEnabled } from '../motion'
-withDefaults(defineProps<{ label?: string; disabled?: boolean }>(), { label: '更多操作' })
+const props = withDefaults(defineProps<{ label?: string; disabled?: boolean; openRequest?: object }>(), { label: '更多操作' })
+const emit = defineEmits<{ close: [] }>()
 const open = ref(false)
 const root = ref<HTMLElement | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
 const position = ref({ top: '0px', left: '0px' })
 const opensUp = ref(false)
-function close(restore = false) { open.value = false; if (restore) trigger.value?.focus({ preventScroll: true }) }
-async function toggle() {
-  if (open.value) { close(); return }
+function close(restore = false) {
+  if (!open.value) return
+  open.value = false
+  emit('close')
+  if (restore) trigger.value?.focus({ preventScroll: true })
+}
+function toggle() { if (open.value) close(); else void show() }
+watch(() => props.openRequest, request => {
+  if (!request) { close(); return }
+  trigger.value?.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+  void show()
+})
+async function show() {
   open.value = true
   await nextTick()
   reposition()
@@ -71,7 +82,7 @@ onBeforeUnmount(() => { if (open.value) listen(false) })
 </script>
 <template>
   <div ref="root" class="action-menu" @keydown="keys" @focusout="focusOut" @click.stop>
-    <button ref="trigger" type="button" class="icon-button menu-trigger" :aria-label="label" :aria-expanded="open" :disabled="disabled" @click="toggle"><UiIcon name="more" /></button>
+    <button ref="trigger" type="button" :class="$slots.trigger ? 'button secondary small' : 'icon-button menu-trigger'" :aria-label="label" :aria-expanded="open" :disabled="disabled" @click="toggle"><slot name="trigger"><UiIcon name="more" /></slot></button>
     <Transition name="wp-popover" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="open" ref="panel" class="action-menu-panel" :class="{ 'opens-up': opensUp }" :style="position" role="group" :aria-label="label" @click="select"><slot /></div></Transition>
   </div>
 </template>

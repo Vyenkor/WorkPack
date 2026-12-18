@@ -60,6 +60,78 @@ function legacyManager(detector: EditorDetector) {
 
 // These scenarios launch real Git processes and Windows file-lock probes for multiple versions.
 describe('EditSessionManager', { timeout: 30_000 }, () => {
+  it('creates a name-only event and edits an attachment without a template', async () => {
+    const projectId = service.saveProject({ name: '收件', customer: '客户', contact: '', owner: '负责人', note: '' })
+    expect(() => service.createLibraryEvent({ projectId, name: '   ' })).toThrow()
+    expect(() => service.createLibraryEvent({ projectId, name: '签收', date: '2026-02-30' })).toThrow()
+    const eventId = service.createLibraryEvent({ projectId, name: '签收' })
+    const event = () => service.snapshot().projects[0].events[0]
+    expect(event()).toMatchObject({ name: '签收', templateId: '', templateIds: [], items: [], date: '', owner: '' })
+    service.saveItem({ eventId, name: '客户签收单', note: '' })
+    const source = path.join(root, '客户签收单.docx')
+    fs.writeFileSync(source, 'original')
+    service.importAttachments(event().items[0].id, [source])
+    const attachmentId = event().items[0].attachments[0].id
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const draft = await manager.startAttachmentEdit({ attachmentId })
+      fs.writeFileSync(draft.draftFullPath, 'edited')
+      await manager.commit({ sessionId: draft.id })
+      const output = service.listOutputs()[0]
+      expect(output.currentVersion).toBe(1)
+      service.saveLibraryFile({ name: '回执', purpose: '' })
+      const templateId = service.snapshot().templates[0].id
+      for (const date of ['2026-12-18', '']) {
+        service.updateEvent({ id: eventId, projectId, name: '签收确认', date, owner: '', addTemplateIds: [templateId] })
+        expect(event().items).toHaveLength(2)
+        expect(event().templateId).toBe(templateId)
+        expect(fs.readFileSync(service.attachmentPath(attachmentId), 'utf8')).toBe('original')
+        expect(fs.readFileSync(service.outputPath(output.id), 'utf8')).toBe('edited')
+      }
+      expect(fs.readFileSync(source, 'utf8')).toBe('original')
+    } finally { manager.close() }
+  })
+  it('archives signed copies across formats and counts imports separately for each output', async () => {
+    const { itemId } = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const draft = await manager.startTemplateEdit({ itemId })
+      fs.writeFileSync(draft.draftFullPath, 'word original')
+      await manager.commit({ sessionId: draft.id })
+      const original = service.listOutputs()[0]
+      const signed = path.join(root, '签字.pdf')
+      const stamped = path.join(root, '盖章.png')
+      fs.writeFileSync(signed, 'signed pdf')
+      fs.writeFileSync(stamped, 'stamped image')
+      const history = manager.history
+      await expect(history.importFile(itemId, original.id, signed)).resolves.toBe(2)
+      const second = service.listOutputs()[0].versions.find(v => v.version === 2)!
+      expect(second.label).toBe('添加文件1')
+      service.updateOutputVersionLabel({ versionId: second.id, label: '已签字' })
+      await history.importFile(itemId, original.id, stamped)
+      await history.importFile(itemId, null, signed)
+      const outputs = service.listOutputs()
+      expect(outputs).toHaveLength(2)
+      const current = outputs.find(o => o.id === original.id)!
+      expect(current.fileName).toBe('盖章.png')
+      expect(current.versions.map(v => v.label)).toEqual(['', '已签字', '添加文件2'])
+      expect(outputs.find(o => o.id !== original.id)!.versions[0].label).toBe('添加文件1')
+      for (const [index, ext] of ['docx', 'pdf', 'png'].entries()) {
+        const copy = path.join(root, 'export.' + ext)
+        await history.exportVersion(current.versions[index].id, async name => {
+          expect(path.extname(name)).toBe('.' + ext)
+          return copy
+        })
+        expect(fs.readFileSync(copy, 'utf8')).toBe(['word original', 'signed pdf', 'stamped image'][index])
+      }
+      await history.restore(current.versions[0].id)
+      expect(path.extname(service.outputPath(original.id))).toBe('.docx')
+      await history.importFile(itemId, original.id, signed)
+      expect(service.listOutputs().find(o => o.id === original.id)!.versions.at(-1)!.label).toBe('添加文件3')
+      expect(fs.readFileSync(signed, 'utf8')).toBe('signed pdf')
+      expect(fs.readFileSync(stamped, 'utf8')).toBe('stamped image')
+    } finally { manager.close() }
+  })
   it('recognizes MS Word, WPS, and ONLYOFFICE lock filenames and preserves source extensions on rename', () => {
     expect(isEditorLockFileName('~$合同模板.docx')).toBe(true)
     expect(isEditorLockFileName('.~合同模板.docx')).toBe(true)

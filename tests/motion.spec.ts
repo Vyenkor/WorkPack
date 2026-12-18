@@ -107,6 +107,21 @@ test('menus, modals, drawer and toast animate in and out with motion on', async 
   await expect(drawer).toBeVisible()
   await expect.poll(async () => { runs = await takeRuns(); return ranOn(runs, 'event-drawer', 'transform') }).toBe(true)
 
+  const fold = drawer.locator('.document-fold')
+  const body = drawer.locator('.document-card-body')
+  const fullHeight = (await body.boundingBox())!.height
+  await fold.click()
+  await expect.poll(async () => ranOn(await takeRuns(), 'document-card-body', 'height')).toBe(true)
+  await expect(body).toHaveCSS('height', '0px')
+  await fold.click()
+  await expect.poll(async () => ranOn(await takeRuns(), 'document-card-body', 'height')).toBe(true)
+  await expect.poll(async () => (await body.boundingBox())!.height).toBe(fullHeight)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await fold.click()
+  await expect(body).toHaveCSS('transition-duration', '0s')
+  await fold.click()
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+
   const menuTrigger = drawer.getByRole('button', { name: '事项操作' })
   await menuTrigger.click()
   await expect(page.locator('.action-menu-panel')).toBeVisible()
@@ -377,12 +392,20 @@ test('selected backgrounds and underlines end at the button edges at 150% DPI', 
       const image = nativeImage.createFromBuffer(Buffer.from(data, 'base64'))
       const { width, height } = image.getSize()
       const pixels = image.toBitmap()
-      const y = underline ? height - 3 : Math.floor(height * .16)
+      // At 150% scale the screenshot may include a fractional row below the border.
+      const start = underline ? height - 6 : Math.floor(height * .16)
+      const end = underline ? height : start + 1
       const selected = []
       for (let x = 0; x < width; x++) {
-        const i = (y * width + x) * 4
-        if (Math.abs(pixels[i] - pixels[i + 2]) > (underline ? 60 : 14)) selected.push(x)
+        for (let y = start; y < end; y++) {
+          const i = (y * width + x) * 4
+          if (Math.abs(pixels[i] - pixels[i + 2]) > (underline ? 60 : 14)) {
+            selected.push(x)
+            break
+          }
+        }
       }
+      if (!selected.length) throw new Error('Missing painted selection indicator')
       return [selected[0], selected[selected.length - 1] + 1, width]
     }, { data: png.toString('base64'), underline })
     const scale = width / bounds.width

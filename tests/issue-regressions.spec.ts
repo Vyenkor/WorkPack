@@ -62,7 +62,7 @@ test('issue 35: busy drawer rejects Escape, back and scrim until the operation c
       return { ok: true, value: false }
     })
   })
-  const upload = drawer.getByRole('button', { name: '上传', exact: true })
+  const upload = drawer.getByRole('button', { name: '添加附件', exact: true })
   await upload.click()
   await expect(upload).toBeDisabled()
   await drawer.getByRole('button', { name: '返回事项', exact: true }).focus()
@@ -221,7 +221,7 @@ test('issue 40: opening a project folder does not reload the whole workspace unl
   const snapshots = () => app.evaluate(() => (globalThis as unknown as { snapshots: number }).snapshots)
   await expect.poll(snapshots).toBeGreaterThan(0)
   const before = await snapshots()
-  const open = page.locator('.project-folder').getByRole('button', { name: '打开文件夹', exact: true })
+  const open = page.getByRole('button', { name: '打开项目文件夹', exact: true })
   await open.click()
   await expect(open).toBeEnabled()
   expect(await snapshots()).toBe(before)
@@ -229,7 +229,7 @@ test('issue 40: opening a project folder does not reload the whole workspace unl
   await open.click()
   await expect(page.locator('.toast.error')).toContainText('项目文件夹已失效')
   expect(await snapshots()).toBe(before + 1)
-  await expect(page.locator('.project-folder .availability')).toHaveText('目录不可用')
+  await expect(page.locator('.warning-banner').getByRole('button', { name: '重新定位' })).toBeVisible()
 })
 
 test('issue 37: Escape dismisses the open category picker before the dirty template dialog', async () => {

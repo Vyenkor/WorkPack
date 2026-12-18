@@ -21,6 +21,8 @@ colors:
   ink: "#222225"
   ink-secondary: "#424249"
   ink-muted: "#5e5e68"
+  progress-complete: "#21805b"
+  progress-complete-soft: "#e5f4ed"
   status-done: "#444eaf"
   status-done-soft: "#e7e9fa"
   status-pending: "#80541a"
@@ -34,25 +36,25 @@ colors:
 typography:
   page-title:
     fontFamily: "Inter Variable, SF Pro Display, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Oxygen, Ubuntu, Cantarell, Open Sans, Helvetica Neue, sans-serif"
-    fontSize: 18px
+    fontSize: 16px
     fontWeight: 600
     lineHeight: 1.35
     letterSpacing: 0
   section-title:
     fontFamily: "Inter Variable, SF Pro Display, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Oxygen, Ubuntu, Cantarell, Open Sans, Helvetica Neue, sans-serif"
-    fontSize: 15px
+    fontSize: 14px
     fontWeight: 600
     lineHeight: 1.4
     letterSpacing: 0
   card-title:
     fontFamily: "Inter Variable, SF Pro Display, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Oxygen, Ubuntu, Cantarell, Open Sans, Helvetica Neue, sans-serif"
-    fontSize: 15px
+    fontSize: 14px
     fontWeight: 600
     lineHeight: 1.45
     letterSpacing: 0
   body:
     fontFamily: "Inter Variable, SF Pro Display, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Oxygen, Ubuntu, Cantarell, Open Sans, Helvetica Neue, sans-serif"
-    fontSize: 15px
+    fontSize: 14px
     fontWeight: 450
     lineHeight: 1.6
     letterSpacing: 0
@@ -82,7 +84,7 @@ typography:
     letterSpacing: 0
   stat-number:
     fontFamily: "Inter Variable, SF Pro Display, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Oxygen, Ubuntu, Cantarell, Open Sans, Helvetica Neue, sans-serif"
-    fontSize: 20px
+    fontSize: 18px
     fontWeight: 600
     lineHeight: 1.1
     letterSpacing: 0
@@ -292,7 +294,7 @@ components:
 
 ## Colors
 
-灰色 `canvas` 与 `sidebar` 包围较亮的 `surface`。蓝紫色 `primary` 用于主操作、焦点及当前资料进度。`primary-soft` 用于轻量选中状态，侧栏当前项使用 `nav-selected` 中性底，悬停使用 `surface-hover`。蓝紫色 `status-done` 表示完成，琥珀色表示待办或路径异常，红色表示错误或删除。状态同时显示文字、图形或数值。
+灰色 `canvas` 与 `sidebar` 包围较亮的 `surface`。蓝紫色 `primary` 用于主操作、焦点及当前资料进度。`primary-soft` 用于轻量选中状态，侧栏当前项使用 `nav-selected` 中性底，悬停使用 `surface-hover`。工作台用绿色 `progress-complete` 标记已完成的圆环和动态。蓝紫色 `status-done` 表示完成，琥珀色表示待办或路径异常，红色表示错误或删除。状态同时显示文字、图形或数值。
 
 正文与背景对比度至少 4.5，控件边框和焦点至少 3。装饰分隔线使用更浅的 `hairline`，仅保留必要的表头与状态边界；数据行、详情统计及分区优先用间距组织。输入边界使用 `control-border`。
 
@@ -300,7 +302,7 @@ components:
 
 使用 Linear 当前应用的字体栈，英文及数字优先使用随应用打包的 Inter Variable 4.1。后续回退依次为 SF Pro Display、Apple 系统字体、Segoe UI、Roboto、Oxygen、Ubuntu、Cantarell、Open Sans、Helvetica Neue 和 sans-serif。中文由系统选择该栈支持的 CJK 字体。中文保留默认字距。
 
-字号采用 Linear 的应用级比例。正文和项目名称 15px，辅助文字、输入控件及按钮 13px，标签 12px，页面标题 18px。正文默认字重 450，操作与列表名称 500，分区标题 600。各页面空状态提示统一为 13px、450 字重，行高 1.5。正文行高 1.5，进度数字采用等宽数字。长路径使用 13px 的等宽系统字体。
+字号采用 Linear 的应用级比例。页面标题 16px，进度数字 18px。正文、导航、页签和分区标题 14px。项目、待处理和文件库的列表文字，以及事项中的模板、附件和产出文件名统一为 13px，文件名字重 500。筛选、辅助文字和按钮 13px，标签 12px。正文默认字重 450，操作与列表名称 500，分区标题 600。各页面空状态提示统一为 13px、450 字重，行高 1.5。正文行高 1.5，进度数字采用等宽数字。长路径使用 13px 的等宽系统字体。
 
 来源为 [Linear 应用样式](https://static.linear.app/client/assets/style-nDwjYmzh.css)及其登录页的字体声明，核对日期为 2026年11月7日。Inter 的 OFL 许可随应用保存在 `licenses/Inter-OFL.txt`。
 
@@ -312,7 +314,7 @@ components:
 
 Windows 原生窗口标题及页面标题统一为 `WorkPack`。
 
-顶部当前位置使用透明背景的文字面包屑，项目层级保留返回操作。侧栏选中项使用 500 字重。工作台使用收件箱图标，项目入口、列表和空状态使用立方体图标。文件库导航及其空状态使用同一文档编辑图标，参照用户提供的 Linear 图标轮廓。实际文件及打开文件夹操作分别保留文件和文件夹图标。
+顶部当前位置使用与导航一致的图标和透明背景的文字面包屑，项目层级保留返回操作。侧栏选中项使用 500 字重。工作台使用收件箱图标，项目入口、列表和空状态使用立方体图标。文件库导航及其空状态使用同一文档编辑图标，参照用户提供的 Linear 图标轮廓。实际文件及打开文件夹操作分别保留文件和文件夹图标。
 
 侧栏折叠、返回及前进工具始终与顶栏当前位置文字垂直居中对齐。折叠后内容区域扩展，工具保留在左上方，主面板左右外边距均为 8px，展开按钮持续可用。导航箭头根据本次窗口内的页面访问顺序启用。
 
@@ -332,11 +334,11 @@ Level 0 为窗口和灰色侧栏，Level 1 为单一浅色工作面板，`rounde
 
 ### 工具栏
 
-页面标题和主要操作同行，筛选及搜索控件靠近列表。待处理保留完成状态筛选、项目及经办人分组。筛选栏可换行，窄窗口收紧间距。按钮、搜索框、下拉框及分类筛选统一为 34px 高，相邻控件采用相同圆角并垂直对齐，宽度按文字内容安排；紧凑行内操作 28px。一级页面标题区统一使用 36px 行高，右侧主要操作保持同一顶边及右边位置；详情页更多菜单位于编辑按钮左侧，两个控件均为 34px 高。仅为可执行的排序和筛选显示入口。
+页面标题和主要操作同行，筛选及搜索控件靠近列表。待处理保留完成状态筛选、项目、事项及经办人分组。筛选栏可换行，窄窗口收紧间距。按钮、搜索框、下拉框及分类筛选统一为 34px 高，相邻控件采用相同圆角并垂直对齐，宽度按文字内容安排；紧凑行内操作 28px。一级页面标题区统一使用 36px 行高，右侧主要操作保持同一顶边及右边位置；详情页更多菜单位于编辑按钮左侧，两个控件均为 34px 高。仅为可执行的排序和筛选显示入口。
 
 ### 表格与列表
 
-项目列表按名称、客户、负责人、事项数、资料进度和操作对齐。待处理列表展示文件、关联项目及事项、待办状态和经办人。文件库使用模板表格。长文本可换行，文件库表格可在内容区内部横向滚动。
+项目列表按名称、客户、负责人、事项数、资料进度和操作对齐。待处理列表展示文件、事项、项目、待办状态和经办人。文件库使用模板表格。长文本可换行，文件库表格可在内容区内部横向滚动。
 
 ### 行高与垂直密度
 
@@ -352,11 +354,12 @@ Level 0 为窗口和灰色侧栏，Level 1 为单一浅色工作面板，`rounde
 
 ## Shapes
 
-按钮、输入框及选中导航采用 8px 圆角。内容面板、菜单和弹窗为 12px。状态标签采用 4px 圆角。进度条和头像使用圆角端点。
+按钮、输入框及选中导航采用 8px 圆角。内容面板、菜单和弹窗为 12px。事项抽屉四角均为直角。状态标签采用 4px 圆角。进度条和头像使用圆角端点。
 
 ## Components
 
-- 工作台优先展示待处理文件和最近项目。待处理行打开关联事项，项目行进入项目详情。
+- 工作台优先展示进行中的项目，每行最多四张，超过两行可展开。已完成项目用绿色圆环。下方左侧展示最近六条动态，右侧按待办分类汇总文件数，点击分类进入临时筛选。圆环中央显示资料进度，下方显示项目名称和待办完成数，点击卡片进入项目详情。待处理事项的项目列只显示蓝色立方体图标和项目名称，点击整行打开关联事项。
+- 项目行、待处理行的悬停背景和待处理分组标题统一使用 8px 圆角。项目详情大标题只显示项目名称，顶部路径保留蓝色立方体。项目名后依次显示头像、负责人、客户、联系人和带文件夹图标的「打开项目文件夹」按钮，空间不足时换行。业务事项占满内容区宽度。
 - 工作区菜单宽 184px，与工作空间按钮左对齐，间隔 4px，仅显示 News 和设置。点击 News 打开更新动态弹窗，可查看本次更新、展开历史版本或访问项目与下载页面。按 Esc 关闭弹窗，焦点回到工作空间按钮。当前导航通过 `aria-current` 和中性色背景标识。
 - 项目及文件库把编辑、导入和删除收进更多菜单。删除确认说明本机文件的处理方式。
 - 详情和事项抽屉使用紧凑标题、状态和分组行。六类表单保持一致的标题、关闭、字段和提交区域。

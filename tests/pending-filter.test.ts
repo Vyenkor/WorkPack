@@ -66,6 +66,18 @@ describe('current pending view', () => {
     expect(groupPendingRows([row], 'owner')[0].label).toBe('经办甲')
 
   })
+  it('keeps equally named events separate and clears stale event selections', () => {
+    const p = project(), event = p.events[0]
+    const first = { project: p, event, item: event.items[0] }
+    const other = { ...first, event: { ...event, id: 'other' } }
+    const state = parsePendingViewState({ filter: { eventId: event.id, projectId: p.id }, groupBy: 'event' })
+    expect(state.groupBy).toBe('event')
+    expect([first, other].filter(row => matchesPendingQuery(row, state.filter))).toEqual([first])
+    expect(groupPendingRows([first, other], state.groupBy).map(group => group.key)).toEqual([event.id, 'other'])
+    expect(normalizePendingViewState(state, { projectIds: [p.id], eventProjectId: p.id })).toEqual(state)
+    expect(normalizePendingViewState(state, { projectIds: [p.id] }).filter.eventId).toBe('')
+    expect(normalizePendingViewState(state, { projectIds: [p.id], eventProjectId: 'different' }).filter.eventId).toBe('')
+  })
   it('filters each file independently of project progress and treats missing attachments as open', () => {
     const p = project(), event = p.events[0]
     const completed = item(true, true)

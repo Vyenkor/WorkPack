@@ -104,7 +104,7 @@ test('Linear light empty pages, six dialogs and minimum desktop window', async (
   await nav('工作台').click()
   await expect(page.locator('.home-page')).toBeEmpty()
   await nav('待处理').click()
-  await expect(page.locator('.pending-table-head > span').nth(1)).toHaveText('项目')
+  await expect(page.locator('.pending-table-head > span').nth(2)).toHaveText('项目')
   await expect(page.locator('.pending-group-head').first()).toHaveCSS('border-radius', '8px')
   const queuedFile = page.locator('.pending-row').filter({ hasText: '签收单' })
   const projectCell = queuedFile.locator('.project-title')

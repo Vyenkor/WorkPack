@@ -10,12 +10,13 @@ import UiIcon from './components/UiIcon.vue'
 import Workbench from './components/Workbench.vue'
 import workpackLogo from './assets/workpack-logo.png'
 import polyformLogo from './assets/polyform-logo.png'
-import { canDeleteOutputVersion, defaultOutputLibraryFilters, outputEventOptions, type OutputLibraryRow } from './output-library'
+import { canDeleteOutputVersion, defaultOutputLibraryFilters, outputEventOptions, outputLibraryActionState, type OutputLibraryRow } from './output-library'
 import { LICENSE_INFO } from './license'
 import { flipRows, highlightAddedRows, inertOnLeave, motionEnabled, motionPreference, nudge, pointerMotion, reducedMotion, setMotionPreference, type MotionPreference, vFadeOnChange, vSlideIndicator, token } from './motion'
 import {
   formatOutputVersion,
   gaps,
+  isSupportedDocumentName,
   defaultEditorPreference,
   defaultPendingFilter,
   findSearchTarget,
@@ -198,7 +199,11 @@ const outputLibraryRows = computed<OutputLibraryRow[]>(() => {
       eventName: event.name,
       currentVersion: output.currentVersion,
       currentVersionLabel: current?.label ?? '',
-      canDelete: canDeleteOutputVersion(output, current)
+      canDelete: canDeleteOutputVersion(output, current),
+      exists: output.exists,
+      contentMismatch: output.contentMismatch,
+      archiveMissing: current?.archiveMissing ?? false,
+      supported: isSupportedDocumentName(output.fileName)
     }]
   })
 })
@@ -313,7 +318,7 @@ const templateForm = reactive({ id: '', name: '', purpose: '', categoryId: '' })
 const categoryForm = reactive({ id: '', name: '' })
 const taskForm = reactive({ itemId: '', name: '' })
 const itemForm = reactive({ id: '', eventId: '', name: '', note: '' })
-const templateEditForm = reactive({ templateId: '', templateName: '', projectId: '', eventId: '', editorId: 'system', fileName: '' })
+const templateEditForm = reactive({ templateId: '', assetId: '', templateName: '', projectId: '', eventId: '', editorId: 'system', fileName: '' })
 const availableEditors = computed(() => editors.value.filter(editor => editor.available))
 const templateEditProjects = computed(() => snapshot.value.projects.filter(project => project.folderExists && project.events.length > 0))
 const templateEditEvents = computed(() => snapshot.value.projects.find(project => project.id === templateEditForm.projectId)?.events ?? [])
@@ -541,6 +546,7 @@ function focusDrawer() {
   })
 }
 function handleDrawerKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && drawerCard.value?.querySelector('select:open')) { event.stopPropagation(); return }
   if (event.key === 'Escape') { event.preventDefault(); requestCloseDrawer(); return }
   if (event.key !== 'Tab') return
   trapTab(event, drawerCard.value)
@@ -813,8 +819,8 @@ async function deleteOutputVersion(input: { outputId: string; versionId?: string
     : input.isCurrent
       ? `确定删除产出文件「${input.name}」的当前版本（${input.versionLabel}）？本地文件将一并删除，并自动恢复上一版本作为当前版本。`
       : `确定删除产出文件「${input.name}」的历史版本（${input.versionLabel}）？删除后将不再显示。若有单独保存的本地文件，也会一并删除。`
-  if (!window.confirm(promptText)) return
-  await run(() => window.workpack.deleteOutputVersion({ outputId: input.outputId, versionId: input.versionId }), '已删除附件')
+  if (!window.confirm(`${promptText}\n\n注意：项目 .workpack 中的 Git 历史会保留，删除不等于安全擦除。`)) return
+  await run(() => window.workpack.deleteOutputVersion({ outputId: input.outputId, versionId: input.versionId }), '已删除产出记录')
 }
 async function deleteOutputFromLibrary(row: OutputLibraryRow) {
   const output = snapshot.value.outputs.find(entry => entry.id === row.id)
@@ -926,8 +932,11 @@ function upsertEditSession(session: EditSession) {
 }
 
 function openTemplateEditModal(template: Template) {
-  const firstAsset = template.assets.find(asset => asset.exists)
-  if (!firstAsset) { showToast('请先导入模板文件。', 'error'); return }
+  const firstAsset = template.assets.find(asset => asset.exists && isSupportedDocumentName(asset.name))
+  if (!firstAsset) {
+    showToast(template.assets.some(asset => asset.exists) ? '此文件类型请在项目文件夹中确认后手动打开。' : '请先导入模板文件。', 'error')
+    return
+  }
   const projects = templateEditProjects.value
   if (!projects.length) { showToast('请先在项目中创建事项，再新建草稿。', 'error'); return }
   clearToast()
@@ -935,6 +944,7 @@ function openTemplateEditModal(template: Template) {
   const preferredAvailable = availableEditors.value.some(editor => editor.id === editorPreference.value.preferredEditorId)
   Object.assign(templateEditForm, {
     templateId: template.id,
+    assetId: firstAsset.id,
     templateName: template.name,
     projectId: project.id,
     eventId: project.events[0]?.id ?? '',
@@ -959,6 +969,7 @@ async function submitTemplateEditModal() {
     () => window.workpack.startTemplateEdit({
       eventId: templateEditForm.eventId,
       templateId: templateEditForm.templateId,
+      assetId: templateEditForm.assetId,
       editorId: templateEditForm.editorId,
       fileName: templateEditForm.fileName.trim() || undefined
     }),
@@ -983,6 +994,8 @@ async function startOutputEdit(outputId: string, editorId?: string, versionId?: 
   return session
 }
 async function editOutputNewVersion(row: OutputLibraryRow) {
+  const state = outputLibraryActionState(row)
+  if (!state.canEdit) { showToast(state.warning || '当前产出不可编辑。', 'error'); return }
   const session = await startOutputEdit(row.id)
   if (!session || typeof session !== 'object') return
   const project = snapshot.value.projects.find(item => item.id === row.projectId)
@@ -1173,7 +1186,7 @@ onBeforeUnmount(() => {
             <template v-if="libraryTab === 'templates'">
             <div class="library-note"><UiIcon name="info" /><span>待办清单由各事项单独管理。</span></div>
             <div class="filter-bar library-filters"><label class="filter-search"><UiIcon name="search" /><input v-model="librarySearch" type="search" aria-label="搜索文件模板" placeholder="搜索文件模板"></label><div class="category-filters" role="group" aria-label="文件分类"><button :class="{ active: libraryCategory === null }" :aria-pressed="libraryCategory === null" @click="libraryCategory = null">全部 {{ snapshot.templates.length }}</button><button :class="{ active: libraryCategory === '' }" :aria-pressed="libraryCategory === ''" @click="libraryCategory = ''">未分类 {{ snapshot.templates.filter(file => !file.categoryId).length }}</button><button v-for="category in snapshot.categories" :key="category.id" :aria-pressed="libraryCategory === category.id" :class="{ active: libraryCategory === category.id }" @click="libraryCategory = category.id">{{ category.name }} {{ snapshot.templates.filter(file => file.categoryId === category.id).length }}</button></div><ActionMenu v-if="selectedCategory" label="分类操作"><button @click="openCategoryModal(selectedCategory)">重命名</button><button class="danger" @click="deleteCategory(selectedCategory!)">删除分类</button></ActionMenu></div>
-            <div v-fade-on-change="libraryCategory" class="table-wrap"><table class="library-table"><thead><tr><th>模板名称</th><th>分类</th><th>模板文件</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="file in filteredLibrary" :key="file.id" :data-flip-key="file.id"><td><div class="library-name"><span class="file-tile"><UiIcon name="file" /></span><button class="title-button" :title="file.purpose || file.name" @click="openTemplateModal(file)">{{ file.name }}</button></div></td><td><span class="tag neutral">{{ categoryName(file.categoryId) }}</span></td><td><span v-for="asset in file.assets" :key="asset.id" class="library-asset" :title="asset.path"><UiIcon name="file" />{{ asset.name }}</span><span v-if="!file.assets.length" class="muted">未导入</span></td><td><span class="availability" :class="{ ok: templateStatus(file) === '可用', warning: templateStatus(file) === '失效' }"><i></i>{{ templateStatus(file) }}</span></td><td><div class="inline-actions"><button class="button secondary small" :disabled="busy || !file.assets.length || file.assets.some(asset => !asset.exists)" @click="exportTemplate(file)">导出</button><ActionMenu :label="`${file.name}操作`" :disabled="busy"><button @click="openTemplateModal(file)"><UiIcon name="edit" />编辑模板</button><button @click="importTemplateAssets(file)"><UiIcon name="upload" />导入模板</button><button v-if="file.assets.some(asset => asset.exists)" @click="openTemplateEditModal(file)"><UiIcon name="edit" />用模板新建草稿</button><button v-for="asset in file.assets" :key="asset.id" @click="removeTemplateAsset(asset.id)"><UiIcon name="file" />{{ file.assets.length > 1 ? `移除 ${asset.name}` : '移除模板文件' }}</button><hr><button class="danger" @click="deleteTemplate(file)">删除模板</button></ActionMenu></div></td></tr></tbody></table></div>
+            <div v-fade-on-change="libraryCategory" class="table-wrap"><table class="library-table"><thead><tr><th>模板名称</th><th>分类</th><th>模板文件</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="file in filteredLibrary" :key="file.id" :data-flip-key="file.id"><td><div class="library-name"><span class="file-tile"><UiIcon name="file" /></span><button class="title-button" :title="file.purpose || file.name" @click="openTemplateModal(file)">{{ file.name }}</button></div></td><td><span class="tag neutral">{{ categoryName(file.categoryId) }}</span></td><td><span v-for="asset in file.assets" :key="asset.id" class="library-asset" :title="asset.path"><UiIcon name="file" />{{ asset.name }}</span><span v-if="!file.assets.length" class="muted">未导入</span></td><td><span class="availability" :class="{ ok: templateStatus(file) === '可用', warning: templateStatus(file) === '失效' }"><i></i>{{ templateStatus(file) }}</span></td><td><div class="inline-actions"><button class="button secondary small" :disabled="busy || !file.assets.length || file.assets.some(asset => !asset.exists)" @click="exportTemplate(file)">导出</button><ActionMenu :label="`${file.name}操作`" :disabled="busy"><button @click="openTemplateModal(file)"><UiIcon name="edit" />编辑模板</button><button @click="importTemplateAssets(file)"><UiIcon name="upload" />导入模板</button><button v-if="file.assets.some(asset => asset.exists)" :disabled="!file.assets.some(asset => asset.exists && isSupportedDocumentName(asset.name))" :title="file.assets.some(asset => asset.exists && isSupportedDocumentName(asset.name)) ? '创建并打开草稿' : '不支持的文件类型请在项目文件夹中编辑'" @click="openTemplateEditModal(file)"><UiIcon name="edit" />用模板新建草稿</button><button v-for="asset in file.assets" :key="asset.id" @click="removeTemplateAsset(asset.id)"><UiIcon name="file" />{{ file.assets.length > 1 ? `移除 ${asset.name}` : '移除模板文件' }}</button><hr><button class="danger" @click="deleteTemplate(file)">删除模板</button></ActionMenu></div></td></tr></tbody></table></div>
             <div v-if="!filteredLibrary.length" class="empty"><UiIcon name="library" class="empty-icon" /><h3>{{ snapshot.templates.length ? '没有符合条件的模板' : '文件库还没有文件' }}</h3><button v-if="librarySearch || libraryCategory !== null" class="button secondary" @click="librarySearch = ''; libraryCategory = null">清除筛选</button></div><div class="list-footer">共 {{ filteredLibrary.length }} 个模板</div>
             </template>
             </div>

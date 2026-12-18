@@ -2,29 +2,29 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type {
-  CommitEditSessionInput,
-  DeleteOutputVersionInput,
-  EditSession,
-  ReopenEditSessionInput,
-  StartAttachmentEditInput,
-  StartOutputEditInput,
-  StartTemplateEditInput
+import {
+  isSupportedDocumentName,
+  type CommitEditSessionInput,
+  type DeleteOutputVersionInput,
+  type EditSession,
+  type ReopenEditSessionInput,
+  type StartAttachmentEditInput,
+  type StartOutputEditInput,
+  type StartTemplateEditInput
 } from '../shared/model'
 import { OutputHistory, developmentGit } from './output-history'
 import type { ManagedGit } from './git-output-store'
 import { EditorDetector } from './editor-detector'
 import { fileDigest } from './file-digest'
 import { fileFingerprint, inside, isSameOrInside, safeFileName, type OutputFileTarget, type WorkPackService } from './service'
+import { extraDraftFiles, isEditorLockFileName } from './draft-files'
+
+export { isEditorLockFileName } from './draft-files'
 
 const WATCH_DEBOUNCE_MS = 600
 const DIGEST_RETRY_COUNT = 3
 const DIGEST_RETRY_DELAY_MS = 150
 const BUSY_ERROR_CODES = new Set(['EBUSY', 'EACCES', 'EPERM'])
-
-export function isEditorLockFileName(entryName: string): boolean {
-  return /^(?:~\$|\.~|\.~lock\.)/i.test(entryName)
-}
 
 function isBusyError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | undefined)?.code
@@ -53,38 +53,6 @@ function directoryHasLockFile(directory: string): boolean {
     return false
   }
   return walk(directory)
-}
-
-/**
- * Recursively lists non-lock, non-temp regular files inside `directory` other than `trackedName`,
- * using forward-slash relative paths (e.g. `最终稿/最新合同.docx`) so Save-As copies inside
- * nested subfolders are detected and never silently deleted.
- */
-function extraDraftFiles(directory: string, trackedName: string): string[] {
-  const found: string[] = []
-  const walk = (currentDir: string, prefix: string) => {
-    let entries: string[]
-    try { entries = fs.readdirSync(currentDir) } catch { return }
-    for (const entry of entries) {
-      const fullPath = path.join(currentDir, entry)
-      let stat: fs.Stats
-      try { stat = fs.lstatSync(fullPath) } catch { continue }
-      if (stat.isSymbolicLink()) continue
-      const relative = prefix ? `${prefix}/${entry}` : entry
-      if (stat.isDirectory()) {
-        walk(fullPath, relative)
-      } else if (
-        stat.isFile() &&
-        relative !== trackedName &&
-        !isEditorLockFileName(entry) &&
-        !/\.tmp$/i.test(entry)
-      ) {
-        found.push(relative)
-      }
-    }
-  }
-  walk(directory, '')
-  return found.sort((a, b) => a.localeCompare(b, 'zh-CN'))
 }
 
 function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
@@ -581,6 +549,7 @@ export class EditSessionManager {
     const chosenFile = inside(resolved.sessionDir, chosenRelative.replaceAll('\\', '/').replaceAll('/', path.sep), '草稿')
     const chosenBaseName = path.basename(chosenFile)
     if (isEditorLockFileName(chosenBaseName)) throw new Error('稿件文件名无效。请重新选择。')
+    if (!isSupportedDocumentName(chosenBaseName)) throw new Error('请在项目文件夹中核对并打开此文件。')
     if (!filePresent(chosenFile)) throw new Error(`找不到稿件 ${chosenRelative}。请重新选择。`)
     if (await isFileWriteLocked(chosenFile)) {
       throw new Error('所选稿件占用中。请在编辑器中保存并关闭稿件，再保存到项目。')

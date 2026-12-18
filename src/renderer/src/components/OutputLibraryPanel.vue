@@ -7,6 +7,7 @@ import {
   defaultOutputLibraryFilters,
   filterOutputLibrary,
   outputEventOptions,
+  outputLibraryActionState,
   type OutputLibraryFilters,
   type OutputLibraryRow
 } from '../output-library'
@@ -67,16 +68,16 @@ function clearFilters() {
       <thead><tr><th scope="col">产出名称</th><th scope="col">项目</th><th scope="col">客户</th><th scope="col">事项</th><th scope="col">当前版本</th><th scope="col">操作</th></tr></thead>
       <tbody>
         <tr v-for="row in visibleRows" :key="row.id">
-          <td><div class="library-name"><span class="file-tile"><UiIcon name="file" /></span><button type="button" class="title-button" title="打开只读副本" :disabled="busy" @click="emit('open', row.id)">{{ row.name }}</button></div></td>
+          <td><div class="library-name"><span class="file-tile"><UiIcon name="file" /></span><button type="button" class="title-button" title="打开只读副本" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)">{{ row.name }}</button></div><span v-if="outputLibraryActionState(row).warning" class="file-warning">{{ outputLibraryActionState(row).warning }}</span></td>
           <td><span class="project-title"><UiIcon name="cube" class="project-mark" />{{ row.projectName }}</span></td>
           <td>{{ row.customer || '—' }}</td>
           <td>{{ row.eventName }}</td>
-          <td><span class="tag green">{{ formatOutputVersion(row.currentVersion, row.currentVersionLabel) }}</span></td>
+          <td><span class="tag" :class="outputLibraryActionState(row).canEdit ? 'green' : 'orange'">{{ formatOutputVersion(row.currentVersion, row.currentVersionLabel) }}</span></td>
           <td>
             <div class="inline-actions">
-              <button type="button" class="button secondary small" title="打开只读副本" :disabled="busy" @click="emit('open', row.id)">只读打开</button>
+              <button type="button" class="button secondary small" title="打开只读副本" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)">只读打开</button>
               <ActionMenu :label="`${row.name}操作`" :disabled="busy">
-                <button @click="emit('editNewVersion', row)"><UiIcon name="edit" />编辑新版本</button>
+                <button :disabled="busy || !outputLibraryActionState(row).canEdit" :title="outputLibraryActionState(row).warning || '基于当前版本编辑新版本'" @click="emit('editNewVersion', row)"><UiIcon name="edit" />编辑新版本</button>
                 <button @click="emit('locate', row)"><UiIcon name="event" />查看事项</button>
                 <template v-if="row.canDelete">
                   <hr>

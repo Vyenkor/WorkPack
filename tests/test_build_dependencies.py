@@ -1,4 +1,4 @@
-"""Exercise the builder APIs affected by the minimatch security override."""
+"""Exercise packaging APIs affected by builder dependency upgrades."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,19 +15,18 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { createRequire } = require('node:module')
-const { FileMatcher } = require('app-builder-lib/out/fileMatcher')
-const builder = createRequire(require.resolve('app-builder-lib'))
-const universal = createRequire(builder.resolve('@electron/universal'))
-for (const load of [builder, universal]) {
-  const { minimatch } = load('minimatch')
-  assert.equal(minimatch('目录/模板.txt', '*.txt', { matchBase: true }), true)
-  assert.equal(minimatch('目录/模板.exe', '*.txt', { matchBase: true }), false)
-}
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-builder-'))
 ;(async () => {
   try {
-    const matcher = new FileMatcher(root, root, value => value, require('./package.json').build.files)
+    const [{ FileMatcher }, { minimatch }, asar] = await Promise.all([
+      import('app-builder-lib/internal'),
+      import('minimatch'),
+      import('@electron/asar')
+    ])
+    assert.equal(minimatch('目录/模板.txt', '*.txt', { matchBase: true }), true)
+    assert.equal(minimatch('目录/模板.exe', '*.txt', { matchBase: true }), false)
+    const patterns = require('./package.json').build.fileOptions.files
+    const matcher = new FileMatcher(root, root, value => value, patterns)
     const filter = matcher.createFilter()
     const file = { isDirectory: () => false }
     assert.equal(filter(path.join(root, 'out/renderer/index.html'), file), true)
@@ -38,7 +37,6 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-builder-'))
     const source = path.join(root, 'input')
     fs.mkdirSync(source)
     fs.writeFileSync(path.join(source, '中文.txt'), 'file content')
-    const asar = builder('@electron/asar')
     const archive = path.join(root, 'test.asar')
     await asar.createPackage(source, archive)
     assert.equal(asar.extractFile(archive, '中文.txt').toString(), 'file content')

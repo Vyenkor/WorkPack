@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref } from 'vue'
-import { formatOutputVersion, type DetectedEditor, type EditSession, type Item, type OutputVersion, type ProjectOutput, type ResolveOutputVersionInput, type Template } from '../../../shared/model'
+import { formatOutputVersion, isSupportedDocumentName, type DetectedEditor, type EditSession, type Item, type OutputVersion, type ProjectOutput, type ResolveOutputVersionInput, type Template } from '../../../shared/model'
 import { canDeleteOutputVersion } from '../output-library'
 import UiIcon from './UiIcon.vue'
 import ActionMenu from './ActionMenu.vue'
@@ -271,7 +271,12 @@ function attachmentGroups(item: Item) {
   ].filter(group => group.visible)
 }
 
+function canOpenRow(row: ChecklistFileRow) {
+  return row.exists && !row.contentMismatch && isSupportedDocumentName(row.name)
+}
+
 function openRow(row: ChecklistFileRow) {
+  if (props.busy || !canOpenRow(row)) return
   if (row.info) {
     if (row.info.hasVersionRecord) emit('openOutputVersion', row.info.version.id)
     else emit('openOutput', row.info.output.id)
@@ -303,11 +308,11 @@ function editOutputLabel(row: ChecklistFileRow, editorNameText?: string) {
 }
 
 function canEditOutput(row: ChecklistFileRow) {
-  return Boolean(row.exists && !row.contentMismatch && row.info && (row.info.hasVersionRecord || row.info.output.exists))
+  return Boolean(canOpenRow(row) && row.info && !row.info.version.archiveMissing && (row.info.hasVersionRecord || row.info.output.exists))
 }
 
 function canEditAttachment(row: ChecklistFileRow) {
-  return Boolean(row.file && row.exists && !row.info)
+  return Boolean(canOpenRow(row) && row.file && !row.info)
 }
 
 function canRelocateRow(row: ChecklistFileRow, itemId: string) {
@@ -318,7 +323,7 @@ function canRelocateRow(row: ChecklistFileRow, itemId: string) {
 
 function canExport(row: ChecklistFileRow) {
   const info = row.info
-  if (!info?.hasVersionRecord || info.version.status !== 'confirmed' || info.version.archiveMissing) return false
+  if (!isSupportedDocumentName(row.name) || !info?.hasVersionRecord || info.version.status !== 'confirmed' || info.version.archiveMissing) return false
   return (info.isCurrent && info.version.archived) || (row.exists && !row.contentMismatch)
 }
 
@@ -359,6 +364,7 @@ function hasRowMenu(row: ChecklistFileRow, itemId: string) {
 }
 
 function attachmentTitle(row: ChecklistFileRow) {
+  if (!isSupportedDocumentName(row.name)) return '此文件类型请在项目文件夹中确认后手动打开'
   if (row.info) {
     return row.contentMismatch
       ? '文件内容与已登记记录不一致，请重新定位原件'
@@ -497,7 +503,7 @@ function toggle(id: string, event: Event) {
                   <select v-model="selectedFiles[session.id]" aria-label="选择要保存的稿件">
                     <option value="">请选择要保存的稿件…</option>
                     <option v-if="session.fileExists" :value="session.fileName">{{ session.fileName }}（当前草稿）</option>
-                    <option v-for="extra in session.extraFiles" :key="extra" :value="extra">{{ extra }}（另存件）</option>
+                    <option v-for="extra in session.extraFiles" :key="extra" :value="extra" :disabled="!isSupportedDocumentName(extra)">{{ extra }}（{{ isSupportedDocumentName(extra) ? '另存件' : '请在项目文件夹中处理' }}）</option>
                   </select>
                 </label>
               </div>
@@ -518,7 +524,8 @@ function toggle(id: string, event: Event) {
                 <UiIcon name="file" />
                 <span class="attachment-name">{{ asset.name }}</span>
                 <span v-if="!asset.exists" class="file-warning">文件失效</span>
-                <button v-if="asset.exists" type="button" class="button secondary small" :disabled="busy" @click="emit('startTemplateEdit', item.id, undefined, asset.id)"><UiIcon name="edit" />用模板编辑</button>
+                <span v-else-if="!isSupportedDocumentName(asset.name)" class="file-warning">请在项目文件夹中编辑</span>
+                <button v-if="asset.exists" type="button" class="button secondary small" :disabled="busy || !isSupportedDocumentName(asset.name)" :title="isSupportedDocumentName(asset.name) ? '使用此模板创建草稿' : '此文件类型请在项目文件夹中确认后手动打开'" @click="emit('startTemplateEdit', item.id, undefined, asset.id)"><UiIcon name="edit" />用模板编辑</button>
               </div>
               <span v-if="!itemTemplate(item)?.assets.length" class="muted">未导入模板文件</span>
             </div>
@@ -578,7 +585,7 @@ function toggle(id: string, event: Event) {
             <div class="document-attachments">
               <div v-for="row in group.rows" :key="row.key" class="document-attachment">
                 <UiIcon name="file" />
-                <button class="attachment-name" :title="attachmentTitle(row)" :disabled="busy || !row.exists" @click="openRow(row)">{{ row.name }}</button>
+                <button class="attachment-name" :title="attachmentTitle(row)" :disabled="busy || !canOpenRow(row)" @click="openRow(row)">{{ row.name }}</button>
                 <input
                   v-if="row.info?.hasVersionRecord && editingVersionId === row.info.version.id"
                   ref="versionInputRef"
@@ -606,8 +613,9 @@ function toggle(id: string, event: Event) {
                 <span v-if="row.info?.version.archiveMissing" class="file-warning">请恢复项目版本库</span>
                 <span v-else-if="!row.exists" class="file-warning">文件失效</span>
                 <span v-else-if="row.contentMismatch" class="file-warning">内容不一致</span>
+                <span v-else-if="!isSupportedDocumentName(row.name)" class="file-warning">请在项目文件夹中打开</span>
                 <button v-if="(!row.exists || row.contentMismatch) && canRelocateRow(row, item.id)" class="link" :disabled="busy" @click="relocateRow(row)">重新定位</button>
-                <button v-else-if="row.exists" class="button secondary small" :disabled="busy" :title="attachmentTitle(row)" @click="openRow(row)">只读打开</button>
+                <button v-else-if="row.exists" class="button secondary small" :disabled="busy || !canOpenRow(row)" :title="attachmentTitle(row)" @click="openRow(row)">只读打开</button>
                 <ActionMenu v-if="hasRowMenu(row, item.id)" :label="row.file ? `${row.name}附件操作` : `${row.name}版本操作`" :disabled="busy">
                   <template v-if="canEditOutput(row)">
                     <button @click="startOutputEditForRow(row)"><UiIcon name="edit" />{{ editOutputLabel(row) }}</button>

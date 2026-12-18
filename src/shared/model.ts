@@ -133,8 +133,9 @@ export type CompletionFilter = 'all' | 'open' | 'done'
 export interface PendingFilterQuery { keyword: string; projectId: string; eventId: string; customer: string; owner: string; status: CompletionFilter }
 /** Uses the same gaps as the pending page; the rounded percentage is for display only. */
 export function projectComplete(project: Project) {
-  const items = project.events.flatMap(event => event.items)
-  return items.length > 0 && items.every(item => gaps(item).length === 0)
+  return project.events.length > 0 && project.events.every(event =>
+    event.items.length > 0 && event.items.every(item => gaps(item).length === 0)
+  )
 }
 export function matchesCompletionFilter(complete: boolean, status: CompletionFilter) {
   if (status === 'all') return true
@@ -234,4 +235,7 @@ export function serializeEditorPreference(preference: EditorPreference) {
 }
 export function isWordDocumentName(fileName: string) {
   return /\.(docx?|rtf|odt|wps)$/i.test(fileName.trim())
+}
+export function isSupportedDocumentName(fileName: string) {
+  return /\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z|rtf|odt|wps)$/i.test(fileName.trim())
 }

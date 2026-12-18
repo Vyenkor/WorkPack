@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { WorkPackService } from '../src/main/service'
-import { defaultOutputLibraryFilters, filterOutputLibrary, outputEventOptions, type OutputLibraryRow } from '../src/renderer/src/output-library'
+import { defaultOutputLibraryFilters, filterOutputLibrary, outputEventOptions, outputLibraryActionState, type OutputLibraryRow } from '../src/renderer/src/output-library'
 import { recentActivity, summarizePending } from '../src/renderer/src/workbench'
 import { gaps, progress, type Project } from '../src/shared/model'
 
@@ -180,7 +180,8 @@ describe('file library and event checklists', () => {
 describe('output file library', () => {
   const first: OutputLibraryRow = {
     id: 'one', name: '签收单', projectId: 'alpha', projectName: '项目甲', customer: ' 客户甲 ',
-    eventId: 'alpha-delivery', eventName: '交付', currentVersion: 2
+    eventId: 'alpha-delivery', eventName: '交付', currentVersion: 2,
+    exists: true, contentMismatch: false, archiveMissing: false, supported: true
   }
   const outputs: OutputLibraryRow[] = [
     first,
@@ -188,6 +189,14 @@ describe('output file library', () => {
     { ...first, id: 'three', projectId: 'beta', projectName: '项目乙', eventId: 'beta-delivery' },
     { ...first, id: 'four', projectId: 'gamma', projectName: '项目丙', customer: '客户丙', eventId: 'gamma-delivery' }
   ]
+
+  it('disables open and edit actions when the file or its history is unusable', () => {
+    expect(outputLibraryActionState(first)).toEqual({ canOpen: true, canEdit: true, warning: '' })
+    expect(outputLibraryActionState({ ...first, exists: false })).toMatchObject({ canOpen: false, canEdit: false })
+    expect(outputLibraryActionState({ ...first, contentMismatch: true })).toMatchObject({ canOpen: false, canEdit: false })
+    expect(outputLibraryActionState({ ...first, archiveMissing: true })).toMatchObject({ canOpen: true, canEdit: false })
+    expect(outputLibraryActionState({ ...first, supported: false })).toMatchObject({ canOpen: false, canEdit: false })
+  })
 
   it('combines the project, customer and matter filters', () => {
     const filters = defaultOutputLibraryFilters()

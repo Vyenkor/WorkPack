@@ -263,8 +263,7 @@ small { font-size: var(--font-body-sm); }
 .detail-title-row { margin: 0; }
 .project-identity, .project-metadata { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: var(--spacing-sm); overflow-wrap: anywhere; }
 .project-identity { column-gap: var(--spacing-lg); }
-.project-heading { display: flex; align-items: center; gap: var(--spacing-xs); min-width: 0; }
-.project-heading .project-mark { width: 22px; height: 22px; }
+.project-heading { min-width: 0; }
 .project-folder { font-size: var(--font-body-sm); white-space: nowrap; }
 .project-metadata { font-size: var(--font-body-sm); }
 .owner-avatar { display: grid; place-items: center; border-radius: 50%; background: var(--color-primary-soft); width: 32px; height: 32px; }

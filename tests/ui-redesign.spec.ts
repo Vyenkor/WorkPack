@@ -80,7 +80,7 @@ test('Linear light empty pages, six dialogs and minimum desktop window', async (
     return rect.top + rect.height / 2
   })
   expect(Math.abs(await centerY('.project-heading') - await centerY('.owner-avatar'))).toBeLessThan(1)
-  await expect(page.locator('.project-heading [data-icon="cube"]')).toBeVisible()
+  await expect(page.locator('.project-heading svg')).toHaveCount(0)
   await expect(page.locator('.project-heading button')).toHaveCount(0)
   await expect(page.locator('.breadcrumb > [data-icon="cube"]')).toBeVisible()
   await expect(page.getByRole('button', { name: '打开项目文件夹', exact: true }).locator('[data-icon="project"]')).toBeVisible()

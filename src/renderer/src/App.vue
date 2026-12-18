@@ -1172,7 +1172,7 @@ onBeforeUnmount(() => {
             <div class="detail-heading">
               <div class="page-heading detail-title-row">
                 <div class="project-identity">
-                  <h1 class="project-heading"><UiIcon name="cube" class="project-mark" /><span>{{ activeProject.name }}</span></h1>
+                  <h1 class="project-heading">{{ activeProject.name }}</h1>
                   <div class="project-metadata">
                     <span class="owner-avatar">{{ activeProject.owner.slice(0, 1) }}</span>
                     <span>负责人 {{ activeProject.owner }}</span>

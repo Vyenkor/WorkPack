@@ -7,6 +7,7 @@ import MotionNumber from './components/MotionNumber.vue'
 import NavIcon from './components/NavIcon.vue'
 import OutputLibraryPanel from './components/OutputLibraryPanel.vue'
 import UiIcon from './components/UiIcon.vue'
+import Workbench from './components/Workbench.vue'
 import workpackLogo from './assets/workpack-logo.png'
 import polyformLogo from './assets/polyform-logo.png'
 import { canDeleteOutputVersion, defaultOutputLibraryFilters, outputEventOptions, type OutputLibraryRow } from './output-library'
@@ -247,9 +248,17 @@ function searchShortcut(event: KeyboardEvent) {
 
 const projectFilter = reactive({ keyword: '', status: 'all' as CompletionFilter })
 const pendingFilter = reactive<PendingFilterQuery>(defaultPendingFilter())
+// A workbench shortcut has its own filters so it never overwrites the saved view.
+const shortcut = ref<{ label: string; filter: PendingFilterQuery } | null>(null)
+const visibleFilter = computed(() => shortcut.value?.filter ?? pendingFilter)
+function openPendingGroup(label: string) {
+  shortcut.value = { label, filter: defaultPendingFilter() }
+  go('pending')
+}
+watch(view, next => { if (next !== 'pending') shortcut.value = null })
 const pendingGroupBy = ref<PendingGroupBy>('project')
 const pendingTable = ref<HTMLElement | null>(null)
-const pendingListKey = computed(() => [pendingFilter.status, pendingFilter.projectId, pendingFilter.eventId, pendingFilter.customer, pendingFilter.owner].join('\n'))
+const pendingListKey = computed(() => [visibleFilter.value.status, visibleFilter.value.projectId, visibleFilter.value.eventId, visibleFilter.value.customer, visibleFilter.value.owner].join('\n'))
 function setPendingGroupBy(groupBy: PendingGroupBy) {
   if (groupBy !== pendingGroupBy.value) void flipRows(pendingTable.value, () => { pendingGroupBy.value = groupBy })
 }
@@ -383,7 +392,6 @@ function toggleSidebar() {
 const allEvents = computed(() => snapshot.value.projects.flatMap(project => project.events.map(event => ({ project, event }))))
 const itemRows = computed(() => allEvents.value.flatMap(({ project, event }) => event.items.map(item => ({ project, event, item, gaps: gaps(item) }))))
 const navPending = computed(() => itemRows.value.filter(row => row.gaps.length).length)
-const homeProjects = computed(() => snapshot.value.projects.map(project => ({ project, summary: projectProgress(project) })))
 const filteredProjects = computed(() => {
   const keyword = projectFilter.keyword.trim().toLowerCase()
   return snapshot.value.projects.filter(project => {
@@ -400,24 +408,29 @@ function withSelected(options: string[], selected: string) {
 }
 const pendingProjectOptions = computed(() => {
   const names = new Map(itemRows.value.map(row => [row.project.id, row.project.name]))
-  if (pendingFilter.projectId && !names.has(pendingFilter.projectId)) {
-    const project = snapshot.value.projects.find(item => item.id === pendingFilter.projectId)
+  if (visibleFilter.value.projectId && !names.has(visibleFilter.value.projectId)) {
+    const project = snapshot.value.projects.find(item => item.id === visibleFilter.value.projectId)
     if (project) names.set(project.id, project.name)
   }
   return [...names.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
 })
-const pendingEventOptions = computed(() => outputEventOptions(snapshot.value.projects, pendingFilter))
+const pendingEventOptions = computed(() => outputEventOptions(snapshot.value.projects, visibleFilter.value))
 watch(pendingEventOptions, options => {
-  if (pendingFilter.eventId && !options.some(option => option.id === pendingFilter.eventId)) pendingFilter.eventId = ''
+  if (visibleFilter.value.eventId && !options.some(option => option.id === visibleFilter.value.eventId)) visibleFilter.value.eventId = ''
 })
-const pendingCustomerOptions = computed(() => withSelected(sortedUnique(itemRows.value.map(row => row.project.customer)), pendingFilter.customer))
-const pendingOwnerOptions = computed(() => withSelected(sortedUnique(itemRows.value.map(row => row.event.owner)), pendingFilter.owner))
-const pendingFiltersActive = computed(() => Boolean(pendingFilter.keyword.trim() || pendingFilter.projectId || pendingFilter.eventId || pendingFilter.customer.trim() || pendingFilter.owner.trim() || pendingFilter.status !== defaultPendingFilter().status))
+const pendingCustomerOptions = computed(() => withSelected(sortedUnique(itemRows.value.map(row => row.project.customer)), visibleFilter.value.customer))
+const pendingOwnerOptions = computed(() => withSelected(sortedUnique(itemRows.value.map(row => row.event.owner)), visibleFilter.value.owner))
+const pendingFiltersActive = computed(() => Boolean(shortcut.value || visibleFilter.value.keyword.trim() || visibleFilter.value.projectId || visibleFilter.value.eventId || visibleFilter.value.customer.trim() || visibleFilter.value.owner.trim() || visibleFilter.value.status !== defaultPendingFilter().status))
 function clearPendingFilters() {
+  if (shortcut.value) { shortcut.value = null; return }
   Object.assign(pendingFilter, defaultPendingFilter())
 }
-const filteredPending = computed(() => itemRows.value.filter(row =>
-  matchesPendingQuery(row, pendingFilter)))
+const filteredPending = computed(() => {
+  const scope = shortcut.value
+  return itemRows.value.filter(row => scope
+    ? row.gaps.includes(scope.label) && matchesPendingQuery(row, scope.filter)
+    : matchesPendingQuery(row, pendingFilter))
+})
 const pendingGroups = computed(() => groupPendingRows(filteredPending.value, pendingGroupBy.value))
 const breadcrumbIcons = { home: 'inbox', projects: 'cube', project: 'cube', pending: 'clock', templates: 'library' } as const
 const showingOutputs = computed(() => view.value === 'templates' && libraryTab.value === 'outputs')
@@ -1122,29 +1135,8 @@ onBeforeUnmount(() => {
         <div v-else-if="errorMessage" class="error-state"><div class="empty-icon"><UiIcon name="error" /></div><h2>读取失败</h2><p>{{ errorMessage }}</p><button class="button primary" @click="refresh">重试</button></div>
 
         <template v-else>
-          <section v-if="view === 'home'" key="home" class="page-section home-page" aria-label="工作台">
-            <div class="page-heading">
-              <div class="title-with-count"><h2>项目进度</h2><span v-if="homeProjects.length" class="count-badge">{{ homeProjects.length }}</span></div>
-            </div>
-            <div v-if="homeProjects.length" class="home-projects">
-              <button v-for="{ project, summary } in homeProjects" :key="project.id" type="button"
-                class="home-project" :title="project.name" @click="openProject(project)">
-                <span class="progress-ring">
-                  <svg viewBox="0 0 100 100" aria-hidden="true" fill="none" stroke-width="8">
-                    <circle cx="50" cy="50" r="45" stroke="var(--color-status-na-soft)" />
-                    <circle v-if="summary.percent" class="progress-arc" cx="50" cy="50" r="45" pathLength="100"
-                      transform="rotate(-90 50 50)" stroke="var(--color-primary)" stroke-linecap="round"
-                      stroke-dasharray="100" :stroke-dashoffset="100 - summary.percent" />
-                  </svg>
-                  <strong><MotionNumber :value="summary.percent" />%</strong>
-                </span>
-                <strong class="home-project-name">{{ project.name }}</strong>
-                <small>{{ summary.total ? `已完成 ${summary.done} 项，共 ${summary.total} 项` : '暂无待办' }}</small>
-              </button>
-            </div>
-            <div v-else class="empty"><UiIcon name="cube" class="empty-icon" /><h3>暂无项目</h3></div>
-          </section>
-
+          <Workbench v-if="view === 'home'" key="home" :snapshot="snapshot" :rows="itemRows"
+            @project="openProject" @event="openEvent" @pending="openPendingGroup" />
           <section v-else-if="view === 'projects'" key="projects" class="page-section projects-page">
             <div class="page-heading"><h1>项目</h1><button class="button primary" @click="openProjectModal()"><UiIcon name="plus" />新建项目</button></div>
             <div class="filter-bar project-filters"><label class="filter-search"><UiIcon name="search" /><input v-model="projectFilter.keyword" type="search" aria-label="搜索项目" placeholder="搜索项目、客户或负责人"></label><div v-slide-indicator class="segmented" role="group" aria-label="项目完成状态"><button v-for="option in statusOptions" :key="option.value" :aria-pressed="projectFilter.status === option.value" :class="{ active: projectFilter.status === option.value }" @click="projectFilter.status = option.value">{{ option.value === 'open' ? '进行中' : option.label }}</button></div></div>
@@ -1163,9 +1155,9 @@ onBeforeUnmount(() => {
 
           <section v-else-if="view === 'pending'" key="pending" class="page-section pending-page">
             <div class="page-heading"><div class="title-with-count"><h1>待处理事项</h1><span>{{ filteredPending.length }} 项</span></div></div>
-            <div v-slide-indicator class="status-tabs" role="group" aria-label="完成状态"><button v-for="option in statusOptions" :key="option.value" :aria-pressed="pendingFilter.status === option.value" :class="{ active: pendingFilter.status === option.value }" @click="pendingFilter.status = option.value">{{ option.label }}</button></div>
-            <div class="filter-bar pending-filters"><label class="filter-search"><UiIcon name="search" /><input v-model="pendingFilter.keyword" type="search" aria-label="搜索待处理" placeholder="搜索项目、事项或文件"></label><select v-model="pendingFilter.projectId" aria-label="项目"><option value="">全部项目</option><option v-for="option in pendingProjectOptions" :key="option.id" :value="option.id">{{ option.name }}</option></select><select v-model="pendingFilter.eventId" aria-label="事项"><option value="">全部事项</option><option v-for="option in pendingEventOptions" :key="option.id" :value="option.id">{{ option.name }}</option></select><select v-model="pendingFilter.customer" aria-label="客户"><option value="">全部客户</option><option v-for="customer in pendingCustomerOptions" :key="customer" :value="customer">{{ customer }}</option></select><select v-model="pendingFilter.owner" aria-label="经办人" title="事项经办人"><option value="">全部经办人</option><option v-for="owner in pendingOwnerOptions" :key="owner" :value="owner">{{ owner }}</option></select></div>
-            <div class="list-tools"><span>共 {{ filteredPending.length }} 项</span><button v-if="pendingFiltersActive" class="link" @click="clearPendingFilters">清除</button><div class="group-control"><span>分组方式</span><div v-slide-indicator class="pending-group-by segmented" role="group" aria-label="分组"><button :aria-pressed="pendingGroupBy === 'project'" :class="{ active: pendingGroupBy === 'project' }" @click="setPendingGroupBy('project')">项目</button><button :aria-pressed="pendingGroupBy === 'event'" :class="{ active: pendingGroupBy === 'event' }" @click="setPendingGroupBy('event')">事项</button><button :aria-pressed="pendingGroupBy === 'owner'" :class="{ active: pendingGroupBy === 'owner' }" @click="setPendingGroupBy('owner')">经办人</button><button :aria-pressed="pendingGroupBy === 'none'" :class="{ active: pendingGroupBy === 'none' }" @click="setPendingGroupBy('none')">不分组</button></div></div></div>
+            <div v-if="!shortcut" v-slide-indicator class="status-tabs" role="group" aria-label="完成状态"><button v-for="option in statusOptions" :key="option.value" :aria-pressed="visibleFilter.status === option.value" :class="{ active: visibleFilter.status === option.value }" @click="visibleFilter.status = option.value">{{ option.label }}</button></div>
+            <div class="filter-bar pending-filters"><label class="filter-search"><UiIcon name="search" /><input v-model="visibleFilter.keyword" type="search" aria-label="搜索待处理" placeholder="搜索项目、事项或文件"></label><select v-model="visibleFilter.projectId" aria-label="项目"><option value="">全部项目</option><option v-for="option in pendingProjectOptions" :key="option.id" :value="option.id">{{ option.name }}</option></select><select v-model="visibleFilter.eventId" aria-label="事项"><option value="">全部事项</option><option v-for="option in pendingEventOptions" :key="option.id" :value="option.id">{{ option.name }}</option></select><select v-model="visibleFilter.customer" aria-label="客户"><option value="">全部客户</option><option v-for="customer in pendingCustomerOptions" :key="customer" :value="customer">{{ customer }}</option></select><select v-model="visibleFilter.owner" aria-label="经办人" title="事项经办人"><option value="">全部经办人</option><option v-for="owner in pendingOwnerOptions" :key="owner" :value="owner">{{ owner }}</option></select></div>
+            <div class="list-tools"><button v-if="shortcut" class="shortcut-filter" :aria-label="'取消筛选 ' + shortcut.label" @click="shortcut = null">{{ shortcut.label }}<UiIcon name="close" /></button><span>共 {{ filteredPending.length }} 项</span><button v-if="pendingFiltersActive && !shortcut" class="link" @click="clearPendingFilters">清除</button><div class="group-control"><span>分组方式</span><div v-slide-indicator class="pending-group-by segmented" role="group" aria-label="分组"><button :aria-pressed="pendingGroupBy === 'project'" :class="{ active: pendingGroupBy === 'project' }" @click="setPendingGroupBy('project')">项目</button><button :aria-pressed="pendingGroupBy === 'event'" :class="{ active: pendingGroupBy === 'event' }" @click="setPendingGroupBy('event')">事项</button><button :aria-pressed="pendingGroupBy === 'owner'" :class="{ active: pendingGroupBy === 'owner' }" @click="setPendingGroupBy('owner')">经办人</button><button :aria-pressed="pendingGroupBy === 'none'" :class="{ active: pendingGroupBy === 'none' }" @click="setPendingGroupBy('none')">不分组</button></div></div></div>
             <div ref="pendingTable" v-fade-on-change="pendingListKey" class="pending-table" tabindex="-1"><div v-if="!filteredPending.length" class="empty"><UiIcon name="clock" class="empty-icon" /><h3>{{ pendingFiltersActive ? '没有符合条件的待处理事项' : '暂无待处理事项' }}</h3><button v-if="itemRows.length && pendingFiltersActive" class="button secondary" @click="clearPendingFilters">清除筛选</button><button v-else class="button secondary accent" @click="go('projects')">查看项目<UiIcon name="arrow" /></button></div><template v-else><div class="pending-table-head"><span>文件</span><span>事项</span><span>项目</span><span>待办状态</span><span title="事项经办人">经办人</span></div><section v-for="group in pendingGroups" :key="`${pendingGroupBy}:${group.key}`" class="pending-group"><h2 v-if="pendingGroupBy !== 'none'" class="pending-group-head"><span>{{ group.label }}</span><span class="pending-group-count">{{ group.rows.length }} 项</span></h2><button v-for="row in group.rows" :key="row.item.id" :data-flip-key="row.item.id" class="pending-row" :title="row.event.name" @click="openEvent(row.project, row.event)"><span class="pending-file"><UiIcon name="file" /><strong>{{ row.item.name }}</strong></span><span class="pending-event"><UiIcon name="event" />{{ row.event.name }}</span><span class="project-title"><UiIcon name="cube" class="project-mark" /><strong>{{ row.project.name }}</strong></span><span class="pending-gaps"><span v-for="gap in row.gaps" :key="gap" class="tag orange">{{ gap }}</span><span v-if="!row.gaps.length" class="tag green">已完成</span></span><span>{{ row.event.owner || '未填写经办人' }}</span></button></section></template></div>
           </section>
 

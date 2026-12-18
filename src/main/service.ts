@@ -206,6 +206,22 @@ export class WorkPackService {
       CREATE TABLE IF NOT EXISTS event_templates (event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE, template_id TEXT NOT NULL, PRIMARY KEY(event_id, template_id));
       CREATE TABLE IF NOT EXISTS document_tasks (id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE, name TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS document_tasks_item ON document_tasks(item_id, position);
+      CREATE TABLE IF NOT EXISTS activity_times (
+        project_id TEXT UNIQUE REFERENCES projects(id) ON DELETE CASCADE,
+        event_id TEXT UNIQUE REFERENCES events(id) ON DELETE CASCADE,
+        task_id TEXT UNIQUE REFERENCES document_tasks(id) ON DELETE CASCADE,
+        recorded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      );
+      CREATE TRIGGER IF NOT EXISTS project_created AFTER INSERT ON projects BEGIN
+        INSERT INTO activity_times(project_id) VALUES (NEW.id);
+      END;
+      CREATE TRIGGER IF NOT EXISTS event_created AFTER INSERT ON events BEGIN
+        INSERT INTO activity_times(event_id) VALUES (NEW.id);
+      END;
+      CREATE TRIGGER IF NOT EXISTS task_completion AFTER UPDATE OF done ON document_tasks WHEN OLD.done <> NEW.done BEGIN
+        DELETE FROM activity_times WHERE task_id = NEW.id;
+        INSERT INTO activity_times(task_id) SELECT NEW.id WHERE NEW.done = 1;
+      END;
       CREATE INDEX IF NOT EXISTS assets_template ON assets(template_id);
       CREATE INDEX IF NOT EXISTS event_templates_template ON event_templates(template_id);
       CREATE TABLE IF NOT EXISTS pending_operations (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL);
@@ -547,16 +563,20 @@ export class WorkPackService {
     }) })) as Template[]
     const allEvents = groupBy(this.all('events'), 'project_id'), allItems = groupBy(this.all('items'), 'event_id'), attachments = groupBy(this.all('attachments'), 'item_id')
     const tasks = groupBy(this.all('document_tasks'), 'item_id')
+    // Older workspaces have no reliable creation dates. Only expose recorded actions.
+    const activity = new Map(this.db.prepare<[], { id: string; recorded_at: string }>(`
+      SELECT coalesce(project_id, event_id, task_id) AS id, recorded_at FROM activity_times ORDER BY rowid DESC LIMIT 50
+    `).all().map(row => [row.id, row.recorded_at] as const))
     const eventTemplates = groupBy(this.all('event_templates'), 'event_id')
     const projects = this.all('projects').map(p => {
       let folderExists = false
       try { this.root(p); folderExists = true } catch { /* A replaced directory is not the original project. */ }
       return {
-      id: p.id, name: p.name, customer: p.customer, contact: p.contact, owner: p.owner, note: p.note, folder: p.folder, folderExists,
+      id: p.id, createdAt: activity.get(p.id), name: p.name, customer: p.customer, contact: p.contact, owner: p.owner, note: p.note, folder: p.folder, folderExists,
       events: (allEvents.get(p.id) ?? []).map(e => ({
-        id: e.id, projectId: p.id, templateId: e.template_id, templateIds: (eventTemplates.get(e.id) ?? []).map(link => link.template_id), name: e.name, date: e.date, owner: e.owner,
+        id: e.id, createdAt: activity.get(e.id), projectId: p.id, templateId: e.template_id, templateIds: (eventTemplates.get(e.id) ?? []).map(link => link.template_id), name: e.name, date: e.date, owner: e.owner,
         items: (allItems.get(e.id) ?? []).map(i => ({
-          id: i.id, eventId: e.id, name: i.name, note: i.note, templateId: i.template_id ?? null, tasks: (tasks.get(i.id) ?? []).sort((a,b) => a.position - b.position).map(task => ({ id: task.id, itemId: i.id, name: task.name, done: Boolean(task.done), position: task.position })),
+          id: i.id, eventId: e.id, name: i.name, note: i.note, templateId: i.template_id ?? null, tasks: (tasks.get(i.id) ?? []).sort((a,b) => a.position - b.position).map(task => ({ id: task.id, completedAt: activity.get(task.id), itemId: i.id, name: task.name, done: Boolean(task.done), position: task.position })),
           attachments: (attachments.get(i.id) ?? []).map(a => {
             let exists = false
             try { exists = folderExists && present(inside(p.folder, a.path)) } catch { /* Invalid paths are shown as missing. */ }

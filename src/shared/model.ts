@@ -1,11 +1,11 @@
 export interface Asset { id: string; name: string; path: string; exists: boolean }
 export interface Template { id: string; name: string; purpose: string; categoryId: string | null; assets: Asset[] }
 export interface LibraryCategory { id: string; name: string }
-export interface DocumentTask { id: string; itemId: string; name: string; done: boolean; position: number }
+export interface DocumentTask { completedAt?: string; id: string; itemId: string; name: string; done: boolean; position: number }
 export interface Attachment extends Asset { itemId: string; createdAt: string }
 export interface Item { id: string; eventId: string; name: string; note: string; attachments: Attachment[]; tasks: DocumentTask[]; templateId: string | null }
-export interface BusinessEvent { id: string; projectId: string; templateId: string; templateIds: string[]; name: string; date: string; owner: string; items: Item[] }
-export interface Project { id: string; name: string; customer: string; contact: string; owner: string; note: string; folder: string; folderExists: boolean; events: BusinessEvent[] }
+export interface BusinessEvent { createdAt?: string; id: string; projectId: string; templateId: string; templateIds: string[]; name: string; date: string; owner: string; items: Item[] }
+export interface Project { createdAt?: string; id: string; name: string; customer: string; contact: string; owner: string; note: string; folder: string; folderExists: boolean; events: BusinessEvent[] }
 export type EditorKind = 'system' | 'word' | 'wps' | 'onlyoffice' | 'libreoffice' | 'custom'
 export interface DetectedEditor { id: string; kind: EditorKind; name: string; executablePath: string | null; available: boolean; source: 'system' | 'registry' | 'path' | 'custom' }
 export interface EditorPreference { preferredEditorId: string; customEditorPath: string }

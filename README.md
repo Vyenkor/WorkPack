@@ -11,7 +11,7 @@
 
 [下载 Windows x64 版](https://github.com/Vyenkor/WorkPack/releases/latest) · [更新日志](https://github.com/Vyenkor/WorkPack/releases) · [使用指南](docs/USAGE.md) · [开发指南](docs/DEVELOPMENT.md)
 
-![工作台用圆环展示每个项目的资料进度](docs/assets/workbench.png)
+![工作台展示项目进度、最近动态和待办概览](docs/assets/workbench.png)
 
 ## 从客户原稿或模板开始
 

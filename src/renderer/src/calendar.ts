@@ -68,7 +68,14 @@ export function calendarWeek(day: string) {
   return weekdays.map((_, index) => dateKey(calendarDate(year, month, date - leading + index)))
 }
 
-export function indexCalendar(projects: readonly Project[], today: string, projectId: string, onlyPending: boolean) {
+export interface CalendarIndex {
+  days: Map<string, CalendarEntry[]>
+  dates: string[]
+  // Built on the first search and owned by this index snapshot.
+  searchText?: Map<BusinessEvent | Project, string>
+}
+
+export function indexCalendar(projects: readonly Project[], today: string, projectId: string, onlyPending: boolean): CalendarIndex {
   const days = new Map<string, CalendarEntry[]>()
   function add(day: string, entry: CalendarEntry) {
     if (onlyPending && entry.complete) return
@@ -110,8 +117,19 @@ function searchTerms(query: string) {
 export function filterCalendarIndex(index: ReturnType<typeof indexCalendar>, query: string) {
   const terms = searchTerms(query)
   if (!terms.length) return index
+  const texts = index.searchText ??= new Map<BusinessEvent | Project, string>()
   function matches(entry: CalendarEntry) {
-    const text = [calendarContext(entry), ...(entry.event?.items ?? []).map(itemText)].join(' ')
+    const key = entry.event ?? entry.project
+    let text = texts.get(key)
+    if (text === undefined) {
+      const { project, event } = entry
+      const fields = [project.name, project.owner, project.customer, event?.name ?? '', event?.owner ?? '']
+      for (const item of event?.items ?? []) {
+        fields.push(item.name, ...item.tasks.map(task => task.name), ...item.attachments.map(file => file.name))
+      }
+      text = searchableText(fields)
+      texts.set(key, text)
+    }
     return terms.every(term => text.includes(term))
   }
   const days = new Map<string, CalendarEntry[]>()

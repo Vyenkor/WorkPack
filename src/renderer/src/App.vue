@@ -16,7 +16,7 @@ import DoneCheck from './components/DoneCheck.vue'
 import DraftInbox from './components/DraftInbox.vue'
 import GlobalSearch from './components/GlobalSearch.vue'
 import type { GlobalSearchResult } from '../../shared/global-search'
-import { draftRows } from './draft-inbox'
+import { canSaveDraftDirectly, draftRows } from './draft-inbox'
 import { matchesProjectMatter } from './project-matter-search'
 import MotionNumber from './components/MotionNumber.vue'
 import NavIcon from './components/NavIcon.vue'
@@ -1601,11 +1601,20 @@ async function draftInboxAction(action: 'reopen' | 'folder' | 'refresh', session
 }
 const savingSessionId = ref<string | null>(null)
 async function commitEditSession(sessionId: string, selectedFile?: string) {
-  if (busy.value) return
+  if (busy.value || savingSessionId.value) return false
   savingSessionId.value = sessionId
   try {
-    await run(() => window.workpack.commitEditSession({ sessionId, selectedFile, completePrepTask: true }), '已保存为项目产出')
+    const result = await run(() => window.workpack.commitEditSession({ sessionId, selectedFile, completePrepTask: true }), '已保存为项目产出')
+    return result !== false
   } finally { savingSessionId.value = null }
+}
+async function saveDraftFromInbox(sessionId: string) {
+  const session = snapshot.value.editSessions.find(entry => entry.id === sessionId)
+  if (!session || !canSaveDraftDirectly(session, snapshot.value.editSessions)) {
+    showToast('草稿状态已变化，请定位事项核对后保存。', 'error')
+    return false
+  }
+  return commitEditSession(sessionId)
 }
 async function discardEditSession(sessionId: string) {
   if (!window.confirm('放弃这份草稿？当前草稿将删除，另存件会保留。')) return
@@ -1777,7 +1786,7 @@ onBeforeUnmount(() => {
 
           <CalendarPage v-else-if="view === 'calendar'" ref="calendarPage" key="calendar" v-model="calendarView" :projects="snapshot.projects" :outputs="snapshot.outputs"
             :today="today" :busy="busy" :toggle-task="toggleTask" @project="openProject" @event="openEvent" @locate="locateCalendarItem" @add-item="addCalendarItem" @add-task="openTaskModal" @schedule="scheduleCalendarEvent" @reschedule="rescheduleCalendarEvent" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
-          <DraftInbox v-else-if="view === 'drafts'" :key="`drafts:${storageLocations.workspace}`" :projects="snapshot.projects" :sessions="snapshot.editSessions" :busy="busy" @locate="locateDraft" @action="draftInboxAction" />
+          <DraftInbox v-else-if="view === 'drafts'" :key="`drafts:${storageLocations.workspace}`" :projects="snapshot.projects" :sessions="snapshot.editSessions" :busy="busy" :save="saveDraftFromInbox" @locate="locateDraft" @action="draftInboxAction" />
           <RemovedRecords v-else-if="view === 'removed'" :key="`removed:${storageLocations.workspace}`" :entries="snapshot.removed ?? []" :busy="busy" @restore="restoreRecord" />
           <section v-else-if="view === 'templates'" key="templates" class="page-section library-page">
             <div class="page-heading"><h1>文件库</h1><div v-if="libraryTab === 'templates'" class="heading-actions"><button class="button secondary" @click="openCategoryModal()">新建分类</button><button class="button primary" @click="openTemplateModal()"><UiIcon name="plus" />添加文件模板</button></div></div>

@@ -197,13 +197,15 @@ export class EditSessionManager {
   private readonly debounceMs: number
   private readonly git: ManagedGit
   history: OutputHistory
+  private readonly confirmCurrent?: (version: number) => Promise<boolean>
 
   constructor(
     private service: WorkPackService,
     private readonly detector: EditorDetector,
     private readonly onChanged?: (session: EditSession) => void,
-    options: { debounceMs?: number; git?: ManagedGit } = {}
+    options: { debounceMs?: number; git?: ManagedGit; confirmCurrent?: (version: number) => Promise<boolean> } = {}
   ) {
+    this.confirmCurrent = options.confirmCurrent
     this.git = options.git ?? developmentGit()
     this.history = new OutputHistory(service, this.git)
     this.debounceMs = options.debounceMs ?? WATCH_DEBOUNCE_MS
@@ -305,6 +307,7 @@ export class EditSessionManager {
     sourceKind: 'template' | 'attachment' | 'output'
     sourceId: string
     outputId?: string | null
+    baseCurrentVersionId?: string
     sourceFile: string
     fileName: string
     editorId?: string
@@ -343,6 +346,7 @@ export class EditSessionManager {
         sourceKind: params.sourceKind,
         sourceId: params.sourceId,
         outputId: params.outputId ?? null,
+        baseCurrentVersionId: params.baseCurrentVersionId,
         fileName: safeName,
         draftPath: draftRelativePath,
         editorId: editor.id,
@@ -411,6 +415,7 @@ export class EditSessionManager {
       sourceKind: 'output',
       sourceId: resolved.outputId,
       outputId: resolved.outputId,
+      baseCurrentVersionId: resolved.currentVersionId,
       sourceFile: resolved.sourceFile,
       fileName: resolved.originalFileName,
       editorId: input.editorId,
@@ -577,6 +582,7 @@ export class EditSessionManager {
       await this.history.save(stagedFile, {
         draft: { file: chosenFile, fingerprint },
         sessionId: latest.id, itemId: latest.itemId, projectId: latest.projectId, outputId: latest.outputId,
+        confirmCurrent: this.confirmCurrent,
         completePrepTask: input.completePrepTask ?? true,
         sha256: stagedSha256
       })

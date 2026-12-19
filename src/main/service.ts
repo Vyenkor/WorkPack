@@ -293,7 +293,7 @@ export class WorkPackService {
       CREATE INDEX IF NOT EXISTS output_versions_output ON output_versions(output_id);
       CREATE INDEX IF NOT EXISTS output_versions_attachment ON output_versions(attachment_id);`)
     this.ensureItemTemplateLink()
-    this.ensureEditSessionOutputColumn()
+    this.ensureEditSessionOutputColumns()
     this.ensureOutputVersions()
     this.db.transaction(() => {
       for (const event of this.all('events')) this.reconcileEventTemplates(event.id)
@@ -308,10 +308,22 @@ export class WorkPackService {
       this.db.pragma('user_version = 4')
     })()
   }
-  private ensureEditSessionOutputColumn() {
+  private ensureEditSessionOutputColumns() {
     const columns = this.db.prepare('PRAGMA table_info(edit_sessions)').all() as Array<{ name: string }>
-    if (columns.some(column => column.name === 'output_id')) return
-    this.db.exec('ALTER TABLE edit_sessions ADD COLUMN output_id TEXT')
+    if (!columns.some(column => column.name === 'output_id')) this.db.exec('ALTER TABLE edit_sessions ADD COLUMN output_id TEXT')
+    if (!columns.some(column => column.name === 'base_current_version_id')) {
+      this.db.exec('ALTER TABLE edit_sessions ADD COLUMN base_current_version_id TEXT')
+    }
+  }
+  editSessionBase(sessionId: string) {
+    const row = this.get('edit_sessions', sessionId)
+    return { outputId: row.output_id as string | null, currentVersionId: row.base_current_version_id as string | null }
+  }
+  currentOutputVersion(outputId: string): { id: string; version: number } {
+    const row = this.db.prepare(`SELECT v.id, v.version FROM outputs o JOIN output_versions v
+      ON v.output_id=o.id AND v.version=o.current_version WHERE o.id=?`).get(outputId) as { id: string; version: number } | undefined
+    if (!row) throw new Error('找不到当前产出版本，请刷新后重试。')
+    return row
   }
   private ensureOutputVersions() {
     const outputColumns = this.db.prepare('PRAGMA table_info(outputs)').all() as Array<{ name: string }>
@@ -2138,6 +2150,7 @@ export class WorkPackService {
     itemId: string
     outputId: string
     originalFileName: string
+    currentVersionId: string
   } {
     const output = this.get('outputs', outputId)
     const version = versionId ? this.get('output_versions', versionId) : undefined
@@ -2148,6 +2161,7 @@ export class WorkPackService {
       eventId: output.event_id,
       itemId: output.item_id,
       outputId: output.id,
+      currentVersionId: this.currentOutputVersion(output.id).id,
       originalFileName: String(version?.git_name || version?.file_name || output.file_name)
     }
   }
@@ -2170,6 +2184,7 @@ export class WorkPackService {
     sourceKind: 'template' | 'attachment' | 'output'
     sourceId: string
     outputId?: string | null
+    baseCurrentVersionId?: string | null
     fileName: string
     draftPath: string
     editorId: string
@@ -2177,9 +2192,9 @@ export class WorkPackService {
   }): EditSession {
     const now = new Date().toISOString()
     this.db.prepare(`INSERT INTO edit_sessions
-      (id, project_id, event_id, item_id, source_kind, source_id, output_id, file_name, draft_path, editor_id, initial_sha256, current_sha256, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(record.id, record.projectId, record.eventId, record.itemId, record.sourceKind, record.sourceId, record.outputId ?? null, record.fileName, record.draftPath, record.editorId, record.initialSha256, record.initialSha256, now, now)
+      (id, project_id, event_id, item_id, source_kind, source_id, output_id, file_name, draft_path, editor_id, initial_sha256, current_sha256, created_at, updated_at, base_current_version_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(record.id, record.projectId, record.eventId, record.itemId, record.sourceKind, record.sourceId, record.outputId ?? null, record.fileName, record.draftPath, record.editorId, record.initialSha256, record.initialSha256, now, now, record.baseCurrentVersionId ?? null)
     return this.getEditSession(record.id)
   }
   updateEditSessionDigest(sessionId: string, currentSha256: string): EditSession {

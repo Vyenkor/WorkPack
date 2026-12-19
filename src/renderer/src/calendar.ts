@@ -16,7 +16,7 @@ export function initialCalendarView(): CalendarView {
   return { mode: 'month', day: '', projectId: '', onlyPending: false, undated: false, query: '', kind: 'all' }
 }
 
-/** Choose a real event date for the project shortcut. Project milestones stay independent. */
+/** Prefer an event date, then the nearest project milestone. */
 export function projectCalendarDestination(project: Project, today: string): { view: CalendarView; eventId?: string } {
   const candidates = project.events.flatMap(event => {
     const complete = event.items.length > 0 && event.items.every(item => gaps(item).length === 0)
@@ -27,8 +27,11 @@ export function projectCalendarDestination(project: Project, today: string): { v
   candidates.sort((a, b) => Number(a.complete) - Number(b.complete) || rank(a.day) - rank(b.day) ||
     (rank(a.day) === 1 ? b.day.localeCompare(a.day) : a.day.localeCompare(b.day)))
   const selected = candidates[0]
+  const milestones = [project.plannedStart, project.targetDate].filter((day): day is string => Boolean(day)).sort()
+  const milestone = milestones.find(day => day >= today) ?? milestones.at(-1)
+  const day = selected ? selected.day : milestone
   return {
-    view: { ...initialCalendarView(), projectId: project.id, day: selected?.day && selected.day !== today ? selected.day : '',
+    view: { ...initialCalendarView(), projectId: project.id, day: day && day !== today ? day : '',
       undated: Boolean(selected && !selected.day) },
     eventId: selected?.eventId
   }

@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3'
 import fs from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -90,6 +91,42 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
       try {
         expect(detached.listOutputs()[0].versions.find(v => v.id === restored.id)?.restoredFrom).toBe(1)
       } finally { detached.close() }
+    } finally { original.close() }
+  })
+
+  it('detaches a changed legacy source after reconciliation and restores the independent copy from backup', async () => {
+    const { itemId, source, project } = fixture()
+    const original = manager(live)
+    const outputId = randomUUID()
+    const addLegacy = async (version: number) => live.recordOutput(source, {
+      itemId, projectId: project.id, outputId, version, imported: true, sha256: await sha256File(source)
+    })
+    try {
+      await addLegacy(1)
+      const oldDatabase = path.join(root, 'original.sqlite')
+      live.backupDatabase(oldDatabase)
+      fs.writeFileSync(source, 'reviewed')
+      await addLegacy(2)
+      const first = live.listOutputs()[0].versions[0]
+      live.db.prepare("UPDATE output_versions SET source='user_confirmed' WHERE id=?").run(first.id)
+      await original.history.restore(first.id)
+      const link = () => live.db.prepare('SELECT source_id, source_number FROM output_restore_sources').get()
+      live.db.prepare('UPDATE output_versions SET sha256=sha256 WHERE id=?').run(first.id)
+      expect(link()).toEqual({ source_id: first.id, source_number: 1 })
+      fs.writeFileSync(path.join(project.folder, first.path), 'external edit')
+      const report = live.reconcileOutputHistoryFromBackup(oldDatabase)
+      expect(report.mismatched).toBe(1)
+      expect(live.listOutputs()[0].versions[0].status).toBe('unverified')
+      expect(link()).toEqual({ source_id: null, source_number: 1 })
+      const backup = await createWorkspaceBackup(live, git, root)
+      const restored = await restoreWorkspaceBackup(live, git, backup.folder, destination)
+      const copy = new WorkPackService(restored.workspace, undefined, {
+        projectRoot: restored.project, templateRoot: restored.template, databaseMustExist: true
+      })
+      try {
+        expect(copy.listOutputs()[0].versions[2]).toMatchObject({ version: 3, restoredFrom: 1, sha256: first.sha256 })
+        expect(fs.readFileSync(copy.outputPath(outputId), 'utf8')).toBe('template')
+      } finally { copy.close() }
     } finally { original.close() }
   })
 
@@ -239,7 +276,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     live.restoreRecord(first.id)
     live.removeRecord(target)
     const second = live.snapshot().removed![0]
-    live.db.exec('DROP TABLE output_restore_sources; DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links')
+    live.db.exec('DROP TRIGGER detach_changed_restore_source; DROP TABLE output_restore_sources; DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links')
     const backup = await createWorkspaceBackup(live, git, root)
     const manifest = await readBackupIndex(backup.folder)
     expect(manifest.schema).toBe(8)
@@ -269,7 +306,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
 
   it('upgrades a v9 workspace and restores its original backup without a Linear link table', async () => {
     const { projectId } = fixture()
-    live.db.exec('DROP TABLE output_restore_sources; DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links; PRAGMA user_version = 9')
+    live.db.exec('DROP TRIGGER detach_changed_restore_source; DROP TABLE output_restore_sources; DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links; PRAGMA user_version = 9')
     const backup = await createWorkspaceBackup(live, git, root)
     live.close()
     live = new WorkPackService(data, undefined, { projectRoot })

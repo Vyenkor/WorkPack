@@ -195,7 +195,7 @@ it('rejects tampered source metadata and cross-project links before activating a
 })
 
 it.each([11, 12, 13, 14])('restores version %i backups and reopens the original working copy independently', async version => {
-  if (version < 14) service.db.exec('DROP TABLE output_restore_sources')
+  if (version < 14) service.db.exec('DROP TRIGGER detach_changed_restore_source; DROP TABLE output_restore_sources')
   if (version === 11) {
     service.createLibraryEvent({ projectId, name: '手动登记' })
     service.db.exec('DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; PRAGMA user_version=11')

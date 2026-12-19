@@ -404,6 +404,11 @@ export class WorkPackService {
       CREATE INDEX IF NOT EXISTS output_restore_source ON output_restore_sources(source_id)`)
       this.db.pragma('user_version = 14')
     })()
+    // A reconciled legacy row can keep its ID while its bytes change.
+    this.db.exec(`CREATE TRIGGER IF NOT EXISTS detach_changed_restore_source
+      AFTER UPDATE OF sha256 ON output_versions WHEN OLD.sha256 IS NOT NEW.sha256 BEGIN
+        UPDATE output_restore_sources SET source_id=NULL WHERE source_id=OLD.id;
+      END`)
   }
   private ensureEditSessionOutputColumns() {
     const columns = this.db.prepare('PRAGMA table_info(edit_sessions)').all() as Array<{ name: string }>

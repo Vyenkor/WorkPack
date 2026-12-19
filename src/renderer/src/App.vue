@@ -64,7 +64,7 @@ import {
 type MainView = 'home' | 'projects' | 'pending' | 'calendar' | 'templates' | 'project'
 type SettingsTab = 'storage' | 'editors' | 'interface'
 type PendingShortcut = { label: string; filter: PendingFilterQuery }
-type PageLocation = { view: MainView; projectId: string | null; pendingShortcut?: PendingShortcut | null }
+type PageLocation = { view: MainView; projectId: string | null; pendingShortcut?: PendingShortcut | null; scrollTop?: number; agendaScrollTop?: number }
 type ModalName = 'retainedCopies' | 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | 'license' | 'settings' | null
 
 const emptySnapshot = (): Snapshot => ({ projects: [], templates: [], categories: [], pendingView: { filter: defaultPendingFilter(), groupBy: 'project' }, editSessions: [], outputs: [] })
@@ -391,6 +391,21 @@ function copyPendingShortcut(value: PendingShortcut | null): PendingShortcut | n
 const pageLocations = ref<PageLocation[]>([{ view: 'home', projectId: null }])
 const pageLocationIndex = ref(0)
 let restoringPage = false
+function capturePageScroll(location: PageLocation) {
+  const main = document.querySelector<HTMLElement>('main.view')
+  location.scrollTop = main?.scrollTop ?? 0
+  if (location.view === 'calendar') {
+    location.agendaScrollTop = document.querySelector<HTMLElement>('.calendar-agenda-list')?.scrollTop ?? 0
+  }
+}
+function restorePageScroll(location: PageLocation) {
+  const main = document.querySelector<HTMLElement>('main.view')
+  if (main) main.scrollTop = location.scrollTop ?? 0
+  if (location.view === 'calendar') {
+    const agenda = document.querySelector<HTMLElement>('.calendar-agenda-list')
+    if (agenda) agenda.scrollTop = location.agendaScrollTop ?? 0
+  }
+}
 watch([view, activeProjectId], () => {
   if (restoringPage || loading.value || (view.value === 'project' && !activeProject.value)) return
   const location: PageLocation = {
@@ -400,9 +415,16 @@ watch([view, activeProjectId], () => {
   }
   const current = pageLocations.value[pageLocationIndex.value]
   if (current.view === location.view && current.projectId === location.projectId) return
+  // The previous page is still mounted until Vue updates the DOM.
+  capturePageScroll(current)
   pageLocations.value = [...pageLocations.value.slice(0, pageLocationIndex.value + 1), location]
   pageLocationIndex.value = pageLocations.value.length - 1
-}, { flush: 'post' })
+  const index = pageLocationIndex.value
+  const entry = pageLocations.value[index]
+  void nextTick(() => {
+    if (pageLocationIndex.value === index && pageLocations.value[index] === entry) restorePageScroll(entry)
+  })
+}, { flush: 'pre' })
 // Keep edits and an explicit exit in the current history entry.
 watch(shortcut, value => {
   if (restoringPage || view.value !== 'pending') return
@@ -428,7 +450,6 @@ async function playPage(update: () => void, changed = true) {
   clearTimeout(pageEnteringTimer)
   await nextTick()
   const viewport = document.querySelector('main.view')
-  viewport?.scrollTo(0, 0)
   pageFade?.cancel()
   if (!pointerMotion()) return
   // Animate the live page so its controls receive clicks from the first frame.
@@ -454,6 +475,7 @@ async function travelPage(direction: -1 | 1) {
   clearToast()
   workspaceMenu.value = false
   closeDrawer()
+  capturePageScroll(pageLocations.value[pageLocationIndex.value])
   await playPage(() => {
     restoringPage = true
     pageLocationIndex.value = index
@@ -462,8 +484,9 @@ async function travelPage(direction: -1 | 1) {
     view.value = location.view
     activeProjectId.value = location.projectId
   })
+  if (pageLocationIndex.value === index) restorePageScroll(pageLocations.value[index])
   restoringPage = false
-  if (document.activeElement?.matches('button:disabled')) document.querySelector<HTMLElement>('main.view')?.focus()
+  if (document.activeElement?.matches('button:disabled')) document.querySelector<HTMLElement>('main.view')?.focus({ preventScroll: true })
 }
 function toggleSidebar() {
   workspaceMenu.value = false

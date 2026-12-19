@@ -788,7 +788,7 @@ test('日历按选中日期新建事项，保留手填经办人和未排期状�
   await expect(drawer).toContainText('张工')
   await page.keyboard.press('Escape')
   await expect(calendar).toHaveAttribute('aria-current', 'page')
-  await expect(agenda.getByRole('button', { name: /到货签收/ })).toBeFocused()
+  await expect(agenda.getByRole('button', { name: /陶瓷产线 · 张工 到货签收/ })).toBeFocused()
   const prepare = agenda.getByRole('checkbox', { name: '交付记录 · 准备文件' })
   await expect(prepare).not.toBeChecked()
   await expect(prepare).toBeDisabled()

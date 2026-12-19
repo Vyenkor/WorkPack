@@ -142,11 +142,15 @@ function registerIPC() {
   })
   handle('openOutput', async value => { await editSessions.openOutputPreview(stringId.parse(value)) })
   handle('importOutput', async value => {
-    const { itemId, outputId, source } = z.object({
-      itemId: stringId, outputId: stringId.nullable(), source: z.string().refine(path.isAbsolute).optional()
+    const { itemId, outputId, source, confirmation } = z.object({
+      itemId: stringId, outputId: stringId.nullable(), source: z.string().refine(path.isAbsolute).optional(),
+      confirmation: z.object({
+        tasks: z.array(z.object({ id: stringId, name: z.string().max(100) }).strict()).max(100),
+        expectedCurrentVersionId: stringId.optional()
+      }).strict().refine(data => new Set(data.tasks.map(task => task.id)).size === data.tasks.length, '待办不能重复。').optional()
     }).parse(value)
     const file = source ?? (await selectFiles(false))[0]
-    return file ? editSessions.history.importFile(itemId, outputId, file) : false
+    return file ? editSessions.history.importFile(itemId, outputId, file, confirmation) : false
   })
   handle('restoreOutputVersion', value => editSessions.history.restore(stringId.parse(value)))
   handle('openOutputVersion', async value => { await editSessions.openOutputVersionPreview(stringId.parse(value)) })

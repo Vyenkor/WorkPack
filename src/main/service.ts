@@ -2589,6 +2589,7 @@ export class WorkPackService {
   recordOutput(stagedFile: string, input: {
     sessionId?: string; itemId: string; projectId: string; outputId: string; version: number; previousVersion?: number
     sha256: string; completePrepTask?: boolean; prepared?: PreparedOutput; imported?: boolean
+    confirmation?: import('../shared/model').OutputTaskConfirmation
   }): OutputCopy {
     const { item, event, project } = this.projectForItem(input.itemId)
     const { sessionId, outputId, version, sha256, prepared } = input
@@ -2602,6 +2603,23 @@ export class WorkPackService {
     const originalName = path.basename(stagedFile)
     this.checkOutputType(originalName)
     return this.atomic((files, dirs) => {
+      const confirmation = input.confirmation
+      if (confirmation?.tasks.length) {
+        if (new Set(confirmation.tasks.map(task => task.id)).size !== confirmation.tasks.length) throw new Error('待办不能重复。')
+        if (version > 1) {
+          const current = this.db.prepare(`SELECT v.id FROM outputs o JOIN output_versions v
+            ON v.output_id=o.id AND v.version=o.current_version WHERE o.id=? AND o.item_id=?`).get(outputId, item.id) as Row | undefined
+          if (!confirmation.expectedCurrentVersionId || current?.id !== confirmation.expectedCurrentVersionId) {
+            throw new Error('当前产出版本已变化，请重新选择待办。')
+          }
+        }
+        for (const selected of confirmation.tasks) {
+          const task = this.get('document_tasks', selected.id)
+          if (!task || task.item_id !== item.id || task.name !== selected.name || task.done) {
+            throw new Error('所选待办已变化，请重新选择。')
+          }
+        }
+      }
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
       const copied = this.copy(stagedFile, target, files, originalName, this.reservedProjectPaths(project.id, root))
       const relativePath = path.relative(root, copied)
@@ -2642,6 +2660,12 @@ export class WorkPackService {
         if (!result.changes) throw new Error('产出版本保存状态已变化。')
       }
       if (input.completePrepTask) this.db.prepare('UPDATE document_tasks SET done=1 WHERE item_id=? AND position=0').run(item.id)
+      if (confirmation?.tasks.length) {
+        const complete = this.db.prepare('UPDATE document_tasks SET done=1 WHERE id=? AND item_id=? AND name=? AND done=0')
+        for (const task of confirmation.tasks) {
+          if (!complete.run(task.id, item.id, task.name).changes) throw new Error('所选待办已变化，请重新选择。')
+        }
+      }
       if (sessionId) this.db.prepare('DELETE FROM edit_sessions WHERE id=?').run(sessionId)
       return { attachmentId, path: relativePath, fingerprint: fileFingerprint(copied) }
     })

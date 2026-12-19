@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createWorkspaceBackup } from './workspace-backup'
-import type { WorkspaceBackupProgress, OutputBatchInput, OutputBatchResult, SetOutputFinalInput } from '../shared/model'
+import type { WorkspaceBackupProgress, OutputBatchInput, OutputBatchResult, SetOutputFinalInput, OutputTaskConfirmation } from '../shared/model'
 import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
 import { fileFingerprint, inside, numberedFileName, safeFileName, suffixedFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
 
@@ -15,6 +15,7 @@ type Save = {
   imported?: boolean
   projectId: string; itemId: string; outputId: string | null; sessionId?: string
   sha256: string; completePrepTask?: boolean; draft?: { file: string; fingerprint: string }
+  confirmation?: OutputTaskConfirmation
 }
 type Previous = {
   id: string; version: number; git_commit: string | null; attachment_id: string | null
@@ -88,7 +89,7 @@ export class OutputHistory {
     } finally { await fs.promises.rm(directory, { recursive: true, force: true }) }
   }
 
-  async importFile(itemId: string, outputId: string | null, file: string) {
+  async importFile(itemId: string, outputId: string | null, file: string, confirmation?: OutputTaskConfirmation) {
     const projectId = this.service.outputImportTarget(itemId, outputId, file)
     if (!(await fs.promises.stat(file)).isFile()) throw new Error('请选择一个文件。')
     const before = fileFingerprint(file)
@@ -97,7 +98,7 @@ export class OutputHistory {
       const staged = path.join(directory, path.basename(file))
       await fs.promises.copyFile(file, staged, fs.constants.COPYFILE_EXCL)
       if (!before || fileFingerprint(file) !== before) throw new Error('文件在复制期间发生变化，请重新添加。')
-      return await this.save(staged, { projectId, itemId, outputId, imported: true, sha256: await sha256File(staged) })
+      return await this.save(staged, { projectId, itemId, outputId, imported: true, confirmation, sha256: await sha256File(staged) })
     } finally { await fs.promises.rm(directory, { recursive: true, force: true }) }
   }
 

@@ -171,6 +171,52 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     expect(service.snapshot().projects[0].events[0].items[0].tasks.some(task => task.name === '并发保存')).toBe(true)
   })
 
+  it('completes only explicitly selected item tasks with the saved upload', async () => {
+    const { itemId, eventId } = makeFixture()
+    service.saveDocumentTask({ itemId, name: '核对签字' })
+    service.saveDocumentTask({ itemId, name: '核对盖章' })
+    service.saveItem({ eventId, name: '其他文件', note: '' })
+    const items = service.snapshot().projects[0].events[0].items
+    const tasks = items.find(item => item.id === itemId)!.tasks
+    const other = items.find(item => item.id !== itemId)!.tasks[0]
+    const source = path.join(root, '交付.docx')
+    fs.writeFileSync(source, '内容')
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    const task = tasks.find(t => t.name === '核对签字')!
+    const selected = { id: task.id, name: task.name }
+    const readTasks = () => service.snapshot().projects[0].events[0].items.find(item => item.id === itemId)!.tasks
+    try {
+      await expect(manager.history.importFile(itemId, null, source, { tasks: [{ id: other.id, name: other.name }] })).rejects.toThrow('待办')
+      expect(service.listOutputs()).toHaveLength(0)
+      expect(readTasks().every(t => !t.done)).toBe(true)
+      const concurrent = await Promise.allSettled([
+        manager.history.importFile(itemId, null, source, { tasks: [selected] }),
+        manager.history.importFile(itemId, null, source, { tasks: [selected] })
+      ])
+      expect(concurrent.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+      expect(concurrent.filter(result => result.status === 'rejected')).toHaveLength(1)
+      const output = service.listOutputs()[0]
+      expect(readTasks().filter(t => t.done).map(t => t.id)).toEqual([task.id])
+      await expect(manager.history.importFile(itemId, null, source, { tasks: [selected] })).rejects.toThrow('待办')
+      const next = tasks.find(t => t.name === '核对盖章')!
+      const nextTask = { id: next.id, name: next.name }
+      service.saveDocumentTask({ ...nextTask, itemId, name: '核对签收' })
+      await expect(manager.history.importFile(itemId, output.id, source, { tasks: [nextTask], expectedCurrentVersionId: output.versions[0].id })).rejects.toThrow('待办')
+      service.saveDocumentTask({ ...nextTask, itemId })
+      await expect(manager.history.importFile(itemId, output.id, source, { tasks: [nextTask], expectedCurrentVersionId: 'stale' })).rejects.toThrow('版本')
+      service.db.exec(`CREATE TRIGGER fail_task_update BEFORE UPDATE OF done ON document_tasks
+        WHEN NEW.id='${next.id}' BEGIN SELECT RAISE(ABORT, 'test failure'); END`)
+      await expect(manager.history.importFile(itemId, output.id, source, { tasks: [nextTask], expectedCurrentVersionId: output.versions[0].id })).rejects.toThrow('test failure')
+      expect(service.listOutputs()[0].currentVersion).toBe(1)
+      expect(readTasks().find(t => t.id === next.id)!.done).toBe(false)
+      service.db.exec('DROP TRIGGER fail_task_update')
+      await manager.history.importFile(itemId, output.id, source, { tasks: [nextTask], expectedCurrentVersionId: output.versions[0].id })
+      expect(service.listOutputs()[0].currentVersion).toBe(2)
+      expect(readTasks().find(t => t.id === next.id)!.done).toBe(true)
+      expect(service.listOutputs()[0].finalVersionId).toBeFalsy()
+      expect(service.listOutputs()[0].versions.every(v => !v.stages?.length)).toBe(true)
+    } finally { manager.close() }
+  })
   it('exports selected current or final versions without overwriting or accepting another output version', async () => {
     const { itemId, projectFolder } = makeFixture()
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))

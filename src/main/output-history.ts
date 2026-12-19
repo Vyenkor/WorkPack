@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { type readBackupIndex, restoreWorkspaceBackup } from './workspace-restore'
 import { createWorkspaceBackup } from './workspace-backup'
-import type { WorkspaceBackupProgress, OutputBatchInput, OutputBatchResult, SetOutputFinalInput, OutputTaskConfirmation } from '../shared/model'
+import type { WorkspaceBackupProgress, OutputBatchInput, OutputBatchResult, SetOutputFinalInput, OutputUploadConfirmation } from '../shared/model'
 import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
 import { fileFingerprint, inside, numberedFileName, safeFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
 import { outputExportName } from './output-export-name'
@@ -18,7 +18,7 @@ type Save = {
   imported?: boolean
   projectId: string; itemId: string; outputId: string | null; sessionId?: string
   sha256: string; completePrepTask?: boolean; draft?: { file: string; fingerprint: string }
-  confirmation?: OutputTaskConfirmation
+  confirmation?: OutputUploadConfirmation
 }
 type Previous = {
   id: string; version: number; git_commit: string | null; attachment_id: string | null
@@ -100,7 +100,7 @@ export class OutputHistory {
     } finally { await fs.promises.rm(directory, { recursive: true, force: true }).catch(error => reportOutputCleanupFailure(directory, error)) }
   }
 
-  async importFile(itemId: string, outputId: string | null, file: string, confirmation?: OutputTaskConfirmation) {
+  async importFile(itemId: string, outputId: string | null, file: string, confirmation?: OutputUploadConfirmation) {
     const projectId = this.service.outputImportTarget(itemId, outputId, file)
     const stat = await fs.promises.stat(file)
     if (!stat.isFile()) throw new Error('请选择一个文件。')

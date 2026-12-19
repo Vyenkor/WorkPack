@@ -556,10 +556,8 @@ function toggle(id: string, event: Event) {
                     <span>{{ output.name }}<br><small class="muted">{{ output.fileName }} · V{{ output.currentVersion }}</small></span>
                   </button>
                 </template>
-                <template v-if="item.tasks.some(task => !task.done)">
-                  <hr>
-                  <button type="button" @click="emit('importWithTasks', item.id, droppedOutput(item.id))">上传并选择待办</button>
-                </template>
+                <hr>
+                <button type="button" @click="emit('importWithTasks', item.id, droppedOutput(item.id))">上传并确认阶段和待办</button>
                 <template v-if="droppedOutput(item.id)">
                   <hr>
                   <button type="button">取消</button>

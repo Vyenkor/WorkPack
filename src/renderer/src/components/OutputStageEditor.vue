@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { outputStages, outputStageLabels, outputStageText, type OutputStage, type OutputStageChange } from '../../../shared/model'
+import OutputStageOptions from './OutputStageOptions.vue'
+import { outputStageText, type OutputStage, type OutputStageChange } from '../../../shared/model'
 import { formatOutputUpdatedAt } from '../output-library'
 import UiIcon from './UiIcon.vue'
 
@@ -15,12 +16,7 @@ const stages = defineModel<OutputStage[]>({ required: true })
   </div>
   <form class="form-grid" @submit.prevent="emit('save')">
     <p class="stage-file full-width"><strong>V{{ version }}</strong> {{ name }}</p>
-    <fieldset class="stage-options full-width" :disabled="busy">
-      <legend>勾选已完成的阶段，留空表示待处理</legend>
-      <label v-for="stage in outputStages" :key="stage">
-        <input v-model="stages" type="checkbox" :value="stage">{{ outputStageLabels[stage] }}
-      </label>
-    </fieldset>
+    <OutputStageOptions v-model="stages" :busy="busy" legend="勾选已完成的阶段，留空表示待处理" />
     <details v-if="changes.length" class="stage-history full-width">
       <summary>修改记录（{{ changes.length }}）</summary>
       <ol>
@@ -40,10 +36,6 @@ const stages = defineModel<OutputStage[]>({ required: true })
 <style scoped>
 .stage-file { overflow-wrap: anywhere; }
 .stage-file strong { margin-right: var(--spacing-xs); }
-.stage-options { margin: 0; padding: 0; border: 0; display: flex; flex-wrap: wrap; gap: var(--spacing-md); }
-.stage-options legend { padding: 0; font-size: var(--font-label); color: var(--color-ink-secondary); }
-.stage-options label { display: flex; align-items: center; gap: var(--spacing-xs); min-height: 34px; cursor: pointer; }
-.stage-options input { margin: 0; }
 .stage-history summary { cursor: pointer; font-size: var(--font-body-sm); }
 .stage-history ol { list-style: none; max-height: 160px; overflow-y: auto; padding: 0; margin: var(--spacing-xs) 0 0; }
 .stage-history li { display: flex; gap: var(--spacing-md); padding: var(--spacing-xs) 0; border-top: 1px solid var(--color-hairline); font-size: var(--font-body-sm); }

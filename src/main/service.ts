@@ -2077,6 +2077,12 @@ export class WorkPackService {
   private archiveLocator(output: Row, version: Row): ArchiveLocator {
     return { projectId: output.project_id, outputId: output.id, version: version.version, commit: version.git_commit, sha256: version.sha256 }
   }
+  outputExportContext(outputId: string) {
+    const output = this.get('outputs', outputId)
+    const project = this.get('projects', output.project_id)
+    const event = this.get('events', output.event_id)
+    return { projectId: project.id as string, projectName: project.name as string, eventName: event.name as string, name: output.name as string }
+  }
   savedOutputVersion(versionId: string) {
     const version = this.get('output_versions', versionId)
     const output = this.get('outputs', version.output_id)

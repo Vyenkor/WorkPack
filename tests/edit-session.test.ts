@@ -61,6 +61,60 @@ function legacyManager(detector: EditorDetector) {
 
 // These scenarios launch real Git processes and Windows file-lock probes for multiple versions.
 describe('EditSessionManager', { timeout: 30_000 }, () => {
+  it('exports selected current or final versions without overwriting or accepting another output version', async () => {
+    const { itemId, projectFolder } = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const source = path.join(root, '签收.docx'), signed = path.join(root, '签字.pdf')
+      fs.writeFileSync(source, 'original')
+      fs.writeFileSync(signed, 'signed')
+      await manager.history.importFile(itemId, null, source)
+      const first = service.listOutputs()[0]
+      await manager.history.setFinal({ outputId: first.id, versionId: first.versions[0].id, expectedFinalId: null })
+      await manager.history.importFile(itemId, first.id, signed)
+      await manager.history.importFile(itemId, null, source)
+      const outputs = service.listOutputs()
+      const current = outputs.find(output => output.id === first.id)!
+      const other = outputs.find(output => output.id !== first.id)!
+      const destination = path.join(root, 'exports')
+      fs.mkdirSync(destination)
+      const finalInput = { mode: 'final' as const, items: [
+        { outputId: current.id, versionId: current.versions[0].id },
+        { outputId: other.id, versionId: null },
+        { outputId: 'missing', versionId: null }
+      ] }
+      const result = await manager.history.exportBatch(finalInput, destination)
+      expect(result[0].fileName).toMatch(/测试项目A_设备交付_.*_V1\.docx$/)
+      expect(fs.readFileSync(path.join(destination, result[0].fileName!), 'utf8')).toBe('original')
+      expect(result[1].error).toContain('未指定最终版')
+      expect(result[2].error).toBeTruthy()
+      const again = await manager.history.exportBatch({ ...finalInput, items: [finalInput.items[0]] }, destination)
+      expect(again[0].fileName).toContain(' (2).docx')
+      const latest = await manager.history.exportBatch({ mode: 'current', items: [
+        { outputId: current.id, versionId: current.versions[1].id },
+        { outputId: current.id, versionId: current.versions[0].id },
+        { outputId: other.id, versionId: current.versions[1].id }
+      ] }, destination)
+      expect(latest[0].fileName).toMatch(/_V2\.pdf$/)
+      expect(fs.readFileSync(path.join(destination, latest[0].fileName!), 'utf8')).toBe('signed')
+      expect(latest[1].error).toContain('已变更')
+      expect(latest[2].error).toContain('已变更')
+      await expect(manager.history.exportBatch(finalInput, path.join(projectFolder, '.workpack'))).rejects.toThrow(/目录/)
+      const reserved = vi.spyOn(service, 'exportPathIsReserved').mockResolvedValue(true)
+      const denied = await manager.history.exportBatch({ mode: 'current', items: [{ outputId: current.id, versionId: current.versions[1].id }] }, destination)
+      expect(denied[0].error).toContain('已登记')
+      reserved.mockRestore()
+      const verify = vi.spyOn(service, 'verifyOutputCopy').mockImplementationOnce(() => { throw new Error('文件内容与已登记记录不一致。') })
+      const tampered = await manager.history.exportBatch({ mode: 'current', items: [{ outputId: current.id, versionId: current.versions[1].id }] }, destination)
+      expect(tampered[0].error).toContain('不一致')
+      verify.mockRestore()
+      const lookup = vi.spyOn(service, 'savedOutputVersion').mockImplementationOnce(() => { throw new Error('找不到历史版本文件。') })
+      const missing = await manager.history.exportBatch({ mode: 'current', items: [{ outputId: current.id, versionId: current.versions[1].id }] }, destination)
+      expect(missing[0].error).toContain('找不到')
+      lookup.mockRestore()
+    } finally { manager.close() }
+  })
+
   it('confirms stale drafts inside the project queue and preserves them on cancellation', async () => {
     const { itemId } = makeFixture()
     const confirm = vi.fn(async (_version: number) => false)

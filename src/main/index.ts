@@ -143,6 +143,14 @@ function registerIPC() {
     })
     return result.canceled ? undefined : result.filePath
   }
+  handle('exportOutputBatch', async value => {
+    const input = z.object({
+      mode: z.enum(['current', 'final']),
+      items: z.array(z.object({ outputId: stringId, versionId: stringId.nullable() }).strict()).min(1)
+    }).strict().refine(data => new Set(data.items.map(item => item.outputId)).size === data.items.length, '产出文件不能重复。').parse(value)
+    const folder = await selectFolder()
+    return folder ? editSessions.history.exportBatch(input, folder) : null
+  })
   handle('exportOutputVersion', value => editSessions.history.exportVersion(stringId.parse(value), chooseOutputFile('导出此版本')))
   handle('setOutputFinal', value => editSessions.history.setFinal(z.object({
     outputId: stringId, versionId: stringId.nullable(), expectedFinalId: stringId.nullable()

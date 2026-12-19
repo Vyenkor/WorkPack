@@ -15,7 +15,7 @@ export interface LibraryCategory { id: string; name: string }
 export interface DocumentTask { completedAt?: string; id: string; itemId: string; name: string; done: boolean; position: number }
 export interface Attachment extends Asset { itemId: string; createdAt: string }
 export interface Item { id: string; eventId: string; name: string; note: string; attachments: Attachment[]; tasks: DocumentTask[]; templateId: string | null }
-export interface BusinessEvent { urgency?: EventUrgency; deadline?: string; createdAt?: string; id: string; projectId: string; templateId: string; templateIds: string[]; name: string; date: string; owner: string; items: Item[] }
+export interface BusinessEvent { linear?: import('./linear-issues').LinearIssueLink; urgency?: EventUrgency; deadline?: string; createdAt?: string; id: string; projectId: string; templateId: string; templateIds: string[]; name: string; date: string; owner: string; items: Item[] }
 export interface Project { linear?: LinearProjectLink; urgency?: Urgency; plannedStart?: string; targetDate?: string; createdAt?: string; id: string; name: string; customer: string; contact: string; owner: string; note: string; folder: string; folderExists: boolean; events: BusinessEvent[] }
 export type EditorKind = 'system' | 'word' | 'wps' | 'onlyoffice' | 'libreoffice' | 'custom'
 export interface DetectedEditor { id: string; kind: EditorKind; name: string; executablePath: string | null; available: boolean; source: 'system' | 'registry' | 'path' | 'custom' }
@@ -115,7 +115,10 @@ export interface EventUpdateInput { urgency?: EventUrgency; deadline?: string; i
 export interface ItemInput { id?: string; eventId: string; name: string; note: string }
 export interface WorkPackAPI {
   linearStatus(): Promise<LinearStatus>
-  linearIssues(input: import('./linear-issues').LinearIssuesInput): Promise<LinearPage<import('./linear-issues').LinearIssue>>
+  linearIssues(input: import('./linear-issues').LinearIssuesInput): Promise<import('./linear-issues').LinearIssuePage>
+  importLinearIssues(input: import('./linear-issues').LinearIssueImport): Promise<import('./linear-issues').LinearIssueResult[]>
+  closeLinearIssues(previewId: string): Promise<void>
+  linearIssueSource(id: string): Promise<import('./linear-issues').LinearIssueDetails>
   linearProjects(input: LinearProjectsInput): Promise<LinearPage<LinearProject>>
   linearCustomers(input: LinearCustomersInput): Promise<LinearPage<LinearCustomer>>
   cancelLinearRead(): Promise<void>

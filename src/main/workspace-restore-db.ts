@@ -3,6 +3,7 @@ import path from 'node:path'
 import { z } from 'zod'
 import { PENDING_VIEW_PREFERENCE_KEY } from '../shared/model'
 import { parseProjectLink } from './linear-project-links'
+import { parseIssueLink, verifyIssueProjects } from './linear-issue-links'
 import type { WorkPackService } from './service'
 import { portablePath } from './workspace-backup-paths'
 
@@ -13,6 +14,7 @@ const uuid = z.string().uuid()
 function normalizeRow(table: string, row: Row, projectFolders: Map<string, string>) {
   if ('id' in row && !uuid.safeParse(row.id).success) throw new Error('备份记录标识无效。')
   if (table === 'linear_project_links') parseProjectLink(row)
+  if (table === 'linear_issue_links') parseIssueLink(row)
   if (table === 'projects') {
     const folder = projectFolders.get(String(row.id))
     if (!folder) throw new Error('项目与备份清单不一致。')
@@ -53,6 +55,7 @@ export function importWorkspaceRows(file: string, service: WorkPackService, proj
       ORDER BY name='activity_times', name`).all().map(row => row.name)
       .filter(name => schema >= 10 || name !== 'linear_project_links')
       .filter(name => schema >= 11 || name !== 'linear_project_overrides')
+      .filter(name => schema >= 12 || name !== 'linear_issue_links')
     const available = source.prepare<[], { name: string; type: string }>(
       "SELECT name, type FROM pragma_table_list WHERE schema='main' AND name NOT LIKE 'sqlite_%'"
     ).all()
@@ -86,6 +89,7 @@ export function importWorkspaceRows(file: string, service: WorkPackService, proj
           insert.run(...columns.map(col => row[col.name]))
         }
       }
+      verifyIssueProjects(target)
       if (target.prepare('PRAGMA foreign_key_check').get()) throw new Error('恢复后的记录关联不完整。')
     })()
   } finally { source.close() }

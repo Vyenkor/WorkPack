@@ -4,6 +4,8 @@ import {
   linearProjectLinks, linkLinearProject, markEditedProjectFields
 } from './linear-project-links'
 import type { LinearProjectImport, LinearProjectSource } from '../shared/linear'
+import type { LinearIssue, LinearIssueFields } from '../shared/linear-issues'
+import { importLinearIssues, installLinearIssueLinks, linearIssueDetails, linearIssueLinks, markEditedIssueFields } from './linear-issue-links'
 import type { PreparedOutput } from './git-output-store'
 import Database from 'better-sqlite3'
 import fs from 'node:fs'
@@ -186,7 +188,7 @@ function unlinkProjectFile(filePath: string) {
   }
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
-export const currentSchemaVersion = 11
+export const currentSchemaVersion = 12
 const stageSelection = z.array(z.enum(outputStages)).max(outputStages.length).refine(
   values => new Set(values).size === values.length, '请勿重复选择同一阶段。'
 )
@@ -380,6 +382,10 @@ export class WorkPackService {
     if (version < 11) this.db.transaction(() => {
       installProjectOverrides(this.db)
       this.db.pragma('user_version = 11')
+    })()
+    if (version < 12) this.db.transaction(() => {
+      installLinearIssueLinks(this.db)
+      this.db.pragma('user_version = 12')
     })()
   }
   private ensureEditSessionOutputColumns() {
@@ -767,6 +773,7 @@ export class WorkPackService {
       SELECT t.id, a.recorded_at FROM active_document_tasks t JOIN activity_times a ON a.task_id=t.id
     `).all().map(row => [row.id, row.recorded_at] as const))
     const links = linearProjectLinks(this.db)
+    const issueLinks = linearIssueLinks(this.db)
     const eventTemplates = groupBy(this.all('event_templates'), 'event_id')
     const projects = this.all('active_projects').map(p => {
       let folderExists = false
@@ -774,7 +781,7 @@ export class WorkPackService {
       return {
       linear: links.get(p.id), urgency: p.urgency, plannedStart: p.planned_start, targetDate: p.target_date, id: p.id, createdAt: activity.get(p.id), name: p.name, customer: p.customer, contact: p.contact, owner: p.owner, note: p.note, folder: p.folder, folderExists,
       events: (allEvents.get(p.id) ?? []).map(e => ({
-        urgency: e.urgency, deadline: e.deadline, id: e.id, createdAt: activity.get(e.id), projectId: p.id, templateId: e.template_id, templateIds: (eventTemplates.get(e.id) ?? []).map(link => link.template_id), name: e.name, date: e.date, owner: e.owner,
+        linear: issueLinks.get(e.id), urgency: e.urgency, deadline: e.deadline, id: e.id, createdAt: activity.get(e.id), projectId: p.id, templateId: e.template_id, templateIds: (eventTemplates.get(e.id) ?? []).map(link => link.template_id), name: e.name, date: e.date, owner: e.owner,
         items: (allItems.get(e.id) ?? []).map(i => ({
           id: i.id, eventId: e.id, name: i.name, note: i.note, templateId: i.template_id ?? null, tasks: (tasks.get(i.id) ?? []).sort((a,b) => a.position - b.position).map(task => ({ id: task.id, completedAt: activity.get(task.id), itemId: i.id, name: task.name, done: Boolean(task.done), position: task.position })),
           attachments: (attachments.get(i.id) ?? []).map(a => {
@@ -861,6 +868,14 @@ export class WorkPackService {
       for (const value of [...new Set(values)]) { const a = this.get('assets', value); this.copy(inside(this.templateRoot, a.path), root, files) }
       return files.length
     })
+  }
+  linearIssueSource(eventId: string) {
+    return linearIssueDetails(this.db, eventId)
+  }
+  importLinearIssues(projectId: string, source: { workspaceId: string; rows: { issue: LinearIssue; values: LinearIssueFields }[] }) {
+    return importLinearIssues(this.db, projectId, source, values => this.createLibraryEvent({
+      ...values, projectId, date: '', templateIds: []
+    }))
   }
   linearProjectSource(projectId: string) {
     return linearProjectDetails(this.db, projectId)
@@ -1085,6 +1100,7 @@ export class WorkPackService {
           }
         }
         this.db.prepare('UPDATE events SET name=?, date=?, owner=?, deadline=COALESCE(?,deadline), urgency=COALESCE(?,urgency) WHERE id=?').run(data.name, data.date, data.owner, data.deadline ?? null, data.urgency ?? null, data.id)
+        markEditedIssueFields(this.db, data.id, { name: event.name, owner: event.owner, deadline: event.deadline, urgency: event.urgency })
         if (templates.length) {
           this.addEventTemplateItems(data.id, templates)
           this.db.prepare("UPDATE events SET template_id=? WHERE id=? AND template_id=''").run(templates[0].id, data.id)

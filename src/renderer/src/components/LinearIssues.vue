@@ -1,23 +1,52 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import LinearIssueReview from './LinearIssueReview.vue'
 import { linearDateLabel } from '../../../shared/linear'
-import type { LinearIssue } from '../../../shared/linear-issues'
+import { linearIssueFields, type LinearIssue, type LinearIssueSelection } from '../../../shared/linear-issues'
 import { urgencyLabels, type Project } from '../../../shared/model'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{
   project: Project
   busy: boolean
+  refresh: () => Promise<void>
   run: (action: () => Promise<void>) => Promise<void>
 }>()
 defineEmits<{ close: [] }>()
+
+const dirty = defineModel<boolean>('dirty', { required: true })
+const previewId = ref('')
+const chosen = ref(new Map<string, LinearIssueSelection & { identifier: string }>())
+const reviewing = ref(false)
+const alreadyImported = computed(() => new Set(props.project.events.flatMap(event => event.linear ? [event.linear.externalId] : [])))
+const choices = computed(() => [...chosen.value.values()])
+const reviewButton = ref<HTMLButtonElement>()
+let scrollPosition = 0
+function review() {
+  scrollPosition = list.value?.scrollTop ?? 0
+  reviewing.value = true
+}
+const changed = ref(false)
+watch(() => chosen.value.size, size => { dirty.value = !!size }, { flush: 'sync' })
+function selectIssue(issue: LinearIssue) {
+  if (chosen.value.has(issue.id)) chosen.value.delete(issue.id)
+  else if (chosen.value.size < 100 && !alreadyImported.value.has(issue.id)) {
+    chosen.value.set(issue.id, { externalId: issue.id, identifier: issue.identifier,
+      updatedAt: issue.updatedAt, values: linearIssueFields(issue) })
+  }
+}
+async function back() {
+  reviewing.value = false
+  await nextTick()
+  if (list.value) list.value.scrollTop = scrollPosition
+  reviewButton.value?.focus()
+}
 
 const search = ref('')
 const submitted = ref('')
 const rows = ref<LinearIssue[]>([])
 const expanded = ref('')
 const after = ref<string | null>(null)
-const seen = new Set<string>()
 const reading = ref(false)
 const cancelling = ref(false)
 const error = ref('')
@@ -27,6 +56,7 @@ const list = ref<HTMLElement>()
 
 async function read(more = false) {
   if (props.busy || reading.value) return
+  if (!more && chosen.value.size && !window.confirm('重新搜索会清空已勾选的事项和已填字段，继续？')) return
   reading.value = true
   error.value = ''
   if (!more) {
@@ -34,7 +64,9 @@ async function read(more = false) {
     expanded.value = ''
     submitted.value = search.value.trim()
     rows.value = []
-    seen.clear()
+    chosen.value.clear()
+    changed.value = false
+    previewId.value = ''
   }
   const start = rows.value.length
   await props.run(async () => {
@@ -42,11 +74,17 @@ async function read(more = false) {
       const page = await window.workpack.linearIssues({
         projectId: props.project.id, search: submitted.value, after: after.value
       })
+      previewId.value = page.previewId
       if (cancelling.value) throw new Error('已取消 Linear 请求。')
-      if (page.next && seen.has(page.next)) throw new Error('Linear 重复返回同一页，请重新搜索。')
-      if (page.next) seen.add(page.next)
       const byId = new Map(rows.value.map(row => [row.id, row]))
-      for (const issue of page.items) byId.set(issue.id, issue)
+      for (const issue of page.items) {
+        const selected = chosen.value.get(issue.id)
+        if (selected && selected.updatedAt !== issue.updatedAt) {
+          chosen.value.delete(issue.id)
+          changed.value = true
+        }
+        byId.set(issue.id, issue)
+      }
       rows.value = [...byId.values()]
       after.value = page.next
     } catch (cause) {
@@ -69,6 +107,9 @@ async function cancelRead() {
 }
 
 onMounted(() => read())
+onBeforeUnmount(() => {
+  if (previewId.value) void window.workpack.closeLinearIssues(previewId.value).catch(() => {})
+})
 </script>
 
 <template>
@@ -83,38 +124,54 @@ onMounted(() => read())
       <strong>{{ project.name }}</strong>
       <span v-if="rows.length">已读取 {{ rows.length }} 项</span>
     </div>
-    <form class="issue-search" role="search" @submit.prevent="read()">
-      <input ref="field" v-model="search" aria-label="搜索 Linear 事项" type="search" placeholder="搜索事项标题"
-        :disabled="busy" maxlength="200">
-      <button class="button secondary" type="submit" :disabled="busy">搜索</button>
-    </form>
-    <ul v-if="rows.length" ref="list" class="issue-list">
-      <li v-for="issue in rows" :key="issue.id" class="issue">
-        <button type="button" class="issue-title" :disabled="busy" :aria-expanded="expanded === issue.id"
-          @click="expanded = expanded === issue.id ? '' : issue.id">
-          <span>{{ issue.identifier }}</span>
-          <strong>{{ issue.title }}</strong>
-          <span>{{ issue.state.name }}</span>
-          <span class="issue-deadline">{{ issue.dueDate ? linearDateLabel(issue.dueDate, null) : '未设截止' }}</span>
-        </button>
-        <dl v-if="expanded === issue.id" class="issue-detail">
-          <dt>经办人</dt><dd>{{ issue.assignee?.displayName || '未设置' }}</dd>
-          <dt>紧急程度</dt><dd>{{ urgencyLabels[issue.urgency] }}</dd>
-          <dt>来源说明</dt><dd>{{ issue.description || '暂无说明' }}</dd>
-          <dt>事项链接</dt><dd>{{ issue.url }}</dd>
-        </dl>
-      </li>
-    </ul>
-    <div v-if="reading" class="inline-actions">
-      <span role="status">正在读取事项…</span>
-      <button type="button" class="link" :disabled="cancelling" @click="cancelRead">取消读取</button>
-    </div>
-    <div v-else-if="error" class="inline-actions">
-      <p role="alert">{{ error }}</p>
-      <button ref="retry" type="button" class="link" :disabled="busy" @click="read(Boolean(after))">重试</button>
-    </div>
-    <button v-else-if="after" type="button" class="button secondary more" :disabled="busy" @click="read(true)">加载更多事项</button>
-    <p v-else-if="!rows.length" role="status">{{ submitted ? '没有匹配的事项' : '当前项目没有可读取的事项' }}</p>
+    <LinearIssueReview v-if="reviewing" :project-id="project.id" :preview-id="previewId" :choices="choices"
+      :busy="busy" :run="run" :refresh="refresh" @back="back" @close="$emit('close')" @saved="dirty = false" />
+    <template v-else>
+      <form class="issue-search" role="search" @submit.prevent="read()">
+        <input ref="field" v-model="search" aria-label="搜索 Linear 事项" type="search" placeholder="搜索事项标题"
+          :disabled="busy" maxlength="200">
+        <button class="button secondary" type="submit" :disabled="busy">搜索</button>
+      </form>
+      <ul v-if="rows.length" ref="list" class="issue-list">
+        <li v-for="issue in rows" :key="issue.id" class="issue">
+          <div class="issue-row">
+            <input type="checkbox" :aria-label="'选择 ' + issue.identifier + ' ' + issue.title"
+              :checked="chosen.has(issue.id)" :disabled="busy || alreadyImported.has(issue.id) || (chosen.size >= 100 && !chosen.has(issue.id))"
+              @change="selectIssue(issue)">
+            <button type="button" class="issue-title" :disabled="busy" :aria-expanded="expanded === issue.id"
+              @click="expanded = expanded === issue.id ? '' : issue.id">
+              <span>{{ issue.identifier }}</span>
+              <strong>{{ issue.title }}</strong>
+              <span>{{ alreadyImported.has(issue.id) ? '已导入' : issue.state.name }}</span>
+              <span class="issue-deadline">{{ issue.dueDate ? linearDateLabel(issue.dueDate, null) : '未设截止' }}</span>
+            </button>
+          </div>
+          <dl v-if="expanded === issue.id" class="issue-detail">
+            <template v-if="alreadyImported.has(issue.id)"><dt>来源状态</dt><dd>{{ issue.state.name }}</dd></template>
+            <dt>经办人</dt><dd>{{ issue.assignee?.displayName || '未设置' }}</dd>
+            <dt>紧急程度</dt><dd>{{ urgencyLabels[issue.urgency] }}</dd>
+            <dt>来源说明</dt><dd>{{ issue.description || '暂无说明' }}</dd>
+            <dt>事项链接</dt><dd>{{ issue.url }}</dd>
+          </dl>
+        </li>
+      </ul>
+      <div v-if="reading" class="inline-actions">
+        <span role="status">正在读取事项…</span>
+        <button type="button" class="link" :disabled="cancelling" @click="cancelRead">取消读取</button>
+      </div>
+      <div v-else-if="error" class="inline-actions">
+        <p role="alert">{{ error }}</p>
+        <button ref="retry" type="button" class="link" :disabled="busy" @click="read(Boolean(after))">重试</button>
+      </div>
+      <button v-else-if="after" type="button" class="button secondary more" :disabled="busy" @click="read(true)">加载更多事项</button>
+      <p v-else-if="!rows.length" role="status">{{ submitted ? '没有匹配的事项' : '当前项目没有可读取的事项' }}</p>
+      <p v-if="changed" role="status">部分已勾选的事项有变化，请重新核对并勾选。</p>
+      <div v-if="rows.length" class="issue-actions">
+        <span>{{ chosen.size === 100 ? '已选满 100 项，请分批导入' : '已选 ' + chosen.size + ' 项' }}</span>
+        <button ref="reviewButton" type="button" class="button primary" :disabled="busy || !chosen.size"
+          @click="review">核对并导入</button>
+      </div>
+    </template>
   </section>
 </template>
 
@@ -125,7 +182,10 @@ onMounted(() => read())
 .issue-header strong { overflow-wrap: anywhere; }
 .issue-header span { color: var(--color-ink-muted); white-space: nowrap; }
 .issue-search input { flex: 1; }
-.issue-list { list-style: none; margin: 0; padding: 0; }
+.issue-list { list-style: none; margin: 0; padding: var(--spacing-xs); max-height: 44vh; overflow-y: auto; }
+.issue-row { display: grid; grid-template-columns: 26px minmax(0, 1fr); align-items: center; }
+.issue-row input { margin: 0; }
+.issue-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--spacing-md); color: var(--color-ink-muted); }
 .issue { display: grid; min-width: 0; border-bottom: 1px solid var(--color-hairline); }
 .issue-title { display: grid; grid-template-columns: 100px minmax(0, 1fr) 90px 114px; align-items: center; text-align: left;
   gap: var(--spacing-xs); min-height: 42px; width: 100%; padding: var(--spacing-xs); color: var(--color-ink-muted); }

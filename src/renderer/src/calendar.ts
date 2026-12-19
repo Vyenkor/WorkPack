@@ -1,4 +1,4 @@
-import { eventComplete, eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type EventUpdateInput, type Item, type Project, type ProjectOutput } from '../../shared/model'
+import { eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type EventUpdateInput, type Item, type Project, type ProjectOutput } from '../../shared/model'
 
 export interface CalendarTaskBatch { limit: number; recent?: string }
 
@@ -32,7 +32,7 @@ export function calendarRescheduleInput(event: BusinessEvent, field: CalendarEve
 /** Prefer an event date, then the nearest project milestone. */
 export function projectCalendarDestination(project: Project, today: string): { view: CalendarView; eventId?: string } {
   const candidates = project.events.flatMap(event => {
-    const complete = eventComplete(event)
+    const complete = event.items.length > 0 && event.items.every(item => gaps(item).length === 0)
     const dates = [...new Set([event.deadline, event.date].filter((day): day is string => Boolean(day)))]
     return (dates.length ? dates : ['']).map(day => ({ eventId: event.id, day, complete }))
   })
@@ -65,6 +65,12 @@ export interface CalendarEntry {
   complete: boolean
   files: { id: string; name: string; gaps: string[] }[]
   outputNames?: ReadonlyMap<string, string[]>
+}
+
+export function calendarChecklistHint(entry: CalendarEntry, today: string): string {
+  if (!entry.event || entry.event.items.length) return ''
+  return entry.kinds.includes('deadline') && entry.event.deadline && entry.event.deadline < today
+    ? '已过截止日，尚未添加文件项' : '尚未添加文件项'
 }
 
 // Use local noon for date arithmetic, including the days when daylight saving time changes.

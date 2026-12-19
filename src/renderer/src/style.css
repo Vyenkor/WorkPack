@@ -218,6 +218,9 @@ small { font-size: var(--font-body-sm); }
 .activity-text small, .activity-row time { font-size: var(--font-caption); color: var(--color-ink-muted); }
 .overview-panel { display: flex; flex-direction: column; }
 .overview-total { margin-top: auto; padding: var(--spacing-sm) var(--spacing-xs) var(--spacing-xxs); border-top: 1px solid var(--color-hairline); color: var(--color-ink-muted); font-size: var(--font-body-sm); }
+.overview-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--spacing-xs); }
+.overview-overdue { min-height: 28px; padding: 0 var(--spacing-xs); border-radius: var(--radius-md); color: var(--color-status-pending); }
+.overview-overdue:hover { background: var(--color-surface-subtle); }
 .overview-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--spacing-xs); padding-block: var(--spacing-sm); overflow-wrap: anywhere; }
 .overview-row .progress-track { grid-column: 1 / -1; height: 6px; }
 .overview-row strong { font-variant-numeric: tabular-nums; }

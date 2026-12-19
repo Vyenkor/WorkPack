@@ -1,4 +1,8 @@
-import type { BusinessEvent, Project, Snapshot } from '../../shared/model'
+import { matchesPendingDeadline, type BusinessEvent, type Project, type Snapshot } from '../../shared/model'
+
+export function overduePendingCount(rows: readonly { event: BusinessEvent; gaps: string[] }[], today: string) {
+  return rows.filter(row => matchesPendingDeadline(row.event.deadline, row.gaps.length > 0, 'overdue', today)).length
+}
 
 export function summarizePending(rows: readonly { gaps: string[] }[]) {
   const counts = new Map<string, number>()

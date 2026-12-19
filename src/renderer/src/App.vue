@@ -3,6 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import ActionMenu from './components/ActionMenu.vue'
 import CalendarPage from './components/CalendarPage.vue'
 import { initialCalendarView, type CalendarView } from './calendar'
+import DraftInbox from './components/DraftInbox.vue'
+import { draftRows } from './draft-inbox'
 import RetainedCopies from './components/RetainedCopies.vue'
 import ItemChecklist from './components/ItemChecklist.vue'
 import DoneCheck from './components/DoneCheck.vue'
@@ -61,7 +63,7 @@ import {
   type Template
 } from '../../shared/model'
 
-type MainView = 'home' | 'projects' | 'pending' | 'calendar' | 'templates' | 'project'
+type MainView = 'home' | 'projects' | 'pending' | 'calendar' | 'drafts' | 'templates' | 'project'
 type SettingsTab = 'storage' | 'editors' | 'interface'
 type PendingShortcut = { label: string; filter: PendingFilterQuery }
 type PageLocation = {
@@ -507,6 +509,7 @@ function toggleSidebar() {
 const allEvents = computed(() => snapshot.value.projects.flatMap(project => project.events.map(event => ({ project, event }))))
 const itemRows = computed(() => allEvents.value.flatMap(({ project, event }) => event.items.map(item => ({ project, event, item, gaps: gaps(item) }))))
 const navPending = computed(() => itemRows.value.filter(row => row.gaps.length).length)
+const navDrafts = computed(() => draftRows(snapshot.value.projects, snapshot.value.editSessions, '').length)
 const filteredProjects = computed(() => {
   const keyword = projectFilter.keyword.trim().toLowerCase()
   return snapshot.value.projects.filter(project => {
@@ -547,11 +550,11 @@ const filteredPending = computed(() => {
     : matchesPendingQuery(row, pendingFilter, today.value))
 })
 const pendingGroups = computed(() => groupPendingRows(filteredPending.value, pendingGroupBy.value))
-const breadcrumbIcons = { home: 'inbox', projects: 'cube', project: 'cube', pending: 'clock', calendar: 'event', templates: 'library' } as const
+const breadcrumbIcons = { home: 'inbox', projects: 'cube', project: 'cube', pending: 'clock', calendar: 'event', drafts: 'edit', templates: 'library' } as const
 const showingOutputs = computed(() => view.value === 'templates' && libraryTab.value === 'outputs')
 const currentBreadcrumb = computed(() => {
   if (showingOutputs.value) return '产出文件'
-  if (view.value !== 'project') return ({ home: '工作台', projects: '项目', pending: '待处理', calendar: '日历', templates: '文件库' } as const)[view.value]
+  if (view.value !== 'project') return ({ home: '工作台', projects: '项目', pending: '待处理', calendar: '日历', drafts: '草稿箱', templates: '文件库' } as const)[view.value]
   return activeProject.value?.name ?? '项目详情'
 })
 const modalDirty = computed(() => Boolean(modal.value && modalBaseline.value && JSON.stringify(currentModalData()) !== modalBaseline.value))
@@ -604,6 +607,7 @@ function handleModalKeydown(event: KeyboardEvent) {
 }
 type DrawerOrigin = { element: HTMLElement | null; list: HTMLElement | null; itemSelector: string; index: number }
 let drawerOrigin: DrawerOrigin | null = null
+let drawerDraftFocusId: string | null = null
 function captureDrawerOrigin(origin?: HTMLElement | null) {
   const active = origin ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
   if (!active || active === document.body || active === document.documentElement || active.closest('.event-drawer, .modal-backdrop')) return
@@ -653,6 +657,16 @@ function requestCloseDrawer() {
 function focusDrawer() {
   nextTick(() => {
     if (!drawerOpen.value) return
+    if (drawerDraftFocusId) {
+      const target = drawerCard.value?.querySelector<HTMLElement>(`[data-testid="edit-session-${CSS.escape(drawerDraftFocusId)}"]`)
+      drawerDraftFocusId = null
+      if (target) {
+        target.tabIndex = -1
+        target.focus({ preventScroll: true })
+        target.scrollIntoView({ block: 'center', behavior: 'instant' })
+        return
+      }
+    }
     ;(focusableElements(drawerCard.value)[0] ?? drawerCard.value)?.focus()
   })
 }
@@ -780,6 +794,13 @@ function showEventDrawer(project: Project, event: BusinessEvent, origin?: HTMLEl
   activeProjectId.value = project.id
   activeEventId.value = event.id
   drawerOpen.value = true
+}
+function locateDraft(session: EditSession, origin: HTMLElement) {
+  const project = snapshot.value.projects.find(p => p.id === session.projectId)
+  const event = project?.events.find(e => e.id === session.eventId)
+  if (!project || !event) return
+  drawerDraftFocusId = session.id
+  showEventDrawer(project, event, origin)
 }
 function openEvent(project: Project, event: BusinessEvent, options?: { projectPage?: boolean }) {
   const stay = !options?.projectPage && (
@@ -1321,6 +1342,7 @@ onBeforeUnmount(() => {
         <button type="button" :aria-current="(view === 'projects' || view === 'project') ? 'page' : undefined" @click="go('projects')"><NavIcon class="nav-icon" name="projects" />项目</button>
         <button type="button" aria-label="待处理" :aria-current="(view === 'pending') ? 'page' : undefined" :class="{ 'sweep-clock': sweepPendingClock }" @click="go('pending')"><NavIcon class="nav-icon" name="pending" />待处理 <span v-if="navPending" class="nav-count"><MotionNumber :value="navPending" mode="roll" /></span></button>
         <button type="button" :aria-current="(view === 'calendar') ? 'page' : undefined" @click="go('calendar')"><NavIcon class="nav-icon" name="calendar" />日历</button>
+        <button type="button" aria-label="草稿箱" :aria-current="view === 'drafts' ? 'page' : undefined" @click="go('drafts')"><NavIcon class="nav-icon" name="drafts" />草稿箱 <span v-if="navDrafts" class="nav-count"><MotionNumber :value="navDrafts" mode="roll" /></span></button>
         <button type="button" :aria-current="(view === 'templates') ? 'page' : undefined" @click="go('templates')"><NavIcon class="nav-icon" name="library" />文件库</button>
       </nav>
     </aside>
@@ -1371,6 +1393,7 @@ onBeforeUnmount(() => {
 
           <CalendarPage v-else-if="view === 'calendar'" key="calendar" v-model="calendarView" :projects="snapshot.projects"
             :today="today" @project="openProject" @event="openEvent" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
+          <DraftInbox v-else-if="view === 'drafts'" :key="`drafts:${storageLocations.workspace}`" :projects="snapshot.projects" :sessions="snapshot.editSessions" @locate="locateDraft" />
           <section v-else-if="view === 'templates'" key="templates" class="page-section library-page">
             <div class="page-heading"><h1>文件库</h1><div v-if="libraryTab === 'templates'" class="heading-actions"><button class="button secondary" @click="openCategoryModal()">新建分类</button><button class="button primary" @click="openTemplateModal()"><UiIcon name="plus" />添加文件模板</button></div></div>
             <div v-slide-indicator class="status-tabs" role="tablist" aria-label="文件库视图" @keydown="navigateLibraryTabs">

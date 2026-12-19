@@ -199,6 +199,9 @@ const outputLibraryRows = computed<OutputLibraryRow[]>(() => {
       eventName: event.name,
       currentVersion: output.currentVersion,
       currentVersionLabel: current?.label ?? '',
+      files: output.versions.filter(version => version.status === 'confirmed').reverse().map(version => ({
+        version: version.version, name: version.originalName || version.fileName
+      })),
       canDelete: canDeleteOutputVersion(output, current),
       exists: output.exists,
       contentMismatch: output.contentMismatch,

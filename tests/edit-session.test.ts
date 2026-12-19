@@ -460,6 +460,8 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(twoOutputs).toHaveLength(2)
       expect(twoOutputs.map(output => output.currentVersion)).toEqual([1, 1])
       expect(twoOutputs[0].id).not.toBe(twoOutputs[1].id)
+      expect(twoOutputs[1].versions[0].originalName).toBe(firstSession.fileName)
+      expect(twoOutputs[1].versions[0].fileName).not.toBe(firstSession.fileName)
       expect(fs.readFileSync(service.outputPath(twoOutputs[0].id), 'utf8')).toBe('OUTPUT-FIRST-V1')
       expect(fs.readFileSync(service.outputPath(twoOutputs[1].id), 'utf8')).toBe('OUTPUT-SECOND-V1')
 

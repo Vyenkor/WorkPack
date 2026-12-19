@@ -38,11 +38,12 @@ watch([() => props.projects, filters], ([projects, current]) => {
 
 function filterControl(key: keyof OutputLibraryFilters) {
   return computed({
-    get: () => filters.value[key],
+    get: () => filters.value[key] ?? '',
     set: value => { filters.value = { ...filters.value, [key]: value } }
   })
 }
 
+const keyword = filterControl('keyword')
 const selectedProject = filterControl('projectId')
 const selectedCustomer = filterControl('customer')
 const selectedEvent = filterControl('eventId')
@@ -59,6 +60,10 @@ function clearFilters() {
 
 <template>
   <div class="filter-bar output-library-filters" role="group" aria-label="产出筛选">
+    <label class="filter-search">
+      <UiIcon name="search" />
+      <input v-model="keyword" type="search" aria-label="搜索产出文件" placeholder="搜索文件名、项目、客户或事项">
+    </label>
     <select v-model="selectedProject" aria-label="项目">
       <option value="">全部项目</option>
       <option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option>
@@ -90,7 +95,16 @@ function clearFilters() {
           </th>
         </tr>
         <tr v-for="row in group.rows" :key="row.id" :data-flip-key="row.id">
-          <td><div class="library-name"><span class="file-tile"><UiIcon name="file" /></span><button type="button" class="title-button" title="打开只读副本" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)">{{ row.name }}</button></div><span v-if="outputLibraryActionState(row).warning" class="file-warning">{{ outputLibraryActionState(row).warning }}</span></td>
+          <td>
+            <div class="library-name">
+              <span class="file-tile"><UiIcon name="file" /></span>
+              <div>
+                <button type="button" class="title-button" title="打开只读副本" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)">{{ row.name }}</button>
+                <div v-if="row.matchedFile" class="output-filename-match">匹配 V{{ row.matchedFile.version }} · {{ row.matchedFile.name }}</div>
+              </div>
+            </div>
+            <span v-if="outputLibraryActionState(row).warning" class="file-warning">{{ outputLibraryActionState(row).warning }}</span>
+          </td>
           <td><span class="project-title"><UiIcon name="cube" class="project-mark" />{{ row.projectName }}</span></td>
           <td>{{ row.customer || '—' }}</td>
           <td>{{ row.eventName }}</td>

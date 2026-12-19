@@ -95,7 +95,7 @@ test('only the event name is required with an empty template library', async () 
   await expect(drawer.locator('#event-drawer-title')).toHaveText('来件确认')
 })
 
-test('add an independent output or append a signed file to the chosen output', async () => {
+test('add an independent output or append a signed file to the chosen output', async ({}, info) => {
   await createEvent()
   const group = page.getByRole('region', { name: '产出文件' })
   const choose = async (name: string | null, target?: string) => {
@@ -122,6 +122,41 @@ test('add an independent output or append a signed file to the chosen output', a
   const outputs = await page.evaluate(async () => (await window.workpack.snapshot()).outputs)
   expect(outputs.find(o => o.name === '客户签收单')?.currentVersion).toBe(2)
   expect(outputs.find(o => o.name === '独立回执')?.currentVersion).toBe(1)
+
+  await page.keyboard.press('Escape')
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '文件库' }).click()
+  await page.getByRole('tab', { name: '产出文件' }).click()
+  const panel = page.getByRole('tabpanel', { name: '产出文件' })
+  const search = panel.getByRole('searchbox', { name: '搜索产出文件' })
+  const rows = panel.locator('tbody tr[data-flip-key]')
+  const groupByProject = panel.getByRole('group', { name: '产出分组' }).getByRole('button', { name: '项目' })
+  await groupByProject.click()
+  await search.fill('  单.DOCX ')
+  await expect(rows).toHaveCount(1)
+  await expect(panel.locator('th[scope=rowgroup]')).toContainText('1 份')
+  await expect(rows).toContainText('匹配 V1 · 客户签收单.docx')
+  await expect(rows).toContainText('添加文件2')
+  await panel.getByRole('combobox', { name: '项目' }).selectOption({ label: '抽屉项目' })
+  await page.getByRole('tab', { name: '模板文件' }).click()
+  await expect(page.getByRole('searchbox', { name: '搜索文件模板' })).toHaveValue('')
+  await page.getByRole('tab', { name: '产出文件' }).click()
+  await expect(search).toHaveValue('  单.DOCX ')
+  await search.fill('扫描件')
+  await expect(rows).toContainText('匹配 V2 · 签字扫描件.pdf')
+  for (const [width, height] of [[1050, 700], [1280, 800], [1600, 1000]]) {
+    await application.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size as [number, number]), [width, height])
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
+    const bar = panel.getByRole('group', { name: '产出筛选' })
+    expect(await bar.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+    await page.screenshot({ path: info.outputPath(`output-search-${width}.png`), scale: 'css' })
+  }
+  await search.fill('未交付')
+  await expect(panel.getByRole('heading', { name: '没有符合条件的产出文件' })).toBeVisible()
+  await panel.getByRole('button', { name: '清除筛选' }).click()
+  await expect(search).toHaveValue('')
+  await expect(groupByProject).toHaveAttribute('aria-pressed', 'true')
+  await expect(panel.locator('th[scope=rowgroup]')).toContainText('2 份')
+  await expect(rows).toHaveCount(2)
 })
 
 test('drop an output, cancel or choose a new output or an existing version without a picker', async () => {

@@ -116,11 +116,13 @@ export class LinearConnection {
       if (request.after && !preview?.accepts(scope, link, request)) {
         throw new Error('分页位置已变化，请重新读取。')
       }
+      const replay = preview?.replay(request.after)
+      if (replay) return replay
       const page = await this.reader.issues(binding, link, request, signal)
       if (signal.aborted || this.issuePreview !== preview) throw new Error('已取消 Linear 请求。')
       const active = preview ?? new IssuePreview(scope, link, request)
       this.issuePreview = active
-      return active.add(page)
+      return active.add(page, request.after)
     })
   }
 

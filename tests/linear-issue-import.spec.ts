@@ -119,7 +119,7 @@ test('勾选跨页的 Linear 事项，核对日期和默认值，失败后重试
     await expect(agenda).toContainText('资料截止')
     await expect(agenda).toContainText('现场经办')
     await expect(agenda).not.toContainText('业务日期')
-    await agenda.getByRole('button', { name: /验收文件确认/ }).click()
+    await agenda.getByRole('button', { name: /验收文件确认 资料截止/ }).click()
     const source = page.locator('.event-drawer .issue-source')
     await source.locator('summary').click()
     await expect(source).toContainText('WP-21')

@@ -47,7 +47,6 @@ const submitted = ref('')
 const rows = ref<LinearIssue[]>([])
 const expanded = ref('')
 const after = ref<string | null>(null)
-const seen = new Set<string>()
 const reading = ref(false)
 const cancelling = ref(false)
 const error = ref('')
@@ -65,7 +64,6 @@ async function read(more = false) {
     expanded.value = ''
     submitted.value = search.value.trim()
     rows.value = []
-    seen.clear()
     chosen.value.clear()
     changed.value = false
     previewId.value = ''
@@ -78,8 +76,6 @@ async function read(more = false) {
       })
       previewId.value = page.previewId
       if (cancelling.value) throw new Error('已取消 Linear 请求。')
-      if (page.next && seen.has(page.next)) throw new Error('Linear 重复返回同一页，请重新搜索。')
-      if (page.next) seen.add(page.next)
       const byId = new Map(rows.value.map(row => [row.id, row]))
       for (const issue of page.items) {
         const selected = chosen.value.get(issue.id)

@@ -208,3 +208,48 @@ it.each([11, 12])('restores version %i backups and reopens the original working 
     }
   } finally { copy.close() }
 })
+
+it('replays the last completed page after a late cancellation and rejects cursor cycles without losing selected work', async () => {
+  const calls: (string | null)[] = []
+  const reader = new LinearReader(async (_url, init) => {
+    const { variables, query } = JSON.parse(String(init.body))
+    if (query.includes('WorkPackIdentity')) return Response.json({ data: identity })
+    const after = variables.after
+    calls.push(after)
+    const page = after === null ? pageOf([exampleIssue], 'p2') :
+      after === 'p2' ? pageOf([{ ...exampleIssue, id: 'i2', identifier: 'WP-22' }], 'p3') :
+        calls.length === 3 ? pageOf([{ ...exampleIssue, id: 'bad' }], 'p2') :
+          pageOf([{ ...exampleIssue, id: 'i3', identifier: 'WP-23' }])
+    return Response.json({ data: { ...identity, issues: page } })
+  })
+  const connection = new LinearConnection(root, reader, async () => true)
+  await connection.connect({ key: 'synthetic-read-key', remember: false })
+  const load = (after: string | null) => connection.issues(service, link, { projectId, search: '', after })
+  const first = await load(null)
+  const second = await load(first.next)
+  connection.cancel() // Response completed in the main process, but was dropped by the UI.
+  await expect(load(first.next)).resolves.toEqual(second)
+  await expect(connection.issues({}, link, { projectId, search: '', after: first.next })).rejects.toThrow('分页')
+  await expect(connection.issues(service, link, { projectId, search: 'changed', after: first.next })).rejects.toThrow('分页')
+  await expect(load(second.next)).rejects.toThrow('重复')
+  const pick = (id: string) => connection.selectedIssues(service, {
+    projectId, previewId: first.previewId, selections: [selected({ ...issues[0], id })]
+  })
+  expect(() => pick('bad')).toThrow('变化')
+  const last = await load(second.next)
+  expect(last.next).toBeNull()
+  connection.cancel()
+  await expect(load(second.next)).resolves.toEqual(last)
+  await expect(load(first.next)).rejects.toThrow('分页')
+  expect(calls).toEqual([null, 'p2', 'p3', 'p3'])
+  expect([pick('issue1'), pick('i2'), pick('i3')].map(data => data.rows[0].issue.identifier))
+    .toEqual(['WP-21', 'WP-22', 'WP-23'])
+  const choice = selected(issues[0])
+  choice.values.name = '跨页核对后保留的名称'
+  const valid = connection.selectedIssues(service, {
+    projectId, previewId: first.previewId, selections: [choice, selected(second.items[0])]
+  })
+  expect(valid.rows[0].values.name).toBe(choice.values.name)
+  connection.closeIssues(first.previewId)
+  await expect(load(second.next)).rejects.toThrow('分页')
+})

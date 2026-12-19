@@ -13,6 +13,7 @@ const props = defineProps<{
   templates: Template[]
   editSessions: EditSession[]
   outputs: ProjectOutput[]
+  retainedItemIds: ReadonlySet<string>
   editors: DetectedEditor[]
 }>()
 
@@ -23,6 +24,7 @@ const emit = defineEmits<{
   removeTask: [id: string]
   edit: [item: Item]
   remove: [item: Item]
+  removeOutput: [outputId: string]
   addAttachments: [id: string, files?: File[]]
   importOutput: [itemId: string, outputId: string | null, file?: File]
   importWithTasks: [itemId: string, file?: File]
@@ -370,7 +372,7 @@ function deleteRow(row: ChecklistFileRow) {
 }
 
 function hasRowMenuSecondaryActions(row: ChecklistFileRow, itemId: string) {
-  return Boolean(isFinal(row) || canExport(row) || row.info?.version.reversible || canRelocateRow(row, itemId) || canDeleteRow(row, itemId))
+  return Boolean(row.info?.isCurrent || isFinal(row) || canExport(row) || row.info?.version.reversible || canRelocateRow(row, itemId) || canDeleteRow(row, itemId))
 }
 
 function hasRowMenu(row: ChecklistFileRow, itemId: string) {
@@ -482,7 +484,7 @@ function toggle(id: string, event: Event) {
           </button>
           <h4>{{ item.name }}</h4>
         </div>
-        <div class="inline-actions"><button type="button" class="button secondary small" :disabled="busy" title="选择文件，或将文件拖到此卡片" @click="emit('addAttachments', item.id)"><UiIcon name="plus" />{{ dropTarget === item.id ? '松开添加' : '添加附件' }}</button><ActionMenu :label="`${item.name}操作`" :disabled="busy"><button @click="emit('edit', item)"><UiIcon name="edit" />编辑</button><template v-if="pendingOutputsForItem(item.id).length || hasReversibleHistoryForItem(item.id)"><hr><button @click="emit('reconcileOutputBackup')">用备份核对历史版本</button><button v-for="entry in missingVersionsForItem(item.id).filter(row => row.version.reversible)" :key="entry.version.id" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: entry.version.id })">撤回 {{ entry.output.name }} {{ formatOutputVersion(entry.version.version, entry.version.label) }} 的缺失标记</button></template><hr><button class="danger" @click="emit('remove', item)">{{ itemOutputs(item.id).length ? '移除文件项' : '删除文件项' }}</button></ActionMenu></div></div>
+        <div class="inline-actions"><button type="button" class="button secondary small" :disabled="busy" title="选择文件，或将文件拖到此卡片" @click="emit('addAttachments', item.id)"><UiIcon name="plus" />{{ dropTarget === item.id ? '松开添加' : '添加附件' }}</button><ActionMenu :label="`${item.name}操作`" :disabled="busy"><button @click="emit('edit', item)"><UiIcon name="edit" />编辑</button><template v-if="pendingOutputsForItem(item.id).length || hasReversibleHistoryForItem(item.id)"><hr><button @click="emit('reconcileOutputBackup')">用备份核对历史版本</button><button v-for="entry in missingVersionsForItem(item.id).filter(row => row.version.reversible)" :key="entry.version.id" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: entry.version.id })">撤回 {{ entry.output.name }} {{ formatOutputVersion(entry.version.version, entry.version.label) }} 的缺失标记</button></template><hr><button class="danger" @click="emit('remove', item)">{{ retainedItemIds.has(item.id) ? '移除文件项' : '删除文件项' }}</button></ActionMenu></div></div>
       <div :id="`item-body-${item.id}`" class="document-card-body" :inert="collapsedItems.has(item.id)">
         <p v-if="item.note" class="document-card-note">{{ item.note }}</p>
         <div class="document-task-area"><div class="document-tasks"><div v-for="task in item.tasks" :key="task.id" class="document-task" :data-search-key="'task:' + task.id" tabindex="-1"><label><input type="checkbox" :checked="task.done && (task.position !== 0 || item.attachments.some(file => file.exists))" :disabled="busy || (task.position === 0 && !task.done && !item.attachments.some(file => file.exists))" @change="toggle(task.id, $event)"><span>{{ task.name }}</span></label><button v-if="task.position !== 0" class="task-remove" :disabled="busy" :aria-label="`删除${task.name}`" @click.prevent="emit('removeTask', task.id)">×</button></div><button class="link" :disabled="busy" @click="emit('addTask', item)"><UiIcon name="plus" />添加待办</button></div></div>
@@ -664,6 +666,7 @@ function toggle(id: string, event: Event) {
                   <button v-if="row.info && canRestore(row)" @click="emit('restoreOutputVersion', row.info.version)">恢复为新版本</button>
                   <button v-if="row.info?.version.reversible && !isFinal(row)" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: row.info.version.id })">撤回历史版本关联</button>
                   <button v-if="canRelocateRow(row, item.id)" @click="relocateRow(row)">重新定位</button>
+                  <button v-if="row.info?.isCurrent" @click="emit('removeOutput', row.info.output.id)">移除产出</button>
                   <button v-if="canDeleteRow(row, item.id)" class="danger" @click="deleteRow(row)">删除附件</button>
                 </ActionMenu>
               </div>

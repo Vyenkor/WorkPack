@@ -2,7 +2,7 @@ import Database from 'better-sqlite3'
 import path from 'node:path'
 import { z } from 'zod'
 import { PENDING_VIEW_PREFERENCE_KEY } from '../shared/model'
-import { currentSchemaVersion, type WorkPackService } from './service'
+import type { WorkPackService } from './service'
 import { portablePath } from './workspace-backup-paths'
 
 type Column = { name: string; type: string }
@@ -41,12 +41,12 @@ function normalizeRow(table: string, row: Row, projectFolders: Map<string, strin
 }
 
 /** Only data enters the new database. Use WorkPack's own tables, constraints, indexes and triggers. */
-export function importWorkspaceRows(file: string, service: WorkPackService, projectFolders: Map<string, string>) {
+export function importWorkspaceRows(file: string, service: WorkPackService, projectFolders: Map<string, string>, schema: number) {
   const source = new Database(file, { readonly: true, fileMustExist: true })
   const target = service.db
   try {
     source.pragma('trusted_schema = OFF')
-    if (source.pragma('user_version', { simple: true }) !== currentSchemaVersion) throw new Error('备份数据库版本不匹配。')
+    if (source.pragma('user_version', { simple: true }) !== schema) throw new Error('备份数据库版本不匹配。')
     const tables = target.prepare<[], { name: string }>(`SELECT name FROM main.sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'
       ORDER BY name='activity_times', name`).all().map(row => row.name)
     const available = source.prepare<[], { name: string; type: string }>(

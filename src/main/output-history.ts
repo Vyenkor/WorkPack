@@ -254,7 +254,7 @@ export class OutputHistory {
   save(staged: string, input: Save) {
     return this.serial(input.projectId, async () => {
       const { projectId, itemId, sha256 } = input
-      // A parent can be removed while a selected file is being staged outside the queue.
+      // A parent or output can be removed while a selected file is staged outside the queue.
       this.service.assertOutputOwner(itemId, projectId)
       const db = this.service.db
       let confirmedCurrentId: string | undefined
@@ -270,7 +270,7 @@ export class OutputHistory {
         }
       }
       const outputId = input.outputId ?? randomUUID()
-      const previous = db.prepare(`SELECT v.* FROM outputs o JOIN output_versions v
+      const previous = db.prepare(`SELECT v.* FROM active_outputs o JOIN output_versions v
         ON o.id=v.output_id AND v.version=o.current_version WHERE o.id=? AND o.item_id=? AND o.project_id=?`)
         .get(outputId, itemId, projectId) as Previous | undefined
       if (input.outputId && !previous) throw new Error('找不到当前产出版本，请刷新后重试。')

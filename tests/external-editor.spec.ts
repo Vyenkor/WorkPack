@@ -997,6 +997,7 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   const menu = libraryRow.locator('.action-menu-panel')
   await expect(menu).toBeVisible()
   await expect(menu.getByRole('button', { name: '删除附件' })).toHaveCount(0)
+  await expect(menu.getByRole('button', { name: '移除产出', exact: true })).toBeEnabled()
   await expect(menu.locator('hr')).toHaveCount(0)
   await menu.getByRole('button', { name: '查看事项', exact: true }).click()
 

@@ -40,7 +40,8 @@ export async function readBackupIndex(folder: string) {
   let index: Index
   try { index = indexSchema.parse(JSON.parse(await files.readFile(source.full, 'utf8'))) }
   catch { throw new Error('备份清单格式无效，请选择 WorkPack 创建的备份文件夹。') }
-  if (index.schema !== currentSchemaVersion) throw new Error('备份数据库版本不匹配，请使用相同版本的 WorkPack 恢复。')
+  // v9 only extends the kind constraint in record_removals. The source columns are unchanged.
+  if (index.schema !== currentSchemaVersion && index.schema !== 8) throw new Error('备份数据库版本不匹配，请使用兼容版本的 WorkPack 恢复。')
   if (new Set(index.projects.map(row => row.id.toLowerCase())).size !== index.projects.length) throw new Error('备份中有重复的项目。')
   validateBackupPaths(index.files.map(file => file.path))
   if (!index.files.some(file => file.path === backupDatabaseName)) throw new Error('备份清单缺少工作空间数据库。')
@@ -156,7 +157,7 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
     const { ordinary, packs, temporary } = await copyFiles(index, root, stage, folders, report)
     const service = new WorkPackService(stage, undefined, { projectRoot: paths.project, templateRoot: paths.template })
     try {
-      importWorkspaceRows(path.join(temporary, backupDatabaseName), service, folders)
+      importWorkspaceRows(path.join(temporary, backupDatabaseName), service, folders, index.schema)
       const projects = backupProjects(service)
       const expected = new Map(index.projects.map(row => [row.id, row]))
       if (projects.length !== expected.size || projects.some(row => {

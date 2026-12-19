@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { describe, expect, it } from 'vitest'
-import { WorkPackService, safeName } from '../src/main/service'
+import { WorkPackService, safeName, currentSchemaVersion } from '../src/main/service'
 
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-service-'))
@@ -22,7 +22,7 @@ describe('current service and disk boundaries', () => {
       expect(f.service.snapshot().templates).toEqual([])
       expect(fs.readFileSync(old, 'utf8')).toBe('old workspace')
       expect(fs.existsSync(path.join(f.root, 'data', 'workpack-v3.sqlite'))).toBe(true)
-      expect(f.service.db.pragma('user_version', { simple: true })).toBe(8)
+      expect(f.service.db.pragma('user_version', { simple: true })).toBe(9)
     } finally { f.close() }
   })
   it('rejects reserved names and cannot mark preparation done without a file', () => {
@@ -143,12 +143,12 @@ describe('current service and disk boundaries', () => {
       initial.close()
       const database = new Database(databaseFile)
       database.pragma('journal_mode = DELETE')
-      database.pragma('user_version = 9')
+      database.pragma('user_version = ' + (currentSchemaVersion + 1))
       database.close()
       expect(() => new WorkPackService(data, undefined, { projectRoot: projects })).toThrow('数据来自更新版本')
       const untouched = new Database(databaseFile, { readonly: true })
       try {
-        expect(untouched.pragma('user_version', { simple: true })).toBe(9)
+        expect(untouched.pragma('user_version', { simple: true })).toBe(currentSchemaVersion + 1)
         expect(untouched.pragma('journal_mode', { simple: true })).toBe('delete')
       } finally { untouched.close() }
     } finally { fs.rmSync(root, { recursive: true, force: true }) }

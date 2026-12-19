@@ -181,7 +181,7 @@ function unlinkProjectFile(filePath: string) {
   }
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
-export const currentSchemaVersion = 8
+export const currentSchemaVersion = 9
 const stageSelection = z.array(z.enum(outputStages)).max(outputStages.length).refine(
   values => new Set(values).size === values.length, '请勿重复选择同一阶段。'
 )
@@ -353,9 +353,9 @@ export class WorkPackService {
       CREATE INDEX IF NOT EXISTS output_stage_latest ON output_stage_changes(version_id, revision DESC);`)
       this.db.pragma('user_version = 7')
     })()
-    if (version < 8) this.db.transaction(() => {
+    if (version < 9) this.db.transaction(() => {
       installRemovalJournal(this.db)
-      this.db.pragma('user_version = 8')
+      this.db.pragma('user_version = 9')
     })()
     installVisibilityViews(this.db)
   }
@@ -877,7 +877,16 @@ export class WorkPackService {
     }
   }
   removalContext(value: unknown) {
-    const { kind, targetId } = z.object({ kind: z.enum(['project', 'event', 'item']), targetId: id }).strict().parse(value)
+    const { kind, targetId, expectedVersionId } = z.object({
+      kind: z.enum(['project', 'event', 'item', 'output']), targetId: id, expectedVersionId: id.nullable().optional()
+    }).strict().parse(value)
+    if (kind === 'output') {
+      const output = this.get('outputs', targetId)
+      const current = this.db.prepare('SELECT id FROM output_versions WHERE output_id=? AND version=?')
+        .get(targetId, output.current_version) as { id: string } | undefined
+      if (expectedVersionId !== (current?.id ?? null)) throw new Error('当前产出版本已变化，请刷新后再移除。')
+      return { kind, targetId, projectId: output.project_id as string, eventId: output.event_id as string, column: null }
+    }
     const column = { project: 'project_id', event: 'event_id', item: 'item_id' } as const
     const eventId = kind === 'project' ? null : kind === 'event' ? targetId : this.get('items', targetId).event_id as string
     const projectId: string = eventId ? this.get('events', eventId).project_id : this.get('projects', targetId).id
@@ -890,8 +899,19 @@ export class WorkPackService {
   removeRecord(value: unknown) {
     this.db.transaction(() => {
       const { kind, targetId, column, projectId, eventId } = this.removalContext(value)
-      this.assertNoOwnedDrafts(column, targetId)
-      if (!this.hasOutputs(column, targetId)) throw new Error('产出已变化，请刷新后重试。')
+      if (kind === 'output') {
+        if (this.db.prepare('SELECT 1 FROM output_git_heads WHERE project_id=? AND pending IS NOT NULL').get(projectId)) {
+          throw new Error('项目还有待完成的版本保存操作，请稍后再试。')
+        }
+        const files = this.db.prepare<[string, string], { file: string }>(`
+          SELECT attachment_id AS file FROM outputs WHERE id=? AND attachment_id IS NOT NULL
+          UNION SELECT attachment_id FROM output_versions WHERE output_id=? AND attachment_id IS NOT NULL
+        `).all(targetId, targetId)
+        this.assertNoDrafts(files.map(row => row.file), targetId)
+      } else {
+        this.assertNoOwnedDrafts(column, targetId)
+        if (!this.hasOutputs(column, targetId)) throw new Error('产出已变化，请刷新后重试。')
+      }
       this.db.prepare(`INSERT INTO record_removals(id, kind, target_id, project_id, event_id, removed_at)
         VALUES(?, ?, ?, ?, ?, ?)`).run(randomUUID(), kind, targetId, projectId, eventId, new Date().toISOString())
       this.reconcilePendingView()
@@ -902,7 +922,10 @@ export class WorkPackService {
       id.parse(removalId)
       const entry = listRemovedRecords(this.db).find(row => row.id === removalId)
       if (!entry) throw new Error('移除记录已变化，请刷新后重试。')
-      if (entry.blockedBy) throw new Error(entry.blockedBy === 'project' ? '请先恢复所属项目。' : '请先恢复所属事项。')
+      if (entry.blockedBy) {
+        const parent = { project: '项目', event: '事项', item: '文件项' }[entry.blockedBy]
+        throw new Error(`请先恢复所属${parent}。`)
+      }
       this.db.prepare('UPDATE record_removals SET restored_at=? WHERE id=? AND restored_at IS NULL')
         .run(new Date().toISOString(), removalId)
     })()
@@ -1063,7 +1086,7 @@ export class WorkPackService {
     if (eventsDir && fs.existsSync(eventsDir) && !fs.readdirSync(eventsDir).length) fs.rmdirSync(eventsDir)
   }
   private hasFile(itemId: string, root: string) {
-    const attachments = this.db.prepare('SELECT path FROM attachments WHERE item_id=?').all(itemId) as Row[]
+    const attachments = this.db.prepare('SELECT path FROM active_attachments WHERE item_id=?').all(itemId) as Row[]
     return attachments.some(attachment => {
       try { return present(inside(root, attachment.path)) } catch { return false }
     })
@@ -1110,6 +1133,7 @@ export class WorkPackService {
     const { item, event, project } = this.projectForItem(value), root = this.root(project)
     if (sources.some(source => !present(source))) throw new Error('请添加可读取的文件，暂不支持文件夹。')
     this.atomic((files, dirs) => {
+      if (sources.length) this.clearInactivePreparation(item.id, root)
       const reserved = this.reservedProjectPaths(project.id, root)
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
       for (const source of sources) {
@@ -1301,8 +1325,13 @@ export class WorkPackService {
     if (!folderPresent(project.folder)) return null
     return this.root(project)
   }
+  private clearInactivePreparation(itemId: string, root: string) {
+    // An immediate restore keeps the original confirmation. A new file should not inherit it.
+    const task = this.db.prepare('SELECT id FROM document_tasks WHERE item_id=? AND position=0 AND done=1').get(itemId) as Row | undefined
+    if (task && !this.hasFile(itemId, root)) this.db.prepare('UPDATE document_tasks SET done=0 WHERE id=?').run(task.id)
+  }
   private resetPrepTaskIfNoAttachments(itemId: string) {
-    const remaining = this.db.prepare('SELECT 1 FROM attachments WHERE item_id=? LIMIT 1').get(itemId)
+    const remaining = this.db.prepare('SELECT 1 FROM active_attachments WHERE item_id=? LIMIT 1').get(itemId)
     if (!remaining) this.db.prepare('UPDATE document_tasks SET done=0 WHERE item_id=? AND position=0').run(itemId)
   }
   private assertNoDrafts(attachmentIds: Iterable<string>, outputId?: string) {
@@ -1865,11 +1894,11 @@ export class WorkPackService {
     })
   }
   itemHasPendingOutputHistory(itemId: string): boolean {
-    const outputs = this.db.prepare('SELECT id, current_version FROM outputs WHERE item_id=?').all(itemId) as Array<{ id: string; current_version: number }>
+    const outputs = this.db.prepare('SELECT id, current_version FROM active_outputs WHERE item_id=?').all(itemId) as Array<{ id: string; current_version: number }>
     if (!outputs.length) return false
     const versionsByOutput = groupBy(
       this.db.prepare(`SELECT v.output_id, v.version, v.source
-        FROM output_versions v JOIN outputs o ON o.id = v.output_id
+        FROM output_versions v JOIN active_outputs o ON o.id = v.output_id
         WHERE o.item_id=?`).all(itemId) as Row[],
       'output_id'
     )
@@ -2463,12 +2492,12 @@ export class WorkPackService {
     }
   }
   outputForAttachment(attachmentId: string): ProjectOutput | null {
-    const row = this.db.prepare('SELECT id FROM outputs WHERE attachment_id=? ORDER BY rowid DESC LIMIT 1').get(attachmentId) as { id: string } | undefined
+    const row = this.db.prepare('SELECT id FROM active_outputs WHERE attachment_id=? ORDER BY rowid DESC LIMIT 1').get(attachmentId) as { id: string } | undefined
     if (!row) return null
     return this.listOutputs().find(output => output.id === row.id) ?? null
   }
   outputVersionForAttachment(attachmentId: string): OutputVersion | null {
-    const row = this.db.prepare(`SELECT id, output_id FROM output_versions WHERE attachment_id=? AND source != 'deleted' ORDER BY version DESC, rowid DESC LIMIT 1`).get(attachmentId) as { id: string; output_id: string } | undefined
+    const row = this.db.prepare(`SELECT id, output_id FROM active_output_versions WHERE attachment_id=? AND source != 'deleted' ORDER BY version DESC, rowid DESC LIMIT 1`).get(attachmentId) as { id: string; output_id: string } | undefined
     if (!row) return null
     const output = this.listOutputs().find(entry => entry.id === row.output_id)
     return output?.versions.find(ver => ver.id === row.id) ?? null
@@ -2494,8 +2523,8 @@ export class WorkPackService {
     const sourceExists = record.sourceKind === 'template'
       ? this.db.prepare('SELECT 1 FROM templates WHERE id=?').get(record.sourceId)
       : record.sourceKind === 'attachment'
-        ? this.db.prepare('SELECT 1 FROM attachments WHERE id=? AND item_id=?').get(record.sourceId, record.itemId)
-        : this.db.prepare('SELECT 1 FROM outputs WHERE id=? AND item_id=?').get(record.sourceId, record.itemId)
+        ? this.db.prepare('SELECT 1 FROM active_attachments WHERE id=? AND item_id=?').get(record.sourceId, record.itemId)
+        : this.db.prepare('SELECT 1 FROM active_outputs WHERE id=? AND item_id=?').get(record.sourceId, record.itemId)
     if (!sourceExists) throw new Error('草稿来源已变更，请刷新后重试。')
     const now = new Date().toISOString()
     this.db.prepare(`INSERT INTO edit_sessions
@@ -2608,7 +2637,7 @@ export class WorkPackService {
         if (!confirmation.tasks.length) throw new Error('请至少选择一项待办。')
         if (new Set(confirmation.tasks.map(task => task.id)).size !== confirmation.tasks.length) throw new Error('待办不能重复。')
         if (version > 1) {
-          const current = this.db.prepare(`SELECT v.id FROM outputs o JOIN output_versions v
+          const current = this.db.prepare(`SELECT v.id FROM active_outputs o JOIN output_versions v
             ON v.output_id=o.id AND v.version=o.current_version WHERE o.id=? AND o.item_id=?`).get(outputId, item.id) as Row | undefined
           if (!confirmation.expectedCurrentVersionId || current?.id !== confirmation.expectedCurrentVersionId) {
             throw new Error('当前产出版本已变化，请重新选择待办。')
@@ -2628,6 +2657,7 @@ export class WorkPackService {
       const relativePath = path.relative(root, copied)
       const fileName = path.basename(copied)
       const attachmentId = randomUUID()
+      this.clearInactivePreparation(item.id, root)
       this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(attachmentId, item.id, fileName, relativePath, now)
       if (version === 1 && (input.imported || (session && !session.output_id))) {
         this.db.prepare(`INSERT INTO outputs
@@ -2637,7 +2667,7 @@ export class WorkPackService {
             fileName, relativePath, sha256, session?.source_kind ?? 'import', session?.source_id ?? attachmentId, now, now)
       } else {
         const update = this.db.prepare(`UPDATE outputs SET attachment_id=?, file_name=?, path=?, sha256=?, current_version=?, updated_at=?
-          WHERE id=? AND item_id=? AND current_version=?`)
+          WHERE id=? AND item_id=? AND current_version=? AND EXISTS (SELECT 1 FROM active_outputs a WHERE a.id=outputs.id)`)
           .run(attachmentId, fileName, relativePath, sha256, version, now, outputId, item.id, previousVersion)
         if (!update.changes) throw new Error('当前版本已变化，请刷新后重试。')
       }

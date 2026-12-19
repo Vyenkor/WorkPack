@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
-import type { LinearIssuesInput } from '../shared/linear-issues'
+import type { LinearIssueImport, LinearIssuesInput } from '../shared/linear-issues'
+import { IssuePreview } from './linear-issue-preview'
 import type {
   LinearCustomer, LinearIdentity, LinearProject, LinearProjectPreview, LinearProjectSource, LinearProjectUpdate,
   LinearStatus, ProjectSelection
@@ -29,6 +30,7 @@ export class LinearConnection {
   private active?: Connection
   private job?: AbortController
   private reading = false
+  private issuePreview?: IssuePreview
   private preview = new Map<string, LinearProject>()
   private contacts = new Map<string, LinearCustomer>()
   private customerProject = ''
@@ -101,13 +103,37 @@ export class LinearConnection {
 
   private clearPreview() {
     this.pendingUpdate = undefined
+    this.issuePreview = undefined
     this.preview.clear()
     this.contacts.clear()
     this.customerProject = ''
   }
 
-  issues(link: { workspaceId: string; externalId: string }, request: LinearIssuesInput) {
-    return this.read((binding, signal) => this.reader.issues(binding, link, request, signal))
+  issues(scope: object, link: { workspaceId: string; externalId: string }, request: LinearIssuesInput) {
+    return this.read(async (binding, signal) => {
+      if (!request.after) this.issuePreview = undefined
+      const preview = this.issuePreview
+      if (request.after && !preview?.accepts(scope, link, request)) {
+        throw new Error('分页位置已变化，请重新读取。')
+      }
+      const page = await this.reader.issues(binding, link, request, signal)
+      if (signal.aborted || this.issuePreview !== preview) throw new Error('已取消 Linear 请求。')
+      const active = preview ?? new IssuePreview(scope, link, request)
+      this.issuePreview = active
+      return active.add(page)
+    })
+  }
+
+  selectedIssues(scope: object, input: LinearIssueImport) {
+    if (this.job || !this.active || !this.issuePreview) throw new Error('请重新读取 Linear 事项。')
+    return {
+      workspaceId: this.active.identity.workspaceId,
+      rows: this.issuePreview.selected(scope, this.active.identity, input)
+    }
+  }
+
+  closeIssues(previewId: string) {
+    if (this.issuePreview?.id === previewId) this.issuePreview = undefined
   }
 
   projects(input: unknown) {

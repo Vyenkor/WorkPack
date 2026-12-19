@@ -1,0 +1,138 @@
+import { _electron, expect, test } from '@playwright/test'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { exampleIssue, exampleProject, identity } from './linear-fixtures'
+
+test('勾选跨页的 Linear 事项，核对日期和默认值，失败后重试并在日历与离线清单中查看', async ({}, info) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-import-issues-'))
+  const app = await _electron.launch({ executablePath: require('electron'), args: ['.'],
+    env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') } })
+  try {
+    const page = await app.firstWindow()
+    const today = await page.evaluate(() => {
+      const now = new Date()
+      return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(number => String(number).padStart(2, '0')).join('-')
+    })
+    await app.evaluate(({ net, dialog, BrowserWindow }, { project, issue, identity, today }) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(1050, 700)
+      const batch = (nodes: unknown[], next: string | null = null) => ({ nodes, pageInfo: { hasNextPage: !!next, endCursor: next } })
+      const respond = (extra: object) => Response.json({ data: { ...identity, ...extra } })
+      const show = dialog.showMessageBox
+      Object.defineProperty(dialog, 'showMessageBox', { configurable: true, value: async () => {
+        Object.defineProperty(dialog, 'showMessageBox', { configurable: true, value: show })
+        return { response: 1 }
+      } })
+      Object.defineProperty(net, 'fetch', { configurable: true, value: async (_url: string, init: RequestInit) => {
+        const { query, variables } = JSON.parse(String(init.body))
+        if (query.startsWith('query WorkPackIdentity')) return respond({})
+        if (query.startsWith('query WorkPackProjects')) return respond({ projects: batch([project]) })
+        if (!query.startsWith('query WorkPackProjectIssues') || variables.filter.project.id.eq !== project.id) throw new Error('Unexpected query')
+        if (variables.after === 'more') return respond({ issues: batch([
+          { ...issue, identifier: 'WP-23', id: 'later', dueDate: null, assignee: null, priority: 0 }
+        ]) })
+        return respond({ issues: batch([
+          { ...issue, dueDate: today, state: { id: 'finished', name: '已完成', type: 'completed' } },
+          { ...issue, identifier: 'WP-22', id: 'unselected', title: '暂不导入的资料' }
+        ], 'more') })
+      } })
+    }, { project: exampleProject, issue: exampleIssue, identity, today })
+    await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
+    const project = await page.evaluate(async () => {
+      const api = window.workpack
+      await api.connectLinear({ key: 'synthetic-readonly-key', remember: false })
+      const remote = (await api.linearProjects({ search: '', after: null })).items[0]
+      await api.importLinearProject({
+        workspaceId: 'work1', externalId: remote.id, updatedAt: remote.updatedAt, customerId: null, action: 'create',
+        values: { name: remote.name, owner: '王工', customer: '实训中心', plannedStart: '', targetDate: '', urgency: 'high' }
+      })
+      return (await api.snapshot()).projects[0]
+    })
+    await page.reload()
+    const nav = page.getByRole('navigation', { name: '主导航' })
+    await nav.getByRole('button', { name: '项目', exact: true }).click()
+    await page.locator('.project-card-main', { hasText: project.name }).click()
+    const open = page.getByRole('button', { name: 'Linear 事项', exact: true })
+    await open.click()
+    const panel = page.getByRole('dialog', { name: 'Linear 事项' })
+    const first = panel.getByRole('checkbox', { name: /WP-21/ })
+    const later = panel.getByRole('checkbox', { name: /WP-23/ })
+    const review = panel.getByRole('button', { name: '核对并导入' })
+    await expect(review).toBeDisabled()
+    await first.check()
+    page.once('dialog', dialog => dialog.dismiss())
+    await page.keyboard.press('Escape')
+    await expect(first).toBeChecked()
+    page.once('dialog', dialog => dialog.dismiss())
+    await panel.getByRole('button', { name: '搜索', exact: true }).click()
+    await expect(first).toBeChecked()
+    await panel.getByRole('button', { name: '加载更多事项' }).click()
+    await later.check()
+    await expect(first).toBeChecked()
+    await expect(panel.getByRole('checkbox', { name: /WP-22/ })).not.toBeChecked()
+    await review.click()
+    const one = panel.getByRole('group', { name: 'WP-21' })
+    const two = panel.getByRole('group', { name: 'WP-23' })
+    await expect(one.getByLabel('事项名称')).toBeFocused()
+    await expect(one.getByLabel('资料截止日期')).toHaveValue(today)
+    await expect(one.getByLabel('经办人')).toHaveValue('陈工')
+    await expect(two.getByLabel('紧急程度')).toHaveValue('inherit')
+    await expect(two.getByLabel('资料截止日期')).toHaveValue('')
+    await two.getByLabel('事项名称').fill('待排期签收')
+    await one.getByLabel('经办人').fill('现场经办')
+    await panel.getByRole('button', { name: '返回选择' }).click()
+    await expect(review).toBeFocused()
+    await review.click()
+    await expect(one.getByLabel('经办人')).toHaveValue('现场经办')
+    for (const [width, height] of [[1050, 700], [1280, 800], [1600, 1000]]) {
+      await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [width, height])
+      await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
+      expect(await panel.evaluate(el => [el, ...Array.from(el.querySelectorAll('fieldset, .review-list'))].every(node => node.scrollWidth <= node.clientWidth))).toBe(true)
+      await page.screenshot({ path: info.outputPath('issue-confirm-' + width + '.png'), scale: 'css' })
+    }
+    expect((await page.evaluate(() => window.workpack.snapshot())).projects[0].events).toEqual([])
+    // Simulate a disconnected project directory, then retry in place.
+    const offline = project.folder + '-offline'
+    fs.renameSync(project.folder, offline)
+    await panel.getByRole('button', { name: '确认导入' }).click()
+    await expect(panel.getByRole('status')).toContainText('失败 2 项')
+    fs.renameSync(offline, project.folder)
+    await panel.getByRole('button', { name: '重试失败项' }).click()
+    await expect(panel.getByRole('status')).toHaveText('新增 2 项，跳过 0 项，失败 0 项')
+    await panel.getByRole('button', { name: '完成', exact: true }).click()
+    await expect(open).toBeFocused()
+    await expect(page.locator('.event-card')).toHaveCount(2)
+    await expect(page.locator('.event-card', { hasText: 'WP-21' })).toContainText('未完成')
+    await open.click()
+    await expect(first).toBeDisabled()
+    await expect(panel.getByRole('checkbox', { name: /WP-22/ })).toBeEnabled()
+    await page.keyboard.press('Escape')
+    const events = await page.evaluate(async () => {
+      await window.workpack.disconnectLinear()
+      return (await window.workpack.snapshot()).projects[0].events
+    })
+    expect(events.find(event => event.linear?.identifier === 'WP-21')).toMatchObject({ owner: '现场经办', date: '', deadline: today, items: [] })
+    expect(events.find(event => event.linear?.identifier === 'WP-23')).toMatchObject({ date: '', deadline: '', urgency: 'inherit' })
+    await page.reload()
+    await nav.getByRole('button', { name: '日历' }).click()
+    const agenda = page.locator('.calendar-agenda')
+    await expect(agenda).toContainText('资料截止')
+    await expect(agenda).toContainText('现场经办')
+    await expect(agenda).not.toContainText('业务日期')
+    await agenda.getByRole('button', { name: /验收文件确认/ }).click()
+    const source = page.locator('.event-drawer .issue-source')
+    await source.locator('summary').click()
+    await expect(source).toContainText('WP-21')
+    await expect(source).toContainText('陈工')
+    await expect(source).toContainText('已完成')
+    await expect(source).toContainText('核对清单并交给客户签字')
+    await page.screenshot({ path: info.outputPath('issue-offline.png'), scale: 'css' })
+    await page.keyboard.press('Escape')
+    await agenda.getByRole('button', { name: /未排期 1/ }).click()
+    await expect(agenda).toContainText('待排期签收')
+    await expect(agenda).not.toContainText('暂不导入的资料')
+  } finally {
+    await app.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

@@ -1,0 +1,210 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { LinearConnection } from '../src/main/linear-connection'
+import { LinearReader } from '../src/main/linear-api'
+import { issueImportSchema, parseIssueLink, verifyIssueProjects } from '../src/main/linear-issue-links'
+import { issuePage } from '../src/main/linear-issues'
+import { projectPage } from '../src/main/linear-projects'
+import { currentSchemaVersion, WorkPackService } from '../src/main/service'
+import { createWorkspaceBackup } from '../src/main/workspace-backup'
+import { restoreWorkspaceBackup } from '../src/main/workspace-restore'
+import { developmentGit } from '../src/main/output-history'
+import { linearIssueFields, type LinearIssue, type LinearIssueImport } from '../src/shared/linear-issues'
+import { exampleIssue, exampleProject, identity, pageOf } from './linear-fixtures'
+
+const workspaceId = identity.organization.id
+const project = projectPage({ projects: pageOf([exampleProject]) }, null).items[0]
+const link = { workspaceId, externalId: project.id }
+const issues = issuePage({ issues: pageOf([exampleIssue, { ...exampleIssue, id: 'i2', identifier: 'WP-22',
+  state: { id: 's4', name: '已完成', type: 'completed' }, dueDate: null, priority: 0, assignee: null }]) }, project.id, null).items
+const row = (issue: LinearIssue) => ({ issue, values: linearIssueFields(issue) })
+const selected = (issue: LinearIssue) => ({ externalId: issue.id, updatedAt: issue.updatedAt, values: linearIssueFields(issue) })
+
+let root: string, projects: string, data: string, projectId: string, service: WorkPackService
+function addProject(externalId: string, name: string, workspace = workspaceId) {
+  return service.importLinearProject({
+    action: 'create', externalId, workspaceId: workspace, customerId: null, updatedAt: project.updatedAt,
+    values: { name, customer: '培训中心', owner: '王工', plannedStart: '', targetDate: '', urgency: 'high' }
+  }, { workspaceId: workspace, workspace: '交付组', project: { ...project, id: externalId, name }, customer: null })
+}
+const events = () => service.snapshot().projects.find(p => p.id === projectId)!.events
+const save = (items = issues) => service.importLinearIssues(projectId, { workspaceId, rows: items.map(row) })
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-issue-'))
+  projects = path.join(root, '项目')
+  fs.mkdirSync(projects)
+  data = path.join(root, '工作空间')
+  service = new WorkPackService(data, undefined, { projectRoot: projects })
+  projectId = addProject(project.id, project.name)
+})
+afterEach(() => {
+  if (service.db.open) service.close()
+  fs.rmSync(root, { recursive: true, force: true })
+})
+
+it('isolates same-titled issues and records due dates without inventing business dates or completing work', () => {
+  const localId = service.createLibraryEvent({ projectId, name: exampleIssue.title })
+  expect(save().map(result => result.status)).toEqual(['created', 'created'])
+  expect(events()).toHaveLength(3)
+  expect(events().find(event => event.id === localId)?.linear).toBeUndefined()
+  const [one, two] = issues.map(issue => events().find(event => event.linear?.externalId === issue.id)!)
+  expect(one).toMatchObject({ name: exampleIssue.title, deadline: '2027-01-15', date: '', owner: '陈工', urgency: 'high',
+    items: [], templateIds: [], linear: { identifier: 'WP-21' } })
+  expect(two).toMatchObject({ name: one.name, deadline: '', date: '', urgency: 'inherit', owner: '', items: [] })
+  expect(service.linearIssueSource(two.id)).toMatchObject({ issue: { urgency: 'none', state: { name: '已完成' } }, localFields: [] })
+  expect(service.snapshot().outputs).toEqual([])
+  expect(fs.readdirSync(service.snapshot().projects[0].folder)).toEqual(['.workpack-project.json'])
+  service.updateEvent({ ...one, name: '本地名称', date: '2026-12-11' })
+  expect(save().map(result => result.status)).toEqual(['skipped', 'skipped'])
+  expect(events().find(event => event.id === one.id)).toMatchObject({ name: '本地名称', date: '2026-12-11' })
+  expect(service.linearIssueSource(one.id).localFields).toEqual(['name'])
+  service.updateEvent({ ...one, date: '2026-12-12' })
+  expect(service.linearIssueSource(one.id).localFields).toEqual(['name'])
+  service.deleteEvent(two.id)
+  expect(save().map(result => result.status)).toEqual(['skipped', 'created'])
+})
+
+it('keeps the source separate from edited fields and retains it across a restart', () => {
+  const values = { ...linearIssueFields(issues[0]), deadline: '', name: '本地验收单', owner: '张工' }
+  service.importLinearIssues(projectId, { workspaceId, rows: [{ issue: issues[0], values }] })
+  const id = events()[0].id
+  service.close()
+  service = new WorkPackService(data, undefined, { projectRoot: projects })
+  expect(events()[0]).toMatchObject({ ...values, date: '' })
+  const source = service.linearIssueSource(id)
+  expect(source.issue).toEqual(issues[0])
+  expect(source.localFields).toEqual(['name', 'owner', 'deadline'])
+  expect(JSON.stringify(service.snapshot())).not.toContain(exampleIssue.description)
+})
+
+it('validates preview selection, field types, bounds, dates and duplicate IDs before writing', () => {
+  const entry = selected(issues[0])
+  const input = { projectId, previewId: randomUUID(), selections: [entry] }
+  expect(issueImportSchema.parse(input)).toEqual(input)
+  for (const invalid of [[], [entry, entry], [{ ...entry, title: 'injected' }], [{ ...entry, issue: issues[0] }],
+    ...[{ date: '2027-01-01' }, { name: ' ' }, { owner: 'a'.repeat(101) }, { deadline: '2027-02-29' },
+      { deadline: '0000-02-29' }, { urgency: 'super' }].map(overrides => [{ ...entry, values: { ...entry.values, ...overrides } }]),
+    Array.from({ length: 101 }, (_, index) => ({ ...entry, externalId: 'i' + index }))]) {
+    expect(issueImportSchema.safeParse({ ...input, selections: invalid }).success).toBe(false)
+  }
+  expect(events()).toEqual([])
+})
+
+it('uses only the current connection, workspace, project and page sequence for an import', async () => {
+  const reader = new LinearReader(async (_url: string, init: RequestInit) => {
+    const { variables, query } = JSON.parse(String(init.body))
+    const page = variables?.after ? pageOf([{ ...exampleIssue, id: 'i2', identifier: 'WP-22' }]) : pageOf([exampleIssue], 'p2')
+    return Response.json({ data: query.includes('WorkPackIdentity') ? identity : { ...identity, issues: page } })
+  })
+  const connection = new LinearConnection(root, reader, async () => true)
+  await connection.connect({ key: 'synthetic-read-key', remember: false })
+  const query = { projectId, after: null, search: '' }
+  const first = await connection.issues(service, link, query)
+  const input: LinearIssueImport = { projectId, previewId: first.previewId, selections: [selected(issues[0])] }
+  expect(connection.selectedIssues(service, input).rows[0].issue).toEqual(issues[0])
+  expect(() => connection.selectedIssues({}, input)).toThrow('变化')
+  for (const change of [{ previewId: randomUUID() }, { projectId: randomUUID() }, { selections: [selected(issues[1])] },
+    { selections: [{ ...selected(issues[0]), updatedAt: '2027-01-01T00:00:00.000Z' }] }]) {
+    expect(() => connection.selectedIssues(service, { ...input, ...change })).toThrow('变化')
+  }
+  await expect(connection.issues(service, link, { ...query, after: 'p2', search: 'other' })).rejects.toThrow('分页')
+  const second = await connection.issues(service, link, { ...query, after: 'p2' })
+  expect(second.previewId).toBe(first.previewId)
+  const selection = connection.selectedIssues(service, { ...input, selections: [selected(second.items[0])] })
+  service.importLinearIssues(projectId, selection)
+  expect(events().map(event => event.linear?.externalId)).toEqual(['i2'])
+  const replacement = await connection.issues(service, link, query)
+  connection.closeIssues(first.previewId)
+  expect(() => connection.selectedIssues(service, input)).toThrow('变化')
+  connection.closeIssues(replacement.previewId)
+  expect(() => connection.selectedIssues(service, { ...input, previewId: replacement.previewId })).toThrow('重新读取')
+  const current = await connection.issues(service, link, query)
+  await connection.disconnect()
+  expect(() => connection.selectedIssues(service, { ...input, previewId: current.previewId })).toThrow('重新读取')
+})
+
+it('rolls back only a failed row and permits retry without duplicate local events', () => {
+  service.db.exec(`CREATE TRIGGER fail_issue BEFORE INSERT ON linear_issue_links WHEN NEW.external_id='issue1'
+    BEGIN SELECT RAISE(ABORT, 'private trigger exception'); END`)
+  const initial = save()
+  expect(initial.map(result => result.status)).toEqual(['failed', 'created'])
+  expect(JSON.stringify(initial)).not.toContain('private')
+  expect(events().map(event => event.linear?.externalId)).toEqual(['i2'])
+  service.db.exec('DROP TRIGGER fail_issue')
+  expect(save().map(result => result.status)).toEqual(['created', 'skipped'])
+  expect(events()).toHaveLength(2)
+})
+
+it('rejects mismatched projects, separates workspaces, and leaves transferred or removed records in place', () => {
+  const one = issues[0]
+  const moved = { ...one, projectId: 'other' }
+  const otherId = addProject('other', '另一项目')
+  const nextId = addProject(project.id, '另一工作空间', 'work2')
+  expect(() => save([one, moved])).toThrow('不匹配')
+  expect(() => service.importLinearIssues(projectId, { workspaceId: 'work2', rows: [row(one)] })).toThrow('不匹配')
+  expect(events()).toEqual([])
+  save([one])
+  expect(service.importLinearIssues(otherId, { workspaceId, rows: [row(moved)] })[0]).toMatchObject({
+    status: 'skipped', message: expect.stringContaining('归属')
+  })
+  expect(service.importLinearIssues(nextId, { workspaceId: 'work2', rows: [row(one)] })[0].status).toBe('created')
+  const eventId = events()[0].id
+  service.saveItem({ eventId, name: '验收单', note: '' })
+  const itemId = events()[0].items[0].id
+  const file = path.join(root, '确认.pdf')
+  fs.writeFileSync(file, 'signed')
+  service.recordOutput(file, { projectId, itemId, version: 1, outputId: randomUUID(),
+    imported: true, sha256: createHash('sha256').update('signed').digest('hex') })
+  service.removeRecord({ kind: 'event', targetId: eventId })
+  expect(save([one])[0]).toMatchObject({ status: 'skipped', message: expect.stringContaining('已移除') })
+  expect(events()).toEqual([])
+  expect(() => service.linearIssueSource(eventId)).toThrow('没有找到')
+  service.restoreRecord(service.snapshot().removed![0].id)
+  expect(events()[0].id).toBe(eventId)
+  expect(service.snapshot().outputs).toHaveLength(1)
+})
+
+it('rejects tampered source metadata and cross-project links before activating a backup', () => {
+  save()
+  const query = () => service.db.prepare<[], Record<string, unknown>>('SELECT * FROM linear_issue_links LIMIT 1').get()!
+  const original = query()
+  for (const key of ['identifier', 'source_json', 'external_project', 'synced_at', 'external_id', 'overrides_json']) {
+    expect(() => parseIssueLink({ ...original, [key]: 'bad' })).toThrow('无效')
+  }
+  expect(() => parseIssueLink({ ...original, overrides_json: '["date"]' })).toThrow('无效')
+  expect(() => verifyIssueProjects(service.db)).not.toThrow()
+  service.db.exec("UPDATE linear_issue_links SET workspace_id='another'")
+  expect(() => verifyIssueProjects(service.db)).toThrow('不一致')
+  expect(() => service.linearIssueSource(events()[0].id)).toThrow('不一致')
+})
+
+it.each([11, 12])('restores version %i backups and reopens the original working copy independently', async version => {
+  if (version === 11) {
+    service.createLibraryEvent({ projectId, name: '手动登记' })
+    service.db.exec('DROP TABLE linear_issue_links; PRAGMA user_version=11')
+  } else save()
+  const git = developmentGit()
+  const backup = await createWorkspaceBackup(service, git, root)
+  service.close()
+  service = new WorkPackService(data, undefined, { projectRoot: projects })
+  expect(service.db.pragma('user_version', { simple: true })).toBe(currentSchemaVersion)
+  const destination = path.join(root, '恢复')
+  fs.mkdirSync(destination)
+  const restored = await restoreWorkspaceBackup(service, git, backup.folder, destination)
+  const copy = new WorkPackService(restored.workspace, undefined, { projectRoot: restored.project, templateRoot: restored.template })
+  try {
+    expect(copy.snapshot().projects[0].events).toEqual(events())
+    if (version === 12) {
+      for (const event of events()) expect(copy.linearIssueSource(event.id)).toEqual(service.linearIssueSource(event.id))
+      expect(copy.importLinearIssues(projectId, { workspaceId, rows: issues.map(row) }).every(item => item.status === 'skipped')).toBe(true)
+    } else {
+      expect(events()[0].linear).toBeUndefined()
+      expect(copy.importLinearIssues(projectId, { workspaceId, rows: issues.map(row) }).every(item => item.status === 'created')).toBe(true)
+      expect(events()).toHaveLength(1)
+    }
+  } finally { copy.close() }
+})

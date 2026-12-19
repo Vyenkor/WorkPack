@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { EditSessionManager } from './edit-session'
 import { LinearReader } from './linear-api'
 import { issuesInput } from './linear-issues'
+import { issueImportSchema } from './linear-issue-links'
 import { LinearConnection } from './linear-connection'
 import { projectImportSchema } from './linear-project-links'
 import { ManagedGit } from './git-output-store'
@@ -98,8 +99,15 @@ function registerIPC() {
     const parsed = issuesInput.safeParse(input)
     if (!parsed.success) throw new Error('请核对本地项目及搜索内容。')
     const source = service.linearProjectSource(parsed.data.projectId)
-    return linear.issues({ workspaceId: source.workspaceId, externalId: source.project.id }, parsed.data)
+    return linear.issues(service, { workspaceId: source.workspaceId, externalId: source.project.id }, parsed.data)
   })
+  handle('closeLinearIssues', id => linear.closeIssues(z.uuid().parse(id)))
+  handle('importLinearIssues', input => {
+    const parsed = issueImportSchema.safeParse(input)
+    if (!parsed.success) throw new Error('请勾选 1 至 100 个事项，核对名称、经办人及资料截止日期。')
+    return service.importLinearIssues(parsed.data.projectId, linear.selectedIssues(service, parsed.data))
+  })
+  handle('linearIssueSource', id => service.linearIssueSource(stringId.parse(id)))
   handle('linearProjects', input => linear.projects(input))
   handle('linearCustomers', input => linear.customers(input))
   handle('cancelLinearRead', () => linear.cancel())

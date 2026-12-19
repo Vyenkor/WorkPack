@@ -114,14 +114,14 @@ test('日历直接处理文件待办并保留筛选和焦点', async ({}, info) 
     expect(saved.items[0].tasks.find(t => t.name === '客户签字')?.completedAt).toBeTruthy()
     const batch = await page.evaluate(async ({ projectId, day }) => {
       const api = window.workpack
-      let target = ''
-      for (let i = 0; i < 14; i++) {
+      for (let i = 0; i < 32; i++) {
         const id = await api.createLibraryEvent({ projectId, name: '滚动安排 ' + i, date: day })
         await api.saveItem({ eventId: id, name: '文件 ' + i, note: '' })
-        if (i === 7) target = id
       }
       const snapshot = await api.snapshot()
-      const item = snapshot.projects.find(p => p.id === projectId)!.events.find(e => e.id === target)!.items[0]
+      const event = snapshot.projects.find(p => p.id === projectId)!.events.filter(e => e.name.startsWith('滚动安排'))[7]
+      const target = event.id
+      const item = event.items[0]
       await api.importAttachments(item.id)
       await api.setDocumentTaskDone({ id: item.tasks[0].id, done: true })
       await api.saveDocumentTask({ itemId: item.id, name: '完成核对' })
@@ -137,11 +137,13 @@ test('日历直接处理文件待办并保留筛选和焦点', async ({}, info) 
       const list = el.closest('.calendar-agenda-list')!.getBoundingClientRect()
       return document.activeElement === el && box.top >= list.top && box.bottom <= list.bottom
     })
+    await expect(agendaList.locator('.calendar-entry')).toHaveCount(20)
     await batchTask.focus()
     await expect.poll(focusedTaskVisible).toBe(true)
     const originalTop = await agendaList.evaluate(el => el.scrollTop)
     await page.keyboard.press('Space')
     await expect(batchTask).toBeChecked()
+    await expect(agendaList.locator('.calendar-entry')).toHaveCount(32)
     await expect.poll(focusedTaskVisible).toBe(true)
     expect(await agendaList.evaluate(el => el.scrollTop)).toBeGreaterThan(originalTop)
     await page.keyboard.press('Space')

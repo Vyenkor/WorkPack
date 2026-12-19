@@ -844,9 +844,7 @@ function openProjectCalendar(project: Project) {
   go('calendar')
   void nextTick(async () => {
     await nextTick()
-    const event = destination.eventId
-      ? document.querySelector<HTMLElement>(`.calendar-entry[data-event-id="${CSS.escape(destination.eventId)}"] .calendar-entry-open`)
-      : null
+    const event = destination.eventId ? await calendarPage.value?.entryButton(destination.eventId) : null
     const target = event ?? document.querySelector<HTMLElement>('.calendar-day.selected')
     target?.focus({ preventScroll: true })
     const agenda = target?.closest<HTMLElement>('.calendar-agenda-list')
@@ -1029,7 +1027,7 @@ async function saveEvent() {
         undated: !day
       }
       await nextTick()
-      const entry = document.querySelector<HTMLElement>(`.calendar-entry[data-event-id="${CSS.escape(event.id)}"] .calendar-entry-open`)
+      const entry = await calendarPage.value?.entryButton(event.id)
       showEventDrawer(project, event, entry)
       return
     }

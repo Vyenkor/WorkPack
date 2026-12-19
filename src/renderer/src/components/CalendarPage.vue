@@ -7,7 +7,12 @@ import { vFadeOnChange, vSlideIndicator } from '../motion'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ projects: readonly Project[]; today: string }>()
-const emit = defineEmits<{ project: [project: Project]; event: [project: Project, event: BusinessEvent] }>()
+const emit = defineEmits<{
+  project: [project: Project]
+  event: [project: Project, event: BusinessEvent]
+  createEvent: [date: string, projectId: string]
+  createProject: []
+}>()
 const view = defineModel<CalendarView>({ required: true })
 const grid = ref<HTMLElement>()
 const agenda = ref<HTMLElement>()
@@ -93,6 +98,10 @@ function shortDate(day: string) {
           <option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option>
         </select>
         <label><input type="checkbox" :checked="onlyPending" @change="update({ onlyPending: !onlyPending })">只看未完成</label>
+        <button v-if="projects.length" type="button" class="button primary" @click="emit('createEvent', view.undated ? '' : selected, projectId)">
+          <UiIcon name="plus" />新建事项
+        </button>
+        <button v-else type="button" class="button primary" @click="emit('createProject')"><UiIcon name="plus" />新建项目</button>
       </div>
     </div>
     <div class="calendar-body">
@@ -129,7 +138,7 @@ function shortDate(day: string) {
           <h2>{{ agendaTitle }}</h2><span>{{ entries.length }} 项</span>
         </div>
         <div ref="agenda" class="calendar-agenda-list" v-fade-on-change="agendaKey" tabindex="-1">
-          <button v-for="entry in entries" :key="entry.id" type="button" class="calendar-entry" @click="open(entry)">
+          <button v-for="entry in entries" :key="entry.id" type="button" class="calendar-entry" :data-event-id="entry.event?.id" @click="open(entry)">
             <span v-if="entry.event" class="calendar-project"><UiIcon name="cube" />{{ entry.project.name }}{{ entry.event.owner ? ' · ' + entry.event.owner : '' }}</span>
             <strong>{{ entry.name }}</strong>
             <span class="calendar-status">

@@ -26,6 +26,7 @@ import {
   type Project,
   type ProjectOutput,
   type ResolveOutputVersionInput,
+  type SetOutputFinalInput,
   type Snapshot,
   type Template
 } from '../shared/model'
@@ -300,7 +301,16 @@ export class WorkPackService {
         UNIQUE(output_id, version)
       );
       CREATE INDEX IF NOT EXISTS output_versions_output ON output_versions(output_id);
-      CREATE INDEX IF NOT EXISTS output_versions_attachment ON output_versions(attachment_id);`)
+      CREATE INDEX IF NOT EXISTS output_versions_attachment ON output_versions(attachment_id);
+      CREATE TABLE IF NOT EXISTS output_final_changes (
+        sequence INTEGER PRIMARY KEY,
+        output_id TEXT NOT NULL REFERENCES outputs(id) ON DELETE CASCADE,
+        version_id TEXT,
+        version INTEGER,
+        sha256 TEXT,
+        changed_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS output_final_latest ON output_final_changes(output_id, sequence DESC);`)
     this.ensureItemTemplateLink()
     this.ensureEditSessionOutputColumns()
     this.ensureOutputVersions()
@@ -748,7 +758,14 @@ export class WorkPackService {
       return data.id
     }
   }
+  private assertNoFinals(column: 'project_id' | 'event_id' | 'item_id', id: string) {
+    const selected = this.db.prepare(`SELECT o.name FROM outputs o WHERE o.${column}=? AND
+      (SELECT version_id FROM output_final_changes WHERE output_id=o.id ORDER BY sequence DESC LIMIT 1) IS NOT NULL LIMIT 1`)
+      .get(id) as { name: string } | undefined
+    if (selected) throw new Error(`“${selected.name}”已有最终版。请先在版本列表取消指定，再删除。`)
+  }
   deleteProject(value: string) {
+    this.assertNoFinals('project_id', value)
     const project = this.get('projects', value)
     this.db.transaction(() => {
       const events = this.db.prepare('SELECT id FROM events WHERE project_id=?').all(project.id) as Array<{ id: string }>
@@ -835,6 +852,7 @@ export class WorkPackService {
     }
   }
   deleteEvent(value: string) {
+    this.assertNoFinals('event_id', value)
     const event = this.get('events', value), project = this.get('projects', event.project_id)
     let root: string | null = null
     try { root = this.root(project) } catch { /* Records can still be removed when the project folder is gone. */ }
@@ -900,6 +918,7 @@ export class WorkPackService {
       WHERE id=? AND NOT EXISTS (SELECT 1 FROM event_templates WHERE event_id=events.id AND template_id=events.template_id)`).run(eventId)
   }
   deleteItem(value: string) {
+    this.assertNoFinals('item_id', value)
     const item = this.get('items', value)
     // Removing a checklist item removes database records only; existing files and edit drafts on disk stay preserved.
     this.db.transaction(() => {
@@ -1180,6 +1199,9 @@ export class WorkPackService {
       ? allVersions.find(v => v.id === data.versionId)
       : allVersions.find(v => Number(v.version) === Number(output.current_version))
     if (targetVersion?.source === 'deleted') throw new Error('该版本已删除。')
+    if (targetVersion && this.outputFinalState(output.id).versionId === targetVersion.id) {
+      throw new Error('该版本已设为最终版，请先取消指定或改选其他版本。')
+    }
     if (!targetVersion && (data.versionId || allVersions.length > 0)) {
       throw new Error('找不到指定的产出版本，请刷新后重试')
     }
@@ -1570,8 +1592,13 @@ export class WorkPackService {
       if (this.outputCheck === controller) this.outputCheck = null
     }
   }
+  private outputsWithFinals(eventId?: string) {
+    return this.db.prepare(`SELECT o.*,
+      (SELECT version_id FROM output_final_changes WHERE output_id=o.id ORDER BY sequence DESC LIMIT 1) AS final_version_id
+      FROM outputs o ${eventId ? 'WHERE o.event_id=?' : ''} ORDER BY o.rowid`).all(...(eventId ? [eventId] : [])) as Row[]
+  }
   listOutputs(eventId?: string): ProjectOutput[] {
-    const outputs = eventId ? this.db.prepare('SELECT * FROM outputs WHERE event_id=? ORDER BY rowid').all(eventId) as Row[] : this.all('outputs')
+    const outputs = this.outputsWithFinals(eventId)
     const versionRows = eventId
       ? this.db.prepare('SELECT v.* FROM output_versions v JOIN outputs o ON o.id=v.output_id WHERE o.event_id=? ORDER BY v.version, v.rowid').all(eventId) as Row[]
       : this.db.prepare('SELECT * FROM output_versions ORDER BY version ASC, rowid ASC').all() as Row[]
@@ -1646,6 +1673,7 @@ export class WorkPackService {
         path: row.path,
         sha256: row.sha256,
         currentVersion,
+        finalVersionId: row.final_version_id,
         exists,
         contentMismatch,
         versions,
@@ -1703,6 +1731,25 @@ export class WorkPackService {
     if (version.source === 'deleted') throw new Error('该版本已删除。')
     this.db.prepare('UPDATE output_versions SET label=? WHERE id=?').run(data.label || null, data.versionId)
   }
+  outputFinalState(outputId: string) {
+    const output = this.get('outputs', outputId)
+    const latest = this.db.prepare('SELECT version_id FROM output_final_changes WHERE output_id=? ORDER BY sequence DESC LIMIT 1')
+      .get(outputId) as { version_id: string | null } | undefined
+    return { projectId: output.project_id as string, versionId: latest?.version_id ?? null }
+  }
+  /** Keep the selection and its audit entry together. A null entry explicitly clears the final version. */
+  recordOutputFinal(input: SetOutputFinalInput, verifiedSha256: string | null) {
+    this.db.transaction(() => {
+      const state = this.outputFinalState(input.outputId)
+      if (state.versionId !== input.expectedFinalId) throw new Error('最终版已变更，请刷新后重新选择。')
+      if (state.versionId === input.versionId) return
+      const version = input.versionId ? this.get('output_versions', input.versionId) : null
+      if (version && (version.output_id !== input.outputId || this.mapVersionStatus(version.source) !== 'confirmed' ||
+        !verifiedSha256 || version.sha256 !== verifiedSha256)) throw new Error('版本记录已变更，请刷新后重新选择。')
+      this.db.prepare(`INSERT INTO output_final_changes (output_id, version_id, version, sha256, changed_at)
+        VALUES (?, ?, ?, ?, ?)`).run(input.outputId, input.versionId, version?.version ?? null, version?.sha256 ?? null, new Date().toISOString())
+    })()
+  }
   resolveOutputVersion(input: ResolveOutputVersionInput): void {
     const parsed = z.discriminatedUnion('action', [
       z.object({ action: z.literal('confirm'), versionId: id }),
@@ -1725,6 +1772,7 @@ export class WorkPackService {
     if (parsed.action === 'unlink') {
       const row = this.get('output_versions', parsed.versionId)
       const output = this.get('outputs', row.output_id)
+      if (this.outputFinalState(output.id).versionId === row.id) throw new Error('请先取消最终版指定，再撤回历史版本关联。')
       const currentVersion = Number(output.current_version) || 1
       if (Number(row.version) >= currentVersion || !this.isManualHistoricalSource(row.source)) {
         throw new Error('手动关联的历史版本和待核对的版本可撤回关联。')
@@ -1837,8 +1885,10 @@ export class WorkPackService {
       let confirmed = 0
       let revoked = 0
       let mismatched = 0
+      const protectedFinals = new Set<string>()
       this.db.transaction(() => {
-        const liveOutputs = this.all('outputs')
+        const liveOutputs = this.outputsWithFinals()
+        const finals = new Set(liveOutputs.map(output => output.final_version_id).filter(Boolean))
         const liveAttachments = new Map((this.all('attachments') as Row[]).map(att => [att.id, att]))
         const liveAttachmentsByItem = groupBy(this.all('attachments') as Row[], 'item_id')
 
@@ -1853,6 +1903,7 @@ export class WorkPackService {
               if (version < 1 || version >= currentVersion) continue
               const existing = this.db.prepare('SELECT * FROM output_versions WHERE output_id=? AND version=?').get(liveOutput.id, version) as Row | undefined
               if (existing && (existing.source === 'deleted' || !this.isManualHistoricalSource(existing.source))) continue
+              if (existing && finals.has(existing.id)) { protectedFinals.add(existing.id); continue }
 
               const expectedSha = String(fact.sha256 || '').trim()
               const liveAtt = fact.attachmentId ? liveAttachments.get(fact.attachmentId) : undefined
@@ -1937,6 +1988,7 @@ export class WorkPackService {
                   `SELECT id, source, version FROM output_versions WHERE attachment_id=? AND NOT (output_id=? AND version=?)`
                 ).all(candidateAttId, liveOutput.id, version) as Row[]
                 for (const conflict of conflicting) {
+                  if (finals.has(conflict.id)) { protectedFinals.add(conflict.id); continue }
                   if (this.isManualHistoricalSource(conflict.source)) {
                     this.db.prepare('DELETE FROM output_versions WHERE id=?').run(conflict.id)
                     revoked++
@@ -1997,6 +2049,7 @@ export class WorkPackService {
               }
             }
             if (refuted) {
+              if (finals.has(row.id)) { protectedFinals.add(row.id); continue }
               this.db.prepare('DELETE FROM output_versions WHERE id=?').run(row.id)
               revoked++
             }
@@ -2008,7 +2061,7 @@ export class WorkPackService {
         (count, output) => count + output.pendingVersions.length + output.versions.filter(v => v.status === 'unverified').length,
         0
       )
-      return { confirmed, revoked, mismatched, remainingPending }
+      return { confirmed, revoked, mismatched, remainingPending, ...(protectedFinals.size ? { protectedFinals: protectedFinals.size } : {}) }
     } finally {
       backupDb.close()
     }

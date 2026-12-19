@@ -29,10 +29,15 @@ export interface OutputVersion {
   fileName: string; path: string; sha256: string; exists: boolean; contentMismatch: boolean; status: OutputVersionStatus; reversible: boolean; createdAt: string
 }
 export interface ProjectOutput {
+  finalVersionId?: string | null
   id: string; projectId: string; eventId: string; itemId: string; attachmentId: string | null
   name: string; fileName: string; path: string; sha256: string; currentVersion: number; exists: boolean; contentMismatch: boolean
   versions: OutputVersion[]; pendingVersions: number[]
   createdAt: string; updatedAt: string
+}
+export interface SetOutputFinalInput { outputId: string; versionId: string | null; expectedFinalId: string | null }
+export function finalVersion(output: ProjectOutput) {
+  return output.finalVersionId ? output.versions.find(v => v.id === output.finalVersionId) : undefined
 }
 export function formatOutputVersion(version: number, label?: string | null): string {
   const custom = label?.trim()
@@ -48,7 +53,7 @@ export type DeleteOutputVersionInput = {
   outputId: string
   versionId?: string
 }
-export interface BackupReconcileResult { confirmed: number; revoked: number; mismatched: number; remainingPending: number }
+export interface BackupReconcileResult { confirmed: number; revoked: number; mismatched: number; remainingPending: number; protectedFinals?: number }
 export interface StartTemplateEditInput { itemId?: string; eventId?: string; templateId?: string; assetId?: string; editorId?: string; fileName?: string }
 export interface StartAttachmentEditInput { attachmentId: string; editorId?: string }
 export interface StartOutputEditInput { outputId: string; versionId?: string; editorId?: string }
@@ -88,6 +93,8 @@ export interface WorkPackAPI {
   openOutput(id: string): Promise<void>
   openOutputVersion(id: string): Promise<void>
   exportOutputVersion(id: string): Promise<boolean>
+  setOutputFinal(input: SetOutputFinalInput): Promise<void>
+  exportOutputFinal(input: { outputId: string; versionId: string }): Promise<boolean>
   restoreOutputVersion(id: string): Promise<number>
   relocateAttachment(id: string): Promise<boolean>
   relocateOutputVersion(id: string): Promise<boolean>

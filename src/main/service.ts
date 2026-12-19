@@ -192,7 +192,7 @@ function unlinkProjectFile(filePath: string) {
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
 export const currentSchemaVersion = 13
-const stageSelection = z.array(z.enum(outputStages)).max(outputStages.length).refine(
+export const stageSelection = z.array(z.enum(outputStages)).max(outputStages.length).refine(
   values => new Set(values).size === values.length, '请勿重复选择同一阶段。'
 )
 export type ArchiveLocator = { projectId: string; outputId: string; version: number; commit: string; sha256: string }
@@ -2793,7 +2793,7 @@ export class WorkPackService {
   recordOutput(stagedFile: string, input: {
     sessionId?: string; itemId: string; projectId: string; outputId: string; version: number; previousVersion?: number
     sha256: string; completePrepTask?: boolean; prepared?: PreparedOutput; imported?: boolean
-    confirmation?: import('../shared/model').OutputTaskConfirmation
+    confirmation?: import('../shared/model').OutputUploadConfirmation
   }): OutputCopy {
     const { item, event, project } = this.projectForItem(input.itemId)
     const { sessionId, outputId, version, sha256, prepared } = input
@@ -2809,13 +2809,13 @@ export class WorkPackService {
     return this.atomic((files, dirs) => {
       const confirmation = input.confirmation
       if (confirmation) {
-        if (!confirmation.tasks.length) throw new Error('请至少选择一项待办。')
+        if (!confirmation.tasks.length && !confirmation.stages?.length) throw new Error('请至少选择一个阶段或一项待办。')
         if (new Set(confirmation.tasks.map(task => task.id)).size !== confirmation.tasks.length) throw new Error('待办不能重复。')
         if (version > 1) {
           const current = this.db.prepare(`SELECT v.id FROM active_outputs o JOIN output_versions v
             ON v.output_id=o.id AND v.version=o.current_version WHERE o.id=? AND o.item_id=?`).get(outputId, item.id) as Row | undefined
           if (!confirmation.expectedCurrentVersionId || current?.id !== confirmation.expectedCurrentVersionId) {
-            throw new Error('当前产出版本已变化，请重新选择待办。')
+            throw new Error('当前产出版本已变化，请重新核对。')
           }
         }
         for (const selected of confirmation.tasks) {
@@ -2853,11 +2853,15 @@ export class WorkPackService {
           .get(outputId) as { import_count: number }
         label = `添加文件${counter.import_count}`
       }
+      const versionId = randomUUID()
       this.db.prepare(`INSERT INTO output_versions
         (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source, git_commit, git_name, label)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?)`)
-        .run(randomUUID(), outputId, version, attachmentId, fileName, relativePath, sha256, now,
+        .run(versionId, outputId, version, attachmentId, fileName, relativePath, sha256, now,
           prepared?.commit ?? null, prepared?.manifest.originalName ?? null, label)
+      if (confirmation?.stages?.length) {
+        this.setOutputStages({ versionId, expectedRevision: 0, stages: confirmation.stages })
+      }
       if (prepared) {
         // The current file switches atomically with its history record. If cleanup
         // is interrupted, the old attachment stays available as an extra copy.

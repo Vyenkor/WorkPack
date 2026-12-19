@@ -247,6 +247,47 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(service.listOutputs()[0].versions.every(v => !v.stages?.length)).toBe(true)
     } finally { manager.close() }
   })
+  it('commits initial stages with each upload independently of task confirmation and rolls back both on failure', async () => {
+    const { itemId } = makeFixture()
+    const source = path.join(root, '验收签收.pdf')
+    fs.writeFileSync(source, '签字盖章件')
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    const prep = () => service.snapshot().projects[0].events[0].items[0].tasks[0]
+    try {
+      await manager.history.importFile(itemId, null, source, { tasks: [], stages: ['stamped', 'signed'] })
+      const output = service.listOutputs()[0]
+      const version = output.versions[0]
+      expect(version.stages).toEqual(['signed', 'stamped'])
+      expect(service.outputStageHistory(version.id)).toMatchObject([{ stages: ['signed', 'stamped'] }])
+      expect(prep().done).toBe(false)
+      const task = { id: prep().id, name: prep().name }
+      const upload = () => manager.history.importFile(itemId, output.id, source,
+        { tasks: [task], stages: ['filed'], expectedCurrentVersionId: version.id })
+      service.db.exec(`CREATE TRIGGER fail_initial_stage BEFORE INSERT ON output_stage_changes
+        BEGIN SELECT RAISE(ABORT, 'stage failure'); END`)
+      await expect(upload()).rejects.toThrow('stage failure')
+      expect(prep().done).toBe(false)
+      expect(service.listOutputs()[0].versions).toHaveLength(1)
+      service.db.exec('DROP TRIGGER fail_initial_stage')
+      service.db.exec(`CREATE TRIGGER fail_after_stage BEFORE UPDATE OF done ON document_tasks
+        WHEN NEW.done=1 BEGIN SELECT RAISE(ABORT, 'task failure'); END`)
+      await expect(upload()).rejects.toThrow('task failure')
+      expect(service.db.prepare('SELECT COUNT(*) AS n FROM output_stage_changes').get()).toEqual({ n: 1 })
+      expect(service.listOutputs()[0].versions).toHaveLength(1)
+      expect(prep().done).toBe(false)
+      service.db.exec('DROP TRIGGER fail_after_stage')
+      await upload()
+      expect(prep().done).toBe(true)
+      const saved = service.listOutputs()[0]
+      expect(saved.versions.find(row => row.version === 2)?.stages).toEqual(['filed'])
+      expect(saved.versions.find(row => row.version === 1)?.stages).toEqual(['signed', 'stamped'])
+      expect(saved.finalVersionId).toBeFalsy()
+      await expect(manager.history.importFile(itemId, saved.id, source, {
+        tasks: [], stages: ['filled'], expectedCurrentVersionId: version.id
+      })).rejects.toThrow('版本已变化')
+      expect(service.listOutputs()[0].versions).toHaveLength(2)
+    } finally { manager.close() }
+  })
   it('exports selected current or final versions without overwriting or accepting another output version', async () => {
     const { itemId, projectFolder } = makeFixture()
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))

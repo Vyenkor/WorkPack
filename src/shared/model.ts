@@ -84,7 +84,8 @@ export interface StartAttachmentEditInput { attachmentId: string; editorId?: str
 export interface StartOutputEditInput { outputId: string; versionId?: string; editorId?: string }
 export interface ReopenEditSessionInput { sessionId: string; editorId?: string }
 export interface CommitEditSessionInput { sessionId: string; selectedFile?: string; targetName?: string; completePrepTask?: boolean }
-export interface OutputTaskConfirmation {
+export interface OutputUploadConfirmation {
+  stages?: OutputStage[]
   tasks: { id: string; name: string }[]
   expectedCurrentVersionId?: string
 }
@@ -160,7 +161,7 @@ export interface WorkPackAPI {
   saveItem(input: ItemInput): Promise<void>
   deleteItem(id: string): Promise<void>
   importAttachments(id: string, files?: File[]): Promise<boolean>
-  importOutput(itemId: string, outputId: string | null, file?: File, confirmation?: OutputTaskConfirmation): Promise<number | false>
+  importOutput(itemId: string, outputId: string | null, file?: File, confirmation?: OutputUploadConfirmation): Promise<number | false>
   openAttachment(id: string): Promise<void>
   openOutput(id: string): Promise<void>
   openOutputVersion(id: string): Promise<void>

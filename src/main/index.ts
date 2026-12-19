@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { EditSessionManager } from './edit-session'
 import { LinearReader } from './linear-api'
 import { issuesInput } from './linear-issues'
+import { importHistoryRequest } from './linear-import-history'
 import { issueImportSchema } from './linear-issue-links'
 import { LinearConnection } from './linear-connection'
 import { projectImportSchema } from './linear-project-links'
@@ -106,6 +107,10 @@ function registerIPC() {
     const parsed = issueImportSchema.safeParse(input)
     if (!parsed.success) throw new Error('请勾选 1 至 100 个事项，核对名称、经办人及资料截止日期。')
     return service.importLinearIssues(parsed.data.projectId, linear.selectedIssues(service, parsed.data))
+  })
+  handle('linearImportHistory', input => {
+    const { projectId, before } = importHistoryRequest.parse(input)
+    return service.linearImportHistory(projectId, before)
   })
   handle('linearIssueSource', id => service.linearIssueSource(stringId.parse(id)))
   handle('previewLinearIssueUpdate', id => linear.previewIssueUpdate(service, stringId.parse(id)))

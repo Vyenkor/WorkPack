@@ -1,8 +1,9 @@
 import type Database from 'better-sqlite3'
 import { z } from 'zod'
 import { urgencyLevels } from '../shared/model'
-import { linearIssueFields, type LinearIssue, type LinearIssueDetails, type LinearIssueFields,
+import { issueImportReasons, linearIssueFields, type LinearImportRecord, type LinearIssue, type LinearIssueDetails, type LinearIssueFields,
   type LinearIssueLink, type LinearIssueResult } from '../shared/linear-issues'
+import { saveImportHistory } from './linear-import-history'
 import { issueSchema } from './linear-issues'
 import { linearId } from './linear-projects'
 import { linearProjectDetails } from './linear-project-links'
@@ -20,6 +21,7 @@ const selection = z.object({
 }).strict()
 export const issueImportSchema = z.object({
   projectId: z.uuid(), previewId: z.uuid(),
+  retry: z.boolean().optional(),
   selections: z.array(selection).min(1).max(100)
     .refine(rows => new Set(rows.map(row => row.externalId)).size === rows.length)
 }).strict()
@@ -108,7 +110,7 @@ export function linearIssueDetails(db: Database.Database, eventId: string): Line
 }
 
 export function importLinearIssues(db: Database.Database, projectId: string,
-  source: { workspaceId: string; rows: ImportedIssue[] },
+  source: { workspaceId: string; rows: ImportedIssue[]; retry?: boolean },
   create: (values: LinearIssueFields) => string): LinearIssueResult[] {
   const project = linearProjectDetails(db, projectId)
   if (source.workspaceId !== project.workspaceId || source.rows.some(row => row.issue.projectId !== project.project.id)) {
@@ -121,27 +123,45 @@ export function importLinearIssues(db: Database.Database, projectId: string,
   const insert = db.prepare(`INSERT INTO linear_issue_links
     (event_id, workspace_id, external_id, external_project, identifier, source_json, overrides_json, synced_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-  const save = db.transaction(({ issue, values }: ImportedIssue): LinearIssueResult => {
+  type Outcome = { result: LinearIssueResult; record: LinearImportRecord }
+  const save = db.transaction(({ issue, values }: ImportedIssue): Outcome => {
     const key = { externalId: issue.id, identifier: issue.identifier }
     const existing = find.get(source.workspaceId, issue.id)
     if (existing) {
-      const message = !existing.project_id ? '已移除，可从「已移除」恢复' :
-        existing.project_id === projectId ? '已导入当前项目' : '已关联其他项目，请核对事项归属'
-      return { ...key, status: 'skipped', message }
+      const reason = !existing.project_id ? 'removed' : existing.project_id === projectId ? 'existing' : 'transferred'
+      return {
+        result: { ...key, status: 'skipped', message: issueImportReasons[reason] },
+        record: { ...key, title: issue.title, status: 'skipped', reason }
+      }
     }
     const approved = savedIssue.parse(issue)
     const local = localFields.parse(values)
     const eventId = create(local)
+    const fields = customFields(issue, local)
     insert.run(eventId, source.workspaceId, issue.id, issue.projectId, issue.identifier,
-      JSON.stringify(approved), JSON.stringify(customFields(issue, local)), new Date().toISOString())
-    return { ...key, status: 'created', eventId }
-  })
-
-  return source.rows.map(row => {
-    try { return save(row) }
-    catch {
-      return { externalId: row.issue.id, identifier: row.issue.identifier, status: 'failed',
-        message: '未保存，请检查项目文件夹及工作空间写入权限后重试' }
+      JSON.stringify(approved), JSON.stringify(fields), new Date().toISOString())
+    return {
+      result: { ...key, status: 'created', eventId },
+      record: { ...key, title: issue.title, status: 'created', localFields: fields }
     }
   })
+
+  // Each nested save rolls back its own item. The outer transaction makes the receipt
+  // inseparable from the imported events, including when the database itself fills up.
+  return db.transaction(() => {
+    const outcomes = source.rows.map((row): Outcome => {
+      try { return save(row) }
+      catch {
+        if (!db.inTransaction) throw new Error('事项导入已中断，请检查工作空间后重试。')
+        const key = { externalId: row.issue.id, identifier: row.issue.identifier }
+        return {
+          result: { ...key, status: 'failed', message: issueImportReasons.failed },
+          record: { ...key, title: row.issue.title, status: 'failed' }
+        }
+      }
+    })
+    try { saveImportHistory(db, projectId, source.retry ? 'retry' : 'import', outcomes.map(row => row.record)) }
+    catch { throw new Error('导入记录未保存，本批事项已撤销。请检查工作空间后重试。') }
+    return outcomes.map(row => row.result)
+  })()
 }

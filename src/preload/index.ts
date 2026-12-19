@@ -11,6 +11,7 @@ const api: WorkPackAPI = {
   linearIssues: input => call('linearIssues', input),
   importLinearIssues: input => call('importLinearIssues', input),
   closeLinearIssues: previewId => call('closeLinearIssues', previewId),
+  linearImportHistory: input => call('linearImportHistory', input),
   linearIssueSource: id => call('linearIssueSource', id),
   previewLinearIssueUpdate: id => call('previewLinearIssueUpdate', id),
   discardLinearIssueUpdate: ticket => call('discardLinearIssueUpdate', ticket),

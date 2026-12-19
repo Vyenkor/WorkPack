@@ -60,12 +60,39 @@ export interface LinearIssueImport {
   projectId: string
   previewId: string
   selections: LinearIssueSelection[]
+  retry?: boolean
 }
 
 export type LinearIssueResult = { externalId: string; identifier: string } & (
   | { status: 'created'; eventId: string }
   | { status: 'skipped' | 'failed'; message: string }
 )
+export const linearIssueFieldLabels: Record<LinearIssueField, string> = {
+  name: '事项名称', owner: '经办人', deadline: '资料截止日期', urgency: '紧急程度'
+}
+
+export const issueImportReasons = {
+  removed: '已移除，可从「已移除」恢复',
+  existing: '已导入当前项目',
+  transferred: '已关联其他项目，请核对事项归属',
+  failed: '未保存，请检查项目文件夹及工作空间写入权限后重试'
+} as const
+
+export type LinearImportRecord = { externalId: string; identifier: string; title: string } & (
+  | { status: 'created'; localFields: Array<keyof LinearIssueFields> }
+  | { status: 'skipped'; reason: 'removed' | 'existing' | 'transferred' }
+  | { status: 'failed' }
+)
+export interface LinearImportBatch {
+  sequence: number
+  action: 'import' | 'retry'
+  finishedAt: string
+  records: LinearImportRecord[]
+}
+export interface LinearImportPage {
+  batches: LinearImportBatch[]
+  next: number | null
+}
 export type LinearIssuePage = import('./linear').LinearPage<LinearIssue> & {
   previewId: string
 }

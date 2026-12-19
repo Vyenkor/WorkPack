@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { LinearConnection } from '../src/main/linear-connection'
 import { LinearReader } from '../src/main/linear-api'
+import { importHistoryRequest, parseImportBatch } from '../src/main/linear-import-history'
 import { issueImportSchema, parseIssueLink, verifyIssueProjects } from '../src/main/linear-issue-links'
 import { issuePage } from '../src/main/linear-issues'
 import { projectPage } from '../src/main/linear-projects'
@@ -137,6 +138,10 @@ it('rolls back only a failed row and permits retry without duplicate local event
   service.db.exec('DROP TRIGGER fail_issue')
   expect(save().map(result => result.status)).toEqual(['created', 'skipped'])
   expect(events()).toHaveLength(2)
+  const { batches } = service.linearImportHistory(projectId, null)
+  expect(batches.map(batch => batch.records.map(record => record.status))).toEqual([['created', 'skipped'], ['failed', 'created']])
+  expect(batches[0].records[1]).toMatchObject({ reason: 'existing', identifier: 'WP-22' })
+  expect(JSON.stringify(batches)).not.toMatch(/private|trigger|description|https:|source_json|assignee|previewId/)
 })
 
 it('rejects mismatched projects, separates workspaces, and leaves transferred or removed records in place', () => {
@@ -161,11 +166,18 @@ it('rejects mismatched projects, separates workspaces, and leaves transferred or
     imported: true, sha256: createHash('sha256').update('signed').digest('hex') })
   service.removeRecord({ kind: 'event', targetId: eventId })
   expect(save([one])[0]).toMatchObject({ status: 'skipped', message: expect.stringContaining('已移除') })
+  expect(service.linearImportHistory(otherId, null).batches[0].records[0]).toMatchObject({ reason: 'transferred' })
+  expect(service.linearImportHistory(projectId, null).batches[0].records[0]).toMatchObject({ reason: 'removed' })
   expect(events()).toEqual([])
   expect(() => service.linearIssueSource(eventId)).toThrow('没有找到')
   service.restoreRecord(service.snapshot().removed![0].id)
   expect(events()[0].id).toBe(eventId)
   expect(service.snapshot().outputs).toHaveLength(1)
+  const history = service.linearImportHistory(projectId, null)
+  service.removeRecord({ kind: 'project', targetId: projectId })
+  expect(() => service.linearImportHistory(projectId, null)).toThrow('没有找到')
+  service.restoreRecord(service.snapshot().removed![0].id)
+  expect(service.linearImportHistory(projectId, null)).toEqual(history)
 })
 
 it('rejects tampered source metadata and cross-project links before activating a backup', () => {
@@ -182,11 +194,14 @@ it('rejects tampered source metadata and cross-project links before activating a
   expect(() => service.linearIssueSource(events()[0].id)).toThrow('不一致')
 })
 
-it.each([11, 12])('restores version %i backups and reopens the original working copy independently', async version => {
+it.each([11, 12, 13])('restores version %i backups and reopens the original working copy independently', async version => {
   if (version === 11) {
     service.createLibraryEvent({ projectId, name: '手动登记' })
-    service.db.exec('DROP TABLE linear_issue_links; PRAGMA user_version=11')
-  } else save()
+    service.db.exec('DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; PRAGMA user_version=11')
+  } else {
+    save()
+    if (version === 12) service.db.exec('DROP TABLE linear_issue_imports; PRAGMA user_version=12')
+  }
   const git = developmentGit()
   const backup = await createWorkspaceBackup(service, git, root)
   service.close()
@@ -198,7 +213,9 @@ it.each([11, 12])('restores version %i backups and reopens the original working 
   const copy = new WorkPackService(restored.workspace, undefined, { projectRoot: restored.project, templateRoot: restored.template })
   try {
     expect(copy.snapshot().projects[0].events).toEqual(events())
-    if (version === 12) {
+    expect(copy.linearImportHistory(projectId, null)).toEqual(service.linearImportHistory(projectId, null))
+    expect(copy.linearImportHistory(projectId, null).batches).toHaveLength(version === 13 ? 1 : 0)
+    if (version >= 12) {
       for (const event of events()) expect(copy.linearIssueSource(event.id)).toEqual(service.linearIssueSource(event.id))
       expect(copy.importLinearIssues(projectId, { workspaceId, rows: issues.map(row) }).every(item => item.status === 'skipped')).toBe(true)
     } else {
@@ -252,4 +269,53 @@ it('replays the last completed page after a late cancellation and rejects cursor
   expect(valid.rows[0].values.name).toBe(choice.values.name)
   connection.closeIssues(first.previewId)
   await expect(load(second.next)).rejects.toThrow('分页')
+})
+
+it('paginates local imports by project without shifting when another batch arrives', () => {
+  const otherId = addProject('other', '另一项目')
+  const entry = row(issues[0])
+  entry.values.owner = '本地经办人'
+  expect(service.linearImportHistory(projectId, null)).toEqual({ batches: [], next: null })
+  service.importLinearIssues(projectId, { workspaceId, rows: [entry] })
+  for (let i = 0; i < 6; i++) save([issues[1]])
+  const first = service.linearImportHistory(projectId, null)
+  expect(first.batches).toHaveLength(5)
+  expect(first.next).toEqual(first.batches[4].sequence)
+  save()
+  const second = service.linearImportHistory(projectId, first.next)
+  expect(second.batches).toHaveLength(2)
+  expect(second.next).toBeNull()
+  expect(second.batches[1].records).toEqual([{ identifier: issues[0].identifier, externalId: issues[0].id,
+    title: issues[0].title, status: 'created', localFields: ['owner'] }])
+  expect(service.linearImportHistory(otherId, null)).toEqual({ batches: [], next: null })
+  for (const before of [0, -1, 1.2, '5', Number.MAX_SAFE_INTEGER + 1]) {
+    expect(importHistoryRequest.safeParse({ projectId, before }).success).toBe(false)
+  }
+})
+
+it('rolls back imported items if saving the batch fails and stops on a full transaction rollback', () => {
+  service.db.exec(`CREATE TRIGGER drop_receipt BEFORE INSERT ON linear_issue_imports
+    BEGIN SELECT RAISE(ABORT, 'private error'); END`)
+  expect(() => save()).toThrow('本批事项已撤销')
+  expect(events()).toHaveLength(0)
+  expect(service.linearImportHistory(projectId, null).batches).toHaveLength(0)
+  service.db.exec(`DROP TRIGGER drop_receipt;
+    CREATE TRIGGER rollback_import BEFORE INSERT ON linear_issue_links WHEN NEW.external_id='issue1'
+    BEGIN SELECT RAISE(ROLLBACK, 'private rollback'); END`)
+  expect(() => save()).toThrow('中断')
+  expect(events()).toHaveLength(0)
+  expect(service.linearImportHistory(projectId, null).batches).toHaveLength(0)
+  service.db.exec('DROP TRIGGER rollback_import')
+  expect(save().map(result => result.status)).toEqual(['created', 'created'])
+})
+
+it('validates the import batch shape, dates and fixed reasons before restoring a backup', () => {
+  save()
+  const record = service.db.prepare<[], { records_json: string }>('SELECT * FROM linear_issue_imports').get()!
+  const [first] = JSON.parse(record.records_json)
+  for (const change of [{ sequence: -1 }, { action: 'unrecognized' }, { finished_at: 'today' }, ...[[], [first, first],
+    [{ ...first, message: 'private' }], [{ ...first, localFields: ['unknown'] }],
+    [{ ...first, status: 'skipped', reason: 'not-known' }]].map(items => ({ records_json: JSON.stringify(items) }))]) {
+    expect(() => parseImportBatch({ ...record, ...change })).toThrow('无效')
+  }
 })

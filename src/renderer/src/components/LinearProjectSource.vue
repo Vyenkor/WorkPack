@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useLinearSource, type SourceTools } from '../linear-source'
+import LinearImportHistory from './LinearImportHistory.vue'
 import LinearProjectCompare from './LinearProjectCompare.vue'
 import { linearDateLabel, type LinearProjectDetails, type LinearProjectField, type LinearProjectUpdate } from '../../../shared/linear'
 import { urgencyLabels, type Project } from '../../../shared/model'
@@ -57,6 +58,7 @@ function confirm(follow: LinearProjectField[], customerId?: string) {
       </template>
     </dl>
     <p v-else-if="error" role="alert">{{ error }}</p>
+    <LinearImportHistory v-if="opened && source && !draft" :project="project" />
   </details>
 </template>
 

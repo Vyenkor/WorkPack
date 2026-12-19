@@ -184,7 +184,7 @@ it('keeps all local data and differentiates missing, archived, trashed and inval
 
 it('upgrades version 10 links and restores old backups while preserving differences', async () => {
   service.saveProject({ ...service.snapshot().projects[0], owner: '本机负责人' })
-  service.db.exec('DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; PRAGMA user_version=10')
+  service.db.exec('DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; PRAGMA user_version=10')
   const git = developmentGit()
   const backup = await createWorkspaceBackup(service, git, root)
   service.close()

@@ -5,6 +5,7 @@ import {
 } from './linear-project-links'
 import type { LinearProjectImport, LinearProjectSource } from '../shared/linear'
 import type { LinearIssue, LinearIssueFields } from '../shared/linear-issues'
+import { importHistory, installImportHistory } from './linear-import-history'
 import { importLinearIssues, installLinearIssueLinks, linearIssueDetails, linearIssueLinks, markEditedIssueFields } from './linear-issue-links'
 import type { PreparedOutput } from './git-output-store'
 import Database from 'better-sqlite3'
@@ -190,7 +191,7 @@ function unlinkProjectFile(filePath: string) {
   }
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
-export const currentSchemaVersion = 12
+export const currentSchemaVersion = 13
 const stageSelection = z.array(z.enum(outputStages)).max(outputStages.length).refine(
   values => new Set(values).size === values.length, '请勿重复选择同一阶段。'
 )
@@ -388,6 +389,10 @@ export class WorkPackService {
     if (version < 12) this.db.transaction(() => {
       installLinearIssueLinks(this.db)
       this.db.pragma('user_version = 12')
+    })()
+    if (version < 13) this.db.transaction(() => {
+      installImportHistory(this.db)
+      this.db.pragma('user_version = 13')
     })()
   }
   private ensureEditSessionOutputColumns() {
@@ -879,10 +884,13 @@ export class WorkPackService {
       return files.length
     })
   }
+  linearImportHistory(projectId: string, before: number | null) {
+    return importHistory(this.db, projectId, before)
+  }
   linearIssueSource(eventId: string) {
     return linearIssueDetails(this.db, eventId)
   }
-  importLinearIssues(projectId: string, source: { workspaceId: string; rows: { issue: LinearIssue; values: LinearIssueFields }[] }) {
+  importLinearIssues(projectId: string, source: { workspaceId: string; retry?: boolean; rows: { issue: LinearIssue; values: LinearIssueFields }[] }) {
     return importLinearIssues(this.db, projectId, source, values => this.createLibraryEvent({
       ...values, projectId, date: '', templateIds: []
     }))

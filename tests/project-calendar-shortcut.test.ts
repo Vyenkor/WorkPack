@@ -19,7 +19,7 @@ describe('项目日历定位', () => {
       event('done', today, '', true), event('past', '2026-12-19'), event('future', '2026-12-25', '2026-12-21'),
       event('now', today, today), event('free')
     ]), today)
-    expect(result).toMatchObject({ eventId: 'now', view: { projectId: 'p', day: '', undated: false, onlyPending: false } })
+    expect(result).toMatchObject({ eventId: 'now', view: { projectId: 'p', day: today, undated: false, onlyPending: false } })
     expect(projectCalendarDestination(project([event('split', '2026-12-25', '2026-12-21')]), today))
       .toMatchObject({ eventId: 'split', view: { day: '2026-12-21' } })
   })
@@ -40,7 +40,7 @@ describe('项目日历定位', () => {
       projectCalendarDestination({ ...base, plannedStart, targetDate }, today)
     expect(destination('2027-02-01', '2027-03-01')).toMatchObject({ view: { day: '2027-02-01', undated: false } })
     expect(destination('2026-12-01', '2027-01-01')).toMatchObject({ view: { day: '2027-01-01' } })
-    expect(destination('2026-12-01', today)).toMatchObject({ view: { day: '' } })
+    expect(destination('2026-12-01', today)).toMatchObject({ view: { day: today } })
     expect(destination('2026-11-01', '2026-12-19')).toMatchObject({ view: { day: '2026-12-19' } })
     expect(destination('2026-12-19', '')).toMatchObject({ view: { day: '2026-12-19' } })
     expect(destination('', '2027-01-01').eventId).toBeUndefined()

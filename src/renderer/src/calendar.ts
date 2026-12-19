@@ -4,6 +4,7 @@ export interface CalendarTaskBatch { limit: number; recent?: string }
 
 export interface CalendarView {
   mode: 'month' | 'week' | 'list'
+  /** Only the default view and the Today button follow the system calendar. */
   day: string
   projectId: string
   onlyPending: boolean
@@ -44,7 +45,7 @@ export function projectCalendarDestination(project: Project, today: string): { v
   const milestone = milestones.find(day => day >= today) ?? milestones.at(-1)
   const day = selected ? selected.day : milestone
   return {
-    view: { ...initialCalendarView(), projectId: project.id, day: day && day !== today ? day : '',
+    view: { ...initialCalendarView(), projectId: project.id, day: day ?? '',
       undated: Boolean(selected && !selected.day) },
     eventId: selected?.eventId
   }

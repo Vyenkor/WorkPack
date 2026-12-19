@@ -8,6 +8,7 @@ import type { WorkspaceBackupProgress, OutputBatchInput, OutputBatchResult, SetO
 import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
 import { fileFingerprint, inside, numberedFileName, safeFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
 import { outputExportName } from './output-export-name'
+import { reportOutputCleanupFailure, withOutputSpace } from './output-space'
 
 export class DraftSaveCancelled extends Error {}
 
@@ -86,35 +87,38 @@ export class OutputHistory {
     if (manifest.sha256 !== target.expectedSha256) throw new Error('历史文件与版本记录不一致。')
   }
 
-  private async withVerifiedCopy<T>(target: OutputFileTarget, name: string, use: (staged: string) => Promise<T>, opened?: GitOutputStore) {
-    const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-version-'))
+  private async withVerifiedCopy<T>(target: OutputFileTarget, name: string, use: (staged: string) => Promise<T>, opened?: GitOutputStore, saving = false) {
+    const create = () => fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-version-'))
+    const directory = saving ? await withOutputSpace(os.tmpdir(), undefined, create) : await create()
     try {
       const staged = path.join(directory, name)
-      await this.copy(target, staged, opened)
+      if (saving) await withOutputSpace(directory, undefined, () => this.copy(target, staged, opened))
+      else await this.copy(target, staged, opened)
       const sha256 = await sha256File(staged)
       this.service.verifyOutputCopy(target, sha256)
       return await use(staged)
-    } finally { await fs.promises.rm(directory, { recursive: true, force: true }) }
+    } finally { await fs.promises.rm(directory, { recursive: true, force: true }).catch(error => reportOutputCleanupFailure(directory, error)) }
   }
 
   async importFile(itemId: string, outputId: string | null, file: string, confirmation?: OutputTaskConfirmation) {
     const projectId = this.service.outputImportTarget(itemId, outputId, file)
-    if (!(await fs.promises.stat(file)).isFile()) throw new Error('请选择一个文件。')
+    const stat = await fs.promises.stat(file)
+    if (!stat.isFile()) throw new Error('请选择一个文件。')
     const before = fileFingerprint(file)
-    const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-import-'))
+    const directory = await withOutputSpace(os.tmpdir(), BigInt(stat.size), () => fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-import-')))
     try {
       const staged = path.join(directory, path.basename(file))
-      await fs.promises.copyFile(file, staged, fs.constants.COPYFILE_EXCL)
+      await withOutputSpace(directory, BigInt(stat.size), () => fs.promises.copyFile(file, staged, fs.constants.COPYFILE_EXCL))
       if (!before || fileFingerprint(file) !== before) throw new Error('文件在复制期间发生变化，请重新添加。')
       return await this.save(staged, { projectId, itemId, outputId, imported: true, confirmation, sha256: await sha256File(staged) })
-    } finally { await fs.promises.rm(directory, { recursive: true, force: true }) }
+    } finally { await fs.promises.rm(directory, { recursive: true, force: true }).catch(error => reportOutputCleanupFailure(directory, error)) }
   }
 
   async restore(versionId: string) {
     const { target, projectId, itemId, outputId, name } = this.service.savedOutputVersion(versionId)
     return this.withVerifiedCopy(target, name, staged => this.save(staged, {
       projectId, itemId, outputId, sha256: target.expectedSha256
-    }))
+    }), undefined, true)
   }
 
   async deleteVersion(input: { outputId: string; versionId?: string }) {
@@ -274,25 +278,33 @@ export class OutputHistory {
         ON o.id=v.output_id AND v.version=o.current_version WHERE o.id=? AND o.item_id=? AND o.project_id=?`)
         .get(outputId, itemId, projectId) as Previous | undefined
       if (input.outputId && !previous) throw new Error('找不到当前产出版本，请刷新后重试。')
-      const { store, head } = await this.repository(projectId)
+      const root = this.service.projectPath(projectId)
+      const repositoryLocation = path.join(root, '.workpack', 'outputs-repo')
+      const destination = this.service.outputWriteDirectory(itemId)
+      const size = BigInt((await fs.promises.stat(staged)).size)
+      // The current project copy is a definite write. Git growth depends on its objects.
+      await withOutputSpace(destination, size, () => {})
+      const { store, head } = await withOutputSpace(repositoryLocation, undefined, () => this.repository(projectId))
       const maxRow = db.prepare('SELECT COALESCE(MAX(version), 0) AS maxVersion FROM output_versions WHERE output_id=?').get(outputId) as { maxVersion: number }
       const version = Math.max(previous?.version ?? 0, Number(maxRow?.maxVersion) || 0) + 1
       const fingerprint = fileFingerprint(staged)
-      const prepared = await store.prepare(staged, {
+      const prepared = await withOutputSpace(repositoryLocation, undefined, () => store.prepare(staged, {
         projectId, outputId, version, sha256, operationId: randomUUID(),
         originalName: path.basename(staged), format: path.extname(staged)
-      }, head)
+      }, head))
       await store.verify(prepared)
       if (previous?.git_commit) {
         await store.checkVersion(previous.git_commit, { outputId, version: previous.version, sha256: previous.sha256 })
       }
-      const claimed = db.prepare(`INSERT INTO output_git_heads (project_id, head, pending) VALUES (?, ?, ?)
-        ON CONFLICT(project_id) DO UPDATE SET pending=excluded.pending
-        WHERE head IS excluded.head AND pending IS NULL`).run(projectId, head, prepared.commit)
+      await withOutputSpace(destination, size, () => {})
+      const claimed = await withOutputSpace(this.service.dataDirectory, undefined, () =>
+        db.prepare(`INSERT INTO output_git_heads (project_id, head, pending) VALUES (?, ?, ?)
+          ON CONFLICT(project_id) DO UPDATE SET pending=excluded.pending
+          WHERE head IS excluded.head AND pending IS NULL`).run(projectId, head, prepared.commit))
       if (!claimed.changes) throw new Error('项目正在保存其他版本，请稍后重试。')
       let current: OutputCopy
       try {
-        await store.publish(prepared)
+        await withOutputSpace(repositoryLocation, undefined, () => store.publish(prepared))
         if (!fingerprint || fileFingerprint(staged) !== fingerprint ||
           (input.draft && fileFingerprint(input.draft.file) !== input.draft.fingerprint)) {
           throw new Error('保存期间稿件已变化，请确认后重新保存。')
@@ -300,13 +312,17 @@ export class OutputHistory {
         if (input.sessionId && input.outputId && this.service.currentOutputVersion(input.outputId).id !== confirmedCurrentId) {
           throw new Error('当前版本已变化，请重新保存并确认。')
         }
-        current = this.service.recordOutput(staged, {
-          ...input,
-          outputId,
-          version,
-          previousVersion: previous?.version ?? 0,
-          prepared
-        })
+        // Validate and commit synchronously after the final draft fingerprint check.
+        try {
+          current = this.service.recordOutput(staged, {
+            ...input, outputId, version, previousVersion: previous?.version ?? 0, prepared
+          })
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'SQLITE_FULL' || (error instanceof Error && /database or disk is full/i.test(error.message))) {
+            return await withOutputSpace(this.service.dataDirectory, undefined, () => { throw error })
+          }
+          return await withOutputSpace(destination, size, () => { throw error }, undefined, false)
+        }
       } catch (error) {
         await this.repository(projectId).catch(() => { /* The journal remains for recovery. */ })
         throw error

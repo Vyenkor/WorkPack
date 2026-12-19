@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { issuePage, issuesQuery } from './linear-issues'
+import type { LinearIssuesInput } from '../shared/linear-issues'
 import type { LinearIdentity } from '../shared/linear'
 import {
   linearId as id, linearLabel as label, projectsInput, customersInput,
@@ -75,6 +77,17 @@ export class LinearReader {
     }
     if (JSON.stringify(payload).includes(binding.key)) throw new Error(invalidResponse)
     return payload
+  }
+
+  async issues(binding: Authorization, link: { workspaceId: string; externalId: string },
+    input: Pick<LinearIssuesInput, 'search' | 'after'>, signal: AbortSignal) {
+    if (binding.identity.workspaceId !== link.workspaceId) throw new Error('请连接此项目关联的 Linear 工作空间。')
+    const filter = {
+      project: { id: { eq: link.externalId } },
+      ...(input.search ? { title: { containsIgnoreCase: input.search } } : {})
+    }
+    const payload = await this.read(binding, issuesQuery, { filter, after: input.after }, signal)
+    return issuePage(payload, link.externalId, input.after)
   }
 
   async projects(binding: Authorization, input: unknown, signal: AbortSignal) {

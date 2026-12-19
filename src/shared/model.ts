@@ -115,6 +115,7 @@ export interface EventUpdateInput { urgency?: EventUrgency; deadline?: string; i
 export interface ItemInput { id?: string; eventId: string; name: string; note: string }
 export interface WorkPackAPI {
   linearStatus(): Promise<LinearStatus>
+  linearIssues(input: import('./linear-issues').LinearIssuesInput): Promise<LinearPage<import('./linear-issues').LinearIssue>>
   linearProjects(input: LinearProjectsInput): Promise<LinearPage<LinearProject>>
   linearCustomers(input: LinearCustomersInput): Promise<LinearPage<LinearCustomer>>
   cancelLinearRead(): Promise<void>

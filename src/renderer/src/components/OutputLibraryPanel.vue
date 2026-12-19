@@ -221,8 +221,8 @@ function clearFilters() {
                 <button v-if="row.currentId" :disabled="busy || !row.canExportCurrent" @click="emit('exportCurrent', row.currentId)">导出当前版</button>
                 <button v-if="row.final" :disabled="busy || !row.final.canExport" :title="row.final.canExport ? '导出 V' + row.final.version : '请在事项中核对原件或恢复版本库'" @click="emit('exportFinal', row.id, row.final.id)">导出最终版</button>
                 <button @click="emit('locate', row)"><UiIcon name="event" />查看事项</button>
-                <hr>
                 <button @click="emit('removeOutput', row.id)">移除产出</button>
+                <hr v-if="row.canDelete">
                 <button v-if="row.canDelete" class="danger" @click="emit('delete', row)">删除附件</button>
               </ActionMenu>
             </div>

@@ -42,7 +42,7 @@ test('pending filters match the custom checklist model', async () => {
     await page.keyboard.press('Escape')
     await nav.getByRole('button', { name: /待处理/ }).click()
     await expect(page.locator('.pending-row')).toHaveCount(1)
-    await expect(page.locator('.pending-table-head > span')).toHaveText(['文件', '事项', '项目', '待办状态', '经办人'])
+    await expect(page.locator('.pending-table-head > span')).toHaveText(['文件', '事项', '项目', '待办状态', '经办人', '资料截止'])
     await expect(page.locator('.pending-row > span').nth(1)).toHaveText('第一批')
     await expect(page.locator('.pending-row > span').nth(2)).toHaveText('筛选甲')
     await expect(page.locator('.pending-file strong')).toHaveCSS('font-size', '13px')

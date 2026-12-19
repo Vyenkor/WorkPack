@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { defaultPendingFilter, gaps, groupPendingRows, matchesCompletionFilter, matchesPendingQuery, normalizePendingViewState, parsePendingViewState, progress, projectComplete, type Item, type Project } from '../src/shared/model'
+import { defaultPendingFilter, gaps, groupPendingRows, matchesCompletionFilter, matchesPendingDeadline, matchesPendingQuery, normalizePendingViewState, parsePendingViewState, progress, projectComplete, type Item, type Project } from '../src/shared/model'
 
 const item = (done = false, exists = false): Item => ({ id: 'item', eventId: 'event', name: '发货清单', note: '', templateId: null, attachments: exists ? [{ id: 'attachment', itemId: 'item', name: '清单.docx', path: 'a', exists, createdAt: '' }] : [], tasks: [{ id: 'task', itemId: 'item', name: '准备文件', done, position: 0 }] })
 const project = (): Project => ({ id: 'project', name: '项目甲', customer: '客户甲', contact: '', owner: '负责人', note: '', folder: '/tmp/project', folderExists: true, events: [{ id: 'event', projectId: 'project', templateId: '', templateIds: [], name: '第一批', date: '2026-11-04', owner: '经办甲', items: [item()] }] })
@@ -15,6 +15,27 @@ describe('current pending view', () => {
     for (const status of ['all', 'open', 'done'] as const) {
       expect(parsePendingViewState({ filter: { status }, groupBy: 'owner' })).toMatchObject({ filter: { status }, groupBy: 'owner' })
     }
+  })
+  it('filters local calendar deadlines across years and excludes completed files from overdue', () => {
+    const today = '2028-12-31'
+    expect(matchesPendingDeadline('2028-12-30', true, 'overdue', today)).toBe(true)
+    expect(matchesPendingDeadline('2028-12-30', false, 'overdue', today)).toBe(false)
+    expect(matchesPendingDeadline(today, true, 'today', today)).toBe(true)
+    expect(matchesPendingDeadline(today, true, 'next7', today)).toBe(false)
+    expect(matchesPendingDeadline('2029-01-01', true, 'next7', today)).toBe(true)
+    expect(matchesPendingDeadline('2029-01-07', true, 'next7', today)).toBe(true)
+    expect(matchesPendingDeadline('2029-01-08', true, 'next7', today)).toBe(false)
+    expect(matchesPendingDeadline('', true, 'unset', today)).toBe(true)
+    expect(matchesPendingDeadline(undefined, true, 'today', today)).toBe(false)
+    const p = project(), event = { ...p.events[0], deadline: '2028-12-30' }
+    const row = { project: p, event, item: event.items[0] }
+    expect(matchesPendingQuery(row, { ...defaultPendingFilter(), deadline: 'overdue', owner: '经办甲' }, today)).toBe(true)
+    expect(matchesPendingQuery(row, { ...defaultPendingFilter(), deadline: 'overdue', owner: '其他' }, today)).toBe(false)
+  })
+  it('persists deadline filters and defaults older or invalid preferences', () => {
+    expect(parsePendingViewState({ filter: { status: 'all' } }).filter.deadline).toBe('all')
+    expect(parsePendingViewState({ filter: { deadline: 'invalid' } }).filter.deadline).toBe('all')
+    expect(parsePendingViewState(JSON.stringify({ filter: { deadline: 'next7' } })).filter.deadline).toBe('next7')
   })
   it('filters projects by completion', () => {
     for (const complete of [true, false]) {

@@ -135,7 +135,8 @@ export function progress(items: Item[]) {
 }
 export function unfinished(items: Item[]): number { return items.filter(item => gaps(item).length > 0).length }
 export type CompletionFilter = 'all' | 'open' | 'done'
-export interface PendingFilterQuery { keyword: string; projectId: string; eventId: string; customer: string; owner: string; status: CompletionFilter }
+export type PendingDeadlineFilter = 'all' | 'overdue' | 'today' | 'next7' | 'unset'
+export interface PendingFilterQuery { deadline: PendingDeadlineFilter; keyword: string; projectId: string; eventId: string; customer: string; owner: string; status: CompletionFilter }
 /** Uses the same gaps as the pending page; the rounded percentage is for display only. */
 export function projectComplete(project: Project) {
   return project.events.length > 0 && project.events.every(event =>
@@ -153,15 +154,25 @@ export function gaps(item: Item): string[] {
     ...item.attachments.some(file => !file.exists) ? ['附件失效'] : []
   ]
 }
-export function matchesPendingQuery(row: { project: Project; event: BusinessEvent; item: Item }, query: PendingFilterQuery) {
+export function matchesPendingDeadline(deadline: string | undefined, unfinished: boolean, filter: PendingDeadlineFilter, today = localDateInput()) {
+  if (!filter || filter === 'all') return true
+  if (filter === 'unset') return !deadline
+  if (!deadline) return false
+  if (filter === 'overdue') return unfinished && deadline < today
+  if (filter === 'today') return deadline === today
+  const [year, month, day] = today.split('-').map(Number)
+  const end = new Date(year, month - 1, day + 7)
+  return deadline > today && deadline <= localDateInput(end)
+}
+
+export function matchesPendingQuery(row: { project: Project; event: BusinessEvent; item: Item }, query: PendingFilterQuery, today = localDateInput()) {
   if (query.projectId && row.project.id !== query.projectId) return false
   if (query.eventId && row.event.id !== query.eventId) return false
   if (query.customer.trim() && row.project.customer.trim() !== query.customer.trim()) return false
   if (query.owner.trim() && row.event.owner.trim() !== query.owner.trim()) return false
-  if (query.status !== 'all') {
-    const complete = gaps(row.item).length === 0
-    if (query.status === 'done' ? !complete : complete) return false
-  }
+  const unfinished = query.status !== 'all' || query.deadline === 'overdue' ? gaps(row.item).length > 0 : false
+  if (!matchesPendingDeadline(row.event.deadline, unfinished, query.deadline, today)) return false
+  if (query.status !== 'all' && (query.status === 'done' ? unfinished : !unfinished)) return false
   const keyword = query.keyword.trim().toLowerCase()
   return !keyword || [row.project.name, row.project.customer, row.project.owner, row.event.name, row.event.owner, row.item.name].some(value => value.toLowerCase().includes(keyword))
 }
@@ -182,7 +193,7 @@ export type PendingGroupBy = 'project' | 'event' | 'owner' | 'none'
 export interface PendingGroup<T> { key: string; label: string; rows: T[] }
 export interface PendingViewState { filter: PendingFilterQuery; groupBy: PendingGroupBy }
 export const PENDING_VIEW_PREFERENCE_KEY = 'pending.view'
-export function defaultPendingFilter(): PendingFilterQuery { return { keyword: '', projectId: '', eventId: '', customer: '', owner: '', status: 'open' } }
+export function defaultPendingFilter(): PendingFilterQuery { return { deadline: 'all', keyword: '', projectId: '', eventId: '', customer: '', owner: '', status: 'open' } }
 export function defaultPendingViewState(): PendingViewState { return { filter: defaultPendingFilter(), groupBy: 'project' } }
 function storedString(value: unknown) { return typeof value === 'string' ? value : '' }
 export function parsePendingViewState(raw: unknown): PendingViewState {
@@ -195,6 +206,7 @@ export function parsePendingViewState(raw: unknown): PendingViewState {
   return {
     filter: {
       keyword: storedString(filter.keyword), projectId: storedString(filter.projectId), eventId: storedString(filter.eventId), customer: storedString(filter.customer), owner: storedString(filter.owner),
+      deadline: filter.deadline === 'overdue' || filter.deadline === 'today' || filter.deadline === 'next7' || filter.deadline === 'unset' ? filter.deadline : 'all',
       status: filter.status === 'all' || filter.status === 'open' || filter.status === 'done' ? filter.status : fallback.filter.status
     },
     groupBy: record.groupBy === 'event' || record.groupBy === 'owner' || record.groupBy === 'none' ? record.groupBy : 'project'

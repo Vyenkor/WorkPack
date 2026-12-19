@@ -12,21 +12,39 @@ export interface GlobalSearchResult {
   context: string
 }
 
+type ResultBase = Omit<GlobalSearchResult, 'matchedField' | 'matchedText'>
+type Field = { label: string; text: string; folded: string }
+type Entry = { base: ResultBase; fields: Field[] }
+type FileEntry = { kind: 'entry'; entry: Entry } | {
+  kind: 'output'; fallback?: Entry; versions: Entry[]; currentByName?: Entry
+}
+type FieldInput = [string, string | undefined]
+const label = (...parts: string[]) => parts.filter(Boolean).join(' · ')
+
 function frequencies(keys: string[]) {
   const counts = new Map<string, number>()
   for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1)
   return (key: string) => (counts.get(key) ?? 0) > 1
 }
 
-const label = (...parts: string[]) => parts.filter(Boolean).join(' · ')
+/** Build searchable fields once per reactive snapshot. Results keep the original navigation objects. */
+export function createGlobalSearchIndex(projects: readonly Project[], outputs: readonly ProjectOutput[] = []) {
+  const folded = new Map<string, string>()
+  function entry(base: ResultBase, inputs: FieldInput[]): Entry {
+    const fields: Field[] = []
+    for (const [label, text] of inputs) {
+      if (!text) continue
+      let lower = folded.get(text)
+      if (lower === undefined) { lower = text.toLocaleLowerCase(); folded.set(text, lower) }
+      fields.push({ label, text, folded: lower })
+    }
+    return { base, fields }
+  }
 
-/** Keep project, matter and file matches in their original order. */
-export function globalSearchResults(projects: readonly Project[], keyword: string, outputs: readonly ProjectOutput[] = []): GlobalSearchResult[] {
-  const query = keyword.trim().toLocaleLowerCase()
-  if (!query) return []
-  const matches = (text: string) => text.toLocaleLowerCase().includes(query)
-  const results: GlobalSearchResult[] = [], matters: GlobalSearchResult[] = []
-  const files: GlobalSearchResult[] = [], tasks: GlobalSearchResult[] = [], owners: GlobalSearchResult[] = []
+  const projectEntries: Entry[][] = []
+  const eventEntries: { name: Entry; owner: Entry }[] = []
+  const fileEntries: FileEntry[] = []
+  const taskEntries: Entry[] = []
   const outputsByItem = new Map<string, ProjectOutput[]>()
   for (const output of outputs) {
     const entries = outputsByItem.get(output.itemId) ?? []
@@ -34,88 +52,145 @@ export function globalSearchResults(projects: readonly Project[], keyword: strin
     outputsByItem.set(output.itemId, entries)
   }
   const identity = (p: Project) => JSON.stringify([p.name, p.customer, p.owner])
+  const eventIdentity = (e: BusinessEvent) => JSON.stringify([e.name, e.date, e.owner])
   const duplicateName = frequencies(projects.map(p => p.name))
   const duplicateProject = frequencies(projects.map(identity))
-  const eventIdentity = (e: BusinessEvent) => JSON.stringify([e.name, e.date, e.owner])
+
   for (const project of projects) {
     const { name, customer, owner } = project
     const suffix = duplicateProject(identity(project)) ? project.folder || project.id.slice(0, 8) : ''
     const projectLabel = duplicateName(name) ? label(name, customer, owner, suffix) : name
-    const fields = [['项目', name], ['客户', customer], ['负责人', owner]]
-    const match = fields.find(([, value]) => matches(value))
-    if (match) {
-      const [matchedField, matchedText] = match
-      const context = label(matchedField === '客户' ? '' : customer, matchedField === '负责人' ? '' : owner, suffix)
-      results.push({ key: 'project:' + project.id, kind: 'project', project, title: name, matchedField, matchedText, context })
-    }
+    const projectBase = { key: 'project:' + project.id, kind: 'project' as const, project, title: name }
+    projectEntries.push([
+      entry({ ...projectBase, context: label(customer, owner, suffix) }, [['项目', name]]),
+      entry({ ...projectBase, context: label(owner, suffix) }, [['客户', customer]]),
+      entry({ ...projectBase, context: label(customer, suffix) }, [['负责人', owner]])
+    ])
     const duplicateEventName = frequencies(project.events.map(e => e.name))
     const duplicateEvent = frequencies(project.events.map(eventIdentity))
     for (const event of project.events) {
       const repeated = duplicateEventName(event.name)
       const id = duplicateEvent(eventIdentity(event)) ? event.id.slice(0, 8) : ''
       const details = repeated ? label(event.date, event.owner, id) : ''
-      const byName = matches(event.name)
-      if (byName || matches(event.owner)) {
-        const context = label(projectLabel, byName ? details : repeated ? label(event.date, id) : '')
-        const bucket = byName ? matters : owners
-        bucket.push({ key: 'event:' + event.id, kind: 'event', project, event, title: event.name, context,
-          matchedField: byName ? '事项' : '经办人', matchedText: byName ? event.name : event.owner })
-      }
+      const eventBase = { key: 'event:' + event.id, kind: 'event' as const, project, event, title: event.name }
+      eventEntries.push({
+        name: entry({ ...eventBase, context: label(projectLabel, details) }, [['事项', event.name]]),
+        owner: entry({ ...eventBase, context: label(projectLabel, repeated ? label(event.date, id) : '') }, [['经办人', event.owner]])
+      })
       const context = label(projectLabel, event.name, details)
       for (const item of event.items) {
-        if (matches(item.name)) files.push({ kind: 'item', key: 'item:' + item.id, project, event, title: item.name,
-          matchedField: '文件项', matchedText: item.name, context })
-        const itemOutputs = (outputsByItem.get(item.id) ?? []).filter(output => output.projectId === project.id && output.eventId === event.id)
+        const { id: itemId, name: itemName, attachments, tasks } = item
+        fileEntries.push({ kind: 'entry', entry: entry({
+          kind: 'item', key: 'item:' + itemId, project, event, title: itemName, context
+        }, [['文件项', itemName]]) })
+        const itemOutputs = (outputsByItem.get(itemId) ?? []).filter(output => output.projectId === project.id && output.eventId === event.id)
         const claimed = new Set<string>()
-        const attachmentNames = new Map(item.attachments.map(file => [file.id, file.name]))
+        const attachmentNames = new Map(attachments.map(file => [file.id, file.name]))
         for (const output of itemOutputs) {
-          const versions = output.versions.filter(version => version.status !== 'deleted')
-          const hasCurrent = versions.some(version => version.version === output.currentVersion && version.status !== 'missing')
-          if (!hasCurrent) {
-            const attachment = output.attachmentId && attachmentNames.get(output.attachmentId)
-            if (output.attachmentId) claimed.add(output.attachmentId)
-            const fileName = [output.fileName, attachment].find(name => name && matches(name))
-            if (matches(output.name) || fileName) files.push({
-              kind: 'output', key: 'output:' + output.id, project, event, title: output.fileName || output.name,
-              matchedField: fileName ? '文件名' : '产出名称', matchedText: fileName || output.name,
-              context: label(context, item.name, output.name, `V${output.currentVersion} · 当前版`)
-            })
-          }
-          const versionMatches = versions.map(version => {
-            const fields = [['原文件名', version.originalName], ['文件名', version.fileName], ['版本标签', version.label]]
-            if (version.status !== 'missing' && version.attachmentId) {
-              claimed.add(version.attachmentId)
-              fields.push(['附件', attachmentNames.get(version.attachmentId)])
+          const { id: outputId, name: outputName, fileName, attachmentId, currentVersion, finalVersionId } = output
+          const versions = output.versions
+          let hasCurrent = false
+          const group: Extract<FileEntry, { kind: 'output' }> = { kind: 'output', versions: [] }
+          for (const version of versions) {
+            const { id: versionId, version: number, originalName, fileName, label: versionLabel, status,
+              attachmentId, archiveMissing, exists, contentMismatch } = version
+            if (status === 'deleted') continue
+            const fields: FieldInput[] = [['原文件名', originalName], ['文件名', fileName], ['版本标签', versionLabel]]
+            if (status !== 'missing' && attachmentId) {
+              claimed.add(attachmentId)
+              fields.push(['附件', attachmentNames.get(attachmentId)])
             }
-            return { version, match: fields.find(([, text]) => text && matches(text)) }
-          })
-          const byOutput = matches(output.name) && !versionMatches.some(entry => entry.match)
-          for (const { version, match } of versionMatches) {
-            const current = version.version === output.currentVersion && version.status !== 'missing'
-            if (!match && !(current && byOutput)) continue
+            const current = number === currentVersion && status !== 'missing'
+            if (current) hasCurrent = true
             const flags = [
-              current ? '当前版' : '',
-              version.id === output.finalVersionId ? '最终版' : '',
-              version.status === 'unverified' ? '待核对' : version.status === 'missing' ? '缺少原件'
-                : version.archiveMissing || !version.exists ? '文件失效' : version.contentMismatch ? '内容不一致' : ''
+              current ? '当前版' : '', versionId === finalVersionId ? '最终版' : '',
+              status === 'unverified' ? '待核对' : status === 'missing' ? '缺少原件'
+                : archiveMissing || !exists ? '文件失效' : contentMismatch ? '内容不一致' : ''
             ].filter(Boolean).join('、')
-            files.push({ kind: 'output', key: 'version:' + version.id, project, event,
-              title: version.originalName || version.fileName || output.name,
-              matchedField: match?.[0] ?? '产出名称', matchedText: match?.[1] ?? output.name,
-              context: label(context, item.name, output.name, `V${version.version}`, flags) })
+            const base: ResultBase = {
+              kind: 'output', key: 'version:' + versionId, project, event,
+              title: originalName || fileName || outputName,
+              context: label(context, itemName, outputName, 'V' + number, flags)
+            }
+            group.versions.push(entry(base, fields))
+            if (current) group.currentByName = entry(base, [['产出名称', outputName]])
           }
+          if (!hasCurrent) {
+            const attachment = attachmentId ? attachmentNames.get(attachmentId) : undefined
+            if (attachmentId) claimed.add(attachmentId)
+            group.fallback = entry({
+              kind: 'output', key: 'output:' + outputId, project, event, title: fileName || outputName,
+              context: label(context, itemName, outputName, 'V' + currentVersion + ' · 当前版')
+            }, [['文件名', fileName], ['文件名', attachment], ['产出名称', outputName]])
+          }
+          // Output-name matches apply only when no version field matches.
+          fileEntries.push(group)
         }
-        for (const file of item.attachments) {
+        for (const file of attachments) {
           if (claimed.has(file.id)) continue
-          if (matches(file.name)) files.push({ kind: 'attachment', key: 'attachment:' + file.id, project, event, title: file.name,
-            matchedField: '附件', matchedText: file.name, context: label(context, item.name) })
+          fileEntries.push({ kind: 'entry', entry: entry({
+            kind: 'attachment', key: 'attachment:' + file.id, project, event, title: file.name, context: label(context, itemName)
+          }, [['附件', file.name]]) })
         }
-        for (const task of item.tasks) {
-          if (matches(task.name)) tasks.push({ kind: 'task', key: 'task:' + task.id, project, event, title: task.name,
-            matchedField: '待办', matchedText: task.name, context: label(context, item.name) })
-        }
+        for (const task of tasks) taskEntries.push(entry({
+          kind: 'task', key: 'task:' + task.id, project, event, title: task.name, context: label(context, itemName)
+        }, [['待办', task.name]]))
       }
     }
   }
-  return results.concat(matters, files, tasks, owners)
+
+  return (keyword: string): GlobalSearchResult[] => {
+    const query = keyword.trim().toLocaleLowerCase()
+    if (!query) return []
+    function match(entry: Entry): GlobalSearchResult | undefined {
+      const field = entry.fields.find(field => field.folded.includes(query))
+      return field && { ...entry.base, matchedField: field.label, matchedText: field.text }
+    }
+    const results: GlobalSearchResult[] = [], matters: GlobalSearchResult[] = []
+    const files: GlobalSearchResult[] = [], tasks: GlobalSearchResult[] = [], owners: GlobalSearchResult[] = []
+    for (const variants of projectEntries) {
+      for (const variant of variants) {
+        const found = match(variant)
+        if (found) { results.push(found); break }
+      }
+    }
+    for (const event of eventEntries) {
+      const name = match(event.name)
+      if (name) matters.push(name)
+      else {
+        const owner = match(event.owner)
+        if (owner) owners.push(owner)
+      }
+    }
+    for (const file of fileEntries) {
+      if (file.kind === 'entry') {
+        const found = match(file.entry)
+        if (found) files.push(found)
+      } else {
+        if (file.fallback) {
+          const found = match(file.fallback)
+          if (found) files.push(found)
+        }
+        let matched = false
+        for (const version of file.versions) {
+          const found = match(version)
+          if (found) { files.push(found); matched = true }
+        }
+        if (!matched && file.currentByName) {
+          const found = match(file.currentByName)
+          if (found) files.push(found)
+        }
+      }
+    }
+    for (const task of taskEntries) {
+      const found = match(task)
+      if (found) tasks.push(found)
+    }
+    return results.concat(matters, files, tasks, owners)
+  }
+}
+
+/** Keep project, matter and file matches in their original order. */
+export function globalSearchResults(projects: readonly Project[], keyword: string, outputs: readonly ProjectOutput[] = []): GlobalSearchResult[] {
+  return keyword.trim() ? createGlobalSearchIndex(projects, outputs)(keyword) : []
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { globalSearchResults, type GlobalSearchResult } from '../../../shared/global-search'
+import { createGlobalSearchIndex, type GlobalSearchResult } from '../../../shared/global-search'
 import type { Project, ProjectOutput } from '../../../shared/model'
 import UiIcon from './UiIcon.vue'
 
@@ -16,7 +16,8 @@ const composing = ref(false)
 const batchSize = 40
 const start = ref(0)
 const end = ref(batchSize)
-const results = computed(() => globalSearchResults(props.projects, query.value, props.outputs))
+const searchIndex = computed(() => createGlobalSearchIndex(props.projects, props.outputs))
+const results = computed(() => query.value.trim() ? searchIndex.value(query.value) : [])
 const rows = computed(() => results.value.slice(start.value, end.value).map((result, offset) => ({
   result, index: start.value + offset, title: highlight(result.title)
 })))

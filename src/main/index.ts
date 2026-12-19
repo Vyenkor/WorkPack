@@ -109,6 +109,8 @@ function registerIPC() {
     return service.importLinearProject(request.data, linear.selectedProject(request.data))
   })
   handle('linearProjectSource', id => service.linearProjectSource(stringId.parse(id)))
+  handle('previewLinearProjectUpdate', id => linear.previewProjectUpdate(service, stringId.parse(id)))
+  handle('confirmLinearProjectUpdate', input => linear.confirmProjectUpdate(service, input))
   handle('connectLinear', input => linear.connect(input))
   handle('checkLinear', () => linear.check())
   handle('disconnectLinear', () => linear.disconnect())

@@ -1,10 +1,10 @@
 import { z } from 'zod'
 import { issuePage, issuesQuery } from './linear-issues'
 import type { LinearIssuesInput } from '../shared/linear-issues'
-import type { LinearIdentity } from '../shared/linear'
+import type { LinearIdentity, LinearProjectSource } from '../shared/linear'
 import {
   linearId as id, linearLabel as label, projectsInput, customersInput,
-  projectsQuery, customersQuery, projectPage, customerPage
+  projectsQuery, customersQuery, projectPage, customerPage, linkedProject, projectUpdateQuery, linkedCustomerQuery
 } from './linear-projects'
 
 interface Authorization { key: string; identity: LinearIdentity }
@@ -158,6 +158,29 @@ export class LinearReader {
     if (!request.success) throw new Error('请选择 Linear 项目。')
     const payload = await this.read(binding, customersQuery, request.data, signal)
     return customerPage(payload, request.data)
+  }
+
+  async projectUpdate(binding: Authorization, source: LinearProjectSource, signal: AbortSignal) {
+    if (binding.identity.workspaceId !== source.workspaceId) throw new Error('请连接此项目关联的 Linear 工作空间。')
+    const projectId = source.project.id
+    const result = linkedProject(await this.read(binding, projectUpdateQuery, { projectId }, signal), projectId)
+    if (result.state !== 'ready') return result
+    if (Date.parse(result.project.updatedAt) < Date.parse(source.project.updatedAt)) {
+      throw new Error('读取到的项目早于本地来源记录，请稍后重试。')
+    }
+    let customer = source.customer
+    let customerUnavailable = false
+    if (customer) {
+      const customerId = customer.id
+      const payload = await this.read(binding, linkedCustomerQuery, { projectId, customerId }, signal)
+      const valid = customerPage(payload, { projectId, after: null }).items.find(item => item.id === customerId)
+      if (valid) customer = valid
+      else customerUnavailable = true
+    }
+    const next: LinearProjectSource = {
+      workspaceId: source.workspaceId, workspace: binding.identity.workspace, project: result.project, customer
+    }
+    return { state: 'ready', next, customerUnavailable } as const
   }
 
   async identify(key: string, signal: AbortSignal): Promise<LinearIdentity> {

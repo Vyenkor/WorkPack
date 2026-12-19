@@ -41,7 +41,7 @@ export async function readBackupIndex(folder: string) {
   try { index = indexSchema.parse(JSON.parse(await files.readFile(source.full, 'utf8'))) }
   catch { throw new Error('备份清单格式无效，请选择 WorkPack 创建的备份文件夹。') }
   // v9 only extends the kind constraint in record_removals. The source columns are unchanged.
-  if (![8, 9, currentSchemaVersion].includes(index.schema)) throw new Error('备份数据库版本不匹配，请使用兼容版本的 WorkPack 恢复。')
+  if (![8, 9, 10, currentSchemaVersion].includes(index.schema)) throw new Error('备份数据库版本不匹配，请使用兼容版本的 WorkPack 恢复。')
   if (new Set(index.projects.map(row => row.id.toLowerCase())).size !== index.projects.length) throw new Error('备份中有重复的项目。')
   validateBackupPaths(index.files.map(file => file.path))
   if (!index.files.some(file => file.path === backupDatabaseName)) throw new Error('备份清单缺少工作空间数据库。')

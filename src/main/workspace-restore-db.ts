@@ -52,6 +52,7 @@ export function importWorkspaceRows(file: string, service: WorkPackService, proj
     const tables = target.prepare<[], { name: string }>(`SELECT name FROM main.sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'
       ORDER BY name='activity_times', name`).all().map(row => row.name)
       .filter(name => schema >= 10 || name !== 'linear_project_links')
+      .filter(name => schema >= 11 || name !== 'linear_project_overrides')
     const available = source.prepare<[], { name: string; type: string }>(
       "SELECT name, type FROM pragma_table_list WHERE schema='main' AND name NOT LIKE 'sqlite_%'"
     ).all()

@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3'
 import { z } from 'zod'
 import { urgencyLevels } from '../shared/model'
-import { linearProjectFields, type LinearProjectDetails, type LinearProjectFields, type LinearProjectLink, type LinearProjectSource } from '../shared/linear'
+import { linearProjectFields, projectFields, type LinearProjectField, type LinearProjectDetails, type LinearProjectFields, type LinearProjectLink, type LinearProjectSource } from '../shared/linear'
 import { linearId, linearLabel, linearProjectSchema } from './linear-projects'
 
 const selection = {
@@ -15,7 +15,7 @@ export const projectImportSchema = z.discriminatedUnion('action', [
   }).strict() }).strict(),
   z.object({ ...selection, action: z.literal('link'), localId: z.uuid() }).strict()
 ])
-const sourceSchema = z.object({
+export const sourceSchema = z.object({
   workspaceId: linearId, workspace: linearLabel,
   project: linearProjectSchema.omit({ priority: true }).extend({ urgency: z.enum(urgencyLevels) }).strict(),
   customer: z.object({ id: linearId, name: linearLabel }).nullable()
@@ -74,6 +74,33 @@ export function linearProjectDetails(db: Database.Database, projectId: string): 
   if (!row) throw new Error('没有找到这个项目的 Linear 关联。')
   const source = parseProjectLink(row)
   const original = linearProjectFields(source.project, source.customer)
-  const keys = Object.keys(original) as Array<keyof LinearProjectFields>
-  return { ...source, syncedAt: row.synced_at, localFields: keys.filter(field => original[field] !== row[field]) }
+  const local: LinearProjectFields = {
+    name: row.name, customer: row.customer, owner: row.owner,
+    plannedStart: row.plannedStart, targetDate: row.targetDate, urgency: row.urgency
+  }
+  const pinned = db.prepare<[string], { field: LinearProjectField }>(
+    'SELECT field FROM linear_project_overrides WHERE project_id=?'
+  ).all(projectId).map(item => item.field)
+  const localFields = projectFields.filter(field => pinned.includes(field) || original[field] !== local[field])
+  return { ...source, local, localFields, syncedAt: row.synced_at }
+}
+
+export function installProjectOverrides(db: Database.Database) {
+  db.exec(`CREATE TABLE IF NOT EXISTS linear_project_overrides (
+    project_id TEXT NOT NULL REFERENCES linear_project_links(project_id) ON DELETE CASCADE,
+    field TEXT NOT NULL CHECK(field IN ('name','owner','customer','plannedStart','targetDate','urgency')),
+    PRIMARY KEY(project_id, field)
+  )`)
+}
+
+// A local edit stays local even if a later source value happens to match it.
+export function markEditedProjectFields(db: Database.Database, projectId: string, previous: LinearProjectFields) {
+  const current = db.prepare<[string], LinearProjectFields>(`
+    SELECT p.name, p.customer, p.owner, p.planned_start AS plannedStart,
+      p.target_date AS targetDate, p.urgency
+    FROM projects p JOIN linear_project_links l ON l.project_id=p.id WHERE p.id=?
+  `).get(projectId)
+  if (!current) return
+  const insert = db.prepare('INSERT OR IGNORE INTO linear_project_overrides(project_id,field) VALUES (?,?)')
+  for (const field of projectFields) if (previous[field] !== current[field]) insert.run(projectId, field)
 }

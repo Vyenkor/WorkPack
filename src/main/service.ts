@@ -1,5 +1,8 @@
 import { activeSource, installRemovalJournal, installVisibilityViews, listRemovedRecords } from './removals'
-import { existingLinearProject, installLinearProjectLinks, linearProjectDetails, linearProjectLinks, linkLinearProject } from './linear-project-links'
+import {
+  existingLinearProject, installLinearProjectLinks, installProjectOverrides, linearProjectDetails,
+  linearProjectLinks, linkLinearProject, markEditedProjectFields
+} from './linear-project-links'
 import type { LinearProjectImport, LinearProjectSource } from '../shared/linear'
 import type { PreparedOutput } from './git-output-store'
 import Database from 'better-sqlite3'
@@ -183,7 +186,7 @@ function unlinkProjectFile(filePath: string) {
   }
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
-export const currentSchemaVersion = 10
+export const currentSchemaVersion = 11
 const stageSelection = z.array(z.enum(outputStages)).max(outputStages.length).refine(
   values => new Set(values).size === values.length, '请勿重复选择同一阶段。'
 )
@@ -373,6 +376,10 @@ export class WorkPackService {
     if (version < 10) this.db.transaction(() => {
       installLinearProjectLinks(this.db)
       this.db.pragma('user_version = 10')
+    })()
+    if (version < 11) this.db.transaction(() => {
+      installProjectOverrides(this.db)
+      this.db.pragma('user_version = 11')
     })()
   }
   private ensureEditSessionOutputColumns() {
@@ -908,6 +915,10 @@ export class WorkPackService {
         }
         this.atomic(() => {
           this.db.prepare('UPDATE projects SET name=?, customer=?, contact=?, owner=?, note=?, folder=?, planned_start=COALESCE(?,planned_start), target_date=COALESCE(?,target_date), urgency=COALESCE(?,urgency) WHERE id=?').run(projectName, data.customer, data.contact, data.owner, data.note, newRoot, data.plannedStart ?? null, data.targetDate ?? null, data.urgency ?? null, data.id)
+          markEditedProjectFields(this.db, previous.id, {
+            name: previous.name, customer: previous.customer, owner: previous.owner,
+            plannedStart: previous.planned_start, targetDate: previous.target_date, urgency: previous.urgency
+          })
           this.endMoves('rename-project', previous.id, newRoot)
         })
       } catch (error) {

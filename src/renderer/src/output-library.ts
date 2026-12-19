@@ -24,6 +24,7 @@ export interface OutputHistoryEntry {
   id: string
   version: number
   label?: string
+  restoredFrom?: number
   name: string
   createdAt: string
   stages?: readonly OutputStage[]
@@ -37,7 +38,7 @@ export interface OutputHistoryEntry {
 export function outputHistoryEntries(output: ProjectOutput): OutputHistoryEntry[] {
   return output.versions.filter(version => version.status !== 'deleted')
     .map(version => ({
-      id: version.id, version: version.version, label: version.label,
+      id: version.id, version: version.version, label: version.label, restoredFrom: version.restoredFrom,
       name: version.originalName || version.fileName, createdAt: version.createdAt,
       stages: version.status === 'confirmed' ? version.stages ?? [] : undefined,
       current: version.version === output.currentVersion,

@@ -488,6 +488,7 @@ small { font-size: var(--font-body-sm); }
 .output-task-options input { flex-shrink: 0; }
 .document-attachments { display: grid; gap: var(--spacing-xs); }
 .document-attachment, .document-template-file { display: flex; align-items: center; gap: var(--spacing-sm); background: var(--color-surface-subtle); padding: var(--spacing-xs) var(--spacing-sm); border-radius: var(--radius-md); min-width: 0; }
+.attachment-details small { font-size: var(--font-caption); }
 .attachment-details { display: grid; justify-items: start; min-width: 0; flex: 1; }
 .version-stages { display: inline-flex; align-items: center; gap: var(--spacing-xxs); color: var(--color-ink-secondary); text-align: left; font-size: var(--font-caption); min-height: 28px; }
 .version-stages svg { flex-shrink: 0; width: 13px; height: 13px; }

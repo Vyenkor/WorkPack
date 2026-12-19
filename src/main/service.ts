@@ -192,7 +192,7 @@ function unlinkProjectFile(filePath: string) {
   }
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
-export const currentSchemaVersion = 13
+export const currentSchemaVersion = 14
 export const stageSelection = z.array(z.enum(outputStages)).max(outputStages.length).refine(
   values => new Set(values).size === values.length, '请勿重复选择同一阶段。'
 )
@@ -395,6 +395,21 @@ export class WorkPackService {
       installImportHistory(this.db)
       this.db.pragma('user_version = 13')
     })()
+    if (version < 14) this.db.transaction(() => {
+      // The display number survives revocation of a previously confirmed legacy link.
+      this.db.exec(`CREATE TABLE IF NOT EXISTS output_restore_sources (
+        version_id TEXT PRIMARY KEY NOT NULL REFERENCES output_versions(id) ON DELETE CASCADE,
+        source_id TEXT REFERENCES output_versions(id) ON DELETE SET NULL,
+        source_number INTEGER NOT NULL CHECK(source_number > 0)
+      );
+      CREATE INDEX IF NOT EXISTS output_restore_source ON output_restore_sources(source_id)`)
+      this.db.pragma('user_version = 14')
+    })()
+    // A reconciled legacy row can keep its ID while its bytes change.
+    this.db.exec(`CREATE TRIGGER IF NOT EXISTS detach_changed_restore_source
+      AFTER UPDATE OF sha256 ON output_versions WHEN OLD.sha256 IS NOT NEW.sha256 BEGIN
+        UPDATE output_restore_sources SET source_id=NULL WHERE source_id=OLD.id;
+      END`)
   }
   private ensureEditSessionOutputColumns() {
     const columns = this.db.prepare('PRAGMA table_info(edit_sessions)').all() as Array<{ name: string }>
@@ -1946,7 +1961,8 @@ export class WorkPackService {
   private loadOutputs(eventId?: string, outputId?: string): ProjectOutput[] {
     const outputs = this.outputsWithFinals(eventId, outputId)
     if (!outputs.length) return []
-    const versionRows = this.db.prepare(`SELECT v.*, s.revision AS stage_revision, s.stages
+    const versionRows = this.db.prepare(`SELECT v.*, s.revision AS stage_revision, s.stages,
+        (SELECT source_number FROM output_restore_sources WHERE version_id=v.id) AS restored_from
       FROM active_output_versions v ${eventId ? 'JOIN outputs o ON o.id=v.output_id' : ''}
       LEFT JOIN output_stage_changes s ON s.revision=(
         SELECT revision FROM output_stage_changes WHERE version_id=v.id AND sha256=v.sha256 ORDER BY revision DESC LIMIT 1
@@ -2000,6 +2016,7 @@ export class WorkPackService {
           id: ver.id,
           outputId: ver.output_id,
           version: versionNum,
+          restoredFrom: ver.restored_from ?? undefined,
           stages: ver.stages ? stageSelection.parse(JSON.parse(ver.stages)) : [],
           stageRevision: ver.stage_revision ?? 0,
           label: typeof ver.label === 'string' ? ver.label : '',
@@ -2794,6 +2811,7 @@ export class WorkPackService {
   recordOutput(stagedFile: string, input: {
     sessionId?: string; itemId: string; projectId: string; outputId: string; version: number; previousVersion?: number
     sha256: string; completePrepTask?: boolean; prepared?: PreparedOutput; imported?: boolean
+    restoredFrom?: { id: string; version: number }
     confirmation?: import('../shared/model').OutputUploadConfirmation
   }): OutputCopy {
     const { item, event, project } = this.projectForItem(input.itemId)
@@ -2862,6 +2880,15 @@ export class WorkPackService {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?)`)
         .run(versionId, outputId, version, attachmentId, fileName, relativePath, sha256, now,
           prepared?.commit ?? null, prepared?.manifest.originalName ?? null, label)
+      if (input.restoredFrom) {
+        const source = this.get('output_versions', input.restoredFrom.id)
+        if (source.output_id !== outputId || source.version !== input.restoredFrom.version ||
+            source.version >= version || source.sha256 !== sha256 || this.mapVersionStatus(source.source) !== 'confirmed') {
+          throw new Error('恢复来源已变化，请重新选择历史版本。')
+        }
+        this.db.prepare('INSERT INTO output_restore_sources (version_id, source_id, source_number) VALUES (?, ?, ?)')
+          .run(versionId, source.id, source.version)
+      }
       if (confirmation?.stages?.length) {
         this.setOutputStages({ versionId, expectedRevision: 0, stages: confirmation.stages })
       }

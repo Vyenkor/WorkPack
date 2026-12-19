@@ -609,6 +609,7 @@ function toggle(id: string, event: Event) {
                     {{ row.name }}
                     <span v-if="finalLabel(row)" class="output-final-label" :class="{ designated: isFinal(row) }">{{ finalLabel(row) }}</span>
                   </button>
+                  <small v-if="row.info?.version.restoredFrom" class="muted">从 V{{ row.info.version.restoredFrom }} 恢复</small>
                   <button v-if="row.info?.hasVersionRecord && row.info.version.status === 'confirmed'" type="button"
                     class="version-stages" :disabled="busy" :aria-label="`设置 V${row.info.version.version} 阶段，${outputStageText(row.info.version.stages)}`"
                     @click="emit('editStages', row.info.version.id)">

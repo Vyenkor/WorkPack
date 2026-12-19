@@ -81,6 +81,7 @@ async function changeTask(id: string, event: Event) {
   const done = control.checked
   control.checked = !done
   const list = agenda.value
+  const controlTop = control.getBoundingClientRect().top
   const entry = control.closest<HTMLElement>('.calendar-entry')
   const neighbor = (entry?.nextElementSibling ?? entry?.previousElementSibling) as HTMLElement | null
   const anchor = neighbor?.querySelector<HTMLButtonElement>('.calendar-entry-open')
@@ -88,7 +89,16 @@ async function changeTask(id: string, event: Event) {
   const focused = document.activeElement === control
   await props.toggleTask(id, done, control)
   await nextTick()
-  if ((!control.isConnected || control.disabled) && list?.isConnected) {
+  if (!list?.isConnected) return
+  if (control.isConnected && !control.disabled && document.activeElement === control) {
+    // Finishing the last task can move its entry below all pending entries, and undoing it moves it back.
+    const box = control.getBoundingClientRect()
+    const bounds = list.getBoundingClientRect()
+    if (box.top < bounds.top || box.bottom > bounds.bottom) {
+      const top = Math.min(bounds.bottom - box.height, Math.max(bounds.top, controlTop))
+      list.scrollTop += box.top - top
+    }
+  } else if (!control.isConnected || control.disabled) {
     if (!control.isConnected && anchor?.isConnected && anchorTop !== undefined) {
       list.scrollTop += anchor.getBoundingClientRect().top - anchorTop
     }

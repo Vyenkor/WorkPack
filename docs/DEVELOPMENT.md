@@ -153,3 +153,7 @@ git push origin v0.6.0
 日历复用事项抽屉的 `toggleTask`、任务接口和全局操作锁。准备文件依赖有效附件，完成状态继续由 `gaps` 和日历索引计算。任务更新触发已有活动时间记录。筛选移除事项时，清单恢复相邻事项焦点和滚动位置。
 
 日历文件名通过 `locate` 事件传递项目、事项和文件项 ID。App 复用事项抽屉的 `drawerFocusSelector`，以 `item:` 搜索键定位文件项。返回时沿用抽屉触发控件的焦点恢复逻辑。
+
+## 已移除记录定位
+
+`RemovedRecords` 通过 `projectId` 和 `eventId` 匹配移除记录的 `targetId`。定位路径保存来源记录、搜索、类型及主区域滚动位置。恢复由现有 `restoreRecord` 流程确认并执行，快照中目标消失后返回来源。

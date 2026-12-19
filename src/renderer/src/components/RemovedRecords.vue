@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { removalLabels, type RemovedRecord } from '../../../shared/model'
 import { formatOutputUpdatedAt } from '../output-library'
 import UiIcon from './UiIcon.vue'
@@ -8,22 +8,65 @@ const props = defineProps<{ entries: RemovedRecord[]; busy: boolean }>()
 const emit = defineEmits<{ restore: [record: RemovedRecord] }>()
 const query = ref('')
 const kind = ref('')
+const trail = ref<{ id: string; scrollTop: number; query: string; kind: string; parentId: string }[]>([])
+const heading = ref<HTMLElement | null>(null)
+const focused = computed(() => props.entries.find(record => record.id === trail.value.at(-1)?.parentId))
+const child = computed(() => props.entries.find(record => record.id === trail.value.at(-1)?.id))
+const byTarget = computed(() => new Map(props.entries.map(record => [record.kind + ':' + record.targetId, record])))
+function parents(record: RemovedRecord) {
+  const result: RemovedRecord[] = []
+  if (record.kind !== 'project') {
+    const project = byTarget.value.get('project:' + record.projectId)
+    if (project) result.push(project)
+  }
+  if (record.kind === 'item' && record.eventId) {
+    const event = byTarget.value.get('event:' + record.eventId)
+    if (event) result.push(event)
+  }
+  return result
+}
 const visible = computed(() => {
+  if (focused.value) return [focused.value]
   const keyword = query.value.trim().toLowerCase()
   return props.entries.filter(record => (!kind.value || record.kind === kind.value) &&
     [record.name, record.projectName, record.eventName, record.customer].some(text => text?.toLowerCase().includes(keyword)))
 })
-
 function context(record: RemovedRecord) {
   if (record.kind === 'project') return [record.customer, record.projectFolder].filter(Boolean).join(' · ')
   return [record.projectName, record.kind === 'item' ? record.eventName : '', record.eventDate].filter(Boolean).join(' · ')
 }
+function viewport() { return document.querySelector<HTMLElement>('main.view') }
+async function locate(record: RemovedRecord, parent: RemovedRecord) {
+  trail.value.push({ id: record.id, parentId: parent.id, query: query.value, kind: kind.value, scrollTop: viewport()?.scrollTop ?? 0 })
+  await nextTick()
+  const main = viewport()
+  if (main) main.scrollTop = 0
+  heading.value?.focus({ preventScroll: true })
+}
+async function back() {
+  const previous = trail.value.pop()
+  if (!previous) return
+  query.value = previous.query
+  kind.value = previous.kind
+  await nextTick()
+  const main = viewport()
+  if (main) main.scrollTop = previous.scrollTop
+  const row = document.querySelector<HTMLElement>(`[data-removed-id="${CSS.escape(previous.id)}"]`)
+  const link = row?.querySelector<HTMLElement>(`[data-parent-id="${CSS.escape(previous.parentId)}"]`)
+  const target = link ?? row ?? heading.value
+  target?.focus({ preventScroll: true })
+}
+// Restoring a located parent returns to the record that led to it.
+watch(() => focused.value, record => {
+  if (!record && trail.value.length) void back()
+}, { flush: 'post' })
 </script>
 
 <template>
   <section class="page-section removed-records">
-    <div class="page-heading"><div class="title-with-count"><h1>已移除</h1><span>{{ visible.length }} 项</span></div></div>
-    <div class="filter-bar">
+    <div class="page-heading"><div class="title-with-count"><h1 ref="heading" tabindex="-1">{{ focused ? '所属' + removalLabels[focused.kind] : '已移除' }}</h1><span v-if="!focused">{{ visible.length }} 项</span></div></div>
+    <button v-if="focused" type="button" class="button secondary small removed-back" @click="back"><UiIcon name="back" />{{ trail.length > 1 ? '返回上一级' : '返回已移除列表' }}</button>
+    <div v-else class="filter-bar">
       <label class="filter-search"><UiIcon name="search" /><input v-model="query" type="search" aria-label="搜索已移除记录" placeholder="搜索项目、事项或文件项"></label>
       <select v-model="kind" aria-label="记录类型">
         <option value="">全部类型</option>
@@ -36,14 +79,19 @@ function context(record: RemovedRecord) {
       <h3>{{ entries.length ? '没有符合条件的记录' : '暂无已移除记录' }}</h3>
     </div>
     <ul v-else class="removed-list">
-      <li v-for="record in visible" :key="record.id">
+      <li v-for="record in visible" :key="record.id" :data-removed-id="record.id" tabindex="-1">
         <div>
           <span class="tag neutral">{{ removalLabels[record.kind] }}</span>
           <strong>{{ record.name }}</strong>
           <p>{{ context(record) }}</p>
+          <p v-if="child" class="removed-child">来自{{ removalLabels[child.kind] }}「{{ child.name }}」</p>
           <time :datetime="record.removedAt">移除于 {{ formatOutputUpdatedAt(record.removedAt) }}</time>
         </div>
-        <span v-if="record.blockedBy" class="blocked">请先恢复所属{{ removalLabels[record.blockedBy] }}</span>
+        <div v-if="record.blockedBy" class="removed-actions">
+          <span class="blocked">请先恢复所属{{ removalLabels[record.blockedBy] }}</span>
+          <button v-for="parent in parents(record)" :key="parent.id" type="button" class="button secondary small"
+            :data-parent-id="parent.id" @click="locate(record, parent)">查看所属{{ removalLabels[parent.kind] }}</button>
+        </div>
         <button v-else type="button" class="button secondary small" :disabled="busy"
           :aria-label="`恢复${removalLabels[record.kind]}「${record.name}」`" @click="emit('restore', record)">恢复</button>
       </li>
@@ -57,6 +105,13 @@ function context(record: RemovedRecord) {
 .removed-list li > div { min-width: 0; overflow-wrap: anywhere; }
 .removed-list strong { font-weight: 500; margin-left: var(--spacing-xs); }
 .removed-list p { color: var(--color-ink-secondary); margin-top: var(--spacing-xxs); }
+.removed-child { font-size: var(--font-caption); color: var(--color-ink-muted); }
 .removed-list time { display: block; margin-top: var(--spacing-xxs); color: var(--color-ink-muted); font-size: var(--font-caption); font-variant-numeric: tabular-nums; }
-.blocked { flex: none; color: var(--color-ink-secondary); }
+.removed-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--spacing-xs); }
+.blocked { color: var(--color-ink-secondary); }
+.removed-back { margin-bottom: var(--spacing-md); }
+@media (max-width: 1100px) {
+  .removed-list li { flex-wrap: wrap; }
+  .removed-actions { justify-content: flex-start; }
+}
 </style>

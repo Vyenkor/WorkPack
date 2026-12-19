@@ -293,8 +293,7 @@ export class WorkPackService {
       CREATE INDEX IF NOT EXISTS output_versions_output ON output_versions(output_id);
       CREATE INDEX IF NOT EXISTS output_versions_attachment ON output_versions(attachment_id);`)
     this.ensureItemTemplateLink()
-    this.ensureEditSessionOutputColumn()
-    this.ensureEditSessionBaseColumn()
+    this.ensureEditSessionOutputColumns()
     this.ensureOutputVersions()
     this.db.transaction(() => {
       for (const event of this.all('events')) this.reconcileEventTemplates(event.id)
@@ -309,16 +308,16 @@ export class WorkPackService {
       this.db.pragma('user_version = 4')
     })()
   }
-  private ensureEditSessionOutputColumn() {
+  private ensureEditSessionOutputColumns() {
     const columns = this.db.prepare('PRAGMA table_info(edit_sessions)').all() as Array<{ name: string }>
-    if (columns.some(column => column.name === 'output_id')) return
-    this.db.exec('ALTER TABLE edit_sessions ADD COLUMN output_id TEXT')
-  }
-  private ensureEditSessionBaseColumn() {
-    const columns = this.db.prepare('PRAGMA table_info(edit_sessions)').all() as Array<{ name: string }>
+    if (!columns.some(column => column.name === 'output_id')) this.db.exec('ALTER TABLE edit_sessions ADD COLUMN output_id TEXT')
     if (!columns.some(column => column.name === 'base_current_version_id')) {
       this.db.exec('ALTER TABLE edit_sessions ADD COLUMN base_current_version_id TEXT')
     }
+  }
+  editSessionBase(sessionId: string) {
+    const row = this.get('edit_sessions', sessionId)
+    return { outputId: row.output_id as string | null, currentVersionId: row.base_current_version_id as string | null }
   }
   currentOutputVersion(outputId: string): { id: string; version: number } {
     const row = this.db.prepare(`SELECT v.id, v.version FROM outputs o JOIN output_versions v

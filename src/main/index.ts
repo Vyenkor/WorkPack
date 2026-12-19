@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
 import { EditSessionManager } from './edit-session'
 import { ManagedGit } from './git-output-store'
+import { DraftSaveCancelled } from './output-history'
 import { EditorDetector } from './editor-detector'
 import { WorkPackService } from './service'
 import { StorageManager, WorkspaceMissingError, type StorageKind, type WorkspaceRecovery } from './storage'
@@ -182,7 +183,10 @@ function registerIPC() {
     selectedFile: z.string().trim().max(1024).optional(),
     targetName: z.string().trim().max(255).optional(),
     completePrepTask: z.boolean().optional()
-  }).parse(value)))
+  }).parse(value)).catch(error => {
+    if (error instanceof DraftSaveCancelled) return false
+    throw error
+  }))
   handle('discardEditSession', value => editSessions.discard(stringId.parse(value)))
   handle('resolveOutputVersion', value => service.resolveOutputVersion(value))
   handle('deleteOutputVersion', value => editSessions.deleteOutputVersion(z.object({
@@ -242,9 +246,9 @@ if (!hasInstanceLock) {
         if (!window || window.isDestroyed()) return false
         const result = await dialog.showMessageBox(window, {
           type: 'question', title: '确认保存草稿',
-          message: `请核对当前产出 V${version} 后确认保存。`,
-          detail: '继续保存会将此草稿作为新版本。现有版本仍保留在历史中。',
-          buttons: ['取消', `确认保存到 V${version} 之后`], defaultId: 0, cancelId: 0
+          message: `当前版本是 V${version}，要将这份草稿保存为新版本吗？`,
+          detail: `这份草稿可能缺少 V${version} 中的改动。保存后，草稿将成为当前版，V${version} 会保留在历史中。`,
+          buttons: ['取消', '保存为新版本'], defaultId: 0, cancelId: 0
         })
         return result.response === 1
       }

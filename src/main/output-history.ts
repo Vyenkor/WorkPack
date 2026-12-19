@@ -5,6 +5,8 @@ import path from 'node:path'
 import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
 import { fileFingerprint, inside, safeFileName, suffixedFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
 
+export class DraftSaveCancelled extends Error {}
+
 type Head = { head: string | null; pending: string | null }
 type Save = {
   confirmCurrent?: (version: number) => Promise<boolean>
@@ -153,15 +155,13 @@ export class OutputHistory {
       const db = this.service.db
       let confirmedCurrentId: string | undefined
       if (input.sessionId) {
-        this.service.getEditSession(input.sessionId)
-        const session = db.prepare('SELECT output_id, base_current_version_id FROM edit_sessions WHERE id=?')
-          .get(input.sessionId) as { output_id: string | null; base_current_version_id: string | null }
-        if (session.output_id) {
-          const current = this.service.currentOutputVersion(session.output_id)
+        const session = this.service.editSessionBase(input.sessionId)
+        if (session.outputId) {
+          const current = this.service.currentOutputVersion(session.outputId)
           confirmedCurrentId = current.id
-          if (session.base_current_version_id !== current.id) {
-            if (!input.confirmCurrent || !await input.confirmCurrent(current.version)) throw new Error('已取消保存，草稿已保留。')
-            if (this.service.currentOutputVersion(session.output_id).id !== current.id) throw new Error('当前版本已变化，请重新保存并确认。')
+          if (session.currentVersionId !== current.id) {
+            if (!input.confirmCurrent || !await input.confirmCurrent(current.version)) throw new DraftSaveCancelled('已取消保存，草稿已保留。')
+            if (this.service.currentOutputVersion(session.outputId).id !== current.id) throw new Error('当前版本已变化，请重新保存并确认。')
           }
         }
       }

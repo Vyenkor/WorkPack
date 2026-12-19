@@ -103,7 +103,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       await manager.history.restore(output.versions[0].id)
       const draft = await manager.startOutputEdit({ outputId: output.id })
       fs.writeFileSync(draft.draftFullPath, 'draft')
-      service.db.prepare('UPDATE edit_sessions SET base_current_version_id=NULL WHERE id=?').run(draft.id)
+      service.db.exec('ALTER TABLE edit_sessions DROP COLUMN base_current_version_id')
       manager.close()
       service.close()
       service = new WorkPackService(dataDir, undefined, { projectRoot })

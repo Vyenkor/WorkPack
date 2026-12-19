@@ -381,7 +381,9 @@ test('configures custom external editor, edits template copy in project folder, 
     })
   })
   await drafts.first().getByRole('button', { name: '保存到项目' }).click()
-  await expect(page.getByRole('alert')).toContainText('草稿已保留')
+  await expect(drafts.first().getByRole('button', { name: '保存到项目' })).toBeEnabled()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect((await page.evaluate(() => window.workpack.snapshot())).outputs[0].currentVersion).toBe(2)
   await expect(drafts).toHaveCount(1)
   await application.evaluate(({ dialog }) => {
     Object.defineProperty(dialog, 'showMessageBox', {

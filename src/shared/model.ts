@@ -110,7 +110,7 @@ export interface WorkPackAPI {
   reopenEditSession(input: ReopenEditSessionInput): Promise<EditSession>
   openEditSessionFolder(sessionId: string): Promise<void>
   refreshEditSession(sessionId: string): Promise<EditSession>
-  commitEditSession(input: CommitEditSessionInput): Promise<void>
+  commitEditSession(input: CommitEditSessionInput): Promise<void | false>
   discardEditSession(sessionId: string): Promise<void>
   resolveOutputVersion(input: ResolveOutputVersionInput): Promise<void>
   deleteOutputVersion(input: DeleteOutputVersionInput): Promise<void>

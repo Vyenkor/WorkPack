@@ -8,6 +8,9 @@ async function call(channel: string, input?: unknown) {
 }
 const api: WorkPackAPI = {
   linearStatus: () => call('linearStatus'),
+  linearProjects: input => call('linearProjects', input),
+  linearCustomers: input => call('linearCustomers', input),
+  cancelLinearRead: () => call('cancelLinearRead'),
   connectLinear: input => call('connectLinear', input),
   checkLinear: () => call('checkLinear'),
   disconnectLinear: () => call('disconnectLinear'),

@@ -101,6 +101,8 @@ Windows 开发、构建和测试会通过 `scripts/mingit.cjs` 准备固定版�
 
 Windows 可选用 [Electron safeStorage](https://www.electronjs.org/docs/latest/api/safe-storage) 的异步接口，保护应用数据目录中的 `linear-connection.bin`。加密不可用时只支持本次使用。IPC 仅接受固定操作，业务数据库、项目版本库、日志和备份均不保存密钥。测试使用模拟响应和临时数据目录，Windows 桌面测试会重启应用核对加密保存、离线读取和清除。
 
+项目查询每页 20 条，按更新时间排序，关键词通过 GraphQL 变量传递。客户请求每页 50 条，限定项目 ID。主进程逐页核对工作空间及账号，忽略缺乏明确项目关系的客户。接口返回部分结果或无效游标时保留已加载的页面，重试仍用上一页返回的游标。详见 [Linear 分页](https://linear.app/developers/pagination)。
+
 ## 工作空间备份
 
 `src/main/workspace-backup.ts` 只读收集活动和已移除项目的登记路径。工作空间副本由 SQLite 连接序列化，包含 WAL 中的提交。备份保留原有项目归属，库文件使用 `workspace.sqlite`，与正在使用的 `workpack-v3.sqlite` 区分。

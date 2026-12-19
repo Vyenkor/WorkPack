@@ -21,6 +21,7 @@ export class LinearConnection {
   private readonly file: string
   private active?: Connection
   private job?: AbortController
+  private reading = false
 
   constructor(directory: string, private readonly reader: LinearReader,
     private readonly confirm: (identity: LinearIdentity) => Promise<boolean>,
@@ -71,6 +72,22 @@ export class LinearConnection {
   }
 
   status() { return this.exclusive(() => this.load()) }
+
+  private async read<T>(operation: (binding: Connection, signal: AbortSignal) => Promise<T>) {
+    return this.exclusive(async signal => {
+      this.reading = true
+      try {
+        await this.load()
+        if (signal.aborted) throw new Error('已取消 Linear 请求。')
+        if (!this.active) throw new Error('请先连接 Linear。')
+        return await operation(this.active, signal)
+      } finally { this.reading = false }
+    })
+  }
+
+  projects(input: unknown) { return this.read((binding, signal) => this.reader.projects(binding, input, signal)) }
+  customers(input: unknown) { return this.read((binding, signal) => this.reader.customers(binding, input, signal)) }
+  cancel() { if (this.reading) this.job?.abort() }
 
   connect(input: unknown) {
     return this.exclusive(async signal => {

@@ -288,7 +288,11 @@ select:open::picker(select) {
 .nav-clock-minute { transform-origin: 12px 12px; }
 /* Leaving the page resets the hand at once so it never sweeps backwards. */
 @keyframes wp-clock-sweep { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-.nav button[aria-current="page"].sweep-clock .nav-clock-minute { animation: wp-clock-sweep var(--motion-duration-slow) var(--motion-ease-standard); }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion]) .nav button[aria-current="page"].sweep-clock .nav-clock-minute {
+    animation: wp-clock-sweep var(--motion-duration-slow) var(--motion-ease-standard);
+  }
+}
 .nav-library-line { stroke-dasharray: 1; stroke-dashoffset: 1; }
 .nav button[aria-current="page"] .nav-library-line { stroke-dashoffset: 0; }
 .nav button[aria-current="page"] .nav-library-pen { transform: translate(-1.5px, 1.5px); }

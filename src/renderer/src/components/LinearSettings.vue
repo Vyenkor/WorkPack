@@ -1,9 +1,14 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref } from 'vue'
 import type { LinearStatus } from '../../../shared/linear'
+import type { Project } from '../../../shared/model'
 import LinearProjects from './LinearProjects.vue'
 
-const props = defineProps<{ busy: boolean; run: (action: () => Promise<void>) => Promise<void> }>()
+const props = defineProps<{
+  projects: Project[]; busy: boolean; run: (action: () => Promise<void>) => Promise<void>
+  openLocal: (id: string) => Promise<void>
+}>()
+const dirty = defineModel<boolean>('dirty', { required: true })
 const status = ref<LinearStatus>()
 const error = ref('')
 const message = ref('')
@@ -59,7 +64,8 @@ onMounted(load)
 </script>
 
 <template>
-  <LinearProjects v-if="browsing && status?.state === 'connected'" :workspace="status.identity.workspace"
+  <LinearProjects v-if="browsing && status?.state === 'connected'" :workspace="status.identity.workspace" :workspace-id="status.identity.workspaceId"
+    v-model:dirty="dirty" :local-projects="projects" :open-local="openLocal"
     :busy="busy" :run="run" @back="backToConnection" />
   <section v-else class="news-section" aria-label="Linear 连接">
     <div class="news-section-head"><h3>只读连接</h3></div>

@@ -39,3 +39,43 @@ export function linearDateLabel(value: string | null, resolution: LinearDateReso
   if (resolution === 'month') return `${year}年${month}月`
   return `${year}年${month}月${day}日`
 }
+
+export type LinearProjectFields = Pick<import('./model').ProjectInput, 'name' | 'customer' | 'owner'> & {
+  plannedStart: string
+  targetDate: string
+  urgency: import('./model').Urgency
+}
+export interface ProjectSelection {
+  workspaceId: string
+  externalId: string
+  updatedAt: string
+  customerId: string | null
+}
+export type LinearProjectImport = ProjectSelection & (
+  | { action: 'create'; values: LinearProjectFields }
+  | { action: 'link'; localId: string }
+)
+export interface LinearProjectSource {
+  workspaceId: string
+  workspace: string
+  project: LinearProject
+  customer: LinearCustomer | null
+}
+export interface LinearProjectLink {
+  workspaceId: string
+  externalId: string
+  syncedAt: string
+}
+export interface LinearProjectDetails extends LinearProjectSource {
+  syncedAt: string
+  localFields: Array<keyof LinearProjectFields>
+}
+
+export function linearProjectFields(project: LinearProject, customer: LinearCustomer | null): LinearProjectFields {
+  return {
+    name: project.name, owner: project.lead?.displayName ?? '', customer: customer?.name ?? '',
+    plannedStart: project.startDateResolution ? '' : project.startDate ?? '',
+    targetDate: project.targetDateResolution ? '' : project.targetDate ?? '',
+    urgency: project.urgency
+  }
+}

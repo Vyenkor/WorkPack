@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
-import type { LinearIdentity, LinearStatus } from '../shared/linear'
+import type { LinearCustomer, LinearIdentity, LinearProject, LinearProjectSource, LinearStatus, ProjectSelection } from '../shared/linear'
+import { customersInput, projectsInput } from './linear-projects'
 import { identitySchema, LinearReader } from './linear-api'
 
 interface KeyProtection {
@@ -22,6 +23,9 @@ export class LinearConnection {
   private active?: Connection
   private job?: AbortController
   private reading = false
+  private preview = new Map<string, LinearProject>()
+  private contacts = new Map<string, LinearCustomer>()
+  private customerProject = ''
 
   constructor(directory: string, private readonly reader: LinearReader,
     private readonly confirm: (identity: LinearIdentity) => Promise<boolean>,
@@ -85,8 +89,46 @@ export class LinearConnection {
     })
   }
 
-  projects(input: unknown) { return this.read((binding, signal) => this.reader.projects(binding, input, signal)) }
-  customers(input: unknown) { return this.read((binding, signal) => this.reader.customers(binding, input, signal)) }
+  private clearPreview() {
+    this.preview.clear()
+    this.contacts.clear()
+    this.customerProject = ''
+  }
+
+  projects(input: unknown) {
+    return this.read(async (binding, signal) => {
+      const request = projectsInput.parse(input)
+      if (!request.after) this.clearPreview()
+      const page = await this.reader.projects(binding, request, signal)
+      for (const project of page.items) this.preview.set(project.id, project)
+      return page
+    })
+  }
+
+  customers(input: unknown) {
+    return this.read(async (binding, signal) => {
+      const request = customersInput.parse(input)
+      if (!this.preview.has(request.projectId)) throw new Error('请先读取 Linear 项目。')
+      if (!request.after || request.projectId !== this.customerProject) {
+        this.contacts.clear()
+        this.customerProject = request.projectId
+      }
+      const page = await this.reader.customers(binding, request, signal)
+      for (const customer of page.items) this.contacts.set(customer.id, customer)
+      return page
+    })
+  }
+
+  // Only source values actually received in this connection may be saved.
+  selectedProject(input: ProjectSelection): LinearProjectSource {
+    const identity = this.active?.identity
+    const project = this.preview.get(input.externalId)
+    if (this.job || !identity || identity.workspaceId !== input.workspaceId ||
+      !project || project.updatedAt !== input.updatedAt) throw new Error('项目预览已变化，请重新查看后导入。')
+    const customer = input.customerId && this.customerProject === project.id ? this.contacts.get(input.customerId) : null
+    if (input.customerId && !customer) throw new Error('请重新选择当前项目关联的客户。')
+    return { workspaceId: identity.workspaceId, workspace: identity.workspace, project, customer: customer ?? null }
+  }
   cancel() { if (this.reading) this.job?.abort() }
 
   connect(input: unknown) {
@@ -126,12 +168,14 @@ export class LinearConnection {
         fs.rmSync(this.file, { force: true })
       } catch { throw new Error('无法清除本机保存的连接，请检查设置目录的写入权限。') }
       this.active = undefined
+      this.clearPreview()
       return this.load()
     })
   }
 
   close() {
     this.job?.abort()
+    this.clearPreview()
     this.active = undefined
   }
 }

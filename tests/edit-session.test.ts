@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EditSessionManager, isEditorLockFileName, normalizeDraftFileName } from '../src/main/edit-session'
 import { EditorDetector } from '../src/main/editor-detector'
-import { WorkPackService, libraryDatabaseFile, numberedFileName } from '../src/main/service'
+import { currentSchemaVersion, WorkPackService, libraryDatabaseFile, numberedFileName } from '../src/main/service'
 import { createWorkspaceBackup, backupIndexName, backupDatabaseName } from '../src/main/workspace-backup'
 import Database from 'better-sqlite3'
 import { GitOutputStore } from '../src/main/git-output-store'
@@ -457,7 +457,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       service.close()
       service = new WorkPackService(dataDir, undefined, { projectRoot })
       manager = new EditSessionManager(service, editor)
-      expect(service.db.pragma('user_version', { simple: true })).toBe(9)
+      expect(service.db.pragma('user_version', { simple: true })).toBe(currentSchemaVersion)
       expect(service.snapshot().removed).toEqual([])
       expect(service.outputStageHistory(v1.id)).toEqual(changes)
       const current = service.listOutputs()[0]

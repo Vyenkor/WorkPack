@@ -478,8 +478,14 @@ export class WorkPackService {
     }
     if (kind === 'delete-event') {
       const kept = this.db.prepare('SELECT 1 FROM events WHERE id=?').get(p.eventId)
+      if (!p.eventId || pathKey(path.dirname(p.eventDir)) !== pathKey(path.join(p.root, '事项')) ||
+        !path.basename(p.eventDir).endsWith(`_${p.eventId}`) ||
+        pathKey(p.trash) !== pathKey(path.join(p.root, '事项', `.deleting_${p.eventId}`))) return false
+      inside(p.root, path.relative(p.root, p.eventDir))
+      inside(p.root, path.relative(p.root, p.trash))
       if (!fs.existsSync(p.trash)) return true
-      if (!kept) { fs.rmSync(p.trash, { recursive: true, force: true }); return true }
+      // Older journals have no file ownership manifest. Restore their folder for review.
+      if (!kept && p.manifest && this.cleanEventDirectory(p.trash, p.manifest)) return true
       if (fs.existsSync(p.eventDir)) return false
       fs.renameSync(p.trash, p.eventDir)
       return true
@@ -487,6 +493,13 @@ export class WorkPackService {
     // An open rename record means its transaction never committed and the records still name `from`,
     // unless a later save committed `to`.
     if (kind === 'rename-project' || kind === 'move-event') {
+      if (kind === 'move-event') {
+        const parent = pathKey(path.join(p.root, '事项'))
+        if (!p.eventId || [p.from, p.to].some(dir => pathKey(path.dirname(dir)) !== parent ||
+          !path.basename(dir).endsWith(`_${p.eventId}`))) return false
+        inside(p.root, path.relative(p.root, p.from))
+        inside(p.root, path.relative(p.root, p.to))
+      }
       const table = kind === 'rename-project' ? 'projects' : 'events'
       const row = this.db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(p.projectId ?? p.eventId) as Row | undefined
       if (!row) return true
@@ -525,6 +538,84 @@ export class WorkPackService {
     const roots = [this.dataDirectory, this.templateRoot, ...(this.projectRoot ? [this.projectRoot] : []), ...this.projectFolders()]
     const target = real(directory)
     if (roots.map(real).some(root => root !== real(ownProject) && isSameOrInside(root, target))) throw new Error('事项文件夹中包含存储位置或其他项目，已停止删除。请先在设置中把相关位置移出该事项文件夹')
+  }
+  /** Inspect the whole tree before moving it; only registered files can be removed. */
+  private eventDirectoryManifest(eventId: string, root: string, directory: string, recordedDirectory = directory) {
+    const owned = new Set<string>(), directories = new Set<string>()
+    const rows = this.db.prepare(`
+      SELECT a.path, e.id AS event_id, p.folder FROM attachments a
+        JOIN items i ON i.id=a.item_id JOIN events e ON e.id=i.event_id JOIN projects p ON p.id=e.project_id
+      UNION ALL SELECT o.path, o.event_id, p.folder FROM outputs o JOIN projects p ON p.id=o.project_id
+      UNION ALL SELECT v.path, o.event_id, p.folder FROM output_versions v
+        JOIN outputs o ON o.id=v.output_id JOIN projects p ON p.id=o.project_id
+    `).all() as Array<{ path: string; event_id: string; folder: string }>
+    for (const row of rows) {
+      if (!row.path) continue
+      const full = path.resolve(row.folder, row.path)
+      if (recordedDirectory !== directory && isSameOrInside(full, directory)) {
+        throw new Error('新日期目录中已有记录使用的文件，已停止改期。请先核对文件归属。')
+      }
+      if (!isSameOrInside(full, recordedDirectory) || full === recordedDirectory) continue
+      if (path.isAbsolute(row.path) || row.event_id !== eventId || pathKey(row.folder) !== pathKey(root)) {
+        throw new Error('事项文件夹中包含其他记录使用的文件，已停止删除。请先核对文件归属。')
+      }
+      const actual = path.join(directory, path.relative(recordedDirectory, full))
+      owned.add(pathKey(actual))
+      let parent = path.dirname(actual)
+      while (parent !== directory && isSameOrInside(parent, directory)) {
+        directories.add(pathKey(parent))
+        parent = path.dirname(parent)
+      }
+    }
+    const items = this.db.prepare('SELECT id FROM items WHERE event_id=?').all(eventId) as Array<{ id: string }>
+    for (const item of items) directories.add(pathKey(path.join(directory, item.id)))
+    const files: Record<string, string> = {}, dirs: string[] = []
+    const visit = (dir: string) => {
+      for (const name of fs.readdirSync(dir)) {
+        const entry = path.join(dir, name), stat = fs.lstatSync(entry)
+        const relative = path.relative(directory, entry)
+        if (stat.isDirectory() && directories.has(pathKey(entry))) {
+          dirs.push(relative)
+          visit(entry)
+        } else if (stat.isFile() && owned.has(pathKey(entry))) {
+          if (stat.nlink > 1) throw new Error('事项文件与其他位置共享，已停止操作。请先核对文件归属。')
+          const fingerprint = fileFingerprint(entry)
+          if (!fingerprint) throw new Error('事项文件无法核对，已停止删除。')
+          files[relative] = fingerprint
+        } else throw new Error('事项文件夹中包含未登记或其他文件，已停止删除。请先移出这些文件。')
+      }
+    }
+    visit(directory)
+    return JSON.stringify({ files, dirs })
+  }
+  /** Remove only unchanged files named in the journal. Unknown entries remain on disk. */
+  private cleanEventDirectory(directory: string, manifest: string): boolean {
+    const parsed = z.object({ files: z.record(z.string(), z.string()), dirs: z.array(z.string()) }).parse(JSON.parse(manifest))
+    const allowedDirs = new Set(parsed.dirs.map(dir => pathKey(inside(directory, dir))))
+    const allowedFiles = new Map(Object.entries(parsed.files).map(([file, fingerprint]) => [pathKey(inside(directory, file)), fingerprint]))
+    const visit = (dir: string): boolean => {
+      for (const name of fs.readdirSync(dir)) {
+        const entry = path.join(dir, name), stat = fs.lstatSync(entry)
+        if (stat.isDirectory() && allowedDirs.has(pathKey(entry))) {
+          if (!visit(entry)) return false
+        } else if (!stat.isFile() || stat.nlink > 1 || !allowedFiles.has(pathKey(entry)) ||
+          fileFingerprint(entry) !== allowedFiles.get(pathKey(entry))) return false
+      }
+      return true
+    }
+    if (!visit(directory)) return false
+    for (const [file, fingerprint] of Object.entries(parsed.files)) {
+      const target = inside(directory, file)
+      const stat = fs.lstatSync(target, { throwIfNoEntry: false })
+      if (stat && (!stat.isFile() || stat.nlink > 1 || fileFingerprint(target) !== fingerprint)) return false
+      unlinkProjectFile(target)
+    }
+    for (const dir of [...parsed.dirs].sort((a, b) => b.length - a.length)) {
+      try { fs.rmdirSync(inside(directory, dir)) } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+      }
+    }
+    try { fs.rmdirSync(directory); return true } catch { return false }
   }
   private get(table: string, value: string): Row {
     id.parse(value)
@@ -839,9 +930,15 @@ export class WorkPackService {
     try {
       if (oldDir !== newDir && fs.existsSync(oldDir)) {
         if (fs.existsSync(newDir)) throw new Error('新的事项日期目录已存在，请使用其他日期')
+        this.assertNothingManagedInside(oldDir, root)
+        this.eventDirectoryManifest(event.id, root, oldDir)
         operation = this.beginOperation('move-event', { eventId: event.id, root, from: oldDir, to: newDir })
         fs.renameSync(oldDir, newDir)
         renamed = true
+      }
+      if (movedEarlier) {
+        this.assertNothingManagedInside(newDir, root)
+        this.eventDirectoryManifest(event.id, root, newDir, oldDir)
       }
       this.atomic(() => {
         if (renamed || movedEarlier) {
@@ -891,9 +988,11 @@ export class WorkPackService {
     const eventDir = eventsDir ? inside(eventsDir, `${event.date}_${event.id}`) : null
     const trash = eventDir ? inside(eventsDir!, `.deleting_${event.id}`) : null
     let moved = false, operation: string | null = null
+    let manifest: string | null = null
     if (eventDir && trash && fs.existsSync(eventDir)) {
       this.assertNothingManagedInside(eventDir, root!)
-      operation = this.beginOperation('delete-event', { eventId: event.id, root: root!, eventDir, trash })
+      manifest = this.eventDirectoryManifest(event.id, root!, eventDir)
+      operation = this.beginOperation('delete-event', { eventId: event.id, root: root!, eventDir, trash, manifest })
       try { fs.renameSync(eventDir, trash); moved = true }
       catch { this.endOperation(operation); throw new Error('事项文件夹中有文件正在使用，请关闭相关文件后重试') }
     }
@@ -910,8 +1009,12 @@ export class WorkPackService {
       throw error
     }
     if (moved) {
-      try { fs.rmSync(trash!, { recursive: true, force: true }); this.endOperation(operation!) }
-      catch { /* The records are gone; the next launch removes the staged folder. */ }
+      try {
+        if (this.recover('delete-event', { eventId: event.id, root: root!, eventDir: eventDir!, trash: trash!, manifest: manifest! })) {
+          this.endOperation(operation!)
+        }
+      } catch { /* The journal retains the staged folder for recovery. */ }
+      if (fs.existsSync(eventDir!)) throw new Error(`事项记录已删除，文件夹中有变化的文件，已保留在：${eventDir}`)
     }
     if (root) this.removeDraftDirectories(root, draftDirs)
     if (eventsDir && fs.existsSync(eventsDir) && !fs.readdirSync(eventsDir).length) fs.rmdirSync(eventsDir)

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { fileDigest, StorageManager, WorkspaceMissingError } from '../src/main/storage'
 import { numberedFileName, safeFileName } from '../src/main/service'
 import { findSearchTarget, localDateInput, type BusinessEvent, type Project } from '../src/shared/model'
@@ -124,6 +124,91 @@ function pendingOperations(manager: StorageManager) {
 }
 
 describe('#39 deleting a matter across a crash', () => {
+  it('preserves unregistered files in a matter folder', () => {
+    const w = workspace()
+    try {
+      const { eventDir, eventId } = seedEvent(w.manager, w.root)
+      const personal = file(eventDir, '手工文件.txt', 'keep')
+      expect(() => w.manager.service.deleteEvent(eventId)).toThrow(/未登记|其他文件/)
+      const projectId = w.manager.service.snapshot().projects[0].id
+      expect(() => w.manager.service.updateEvent({ id: eventId, projectId, name: '借用', date: '2026-11-08', owner: '张三' })).toThrow(/未登记|其他文件/)
+      expect(fs.readFileSync(personal, 'utf8')).toBe('keep')
+      expect(w.manager.service.snapshot().projects[0].events[0].id).toBe(eventId)
+    } finally { w.cleanup() }
+  })
+
+  it('protects files registered to another matter and prevents moving them on reschedule', () => {
+    const w = workspace()
+    try {
+      const { eventDir, eventId, projectId, template, project } = seedEvent(w.manager, w.root)
+      const service = w.manager.service
+      const otherId = service.createLibraryEvent({ projectId, templateIds: [template.id], name: '其他事项', date: '', owner: '' })
+      const other = service.snapshot().projects[0].events.find(e => e.id === otherId)!.items[0]
+      const attachment = project.events[0].items[0].attachments[0]
+      service.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(
+        randomUUID(), other.id, attachment.name, attachment.path, new Date().toISOString()
+      )
+      expect(() => service.deleteEvent(eventId)).toThrow('其他记录')
+      expect(() => service.updateEvent({ id: eventId, projectId, name: '借用', date: '2026-11-08', owner: '张三' })).toThrow('其他记录')
+      expect(fs.existsSync(eventDir)).toBe(true)
+      expect(fs.readFileSync(path.join(project.folder, attachment.path), 'utf8')).toBe('content')
+    } finally { w.cleanup() }
+  })
+
+  it('preserves a registered file shared through a hard link', () => {
+    const w = workspace()
+    try {
+      const { eventId, project } = seedEvent(w.manager, w.root)
+      const attachment = project.events[0].items[0].attachments[0]
+      const registered = path.join(project.folder, attachment.path)
+      const shared = path.join(w.root, '共享副本.docx')
+      fs.renameSync(registered, shared)
+      fs.linkSync(shared, registered)
+      expect(() => w.manager.service.deleteEvent(eventId)).toThrow('共享')
+      expect(fs.readFileSync(shared, 'utf8')).toBe('content')
+      expect(fs.readFileSync(registered, 'utf8')).toBe('content')
+    } finally { w.cleanup() }
+  })
+
+  it('keeps a legacy staged folder without an ownership manifest on recovery', () => {
+    const w = workspace()
+    try {
+      const { eventDir, eventId, project } = seedEvent(w.manager, w.root)
+      const trash = path.join(path.dirname(eventDir), `.deleting_${eventId}`)
+      const service = w.manager.service
+      fs.renameSync(eventDir, trash)
+      service.db.transaction(() => {
+        service.db.prepare('DELETE FROM items WHERE event_id=?').run(eventId)
+        service.db.prepare('DELETE FROM events WHERE id=?').run(eventId)
+        service.db.prepare('INSERT INTO pending_operations VALUES (?, ?, ?)').run(randomUUID(), 'delete-event',
+          JSON.stringify({ eventId, root: project.folder, eventDir, trash }))
+      })()
+      reopen(w)
+      expect(fs.existsSync(eventDir)).toBe(true)
+      expect(fs.existsSync(trash)).toBe(false)
+      expect(fs.readdirSync(eventDir).length).toBeGreaterThan(0)
+      expect(pendingOperations(w.manager)).toEqual([])
+    } finally { w.cleanup() }
+  })
+
+  it('preserves files added after the matter folder is staged', () => {
+    const w = workspace()
+    try {
+      const { eventDir, eventId } = seedEvent(w.manager, w.root)
+      const trash = path.join(path.dirname(eventDir), `.deleting_${eventId}`)
+      const rename = fs.renameSync
+      const renames = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        rename(from, to)
+        if (String(to) === trash) file(trash, '新增文件.txt', 'keep')
+      })
+      try { expect(() => w.manager.service.deleteEvent(eventId)).toThrow('已保留') }
+      finally { renames.mockRestore() }
+      expect(fs.readFileSync(path.join(eventDir, '新增文件.txt'), 'utf8')).toBe('keep')
+      expect(fs.existsSync(trash)).toBe(false)
+      expect(w.manager.service.snapshot().projects[0].events).toEqual([])
+    } finally { w.cleanup() }
+  })
+
   it('puts the folder back when the process stops after staging it and before the records are deleted', () => {
     const w = workspace()
     try {
@@ -152,7 +237,7 @@ describe('#39 deleting a matter across a crash', () => {
     try {
       const { eventDir, eventId } = seedEvent(w.manager, w.root)
       const trash = path.join(path.dirname(eventDir), `.deleting_${eventId}`)
-      const remove = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw new Error('进程中断') })
+      const remove = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => { throw new Error('进程中断') })
       try { w.manager.service.deleteEvent(eventId) }
       finally { remove.mockRestore() }
       expect(w.manager.service.snapshot().projects[0].events).toEqual([])
@@ -169,7 +254,7 @@ describe('#39 deleting a matter across a crash', () => {
     const w = workspace()
     try {
       const { eventId, project } = seedEvent(w.manager, w.root)
-      const remove = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw new Error('进程中断') })
+      const remove = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => { throw new Error('进程中断') })
       try { w.manager.service.deleteEvent(eventId) }
       finally { remove.mockRestore() }
       w.manager.close()
@@ -999,6 +1084,8 @@ describe('#49 storage locations nested in managed folders', () => {
       expect(fs.existsSync(nested)).toBe(true)
       expect(w.manager.service.snapshot().projects[0].events).toHaveLength(1)
       w.manager.service.templateRoot = path.join(w.system, 'templates')
+      expect(() => w.manager.service.deleteEvent(eventId)).toThrow('未登记')
+      fs.rmdirSync(nested)
       w.manager.service.deleteEvent(eventId)
       expect(fs.existsSync(eventDir)).toBe(false)
     } finally { w.cleanup() }

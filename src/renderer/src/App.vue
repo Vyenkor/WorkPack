@@ -282,6 +282,8 @@ const dateSort = ref<DateUrgencySort>('default')
 const eventDateSort = ref<DateUrgencySort>('default')
 const today = ref(localDateInput())
 const calendarView = ref(initialCalendarView())
+const homeSort = ref<DateUrgencySort>('default')
+const homeExpanded = ref(false)
 let calendarTimer: number | undefined
 function refreshCalendar() {
   today.value = localDateInput()
@@ -715,6 +717,10 @@ async function run<T>(action: () => Promise<T>, success?: string, options: { rea
       return false
     }
   })
+}
+function openAgenda(day: string) {
+  calendarView.value = { ...initialCalendarView(), day: day === today.value ? '' : day, onlyPending: true }
+  go('calendar')
 }
 function go(next: MainView) {
   clearToast()
@@ -1261,8 +1267,9 @@ onBeforeUnmount(() => {
         <div v-else-if="errorMessage" class="error-state"><div class="empty-icon"><UiIcon name="error" /></div><h2>读取失败</h2><p>{{ errorMessage }}</p><button class="button primary" @click="refresh">重试</button></div>
 
         <template v-else>
-          <Workbench v-if="view === 'home'" key="home" :snapshot="snapshot" :rows="itemRows" :today="today"
-            @project="openProject" @event="openEvent" @pending="openPendingGroup" />
+          <Workbench v-if="view === 'home'" key="home" v-model:sort="homeSort" v-model:expanded="homeExpanded"
+            :snapshot="snapshot" :rows="itemRows" :today="today"
+            @project="openProject" @event="openEvent" @pending="openPendingGroup" @agenda="openAgenda" />
           <section v-else-if="view === 'projects'" key="projects" class="page-section projects-page">
             <div class="page-heading"><h1>项目</h1><button class="button primary" @click="openProjectModal()"><UiIcon name="plus" />新建项目</button></div>
             <div class="filter-bar project-filters"><label class="filter-search"><UiIcon name="search" /><input v-model="projectFilter.keyword" type="search" aria-label="搜索项目" placeholder="搜索项目、客户或负责人"></label><div v-slide-indicator class="segmented" role="group" aria-label="项目完成状态"><button v-for="option in statusOptions" :key="option.value" :aria-pressed="projectFilter.status === option.value" :class="{ active: projectFilter.status === option.value }" @click="projectFilter.status = option.value">{{ option.value === 'open' ? '进行中' : option.label }}</button></div><label v-if="snapshot.projects.length > 1 && snapshot.projects.some(p => p.targetDate || (p.urgency && p.urgency !== 'none'))" class="date-sort"><select v-model="dateSort" aria-label="项目排序"><option value="default">默认排序</option><option value="date">按目标日期排序</option><option value="urgency">按紧急程度排序</option></select></label></div>

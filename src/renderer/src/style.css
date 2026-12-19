@@ -166,6 +166,19 @@ small { font-size: var(--font-body-sm); }
 .action-menu-panel hr { border: 0; border-top: 1px solid var(--color-hairline); margin: var(--spacing-xs); }
 .home-page { min-height: 100%; column-gap: var(--spacing-md); container-type: inline-size; }
 .home-page > .page-heading h2 { font: 600 var(--font-page-title)/1.25 var(--font-display); }
+.home-agenda { display: grid; gap: var(--spacing-sm); padding: var(--spacing-md); margin-bottom: var(--spacing-lg); background: white; border: 1px solid var(--color-hairline); border-radius: var(--radius-xl); }
+.home-agenda-heading { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-sm); }
+.home-agenda-heading > svg { width: 20px; height: 20px; color: var(--color-primary); }
+.home-agenda-heading h2 { font-size: var(--font-card-title); }
+.home-agenda-date { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-xs); min-height: 34px; padding: var(--spacing-xxs) var(--spacing-xs); border-radius: var(--radius-md); color: var(--color-primary); font-size: var(--font-body-sm); }
+.home-agenda-date svg { width: 16px; height: 16px; }
+.home-agenda-date:hover, .home-agenda-entry:hover { background: var(--color-surface-subtle); }
+.home-agenda-entries { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--spacing-sm); }
+.home-agenda-entry { display: grid; min-width: 0; gap: var(--spacing-xxs); text-align: left; padding: var(--spacing-xs) var(--spacing-sm); border: 1px solid var(--color-hairline); border-radius: var(--radius-md); }
+.home-agenda-entry strong, .home-agenda-entry small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.home-agenda-entry strong { font-weight: 500; }
+.home-agenda-entry small { color: var(--color-ink-muted); font-size: var(--font-caption); }
+@container (max-width: 500px) { .home-agenda-entries { grid-template-columns: minmax(0, 1fr); } }
 .home-projects { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(240px, (100% - 3 * var(--spacing-md)) / 4), 1fr)); gap: var(--spacing-md); }
 .home-project { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-xs); min-width: 0; padding: var(--spacing-lg) var(--spacing-md); background: white; border: 1px solid var(--color-hairline); border-radius: var(--radius-xl); }
 .home-project:hover { border-color: var(--color-hairline-strong); background: var(--color-surface-subtle); }

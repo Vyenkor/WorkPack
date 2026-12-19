@@ -104,7 +104,7 @@
 }
 .calendar-entry-open { display: flex; flex-direction: column; align-items: stretch; gap: var(--spacing-xxs); width: 100%; text-align: left; border-radius: var(--radius-md); }
 .calendar-entry-open:hover { background: var(--color-surface-hover); }
-.calendar-entry-open:focus-visible, .calendar-task-control input:focus-visible { outline-offset: 2px; }
+.calendar-entry-open:focus-visible { outline-offset: 2px; }
 .calendar-file-section { margin: var(--spacing-xs) 0 0 var(--spacing-xs); color: var(--color-ink-muted); font-size: var(--font-caption); }
 .calendar-schedule { align-self: flex-start; margin-top: var(--spacing-xs); }
 .calendar-file-tasks { display: grid; gap: var(--spacing-xxs); padding: var(--spacing-xs) 0 0 var(--spacing-xs); min-width: 0; }
@@ -122,10 +122,6 @@
 .calendar-file-name small { flex: none; color: var(--color-ink-muted); font-size: var(--font-caption); white-space: nowrap; }
 .calendar-file-name:focus-visible { outline-offset: 2px; }
 .calendar-file-name svg { flex: none; width: 15px; height: 15px; margin-top: 2px; color: var(--color-ink-muted); }
-.calendar-task-control { padding-inline: var(--spacing-xxs); border-radius: var(--radius-md); cursor: pointer; }
-.calendar-task-control:has(input:disabled) { cursor: not-allowed; }
-.calendar-task-control:hover:has(input:enabled) { background: var(--color-surface-hover); }
-.calendar-task-control:has(input:checked) span { color: var(--color-ink-muted); }
 .calendar-file-warning { color: var(--color-danger); }
 .calendar-no-files { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-xs); color: var(--color-ink-muted); font-size: var(--font-body-sm); }
 .calendar-add-item { flex: none; min-height: 28px; }

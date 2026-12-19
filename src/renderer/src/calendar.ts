@@ -1,5 +1,7 @@
 import { eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type Item, type Project, type ProjectOutput } from '../../shared/model'
 
+export interface CalendarTaskBatch { limit: number; recent?: string }
+
 export interface CalendarView {
   mode: 'month' | 'week' | 'list'
   day: string
@@ -9,7 +11,7 @@ export interface CalendarView {
   query: string
   selectedForScheduling?: string
   kind: CalendarKindFilter
-  expansion?: { scope: string; agendaLimit: number; fileLimits: Record<string, number> }
+  expansion?: { scope: string; agendaLimit: number; fileLimits: Record<string, number>; taskBatches?: Record<string, CalendarTaskBatch> }
 }
 
 export function initialCalendarView(): CalendarView {
@@ -181,10 +183,21 @@ export function calendarSearchDetails(entry: CalendarEntry, query: string) {
   if (entry.event) {
     add('Linear 编号', entry.event.linear?.identifier ?? '')
     for (const item of entry.event.items) {
+      for (const name of entry.outputNames?.get(item.id) ?? []) {
+        add('产出 · ' + item.name, name, outputDetails)
+        if (outputDetails.size === 3) return [...outputDetails]
+      }
+      if (details.size + outputDetails.size >= 3) continue
       add('文件', item.name)
-      for (const name of entry.outputNames?.get(item.id) ?? []) add('产出 · ' + item.name, name, outputDetails)
-      for (const task of item.tasks) add('待办', task.name)
-      for (const file of item.attachments) add('附件', file.name)
+      if (details.size + outputDetails.size >= 3) continue
+      for (const task of calendarTaskRows(item, query)) {
+        add('待办', task.name)
+        if (details.size + outputDetails.size >= 3) break
+      }
+      for (const file of item.attachments) {
+        if (details.size + outputDetails.size >= 3) break
+        add('附件', file.name)
+      }
     }
   }
   return [...outputDetails, ...details].slice(0, 3)
@@ -224,6 +237,19 @@ export function calendarFileRows(entry: CalendarEntry, query: string) {
   matched[0].section = 'matched'
   if (others.length) others[0].section = 'other'
   return matched.concat(others)
+}
+
+/** Keep preparation first. For a multi-word search, reveal the strongest task matches
+ * without changing task positions in the underlying document. */
+export function calendarTaskRows(item: Pick<Item, 'tasks'>, query: string) {
+  const terms = [...new Set(searchTerms(query))]
+  if (!terms.length || item.tasks.length < 2) return item.tasks
+  const ranked = item.tasks.map(task => {
+    const text = task.name.normalize('NFKC').toLowerCase()
+    const matches = terms.reduce((count, term) => count + Number(text.includes(term)), 0)
+    return { task, matches: task.position === 0 ? Infinity : matches }
+  })
+  return ranked.sort((a, b) => b.matches - a.matches).map(row => row.task)
 }
 
 export type CalendarKindFilter = 'all' | 'deadline' | 'business' | 'target' | 'start'

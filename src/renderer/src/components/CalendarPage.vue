@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project, type ProjectOutput, type Item, type DocumentTask } from '../../../shared/model'
+import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project, type ProjectOutput, type Item } from '../../../shared/model'
 import { calendarFileRows, calendarMonthAgenda, calendarKinds, calendarLabel, calendarSearchDetails, calendarWeek, calendarWeeks, filterCalendarIndex, filterCalendarKinds, indexCalendar, offsetDay, offsetMonth, weekdays,
-  type CalendarEntry, type CalendarKindFilter, type CalendarView } from '../calendar'
+  type CalendarEntry, type CalendarKindFilter, type CalendarTaskBatch, type CalendarView } from '../calendar'
 import { vFadeOnChange, vSlideIndicator } from '../motion'
+import CalendarTaskList from './CalendarTaskList.vue'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ projects: readonly Project[]; outputs: readonly ProjectOutput[]; today: string; busy: boolean; toggleTask: (id: string, done: boolean, control: HTMLElement) => Promise<void> }>()
@@ -61,7 +62,7 @@ const agendaBatch = 20
 const fileBatch = 12
 const toggling = ref('')
 const expansionScope = computed(() => JSON.stringify([selected.value, view.value.undated, view.value.query, projectId.value, onlyPending.value, view.value.kind]))
-const expansion = computed(() => view.value.expansion?.scope === expansionScope.value ? view.value.expansion :
+const expansion = computed<NonNullable<CalendarView['expansion']>>(() => view.value.expansion?.scope === expansionScope.value ? view.value.expansion :
   { scope: expansionScope.value, agendaLimit: agendaBatch, fileLimits: {} as Record<string, number> })
 const agendaLimit = computed(() => expansion.value.agendaLimit)
 const fileLimit = (id: string) => expansion.value.fileLimits[id] ?? fileBatch
@@ -178,11 +179,8 @@ function navigate(event: KeyboardEvent, day: string, weekday: number) {
     : event.shiftKey ? offsetMonth(day, page * 12) : shiftPeriod(day, page)
   chooseDay(target, true)
 }
-function taskChecked(item: Item, task: DocumentTask) {
-  return task.done && (task.position !== 0 || item.attachments.some(file => file.exists))
-}
-function taskUnavailable(item: Item, task: DocumentTask) {
-  return props.busy || (task.position === 0 && !item.attachments.some(file => file.exists))
+function expandTasks(itemId: string, batch: CalendarTaskBatch) {
+  update({ expansion: { ...expansion.value, taskBatches: { ...expansion.value.taskBatches, [itemId]: batch } } })
 }
 async function changeTask(id: string, event: Event) {
   const control = event.target as HTMLInputElement
@@ -440,12 +438,8 @@ function shortDate(day: string) {
                     <UiIcon name="plus" />
                   </button>
                 </div>
-                <label v-for="task in row.item.tasks" :key="task.id" class="document-task calendar-task-control" :title="task.position === 0 && !row.item.attachments.some(file => file.exists) ? '请先添加文件' : undefined">
-                  <input type="checkbox" :aria-label="`${row.item.name} · ${task.name}`" :checked="taskChecked(row.item, task)"
-                    :disabled="taskUnavailable(row.item, task)" :aria-description="task.position === 0 && !row.item.attachments.some(file => file.exists) ? '请先添加文件' : undefined"
-                    @change="changeTask(task.id, $event)">
-                  <span>{{ task.name }}</span>
-                </label>
+                <CalendarTaskList :item="row.item" :query="view.query" :batch="expansion.taskBatches?.[row.item.id]" :busy="busy"
+                  @change="changeTask" @expand="expandTasks(row.item.id, $event)" />
                 <small v-if="row.item.attachments.some(file => !file.exists)" class="calendar-file-warning">附件失效</small>
               </div>
             </template>

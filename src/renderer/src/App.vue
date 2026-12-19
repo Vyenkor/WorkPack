@@ -8,7 +8,7 @@ import LinearIssues from './components/LinearIssues.vue'
 import LinearIssueSource from './components/LinearIssueSource.vue'
 import LinearProjectSource from './components/LinearProjectSource.vue'
 import CalendarPage from './components/CalendarPage.vue'
-import { filterCalendarIndex, indexCalendar, initialCalendarView, projectCalendarDestination, type CalendarView } from './calendar'
+import { calendarRescheduleInput, filterCalendarIndex, indexCalendar, initialCalendarView, projectCalendarDestination, type CalendarEventDateField, type CalendarView } from './calendar'
 import RemovedRecords from './components/RemovedRecords.vue'
 import RetainedCopies from './components/RetainedCopies.vue'
 import ItemChecklist from './components/ItemChecklist.vue'
@@ -952,6 +952,7 @@ async function saveProject() {
 const creatingFromCalendar = computed(() => view.value === 'calendar' && modal.value === 'event' && !eventForm.id)
 let eventOwnerEdited = false
 let calendarScheduling = false
+const calendarReschedule = ref<CalendarEventDateField | null>(null)
 function resetEventForm(project: Project | undefined, event?: BusinessEvent, date = localDateInput()) {
   eventOwnerEdited = false
   Object.assign(eventForm, event ? {
@@ -963,6 +964,7 @@ function resetEventForm(project: Project | undefined, event?: BusinessEvent, dat
 }
 function openEventModal(project = activeProject.value, event?: BusinessEvent) {
   calendarScheduling = false
+  calendarReschedule.value = null
   if (!project) return
   clearToast()
   resetEventForm(project, event)
@@ -975,6 +977,27 @@ function scheduleCalendarEvent(project: Project, event: BusinessEvent, day: stri
   calendarScheduling = true
   eventForm.date = day || ''
   markModalClean()
+}
+function rescheduleCalendarEvent(project: Project, event: BusinessEvent, field: CalendarEventDateField) {
+  if (!event[field]) return
+  openEventModal(project, event)
+  calendarReschedule.value = field
+}
+async function saveCalendarReschedule() {
+  const field = calendarReschedule.value
+  if (!field) return
+  const project = snapshot.value.projects.find(project => project.id === eventForm.projectId)
+  const event = project?.events.find(event => event.id === eventForm.id)
+  const day = eventForm[field]
+  if (!project || !event || !day) { showToast('请选择日期', 'error'); return }
+  if ((event[field] ?? '') === day) { requestCloseModal(); return }
+  const saved = await run(() => window.workpack.updateEvent(calendarRescheduleInput(event, field, day)), '已调整日期')
+  if (!saved) return
+  calendarView.value = { ...calendarView.value, day: day === today.value ? '' : day, undated: false, selectedForScheduling: '' }
+  modal.value = null
+  await nextTick()
+  await nextTick()
+  await calendarPage.value?.focusReschedule(event.id, field)
 }
 function newCalendarEvent(date: string, projectId: string) {
   calendarScheduling = false
@@ -992,6 +1015,7 @@ function chooseEventProject(id: string) {
   if (!eventOwnerEdited) eventForm.owner = snapshot.value.projects.find(project => project.id === id)?.owner ?? ''
 }
 async function saveEvent() {
+  if (calendarReschedule.value) { await saveCalendarReschedule(); return }
   if (!eventForm.projectId) { showToast('请选择所属项目', 'error'); return }
   if (!eventForm.name.trim()) { showToast('请填写事项名称', 'error'); return }
   if (calendarScheduling && !eventForm.date && !eventForm.deadline) {
@@ -1596,6 +1620,7 @@ watch(modal, value => {
   else {
     modalBaseline.value = ''
     calendarItemOrigin = undefined
+    calendarReschedule.value = null
     if (modalOrigin?.isConnected) nextTick(() => modalOrigin?.focus({ preventScroll: true }))
     else if (drawerOpen.value) focusDrawer()
   }
@@ -1720,7 +1745,7 @@ onBeforeUnmount(() => {
           </section>
 
           <CalendarPage v-else-if="view === 'calendar'" ref="calendarPage" key="calendar" v-model="calendarView" :projects="snapshot.projects" :outputs="snapshot.outputs"
-            :today="today" :busy="busy" :toggle-task="toggleTask" @project="openProject" @event="openEvent" @locate="locateCalendarItem" @add-item="addCalendarItem" @add-task="openTaskModal" @schedule="scheduleCalendarEvent" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
+            :today="today" :busy="busy" :toggle-task="toggleTask" @project="openProject" @event="openEvent" @locate="locateCalendarItem" @add-item="addCalendarItem" @add-task="openTaskModal" @schedule="scheduleCalendarEvent" @reschedule="rescheduleCalendarEvent" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
           <DraftInbox v-else-if="view === 'drafts'" :key="`drafts:${storageLocations.workspace}`" :projects="snapshot.projects" :sessions="snapshot.editSessions" :busy="busy" @locate="locateDraft" @action="draftInboxAction" />
           <RemovedRecords v-else-if="view === 'removed'" :key="`removed:${storageLocations.workspace}`" :entries="snapshot.removed ?? []" :busy="busy" @restore="restoreRecord" />
           <section v-else-if="view === 'templates'" key="templates" class="page-section library-page">
@@ -1834,11 +1859,20 @@ onBeforeUnmount(() => {
 
       <template v-else-if="modal === 'event'">
         <div class="modal-heading">
-          <h2 id="modal-title">{{ eventForm.id ? '编辑业务事项' : '新建业务事项' }}</h2>
+          <h2 id="modal-title">{{ calendarReschedule ? (calendarReschedule === 'date' ? '调整业务日期' : '调整资料截止日期') : eventForm.id ? '编辑业务事项' : '新建业务事项' }}</h2>
           <button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button>
         </div>
         <form @submit.prevent="saveEvent">
-          <fieldset class="form-grid" :disabled="busy">
+          <fieldset v-if="calendarReschedule" class="form-grid" :disabled="busy">
+            <p class="form-help full-width">{{ eventForm.name }}</p>
+            <label v-if="calendarReschedule === 'date'" class="full-width">业务日期<input v-model="eventForm.date" type="date" max="9999-12-31" required></label>
+            <label v-else class="full-width">资料截止日期<input v-model="eventForm.deadline" type="date" max="9999-12-31" required></label>
+            <div class="modal-actions full-width">
+              <button type="button" class="button secondary" @click="requestCloseModal">取消</button>
+              <button type="submit" class="button primary" :disabled="busy">确认调整</button>
+            </div>
+          </fieldset>
+          <fieldset v-else class="form-grid" :disabled="busy">
             <label v-if="creatingFromCalendar" class="full-width">所属项目
               <select :value="eventForm.projectId" required aria-label="所属项目" @change="chooseEventProject(($event.target as HTMLSelectElement).value)">
                 <option value="" disabled>选择项目</option>

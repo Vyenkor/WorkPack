@@ -1,4 +1,4 @@
-import { eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type Item, type Project, type ProjectOutput } from '../../shared/model'
+import { eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type EventUpdateInput, type Item, type Project, type ProjectOutput } from '../../shared/model'
 
 export interface CalendarTaskBatch { limit: number; recent?: string }
 
@@ -16,6 +16,17 @@ export interface CalendarView {
 
 export function initialCalendarView(): CalendarView {
   return { mode: 'month', day: '', projectId: '', onlyPending: false, undated: false, query: '', kind: 'all' }
+}
+
+export type CalendarEventDateField = 'date' | 'deadline'
+
+/** Preserve the other event fields when changing one calendar date. */
+export function calendarRescheduleInput(event: BusinessEvent, field: CalendarEventDateField, day: string): EventUpdateInput {
+  return {
+    id: event.id, projectId: event.projectId, name: event.name, owner: event.owner,
+    urgency: event.urgency, date: field === 'date' ? day : event.date,
+    deadline: field === 'deadline' ? day : event.deadline ?? ''
+  }
 }
 
 /** Prefer an event date, then the nearest project milestone. */

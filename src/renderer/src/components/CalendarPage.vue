@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project, type ProjectOutput, type Item } from '../../../shared/model'
 import { calendarFileRows, calendarMonthAgenda, calendarKinds, calendarLabel, calendarSearchDetails, calendarWeek, calendarWeeks, filterCalendarIndex, filterCalendarKinds, indexCalendar, offsetDay, offsetMonth, weekdays,
-  type CalendarEntry, type CalendarKindFilter, type CalendarTaskBatch, type CalendarView } from '../calendar'
+  type CalendarEntry, type CalendarEventDateField, type CalendarKindFilter, type CalendarTaskBatch, type CalendarView } from '../calendar'
 import { vFadeOnChange, vSlideIndicator } from '../motion'
 import CalendarTaskList from './CalendarTaskList.vue'
 import UiIcon from './UiIcon.vue'
@@ -13,6 +13,7 @@ const emit = defineEmits<{
   event: [project: Project, event: BusinessEvent]
   locate: [project: Project, event: BusinessEvent, itemId: string]
   schedule: [project: Project, event: BusinessEvent, day: string]
+  reschedule: [project: Project, event: BusinessEvent, field: CalendarEventDateField]
   addItem: [event: BusinessEvent]
   addTask: [item: Item]
   createEvent: [date: string, projectId: string]
@@ -233,17 +234,24 @@ async function revealEntry(eventId: string) {
 async function entryButton(eventId: string) {
   return (await revealEntry(eventId))?.querySelector<HTMLElement>('.calendar-entry-open')
 }
-async function focusCreatedItem(eventId: string, itemId?: string) {
-  const entry = await revealEntry(eventId)
-  const target = (itemId && entry?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(itemId)}"]`)) ||
-    entry?.querySelector<HTMLElement>('.calendar-entry-open')
+function focusAgendaTarget(target: HTMLElement | null | undefined) {
   if (!target || !agenda.value) return
   target.focus({ preventScroll: true })
   const box = target.getBoundingClientRect(), bounds = agenda.value.getBoundingClientRect()
   if (box.top < bounds.top) agenda.value.scrollTop += box.top - bounds.top
   else if (box.bottom > bounds.bottom) agenda.value.scrollTop += box.bottom - bounds.bottom
 }
-defineExpose({ focusCreatedItem, entryButton })
+async function focusReschedule(eventId: string, field: CalendarEventDateField) {
+  const entry = await revealEntry(eventId)
+  focusAgendaTarget(entry?.querySelector<HTMLElement>(`[data-field="${field}"]`) ?? entry?.querySelector<HTMLElement>('.calendar-entry-open'))
+}
+async function focusCreatedItem(eventId: string, itemId?: string) {
+  const entry = await revealEntry(eventId)
+  const target = (itemId && entry?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(itemId)}"]`)) ||
+    entry?.querySelector<HTMLElement>('.calendar-entry-open')
+  focusAgendaTarget(target)
+}
+defineExpose({ focusCreatedItem, focusReschedule, entryButton })
 
 function open(entry: CalendarEntry) {
   if (entry.event) emit('event', entry.project, entry.event)
@@ -425,6 +433,12 @@ function shortDate(day: string) {
               :aria-label="`安排日期：${entry.name}`" @click="emit('schedule', entry.project, entry.event, view.selectedForScheduling === selected ? selected : '')">
               <UiIcon name="event" />安排日期
             </button>
+            <div v-if="entry.event && (entry.kinds.includes('deadline') || entry.kinds.includes('business'))" class="calendar-date-actions">
+              <button v-if="entry.kinds.includes('deadline')" type="button" :data-reschedule-id="entry.id" data-field="deadline"
+                :aria-label="`调整资料截止日期：${entry.name}`" :disabled="busy" @click="emit('reschedule', entry.project, entry.event, 'deadline')">调整截止</button>
+              <button v-if="entry.kinds.includes('business')" type="button" :data-reschedule-id="entry.id" data-field="date"
+                :aria-label="`调整业务日期：${entry.name}`" :disabled="busy" @click="emit('reschedule', entry.project, entry.event, 'date')">调整业务日期</button>
+            </div>
             <template v-for="row in visibleFiles(entry)" :key="row.item.id">
               <p v-if="row.section" class="calendar-file-section">{{ row.section === 'matched' ? '匹配文件项' : '其他文件项' }}</p>
               <div class="calendar-file-tasks" role="group" :aria-label="row.item.name">

@@ -15,6 +15,7 @@ import { restoreWorkspaceBackup } from '../src/main/workspace-restore'
 import { developmentGit } from '../src/main/output-history'
 import { linearIssueFields, type LinearIssue, type LinearIssueImport } from '../src/shared/linear-issues'
 import { exampleIssue, exampleProject, identity, pageOf } from './linear-fixtures'
+import { calendarRescheduleInput } from '../src/renderer/src/calendar'
 
 const workspaceId = identity.organization.id
 const project = projectPage({ projects: pageOf([exampleProject]) }, null).items[0]
@@ -67,6 +68,17 @@ it('isolates same-titled issues and records due dates without inventing business
   expect(service.linearIssueSource(one.id).localFields).toEqual(['name'])
   service.deleteEvent(two.id)
   expect(save().map(result => result.status)).toEqual(['skipped', 'created'])
+})
+
+it('calendar rescheduling marks only the changed Linear deadline as local', () => {
+  save([issues[0]])
+  const event = events()[0]
+  service.updateEvent(calendarRescheduleInput(event, 'date', '2027-02-01'))
+  expect(service.linearIssueSource(event.id).localFields).toEqual([])
+  const dated = events()[0]
+  service.updateEvent(calendarRescheduleInput(dated, 'deadline', '2027-03-01'))
+  expect(service.linearIssueSource(event.id).localFields).toEqual(['deadline'])
+  expect(events()[0]).toMatchObject({ date: '2027-02-01', deadline: '2027-03-01' })
 })
 
 it('keeps the source separate from edited fields and retains it across a restart', () => {

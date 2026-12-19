@@ -20,6 +20,42 @@ export function canExportSavedVersion(version?: OutputVersion) {
 
 interface OutputFileName { version: number; name: string }
 
+export interface OutputHistoryEntry {
+  id: string
+  version: number
+  label?: string
+  name: string
+  createdAt: string
+  stages?: readonly OutputStage[]
+  current: boolean
+  final: boolean
+  canOpen: boolean
+  canExport: boolean
+  warning: string
+}
+
+export function outputHistoryEntries(output: ProjectOutput): OutputHistoryEntry[] {
+  return output.versions.filter(version => version.status !== 'deleted')
+    .map(version => ({
+      id: version.id, version: version.version, label: version.label,
+      name: version.originalName || version.fileName, createdAt: version.createdAt,
+      stages: version.status === 'confirmed' ? version.stages ?? [] : undefined,
+      current: version.version === output.currentVersion,
+      final: version.id === output.finalVersionId,
+      // Opening the current version reads the live file. Export can still use the saved Git bytes.
+      canOpen: version.status === 'confirmed' && version.exists && !version.contentMismatch && isSupportedDocumentName(version.fileName),
+      canExport: canExportSavedVersion(version),
+      warning: version.status === 'missing' ? '缺少原件'
+        : version.status === 'unverified' ? '版本待核对'
+        : version.archiveMissing ? '版本库不可用'
+        : version.contentMismatch ? '本地内容不一致'
+        : !version.exists ? '文件失效'
+        : !isSupportedDocumentName(version.fileName) ? '暂不支持该格式'
+        : ''
+    }))
+    .sort((a, b) => b.version - a.version)
+}
+
 export interface OutputLibraryRow {
   id: string
   name: string
@@ -36,6 +72,7 @@ export interface OutputLibraryRow {
   canExportCurrent?: boolean
   final?: { id: string; version: number; canExport: boolean }
   files?: readonly OutputFileName[]
+  history?: readonly OutputHistoryEntry[]
   matchedFile?: OutputFileName
   canDelete?: boolean
   exists: boolean
@@ -119,13 +156,14 @@ export function filterOutputLibrary(rows: readonly OutputLibraryRow[], filters: 
       if (!day || (filters.updatedFrom && day < filters.updatedFrom) || (filters.updatedTo && day > filters.updatedTo)) continue
     }
     if (!matchesScope(row, filters) || (filters.eventId && row.eventId !== filters.eventId)) continue
+    const matchedFile = keyword ? row.files?.find(file => file.version !== row.currentVersion && file.name.toLowerCase().includes(keyword)) : undefined
+    const anyMatchedFile = matchedFile ?? (keyword ? row.files?.find(file => file.name.toLowerCase().includes(keyword)) : undefined)
     if (!keyword || [row.name, row.projectName, row.customer, row.eventName].some(value => value.toLowerCase().includes(keyword))) {
-      result.push(row)
+      result.push(matchedFile ? { ...row, matchedFile } : row)
       continue
     }
     // Show why a historical name matched, while actions still target the current version.
-    const matchedFile = row.files?.find(file => file.name.toLowerCase().includes(keyword))
-    if (matchedFile) result.push({ ...row, matchedFile })
+    if (anyMatchedFile) result.push({ ...row, matchedFile: anyMatchedFile })
   }
   return result
 }

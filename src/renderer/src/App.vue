@@ -954,10 +954,10 @@ async function saveEvent() {
       const kindMatches = kind === 'all' || (kind === 'deadline' && Boolean(day) && event.deadline === day) ||
         (kind === 'business' && Boolean(day) && event.date === day)
       const query = calendarView.value.query
-      const matching = !query.trim() || filterCalendarIndex(indexCalendar([project], today.value, '', false), query)
+      const savedEntries = indexCalendar([{ ...project, events: [event] }], today.value, '', false)
+      const matching = !query.trim() || filterCalendarIndex(savedEntries, query)
         .days.get(day || '')?.some(entry => entry.event?.id === event.id)
-      const visibleWhenPending = indexCalendar([project], today.value, '', true)
-        .days.get(day || '')?.some(entry => entry.event?.id === event.id)
+      const visibleWhenPending = savedEntries.days.get(day || '')?.some(entry => entry.event?.id === event.id && !entry.complete)
       calendarView.value = {
         ...calendarView.value,
         selectedForScheduling: '',

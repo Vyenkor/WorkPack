@@ -37,6 +37,7 @@ const index = computed(() => filterCalendarKinds(searchedIndex.value, view.value
 const undatedCount = computed(() => searchedIndex.value.days.get('')?.length ?? 0)
 const matchCount = computed(() => index.value.dates.length + (index.value.days.get('')?.length ?? 0))
 const onDay = (date: string) => index.value.days.get(date) ?? []
+const summaryKind = (entry: CalendarEntry) => view.value.kind === 'all' ? entry.kinds[0] : view.value.kind
 const agendaTitle = computed(() => view.value.undated ? '未排期事项' : calendarLabel(selected.value))
 const entries = computed(() => onDay(view.value.undated ? '' : selected.value))
 const previous = computed(() => index.value.dates.filter(date => date < selected.value).at(-1))
@@ -218,8 +219,8 @@ function shortDate(day: string) {
               </span>
               <span class="calendar-week-events">
                 <span v-for="entry in onDay(day).slice(0, 3)" :key="entry.id" class="calendar-week-entry">
-                  <span class="calendar-kind" :class="[entry.kinds[0], { overdue: entry.overdue, done: entry.complete }]">
-                    {{ entry.complete ? '已完成' : entry.overdue ? '已逾期' : calendarKinds[entry.kinds[0]] }}
+                  <span class="calendar-kind" :class="[summaryKind(entry), { overdue: entry.overdue, done: entry.complete }]">
+                    {{ entry.complete ? '已完成' : entry.overdue ? '已逾期' : calendarKinds[summaryKind(entry)] }}
                   </span>
                   <strong>{{ entry.name }}</strong>
                   <span v-if="entry.event" class="calendar-week-project">{{ entry.project.name }}{{ entry.event.owner ? ' · ' + entry.event.owner : '' }}</span>
@@ -246,7 +247,7 @@ function shortDate(day: string) {
                   <small v-if="onDay(day).length > 1">{{ onDay(day).length }} 项</small>
                 </span>
                 <span v-for="entry in onDay(day).slice(0, 3)" :key="entry.id" class="calendar-mark"
-                  :class="[entry.kinds[0], { overdue: entry.overdue, done: entry.complete }]">{{ entry.name }}</span>
+                  :class="[summaryKind(entry), { overdue: entry.overdue, done: entry.complete }]">{{ entry.name }}</span>
               </button>
             </div>
           </div>

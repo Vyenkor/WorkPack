@@ -825,7 +825,7 @@ test('日历按选中日期新建事项，保留手填经办人和未排期状�
   await modal.getByRole('button', { name: '创建', exact: true }).click()
   await expect(drawer.getByRole('heading', { name: '提交验收资料' })).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(agenda.getByRole('button', { name: /提交验收资料/ })).toBeFocused()
+  await expect(agenda.getByRole('button', { name: /提交验收资料 资料截止/ })).toBeFocused()
   await expect(agenda).toContainText('2028年4月15日')
   await expect(page.getByLabel('日历项目')).toHaveValue(first)
   await expect(page.locator('[data-date="2028-04-15"]')).toHaveAttribute('tabindex', '0')

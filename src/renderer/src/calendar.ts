@@ -226,6 +226,19 @@ export function calendarFileRows(entry: CalendarEntry, query: string) {
   return matched.concat(others)
 }
 
+/** Keep preparation first. For a multi-word search, reveal the strongest task matches
+ * without changing task positions in the underlying document. */
+export function calendarTaskRows(item: Pick<Item, 'tasks'>, query: string) {
+  const terms = [...new Set(searchTerms(query))]
+  if (!terms.length || item.tasks.length < 2) return item.tasks
+  const ranked = item.tasks.map(task => {
+    const text = task.name.normalize('NFKC').toLowerCase()
+    const matches = terms.reduce((count, term) => count + Number(text.includes(term)), 0)
+    return { task, matches: task.position === 0 ? Infinity : matches }
+  })
+  return ranked.sort((a, b) => b.matches - a.matches).map(row => row.task)
+}
+
 export type CalendarKindFilter = 'all' | 'deadline' | 'business' | 'target' | 'start'
 
 export function filterCalendarKinds(index: ReturnType<typeof indexCalendar>, kind: CalendarKindFilter) {

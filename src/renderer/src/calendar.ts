@@ -9,6 +9,7 @@ export interface CalendarView {
   query: string
   selectedForScheduling?: string
   kind: CalendarKindFilter
+  expansion?: { scope: string; agendaLimit: number; fileLimits: Record<string, number> }
 }
 
 export function initialCalendarView(): CalendarView {

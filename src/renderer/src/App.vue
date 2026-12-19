@@ -85,6 +85,7 @@ type PageLocation = {
   scrollTop?: number
   calendar?: CalendarView
   agendaScrollTop?: number
+  calendarListScrollTop?: number
 }
 type ModalName = 'outputName' | 'outputTasks' | 'outputStages' | 'batchExport' | 'retainedCopies' | 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | 'license' | 'settings' | null
 
@@ -433,6 +434,7 @@ function capturePageScroll(location: PageLocation) {
   if (location.view === 'calendar') {
     location.calendar = { ...calendarView.value }
     location.agendaScrollTop = document.querySelector<HTMLElement>('.calendar-agenda-list')?.scrollTop ?? 0
+    location.calendarListScrollTop = document.querySelector<HTMLElement>('.calendar-month-list')?.scrollTop ?? 0
   }
 }
 function restorePageScroll(location: PageLocation) {
@@ -441,6 +443,8 @@ function restorePageScroll(location: PageLocation) {
   if (location.view === 'calendar') {
     const agenda = document.querySelector<HTMLElement>('.calendar-agenda-list')
     if (agenda) agenda.scrollTop = location.agendaScrollTop ?? 0
+    const list = document.querySelector<HTMLElement>('.calendar-month-list')
+    if (list) list.scrollTop = location.calendarListScrollTop ?? 0
   }
 }
 watch([view, activeProjectId], () => {

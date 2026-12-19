@@ -101,12 +101,13 @@ class InstallerConfigTest(unittest.TestCase):
                 self.assertIn(name, package["devDependencies"])
         self.assertNotIn("element-plus", package["devDependencies"])
         self.assertEqual(BUILD["electronLanguages"], ["zh-CN", "en-US"])
-        self.assertIn("!node_modules/better-sqlite3/{deps,src}/**", BUILD["files"])
+        self.assertIn("!node_modules/better-sqlite3/{deps,src}/**", BUILD["fileOptions"]["files"])
 
     def test_executable_gets_the_icon_without_requiring_a_certificate(self):
         win = BUILD["win"]
         self.assertNotIn("signAndEditExecutable", win)
-        self.assertIs(win["signExecutable"], False)
+        self.assertNotIn("signExecutable", win)
+        self.assertIs(win["sign"], False)
         self.assertEqual(win["icon"], "build/icon.ico")
         for field in ("installerIcon", "uninstallerIcon", "installerHeaderIcon"):
             self.assertEqual(BUILD["nsis"][field], "build/icon.ico")
@@ -124,6 +125,9 @@ class InstallerConfigTest(unittest.TestCase):
                 self.assertIn(size, sizes)
 
     def test_packaging_never_publishes(self):
+        # v27 infers an update feed from git even with --publish never unless explicitly null.
+        self.assertIsNone(BUILD["publish"])
+        self.assertNotEqual(BUILD["win"].get("verifyUpdateCodeSignature"), False)
         for script in ["pack", "dist"]:
             with self.subTest(script=script):
                 self.assertIn("--publish never", SCRIPTS[script])

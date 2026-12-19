@@ -33,6 +33,10 @@ describe('current pending view', () => {
     const done = project()
     done.events[0].items = [item(true, true)]
     expect(projectComplete(done)).toBe(true)
+    const separateEmptyMatter = project()
+    separateEmptyMatter.events[0].items = [item(true, true)]
+    separateEmptyMatter.events.push({ ...separateEmptyMatter.events[0], id: 'empty-event', items: [] })
+    expect(projectComplete(separateEmptyMatter)).toBe(false)
 
     const almost = project(), busy = item(true, true)
     for (let n = 1; n < 200; n++) busy.tasks.push({ id: `t${n}`, itemId: busy.id, name: `步骤${n}`, done: n !== 199, position: n })

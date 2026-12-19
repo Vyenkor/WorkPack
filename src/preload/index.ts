@@ -9,6 +9,7 @@ async function call(channel: string, input?: unknown) {
 const api: WorkPackAPI = {
   snapshot: () => call('snapshot'),
   checkEventOutputContents: eventId => call('checkEventOutputContents', eventId),
+  checkLibraryOutputContents: () => call('checkLibraryOutputContents'),
   copyPath: value => call('copyPath', value),
   openExternalLink: kind => call('openExternalLink', kind),
   savePendingView: input => call('savePendingView', input),

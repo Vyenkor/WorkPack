@@ -146,6 +146,78 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     expect(() => normalizeDraftFileName('.docx', '合同模板.docx')).toThrow(/请输入文件名/)
   })
 
+  it('keeps arbitrary attachments as records but unifies supported open, template edit, and output write types', () => {
+    const fixture = makeFixture()
+    const rtf = path.join(root, '说明.rtf'), markdown = path.join(root, '说明.md')
+    fs.writeFileSync(rtf, 'rtf body')
+    fs.writeFileSync(markdown, 'markdown body')
+    service.importAttachments(fixture.itemId, [rtf, markdown])
+    const attachments = service.snapshot().projects[0].events[0].items[0].attachments
+    const rtfAttachment = attachments.find(file => file.name === '说明.rtf')!
+    const markdownAttachment = attachments.find(file => file.name === '说明.md')!
+    expect(service.attachmentPath(rtfAttachment.id)).toBe(path.join(fixture.projectFolder, rtfAttachment.path))
+    expect(() => service.attachmentPath(markdownAttachment.id)).toThrow('项目文件夹')
+
+    service.saveLibraryFile({ name: 'Markdown 模板', purpose: '' })
+    const unsupportedTemplate = service.snapshot().templates.find(template => template.name === 'Markdown 模板')!
+    service.importLibraryFile(unsupportedTemplate.id, [markdown])
+    const itemCount = service.snapshot().projects[0].events[0].items.length
+    expect(() => service.resolveTemplateEditTarget({ eventId: fixture.eventId, templateId: unsupportedTemplate.id })).toThrow('项目文件夹')
+    expect(service.snapshot().projects[0].events[0].items).toHaveLength(itemCount)
+    expect(service.listEditSessions()).toHaveLength(0)
+
+    const attachmentCount = service.snapshot().projects[0].events[0].items[0].attachments.length
+    expect(() => service.recordOutput(markdown, {
+      itemId: fixture.itemId,
+      projectId: fixture.projectId,
+      outputId: randomUUID(),
+      version: 1,
+      sha256: '0'.repeat(64),
+      imported: true
+    })).toThrow('项目文件夹')
+    expect(service.listOutputs()).toHaveLength(0)
+    expect(service.snapshot().projects[0].events[0].items[0].attachments).toHaveLength(attachmentCount)
+  })
+
+  it('keeps unsupported legacy drafts on disk without launching the editor', async () => {
+    const fixture = makeFixture()
+    const launch = vi.fn(async () => {})
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: launch }))
+    const id = randomUUID()
+    const draftPath = path.join('.workpack', 'editing', id, '旧稿.md')
+    const file = path.join(fixture.projectFolder, draftPath)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, 'legacy')
+    service.createEditSession({
+      id, projectId: fixture.projectId, eventId: fixture.eventId, itemId: fixture.itemId,
+      sourceKind: 'template', sourceId: fixture.templateId, editorId: 'system',
+      draftPath, fileName: path.basename(file), initialSha256: await fileDigest(file)
+    })
+    try {
+      await expect(manager.reopen({ sessionId: id })).rejects.toThrow('草稿文件夹')
+      expect(launch).not.toHaveBeenCalled()
+      expect(service.getEditSession(id).fileExists).toBe(true)
+      expect(fs.readFileSync(file, 'utf8')).toBe('legacy')
+    } finally { manager.close() }
+  })
+
+  it('rejects an unsupported Save-As file before preparing output history and preserves the draft', async () => {
+    const fixture = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    const save = vi.spyOn(manager.history, 'save')
+    try {
+      const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      const unsupported = path.join(path.dirname(session.draftFullPath), '说明.md')
+      fs.writeFileSync(unsupported, 'markdown body')
+      await expect(manager.commit({ sessionId: session.id, selectedFile: '说明.md' })).rejects.toThrow('项目文件夹')
+      expect(save).not.toHaveBeenCalled()
+      expect(service.listOutputs()).toHaveLength(0)
+      expect(service.listEditSessions().map(entry => entry.id)).toEqual([session.id])
+      expect(fs.existsSync(session.draftFullPath)).toBe(true)
+      expect(fs.existsSync(unsupported)).toBe(true)
+    } finally { manager.close() }
+  })
+
   it('edits template via isolated project draft, blocks locked/unsaved commits, saves searchable output, and preserves template original', async () => {
     const fixture = makeFixture()
     const originalTemplateHash = await fileDigest(fixture.templateAssetPath)

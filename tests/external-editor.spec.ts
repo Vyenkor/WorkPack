@@ -430,11 +430,22 @@ test('starts controlled template editing from File Library, enforces source form
   await expect(drawer).toContainText('蓝海现场验收表.docx')
   await expect(drawer).toContainText('Version 1')
 
-  // Verify output appears in File Library -> 产出文件.
+  // A file replaced outside WorkPack must be detected without revisiting the event.
   await page.keyboard.press('Escape')
   await nav.getByRole('button', { name: '文件库' }).click()
+  const output = (await page.evaluate(() => window.workpack.snapshot())).outputs[0]
+  const outputPath = path.join(projectsDir, '验收项目B', output.path)
+  const original = fs.readFileSync(outputPath)
+  fs.writeFileSync(outputPath, 'replaced')
   await page.getByRole('tab', { name: '产出文件' }).click()
-  await expect(page.getByRole('tabpanel', { name: '产出文件' }).locator('.output-library-table')).toContainText('蓝海现场验收表')
+  const table = page.getByRole('tabpanel', { name: '产出文件' }).locator('.output-library-table')
+  await expect(table).toContainText('蓝海现场验收表')
+  await expect(table).toContainText('内容不一致')
+  await expect(table.getByRole('button', { name: '只读打开' })).toBeDisabled()
+  await page.getByRole('tab', { name: '模板文件' }).click()
+  fs.writeFileSync(outputPath, original)
+  await page.getByRole('tab', { name: '产出文件' }).click()
+  await expect(table.getByRole('button', { name: '只读打开' })).toBeEnabled()
 
   // Start another edit session and verify deleting the checklist item keeps the draft file on disk
   // and explicitly mentions draft preservation in the confirmation dialog.
@@ -1244,8 +1255,10 @@ test('exposes and opens backup-recovered Version 1 directly by version even when
   const mismatchedV1Row = page.getByRole('region', { name: '产出文件' }).locator('.document-attachment', { hasText: 'Version 1' })
   await expect(mismatchedV1Row.getByText('内容不一致')).toBeVisible()
   await expect(mismatchedV1Row.getByRole('button', { name: '重新定位', exact: true })).toBeVisible()
-  await mismatchedV1Row.getByRole('button', { name: v1FileName, exact: true }).click()
-  await expect(page.getByRole('alert')).toContainText('文件内容与已登记记录不一致')
+  const mismatchedFileButton = mismatchedV1Row.getByRole('button', { name: v1FileName, exact: true })
+  await expect(mismatchedFileButton).toBeDisabled()
+  await expect(mismatchedFileButton).toHaveAttribute('title', '文件内容与已登记记录不一致，请重新定位原件')
+  await expect(mismatchedV1Row.getByRole('button', { name: '只读打开', exact: true })).toHaveCount(0)
 
   await mockPicker(differentFile)
   await mismatchedV1Row.getByRole('button', { name: '重新定位', exact: true }).click()
@@ -1453,6 +1466,7 @@ test('supports 用模板编辑 per template on multi-template events and 删除�
   })
   await outputLibRow.locator('.action-menu-panel').getByRole('button', { name: '删除附件', exact: true }).click()
   expect(completePrompt).toContain('产出文件和事项中都不再显示')
+  expect(completePrompt).toContain('Git 历史会保留')
   await expect(page.getByRole('status')).toContainText('已删除附件')
   await expect(page.getByRole('heading', { name: '暂无产出文件' })).toBeVisible()
   expect(fs.existsSync(v2DiskPath)).toBe(false)

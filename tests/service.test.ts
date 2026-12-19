@@ -22,6 +22,7 @@ describe('current service and disk boundaries', () => {
       expect(f.service.snapshot().templates).toEqual([])
       expect(fs.readFileSync(old, 'utf8')).toBe('old workspace')
       expect(fs.existsSync(path.join(f.root, 'data', 'workpack-v3.sqlite'))).toBe(true)
+      expect(f.service.db.pragma('user_version', { simple: true })).toBe(3)
     } finally { f.close() }
   })
   it('rejects reserved names and cannot mark preparation done without a file', () => {
@@ -99,6 +100,27 @@ describe('current service and disk boundaries', () => {
         expect(reopened.db.prepare('SELECT * FROM pending_operations').all()).toEqual([])
       } finally { reopened.close() }
     } finally { f.close() }
+  })
+
+  it('rejects a database from a newer schema instead of downgrading it', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-schema-'))
+    const projects = path.join(root, 'projects'), data = path.join(root, 'data')
+    try {
+      fs.mkdirSync(projects)
+      const initial = new WorkPackService(data, undefined, { projectRoot: projects })
+      const databaseFile = initial.db.name
+      initial.close()
+      const database = new Database(databaseFile)
+      database.pragma('journal_mode = DELETE')
+      database.pragma('user_version = 4')
+      database.close()
+      expect(() => new WorkPackService(data, undefined, { projectRoot: projects })).toThrow('数据来自更新版本')
+      const untouched = new Database(databaseFile, { readonly: true })
+      try {
+        expect(untouched.pragma('user_version', { simple: true })).toBe(4)
+        expect(untouched.pragma('journal_mode', { simple: true })).toBe('delete')
+      } finally { untouched.close() }
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
   })
 
   it('blocks attachment deletion with a draft and only removes unshared files after commit', () => {

@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import {
   formatOutputVersion,
+  isSupportedDocumentName,
   EDITOR_PREFERENCE_KEY,
   normalizePendingViewState,
   parseEditorPreference,
@@ -28,6 +29,7 @@ import {
   type Template
 } from '../shared/model'
 import { fileDigest } from './file-digest'
+import { extraDraftFiles } from './draft-files'
 
 const name = z.string().trim().min(1, '名称不能为空').max(100)
 const text = z.string().max(4000)
@@ -159,6 +161,7 @@ function unlinkProjectFile(filePath: string) {
   }
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
+const currentSchemaVersion = 3
 export type ArchiveLocator = { projectId: string; outputId: string; version: number; commit: string; sha256: string }
 export type OutputFileTarget = { archive?: ArchiveLocator; sourceFile: string; expectedSha256: string; version: number }
 export type OutputCopy = { attachmentId: string; path: string; fingerprint: string | null }
@@ -177,11 +180,11 @@ export class WorkPackService {
     this.projectRoot = locations.projectRoot
     if (!locations.templateRoot) fs.mkdirSync(this.templateRoot, { recursive: true })
     this.db = new Database(path.join(dataDirectory, libraryDatabaseFile), { fileMustExist: Boolean(locations.databaseMustExist) })
+    const version = this.db.pragma('user_version', { simple: true }) as number
+    if (version > currentSchemaVersion) { this.db.close(); throw new Error('数据来自更新版本，请使用新版 WorkPack 打开') }
     this.db.pragma('foreign_keys = ON')
     // WAL keeps recent commits in workpack-v3.sqlite-wal. Copying only the main file while this connection is open can miss them.
     this.db.pragma('journal_mode = WAL')
-    const version = this.db.pragma('user_version', { simple: true }) as number
-    if (version > 2) { this.db.close(); throw new Error('数据来自更新版本，请使用新版 WorkPack 打开') }
     if (version < 1) this.db.transaction(() => {
       // Keep the v3 schema compatible with databases created by earlier builds.
       // The former workflow/status columns are inert placeholders for existing rows.
@@ -289,6 +292,9 @@ export class WorkPackService {
       for (const event of this.all('events')) this.reconcileEventTemplates(event.id)
     })()
     this.recoverOperations()
+    if ((this.db.pragma('user_version', { simple: true }) as number) < currentSchemaVersion) {
+      this.db.pragma(`user_version = ${currentSchemaVersion}`)
+    }
   }
   private ensureEditSessionOutputColumn() {
     const columns = this.db.prepare('PRAGMA table_info(edit_sessions)').all() as Array<{ name: string }>
@@ -874,7 +880,7 @@ export class WorkPackService {
     const a = this.get('attachments', value), { project } = this.projectForItem(a.item_id)
     const file = inside(this.root(project), a.path)
     if (!present(file)) throw new Error('附件已被移动或删除，请重新定位或移除记录')
-    if (!/\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z)$/i.test(file)) throw new Error('此文件类型请在项目文件夹中确认后手动打开')
+    if (!isSupportedDocumentName(file)) throw new Error('此文件类型请在项目文件夹中确认后手动打开')
     return file
   }
   private verifyAndCopyOutputRecovery(
@@ -1361,32 +1367,6 @@ export class WorkPackService {
     this.writePreference(EDITOR_PREFERENCE_KEY, serializeEditorPreference(normalized))
     return normalized
   }
-  private scanExtraDraftFiles(sessionDir: string, trackedName: string): string[] {
-    const found: string[] = []
-    const walk = (currentDir: string, prefix: string) => {
-      let entries: string[]
-      try { entries = fs.readdirSync(currentDir) } catch { return }
-      for (const entry of entries) {
-        const fullPath = path.join(currentDir, entry)
-        let stat: fs.Stats
-        try { stat = fs.lstatSync(fullPath) } catch { continue }
-        if (stat.isSymbolicLink()) continue
-        const relative = prefix ? `${prefix}/${entry}` : entry
-        if (stat.isDirectory()) {
-          walk(fullPath, relative)
-        } else if (
-          stat.isFile() &&
-          relative !== trackedName &&
-          !/^(?:~\$|\.~|\.~lock\.)/i.test(entry) &&
-          !/\.tmp$/i.test(entry)
-        ) {
-          found.push(relative)
-        }
-      }
-    }
-    walk(sessionDir, '')
-    return found.sort((a, b) => a.localeCompare(b, 'zh-CN'))
-  }
   private mapEditSession(row: Row, projectFolder?: string): EditSession {
     let fileExists = false
     let draftFullPath = row.draft_path
@@ -1400,7 +1380,7 @@ export class WorkPackService {
         fileExists = present(draftFullPath)
         const dir = path.dirname(draftFullPath)
         if (folderPresent(dir)) {
-          extraFiles = this.scanExtraDraftFiles(dir, row.file_name)
+          extraFiles = extraDraftFiles(dir, row.file_name)
         }
       } catch { fileExists = false }
     }
@@ -1496,25 +1476,37 @@ export class WorkPackService {
     return source === 'unverified_legacy' || source === 'user_confirmed' || source === 'missing_confirmed'
   }
   async checkEventOutputContents(eventId: string | null): Promise<ProjectOutput[]> {
+    if (!eventId) {
+      this.outputCheck?.abort()
+      return []
+    }
+    this.get('events', eventId)
+    return this.checkOutputContents(eventId)
+  }
+  async checkLibraryOutputContents(): Promise<ProjectOutput[]> {
+    return this.checkOutputContents()
+  }
+  private async checkOutputContents(eventId?: string): Promise<ProjectOutput[]> {
     this.outputCheck?.abort()
-    this.outputCheck = null
-    if (!eventId) return []
-
-    const event = this.get('events', eventId)
-    const project = this.get('projects', event.project_id)
-    let folder: string
-    try { folder = this.root(project) } catch { return this.listOutputs(eventId) }
-    const records = this.db.prepare(`
-      SELECT path FROM outputs WHERE event_id=? AND sha256 != ''
+    // The library only displays current files. Historical copies are checked in the event drawer.
+    const records = (eventId ? this.db.prepare(`
+      SELECT project_id, path FROM outputs WHERE event_id=? AND sha256 != ''
       UNION
-      SELECT v.path FROM output_versions v JOIN outputs o ON o.id=v.output_id
+      SELECT o.project_id, v.path FROM output_versions v JOIN outputs o ON o.id=v.output_id
         WHERE o.event_id=? AND v.path != '' AND v.sha256 != '' AND v.source NOT IN ('unverified_legacy', 'missing_confirmed', 'deleted')
-    `).all(eventId, eventId) as { path: string }[]
+    `).all(eventId, eventId) : this.db.prepare("SELECT project_id, path FROM outputs WHERE sha256 != ''").all()) as { project_id: string; path: string }[]
+    const folders = new Map<string, string | null>()
     const controller = new AbortController()
     this.outputCheck = controller
     try {
       for (const record of records) {
         if (controller.signal.aborted) return []
+        if (!folders.has(record.project_id)) {
+          try { folders.set(record.project_id, this.root(this.get('projects', record.project_id))) }
+          catch { folders.set(record.project_id, null) }
+        }
+        const folder = folders.get(record.project_id)
+        if (!folder) continue
         try {
           const file = inside(folder, record.path)
           const key = pathKey(file)
@@ -1974,7 +1966,7 @@ export class WorkPackService {
     }
   }
   private checkOutputType(sourceFile: string) {
-    if (!/\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z|rtf|odt|wps)$/i.test(sourceFile)) {
+    if (!isSupportedDocumentName(sourceFile)) {
       throw new Error('请在项目文件夹中核对并打开此文件。')
     }
   }
@@ -1985,6 +1977,7 @@ export class WorkPackService {
     const version = this.get('output_versions', versionId)
     const output = this.get('outputs', version.output_id)
     if (this.mapVersionStatus(version.source) !== 'confirmed' || !version.sha256) throw new Error('请先核对该版本的原件。')
+    this.checkOutputType(version.file_name)
     const target = version.git_commit
       ? { archive: this.archiveLocator(output, version), sourceFile: safeFileName(version.file_name), expectedSha256: version.sha256, version: version.version }
       : this.describeOutputFile(output, version)
@@ -2051,6 +2044,7 @@ export class WorkPackService {
     }
     const sourceFile = inside(this.templateRoot, asset.path, '模板')
     if (!present(sourceFile)) throw new Error(`找不到「${template.name}」的模板文件。请在文件库重新导入。`)
+    this.checkOutputType(asset.name)
     return { sourceFile, originalFileName: asset.name }
   }
   resolveTemplateEditTarget(input: unknown): {
@@ -2261,6 +2255,7 @@ export class WorkPackService {
     const root = this.root(project)
     const now = new Date().toISOString()
     const originalName = path.basename(stagedFile)
+    this.checkOutputType(originalName)
     return this.atomic((files, dirs) => {
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
       const copied = this.copy(stagedFile, target, files, originalName, this.reservedProjectPaths(project.id, root))

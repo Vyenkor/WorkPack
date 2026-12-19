@@ -365,3 +365,52 @@ test('a matter remains editable after its last template item is removed', async 
     }
   }
 })
+
+test('unsupported files stay manual and a native select consumes Escape before the drawer', async () => {
+  await createEvent()
+  const drawer = page.locator('.event-drawer')
+  const attachments = drawer.getByRole('region', { name: '附件', exact: true })
+  const pick = async (name: string) => {
+    const file = path.join(root, name)
+    fs.writeFileSync(file, name)
+    await application.evaluate(({ dialog }, target) => {
+      Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: false, filePaths: [target] }) })
+    }, file)
+  }
+
+  await pick('说明.md')
+  await drawer.locator('.document-card-heading').getByRole('button', { name: '添加附件', exact: true }).click()
+  const markdownRow = attachments.locator('.document-attachment').filter({ hasText: '说明.md' })
+  await expect(markdownRow).toContainText('请在项目文件夹中打开')
+  await expect(markdownRow.locator('button.attachment-name')).toBeDisabled()
+  await expect(markdownRow.getByRole('button', { name: '只读打开', exact: true })).toBeDisabled()
+  await markdownRow.getByRole('button', { name: '说明.md附件操作' }).click()
+  await expect(markdownRow.getByRole('button', { name: '编辑副本', exact: true })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(drawer).toBeVisible()
+
+  await pick('可编辑.docx')
+  await drawer.locator('.document-card-heading').getByRole('button', { name: '添加附件', exact: true }).click()
+  const editableRow = attachments.locator('.document-attachment').filter({ hasText: '可编辑.docx' })
+  await application.evaluate(({ shell }) => {
+    Object.defineProperty(shell, 'openPath', { configurable: true, value: async () => '' })
+  })
+  await editableRow.getByRole('button', { name: '可编辑.docx附件操作' }).click()
+  await editableRow.getByRole('button', { name: '编辑副本', exact: true }).click()
+  const banner = drawer.locator('.edit-session-banner')
+  await expect(banner).toBeVisible()
+  const session = await page.evaluate(async () => (await window.workpack.snapshot()).editSessions[0])
+  const nested = path.join(path.dirname(session.draftFullPath), 'nested')
+  fs.mkdirSync(nested, { recursive: true })
+  fs.writeFileSync(path.join(nested, '另存.docx'), 'save as')
+  await banner.getByRole('button', { name: '刷新状态' }).click()
+  const select = banner.getByRole('combobox', { name: '选择要保存的稿件' })
+  await expect(select).toBeVisible()
+  await expect(select).toContainText('nested/另存.docx')
+  await select.click()
+  expect(await select.evaluate(element => element.matches(':open'))).toBe(true)
+  await page.keyboard.press('Escape')
+  await expect(drawer).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(drawer).toHaveCount(0)
+})

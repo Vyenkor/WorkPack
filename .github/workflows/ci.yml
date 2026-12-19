@@ -36,6 +36,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Validate dependency tree
+        run: npm ls --all --parseable
+
+      - name: Audit critical vulnerabilities
+        run: npm audit --audit-level=critical
+
       - name: Typecheck
         run: npm run typecheck
 
@@ -61,6 +67,12 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Validate dependency tree
+        run: npm ls --all --parseable
+
+      - name: Audit critical vulnerabilities
+        run: npm audit --audit-level=critical
 
       - name: Typecheck
         run: npm run typecheck

@@ -73,6 +73,7 @@ function registerIPC() {
   }
   handle('snapshot', () => service.snapshot())
   handle('checkEventOutputContents', value => service.checkEventOutputContents(stringId.nullable().parse(value)))
+  handle('checkLibraryOutputContents', () => service.checkLibraryOutputContents())
   handle('copyPath', value => { clipboard.writeText(z.string().min(1).max(32768).refine(text => !text.includes('\0')).parse(value)) })
   handle('openExternalLink', async value => {
     const kind = z.enum(['repo', 'releases', 'license']).parse(value)

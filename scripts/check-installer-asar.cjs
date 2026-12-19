@@ -4,6 +4,7 @@ const { extractFile, listPackage } = require('@electron/asar')
 
 const archive = process.argv[2]
 if (!archive || !fs.existsSync(archive)) throw new Error('安装包缺少 app.asar')
+if (fs.existsSync(path.join(path.dirname(archive), 'app-update.yml'))) throw new Error('安装包包含未配置的自动更新源')
 
 const files = listPackage(archive).map(file => file.replace(/^[/\\]/, '').replaceAll('\\', '/'))
 const required = ['out/main/index.js', 'out/preload/index.js']

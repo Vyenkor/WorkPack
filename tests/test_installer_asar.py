@@ -43,17 +43,21 @@ const asar = {
 }
 const context = {
   require: name => {
-    if (name === 'node:fs') return { existsSync: () => true }
+    if (name === 'node:fs') return {
+      existsSync: file => file === path.join('resources', 'fixture.asar') ||
+        (scenario === 'unexpected-feed' && file === path.join('resources', 'app-update.yml'))
+    }
     if (name === 'node:path') return path
     if (name === '@electron/asar') return asar
     throw new Error(`Unexpected module: ${name}`)
   },
-  process: { argv: ['node', 'checker', 'fixture.asar'] },
+  process: { argv: ['node', 'checker', path.join('resources', 'fixture.asar')] },
   console: { log: () => {} }
 }
 const run = () => vm.runInNewContext(fs.readFileSync('scripts/check-installer-asar.cjs', 'utf8'), context)
 if (scenario === 'missing') assert.throws(run, /安装包缺少 out\/preload\/index.js/)
 else if (scenario === 'obsolete') assert.throws(run, /仍包含已删除内容：workpack.sqlite/)
+else if (scenario === 'unexpected-feed') assert.throws(run, /未配置的自动更新源/)
 else {
   run()
   assert.equal(extracted.length, 4)
@@ -65,7 +69,7 @@ else {
 class InstallerAsarTests(unittest.TestCase):
     def test_platform_paths_and_validation(self):
         for platform in ('posix', 'win32'):
-            for scenario in ('clean', 'missing', 'obsolete'):
+            for scenario in ('clean', 'missing', 'obsolete', 'unexpected-feed'):
                 with self.subTest(platform=platform, scenario=scenario):
                     result = subprocess.run(
                         ['node', '-e', HARNESS, platform, scenario],

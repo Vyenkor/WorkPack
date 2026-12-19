@@ -11,9 +11,9 @@ const delivery = path.resolve('Agent/Codex/artifacts/M0_Git')
 const entry = path.join(work, 'probe', 'main.cjs')
 
 function stageApp(directory) {
-  const { name, version, description, author, license, dependencies, overrides } = manifest
+  const { name, version, description, author, license, dependencies } = manifest
   fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({
-    name, version, description, author, license, dependencies, overrides, main: 'main.cjs'
+    name, version, description, author, license, dependencies, main: 'main.cjs'
   }))
   fs.copyFileSync('package-lock.json', path.join(directory, 'package-lock.json'))
   fs.copyFileSync(entry, path.join(directory, 'main.cjs'))
@@ -34,8 +34,11 @@ async function makeInstaller(directory, mingit, variant) {
     config: {
       ...manifest.build, appId: 'com.workpack.m0git', productName: 'WorkPack M0 Git',
       directories: { ...manifest.build.directories, app: directory, output },
-      files: ['main.cjs', 'package.json', '!node_modules/better-sqlite3/{deps,src}/**'],
-      extraResources: mingit ? [{ from: mingit, to: 'mingit' }] : [],
+      fileOptions: {
+        ...manifest.build.fileOptions,
+        files: ['main.cjs', 'package.json', '!node_modules/better-sqlite3/{deps,src}/**'],
+        extraResources: mingit ? [{ from: mingit, to: 'mingit' }] : []
+      },
       electronDist: path.resolve('node_modules/electron/dist'), npmRebuild: false,
       nsis, artifactName: name
     }

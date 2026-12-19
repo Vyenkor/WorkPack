@@ -4,7 +4,7 @@
   "description": "WorkPack 项目业务文件管理",
   "main": "out/main/index.js",
   "author": "WorkPack",
-  "license": "UNLICENSED",
+  "license": "LicenseRef-PolyForm-Noncommercial-1.0.0",
   "scripts": {
     "predev": "node scripts/mingit.cjs",
     "prebuild": "node scripts/mingit.cjs",
@@ -32,32 +32,22 @@
     "@types/node": "^24.0.0",
     "@vitejs/plugin-vue": "^6.0.0",
     "electron": "^42.11.18",
-    "electron-builder": "^26.0.0",
+    "electron-builder": "27.0.0-alpha.17",
     "electron-vite": "^5.0.0",
     "typescript": "^5.9.0",
-    "vite": "^7.0.0",
+    "vite": "^7.3.8",
     "vitest": "^5.1.0",
     "vue": "^3.5.0",
     "vue-tsc": "^3.0.0"
   },
   "build": {
     "appId": "com.workpack.desktop",
+    "publish": null,
     "productName": "WorkPack",
     "directories": {
       "output": "release",
       "buildResources": "build"
     },
-    "files": [
-      "out/**/*",
-      "package.json",
-      "!node_modules/better-sqlite3/{deps,src}/**"
-    ],
-    "extraResources": [
-      { "from": ".workpack-test/runtime/mingit", "to": "mingit" }
-    ],
-    "asarUnpack": [
-      "node_modules/better-sqlite3/**/*"
-    ],
     "electronLanguages": [
       "zh-CN",
       "en-US"
@@ -72,7 +62,7 @@
         }
       ],
       "icon": "build/icon.ico",
-      "signExecutable": false
+      "sign": false
     },
     "nsis": {
       "installerIcon": "build/icon.ico",
@@ -92,9 +82,32 @@
       "language": "2052",
       "include": "build/installer.nsh"
     },
-    "artifactName": "WorkPack-${version}-Setup.${ext}"
+    "artifactName": "WorkPack-${version}-Setup.${ext}",
+    "asar": {
+      "unpack": [
+        "node_modules/better-sqlite3/**/*"
+      ]
+    },
+    "fileOptions": {
+      "files": [
+        "out/**/*",
+        "package.json",
+        "!node_modules/better-sqlite3/{deps,src}/**"
+      ],
+      "extraResources": [
+        {
+          "from": ".workpack-test/runtime/mingit",
+          "to": "mingit"
+        }
+      ]
+    }
   },
   "overrides": {
-    "minimatch@>=9 <11": "11.0.4"
+    "@electron/rebuild": {
+      "node-gyp@12": "13.2.0"
+    },
+    "app-builder-lib": {
+      "semver@~7.7.3": "7.8.6"
+    }
   }
 }

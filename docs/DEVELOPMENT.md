@@ -12,7 +12,7 @@ npm run build
 npm start
 ```
 
-Vue 3 与 TypeScript 负责界面，Electron 主进程通过固定 IPC 接口操作 SQLite 和文件。窗口启用上下文隔离、沙箱及权限限制。
+Vue 3 与 TypeScript 负责界面，Electron 主进程通过固定 IPC 接口操作 SQLite 和文件。窗口启用上下文隔离、沙箱及权限限制。当前 SQLite schema 版本为 3；启动会按版本执行迁移，并拒绝打开更高版本的数据库，降级前必须备份并使用兼容版本导出数据。
 
 | 位置 | 内容 |
 | --- | --- |
@@ -26,6 +26,16 @@ Vue 3 与 TypeScript 负责界面，Electron 主进程通过固定 IPC 接口操
 | `build` | ICO 图标及安装向导脚本 |
 
 界面修改遵循 [DESIGN.md](../DESIGN.md)，提交约定见 [AGENT.md](../AGENT.md)。
+
+## 依赖与审计
+
+WorkPack 通过 GitHub Release 分发安装包。保留 `build.publish: null`，防止 electron-builder 27 从 Git 远端推断自动更新源并生成 `app-update.yml`。`--publish never` 只控制上传。
+
+`electron-builder` 固定为 `27.0.0-alpha.17`，以使用修复了已知漏洞的 `tar 8`、`minimatch 11` 和 `@electron/asar 4` 依赖线；配置已迁移到 v27 的 `fileOptions` 和 `asar.unpack`，并明确保留 `win.sign: false`。每次升级都必须通过 Windows 安装、启动和卸载检查。
+
+构建依赖有两项定向覆盖。`@electron/rebuild` 请求的 `node-gyp 12` 使用 `13.2.0`，`app-builder-lib` 请求的 `semver ~7.7.3` 使用 `7.8.6`。直接给 `node-gyp 12` 替换 `tar 8` 会导致首次下载头文件时解压失败。`node-gyp 13` 已适配新接口。测试会检查实际加载的版本，并验证头文件的流式解压和过滤。
+
+CI 运行 `npm ls --all --parseable` 检查依赖树，并用 `npm audit --audit-level=critical` 拦截严重漏洞。升级构建工具时，检查上游是否已支持修复版，移除不再需要的覆盖，再执行 `npm ci`、完整的 `npm audit` 和 Windows 安装测试。
 
 ## 测试
 

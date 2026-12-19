@@ -93,6 +93,14 @@ class RendererCopyTest(unittest.TestCase):
         self.assertIn('编辑</button>', CHECKLIST)
         self.assertIn('>删除文件项</button>', CHECKLIST)
 
+    def test_output_deletion_discloses_retained_git_history(self):
+        prompt = APP.split('async function deleteOutputVersion', 1)[1].split('async function deleteOutputFromLibrary', 1)[0]
+        self.assertIn('Git 历史会保留', prompt)
+        self.assertIn('删除不等于安全擦除', prompt)
+        usage = (ROOT / "docs" / "USAGE.md").read_text(encoding="utf-8")
+        self.assertIn('.workpack/outputs-repo', usage)
+        self.assertIn('不会重写或清空', usage)
+
 
 if __name__ == "__main__":
     unittest.main()

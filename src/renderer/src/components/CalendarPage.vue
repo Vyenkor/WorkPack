@@ -12,6 +12,7 @@ const emit = defineEmits<{
   event: [project: Project, event: BusinessEvent]
   locate: [project: Project, event: BusinessEvent, itemId: string]
   schedule: [project: Project, event: BusinessEvent, day: string]
+  addItem: [event: BusinessEvent]
   addTask: [item: Item]
   createEvent: [date: string, projectId: string]
   createProject: []
@@ -193,6 +194,19 @@ async function changeTask(id: string, event: Event) {
     }
   }
 }
+async function focusCreatedItem(eventId: string, itemId?: string) {
+  await nextTick()
+  const entry = agenda.value?.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(eventId)}"]`)
+  const target = (itemId && entry?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(itemId)}"]`)) ||
+    entry?.querySelector<HTMLElement>('.calendar-entry-open')
+  if (!target || !agenda.value) return
+  target.focus({ preventScroll: true })
+  const box = target.getBoundingClientRect(), bounds = agenda.value.getBoundingClientRect()
+  if (box.top < bounds.top) agenda.value.scrollTop += box.top - bounds.top
+  else if (box.bottom > bounds.bottom) agenda.value.scrollTop += box.bottom - bounds.bottom
+}
+defineExpose({ focusCreatedItem })
+
 function open(entry: CalendarEntry) {
   if (entry.event) emit('event', entry.project, entry.event)
   else emit('project', entry.project)
@@ -377,7 +391,7 @@ function shortDate(day: string) {
               <p v-if="row.section" class="calendar-file-section">{{ row.section === 'matched' ? '匹配文件项' : '其他文件项' }}</p>
               <div class="calendar-file-tasks" role="group" :aria-label="row.item.name">
                 <div class="calendar-file-heading">
-                  <button type="button" class="calendar-file-name" :aria-label="`定位文件项 ${row.index + 1}：${row.item.name}`"
+                  <button type="button" class="calendar-file-name" :data-item-id="row.item.id" :aria-label="`定位文件项 ${row.index + 1}：${row.item.name}`"
                     @click="entry.event && emit('locate', entry.project, entry.event, row.item.id)">
                     <UiIcon name="file" /><span>{{ row.item.name }}</span><small v-if="duplicateItemIds.has(row.item.id)">第 {{ row.index + 1 }} 项</small>
                   </button>
@@ -397,7 +411,11 @@ function shortDate(day: string) {
             </template>
             <button v-if="listMode && (fileRows.get(entry.id)?.length ?? 0) > fileLimit(entry.id)" type="button"
               class="button secondary small calendar-more" @click="moreFiles(entry)">显示更多文件项</button>
-            <small v-if="entry.event && !entry.event.items.length" class="calendar-no-files">尚未添加文件项</small>
+            <div v-if="entry.event && !entry.event.items.length" class="calendar-no-files">
+              <span>尚未添加文件项</span>
+              <button type="button" class="button secondary small calendar-add-item" :disabled="busy"
+                :aria-label="`添加文件项：${entry.name}`" @click="emit('addItem', entry.event!)"><UiIcon name="plus" />添加文件项</button>
+            </div>
           </div>
           <button v-if="renderedEntries.length < entries.length" type="button" class="button secondary small calendar-more" @click="moreAgenda">显示更多（剩余 {{ entries.length - renderedEntries.length }} 项）</button>
           <p v-if="!entries.length" class="calendar-empty">{{ searching ? '当前范围没有匹配的安排' : view.undated ? '暂无未排期事项' : '当天暂无安排' }}</p>

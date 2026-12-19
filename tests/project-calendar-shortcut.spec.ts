@@ -5,7 +5,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { localDateInput } from '../src/shared/model'
 
-test('项目日历快捷入口保留历史并定位真实事项', async () => {
+test('项目日历快捷入口保留历史并定位真实事项', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-project-calendar-'))
   const projects = path.join(root, 'projects')
   const file = path.join(root, '签收单.pdf')
@@ -81,7 +81,7 @@ test('项目日历快捷入口保留历史并定位真实事项', async () => {
     for (const [width, height] of [[1600, 1000], [1280, 800], [1050, 700]]) {
       await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size[0], size[1]), [width, height])
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
-      await page.screenshot({ path: path.resolve('..', `project-calendar-${width}.png`), scale: 'css' })
+      await page.screenshot({ path: info.outputPath(`project-calendar-${width}.png`), scale: 'css' })
     }
     await page.keyboard.press('Alt+ArrowLeft')
     await expect(page.locator('.project-heading')).toHaveText('同名项目')

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { globalSearchResults } from '../src/shared/global-search'
+import { createGlobalSearchIndex, globalSearchResults } from '../src/shared/global-search'
 import { findSearchTarget, type BusinessEvent, type Project, type ProjectOutput, type OutputVersion } from '../src/shared/model'
 
 function project(id: string): Project {
@@ -11,6 +11,20 @@ function project(id: string): Project {
 }
 describe('全局搜索结果', () => {
   const projects = [project('1'), project('2')]
+  it('连续查询复用索引并在快照变化后更新结果', () => {
+    const index = createGlobalSearchIndex(projects)
+    for (const query of ['', ' 验收 ', '.PDF', '签字', '客户1', '不存在', '负责人']) {
+      expect(index(query)).toEqual(globalSearchResults(projects, query))
+    }
+    const updated = project('1')
+    updated.name = '新项目'
+    updated.events[0].items[0].attachments[0].name = '新附件.pdf'
+    const next = createGlobalSearchIndex([updated])
+    expect(next('新项目').map(row => row.key)).toEqual(['project:1'])
+    expect(next('新附件').map(row => row.key)).toEqual(['attachment:a1'])
+    expect(next('同名项目')).toEqual([])
+    expect(index('同名项目').map(row => row.key)).toEqual(['project:1', 'project:2'])
+  })
   it('按原名及产出名查找版本，标记归属和最终版并去除关联附件', () => {
     const version = (id: string, number: number, attachmentId: string | null): OutputVersion => ({
       id, outputId: 'o1', version: number, attachmentId, fileName: '存储名.pdf', originalName: number === 1 ? '签字原稿.pdf' : '最新稿.pdf',

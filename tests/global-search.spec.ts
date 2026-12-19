@@ -124,6 +124,18 @@ test('全局搜索区分同名事项，支持键盘、输入法及外部关闭',
     const bounds = (await page.locator('.search-results').boundingBox())!
     expect(bounds.x).toBeGreaterThanOrEqual(0)
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(1050)
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).click()
+    await page.getByRole('button', { name: '陶瓷项目操作' }).click()
+    await page.getByRole('button', { name: '编辑项目' }).click()
+    await page.getByLabel('项目名称').fill('陶瓷新名称')
+    await page.getByLabel('客户名称').fill('新客户')
+    await page.locator('.modal-card button[type=submit]').click()
+    await page.keyboard.press('Control+k')
+    await input.fill('陶瓷新名称')
+    await expect(options).toHaveCount(1)
+    await expect(options.first()).toContainText('陶瓷新名称')
+    await input.fill('陶瓷项目')
+    await expect(options).toHaveCount(0)
   } finally {
     await app.close()
     if (path.basename(root).startsWith('workpack-global-search-')) fs.rmSync(root, { recursive: true, force: true })

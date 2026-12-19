@@ -167,3 +167,9 @@ git push origin v0.6.0
 ## 已移除记录定位
 
 `RemovedRecords` 通过 `projectId`、`eventId` 和 `itemId` 匹配移除记录的 `targetId`。定位路径保存来源记录、搜索、类型及主区域滚动位置。恢复由现有 `restoreRecord` 流程确认并执行，快照中目标消失后返回来源。
+
+## 全局搜索基准
+
+使用 Node 26 在仓库根目录运行 `node scripts/run-global-search-benchmark.cjs`。传入 Git 提交号可测量该版本的搜索实现，例如 `node scripts/run-global-search-benchmark.cjs 63dcdc0`。基准使用 20 个项目、1000 个事项、4000 个文件项、4000 份产出和 8000 个版本。输出索引建立、首次查询、连续查询及空查询耗时。各项取七次测量的中位数。
+
+全局搜索在首次输入时建立索引，复用同一快照的归属信息和文本。项目或产出快照变化后重新建立索引。结果顺序和完整范围保持不变，列表继续按批加载。

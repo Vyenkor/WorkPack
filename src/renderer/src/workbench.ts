@@ -1,4 +1,19 @@
-import type { BusinessEvent, Project, Snapshot } from '../../shared/model'
+import { eventOverdue, type BusinessEvent, type Project, type Snapshot } from '../../shared/model'
+
+export function overduePendingCount(rows: readonly { event: BusinessEvent; gaps: string[] }[], today: string) {
+  const overdue = new Map<BusinessEvent, boolean>()
+  let count = 0
+  for (const row of rows) {
+    if (!row.gaps.length) continue
+    let late = overdue.get(row.event)
+    if (late === undefined) {
+      late = eventOverdue(row.event, today)
+      overdue.set(row.event, late)
+    }
+    if (late) count++
+  }
+  return count
+}
 
 export function summarizePending(rows: readonly { gaps: string[] }[]) {
   const counts = new Map<string, number>()

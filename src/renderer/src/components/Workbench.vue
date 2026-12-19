@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { compareDates, compareUrgency, urgencyText, eventUrgencyText, effectiveUrgency, type DateUrgencySort, eventOverdue, gaps, projectOverdue, progress, projectComplete, type Project, type BusinessEvent, type Snapshot } from '../../../shared/model'
-import { activityTime, recentActivity, summarizePending } from '../workbench'
+import { activityTime, overduePendingCount, recentActivity, summarizePending } from '../workbench'
 import { workbenchSchedule } from '../agenda'
 import { calendarKinds, calendarLabel } from '../calendar'
 import MotionNumber from './MotionNumber.vue'
 import UiIcon from './UiIcon.vue'
 
-const props = defineProps<{ snapshot: Snapshot; rows: { gaps: string[] }[]; today: string }>()
-const emit = defineEmits<{ project: [project: Project]; event: [project: Project, event: BusinessEvent]; pending: [label: string]; agenda: [day: string]; unplanned: [] }>()
+const props = defineProps<{ snapshot: Snapshot; rows: { event: BusinessEvent; gaps: string[] }[]; today: string }>()
+const emit = defineEmits<{ project: [project: Project]; event: [project: Project, event: BusinessEvent]; pending: [label: string]; overdue: []; agenda: [day: string]; unplanned: [] }>()
 const dateSort = defineModel<DateUrgencySort>('sort', { required: true })
 const expanded = defineModel<boolean>('expanded', { required: true })
 const schedule = computed(() => workbenchSchedule(props.snapshot.projects, props.today))
@@ -23,6 +23,7 @@ const visibleProjects = computed(() => expanded.value ? projects.value : project
 const activity = computed(() => recentActivity(props.snapshot))
 const pending = computed(() => summarizePending(props.rows))
 const pendingFiles = computed(() => props.rows.filter(row => row.gaps.length).length)
+const overdueFiles = computed(() => overduePendingCount(props.rows, props.today))
 const now = ref(Date.now())
 function nextPendingEvent(project: Project) {
   let next: BusinessEvent | undefined
@@ -123,7 +124,10 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
         <p v-if="!activity.length" class="workbench-empty">暂无动态</p>
       </section>
       <section class="overview-panel" aria-label="待办概览">
-        <h2>待办概览</h2>
+        <div class="overview-heading">
+          <h2>待办概览</h2>
+          <button v-if="overdueFiles" type="button" class="overview-overdue" @click="emit('overdue')">已逾期 {{ overdueFiles }} 份</button>
+        </div>
         <button v-for="group in pending" :key="group.label" class="overview-row" @click="emit('pending', group.label)">
           <span>{{ group.label }}</span><strong>{{ group.count }}</strong>
           <span class="progress-track"><i :style="{ width: (group.count / pendingFiles * 100) + '%' }"></i></span>

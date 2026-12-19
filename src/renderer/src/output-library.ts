@@ -170,6 +170,22 @@ export function filterOutputLibrary(rows: readonly OutputLibraryRow[], filters: 
 
 export type OutputGroupBy = 'none' | 'project' | 'customer' | 'event'
 
+export const outputDisplayBatch = 30
+export type OutputListFocus = { rowId: string; control: number } | { more: true }
+
+/** Slice the display in group order while retaining each group's full count. */
+export function displayOutputGroups(groups: ReturnType<typeof groupOutputLibrary>, limit: number) {
+  let remaining = limit
+  const result: (typeof groups[number] & { total: number })[] = []
+  for (const group of groups) {
+    if (remaining <= 0) break
+    const rows = group.rows.slice(0, remaining)
+    remaining -= rows.length
+    result.push({ ...group, rows, total: group.rows.length })
+  }
+  return result
+}
+
 export function groupOutputLibrary(rows: readonly OutputLibraryRow[], by: OutputGroupBy) {
   if (by === 'none') return [{ key: 'all', label: '', rows: [...rows] }]
   const groups = new Map<string, { key: string; label: string; rows: OutputLibraryRow[] }>()

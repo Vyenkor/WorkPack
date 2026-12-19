@@ -450,6 +450,8 @@ Level 0 为窗口和灰色侧栏，Level 1 为单一浅色工作面板，`rounde
 
 产出列表提供逐项勾选和全选当前结果，显示已选份数。筛选隐藏的产出立即取消选择。批量导出弹窗要求选择当前版或已指定最终版，列出每份产出的项目、事项及版本。选择目标文件夹后逐项展示结果，保留原格式和内容，同名文件自动加序号。弹窗沿用现有焦点管理和减少动效设置。
 
+产出列表首批显示 30 份，按分组顺序继续显示。分组标题始终显示该组的完整份数。筛选和分组变化后回到首批；返回文件库时保留已展开的批次、勾选、滚动位置和最近聚焦的产出控件。全选覆盖全部筛选结果。
+
 ## Motion
 
 动效用于说明空间关系、状态变化和操作结果，不做装饰。参考 [Fluent 2](https://fluent2.microsoft.design/motion)、[Material 3](https://m3.material.io/styles/motion/easing-and-duration/tokens-specs)、[Carbon](https://www.carbondesignsystem.com/building-blocks/foundations/motion/overview) 的令牌，以及 Linear 设计工程实践（[Emil Kowalski](https://emilkowal.ski/ui/you-dont-need-animations)）。核对日期为 2026年12月14日。令牌统一定义在 `src/renderer/src/motion.css`，组件只引用 `--motion-*` 变量。

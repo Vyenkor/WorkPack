@@ -26,7 +26,7 @@ import UiIcon from './components/UiIcon.vue'
 import Workbench from './components/Workbench.vue'
 import workpackLogo from './assets/workpack-logo.png'
 import polyformLogo from './assets/polyform-logo.png'
-import { canDeleteOutputVersion, canExportSavedVersion, defaultOutputLibraryFilters, outputEventOptions, outputHistoryEntries, outputLibraryActionState, type OutputLibraryRow, type OutputGroupBy } from './output-library'
+import { canDeleteOutputVersion, canExportSavedVersion, defaultOutputLibraryFilters, outputDisplayBatch, outputEventOptions, outputHistoryEntries, outputLibraryActionState, type OutputLibraryRow, type OutputGroupBy, type OutputListFocus } from './output-library'
 import { LICENSE_INFO } from './license'
 import { flipRows, highlightAddedRows, inertOnLeave, motionEnabled, motionPreference, nudge, pointerMotion, reducedMotion, setMotionPreference, type MotionPreference, vFadeOnChange, vSlideIndicator, token } from './motion'
 import {
@@ -276,6 +276,14 @@ const outputLibraryRows = computed<OutputLibraryRow[]>(() => {
 })
 const outputLibraryFilters = ref(defaultOutputLibraryFilters())
 const outputGroupBy = ref<OutputGroupBy>('none')
+const outputDisplayLimit = ref(outputDisplayBatch)
+const outputSelectedIds = ref(new Set<string>())
+const outputListFocus = ref<OutputListFocus | null>(null)
+const outputLibraryPanel = ref<InstanceType<typeof OutputLibraryPanel> | null>(null)
+watch([outputLibraryFilters, outputGroupBy], () => {
+  outputDisplayLimit.value = outputDisplayBatch
+  outputListFocus.value = null
+}, { deep: true, flush: 'sync' })
 
 function navigateLibraryTabs(event: KeyboardEvent) {
   const tablist = event.currentTarget as HTMLElement
@@ -548,6 +556,7 @@ async function travelPage(direction: -1 | 1) {
     activeProjectId.value = location.projectId
   })
   if (pageLocationIndex.value === index) restorePageScroll(pageLocations.value[index])
+  if (view.value === 'templates' && libraryTab.value === 'outputs') outputLibraryPanel.value?.restoreFocus(outputListFocus.value)
   restoringPage = false
   if (document.activeElement?.matches('button:disabled')) document.querySelector<HTMLElement>('main.view')?.focus({ preventScroll: true })
 }
@@ -1735,7 +1744,7 @@ onBeforeUnmount(() => {
             </template>
             </div>
             <div v-show="libraryTab === 'outputs'" id="library-panel-outputs" v-fade-on-change="libraryTab" role="tabpanel" aria-labelledby="library-tab-outputs">
-              <OutputLibraryPanel v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" v-model:group-by="outputGroupBy" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @open-version="openOutputVersion" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" @remove-output="removeOutput" @rename-output="openOutputName" @export-current="exportOutputVersion" @export-final="exportOutputFinal" @edit-stages="openOutputStages" @batch-export="openBatchExport" />
+              <OutputLibraryPanel ref="outputLibraryPanel" @focus-target="outputListFocus = $event" v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" v-model:group-by="outputGroupBy" v-model:display-limit="outputDisplayLimit" v-model:selected-ids="outputSelectedIds" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @open-version="openOutputVersion" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" @remove-output="removeOutput" @rename-output="openOutputName" @export-current="exportOutputVersion" @export-final="exportOutputFinal" @edit-stages="openOutputStages" @batch-export="openBatchExport" />
             </div>
           </section>
 

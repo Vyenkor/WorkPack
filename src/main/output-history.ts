@@ -5,8 +5,11 @@ import path from 'node:path'
 import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
 import { fileFingerprint, inside, safeFileName, suffixedFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
 
+export class DraftSaveCancelled extends Error {}
+
 type Head = { head: string | null; pending: string | null }
 type Save = {
+  confirmCurrent?: (version: number) => Promise<boolean>
   imported?: boolean
   projectId: string; itemId: string; outputId: string | null; sessionId?: string
   sha256: string; completePrepTask?: boolean; draft?: { file: string; fingerprint: string }
@@ -150,7 +153,18 @@ export class OutputHistory {
     return this.serial(input.projectId, async () => {
       const { projectId, itemId, sha256 } = input
       const db = this.service.db
-      if (input.sessionId) this.service.getEditSession(input.sessionId)
+      let confirmedCurrentId: string | undefined
+      if (input.sessionId) {
+        const session = this.service.editSessionBase(input.sessionId)
+        if (session.outputId) {
+          const current = this.service.currentOutputVersion(session.outputId)
+          confirmedCurrentId = current.id
+          if (session.currentVersionId !== current.id) {
+            if (!input.confirmCurrent || !await input.confirmCurrent(current.version)) throw new DraftSaveCancelled('已取消保存，草稿已保留。')
+            if (this.service.currentOutputVersion(session.outputId).id !== current.id) throw new Error('当前版本已变化，请重新保存并确认。')
+          }
+        }
+      }
       const outputId = input.outputId ?? randomUUID()
       const previous = db.prepare(`SELECT v.* FROM outputs o JOIN output_versions v
         ON o.id=v.output_id AND v.version=o.current_version WHERE o.id=? AND o.item_id=? AND o.project_id=?`)
@@ -178,6 +192,9 @@ export class OutputHistory {
         if (!fingerprint || fileFingerprint(staged) !== fingerprint ||
           (input.draft && fileFingerprint(input.draft.file) !== input.draft.fingerprint)) {
           throw new Error('保存期间稿件已变化，请确认后重新保存。')
+        }
+        if (input.sessionId && input.outputId && this.service.currentOutputVersion(input.outputId).id !== confirmedCurrentId) {
+          throw new Error('当前版本已变化，请重新保存并确认。')
         }
         current = this.service.recordOutput(staged, {
           ...input,

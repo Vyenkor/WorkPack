@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
 import { EditSessionManager } from './edit-session'
 import { ManagedGit } from './git-output-store'
+import { DraftSaveCancelled } from './output-history'
 import { EditorDetector } from './editor-detector'
 import { listRetainedCopies, retainedCopyFolder } from './retained-copies'
 import { WorkPackService } from './service'
@@ -193,7 +194,10 @@ function registerIPC() {
     selectedFile: z.string().trim().max(1024).optional(),
     targetName: z.string().trim().max(255).optional(),
     completePrepTask: z.boolean().optional()
-  }).parse(value)))
+  }).parse(value)).catch(error => {
+    if (error instanceof DraftSaveCancelled) return false
+    throw error
+  }))
   handle('discardEditSession', value => editSessions.discard(stringId.parse(value)))
   handle('resolveOutputVersion', value => service.resolveOutputVersion(value))
   handle('deleteOutputVersion', value => editSessions.deleteOutputVersion(z.object({
@@ -247,7 +251,19 @@ if (!hasInstanceLock) {
     editorDetector = new EditorDetector({ openWithSystem })
     editSessions = new EditSessionManager(service, editorDetector, session => {
       if (window && !window.isDestroyed()) window.webContents.send('workpack:edit-session-updated', session)
-    }, { git: app.isPackaged ? new ManagedGit(path.join(process.resourcesPath, 'mingit', 'cmd', 'git.exe')) : undefined })
+    }, {
+      git: app.isPackaged ? new ManagedGit(path.join(process.resourcesPath, 'mingit', 'cmd', 'git.exe')) : undefined,
+      confirmCurrent: async version => {
+        if (!window || window.isDestroyed()) return false
+        const result = await dialog.showMessageBox(window, {
+          type: 'question', title: '确认保存草稿',
+          message: `当前版本是 V${version}，要将这份草稿保存为新版本吗？`,
+          detail: `这份草稿可能缺少 V${version} 中的改动。保存后，草稿将成为当前版，V${version} 会保留在历史中。`,
+          buttons: ['取消', '保存为新版本'], defaultId: 0, cancelId: 0
+        })
+        return result.response === 1
+      }
+    })
     await editSessions.history.recover()
     window = new BrowserWindow({
       title: 'WorkPack', width: 1440, height: 960, minWidth: MIN_WINDOW_WIDTH, minHeight: MIN_WINDOW_HEIGHT,

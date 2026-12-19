@@ -217,8 +217,21 @@ test('the pending hand sweeps clockwise once on pointer entry and resets without
   await projects.click()
   await pending.click()
   expect(await hand.evaluate(element => element.getAnimations().length)).toBe(1)
+  // Measure in the same task, before the preference observer can remove the entry class.
+  const switched = await hand.evaluate(element => {
+    document.documentElement.dataset.motion = 'reduce'
+    return [getComputedStyle(element).transform, element.getAnimations().length]
+  })
+  expect(switched).toEqual(['none', 0])
+  await expect(pending).not.toHaveClass(/sweep-clock/)
+  await page.evaluate(() => { delete document.documentElement.dataset.motion })
+  await projects.click()
+  await pending.click()
+  expect(await hand.evaluate(element => element.getAnimations().length)).toBe(1)
   await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.waitForFunction(() => matchMedia('(prefers-reduced-motion: reduce)').matches)
   expect(await idle()).toEqual(['none', 0])
+  await expect(pending).not.toHaveClass(/sweep-clock/)
   await projects.click()
   await pending.click()
   expect(await idle()).toEqual(['none', 0])

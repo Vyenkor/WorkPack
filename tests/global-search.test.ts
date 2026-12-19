@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { globalSearchResults } from '../src/shared/global-search'
-import { findSearchTarget, type BusinessEvent, type Project } from '../src/shared/model'
+import { findSearchTarget, type BusinessEvent, type Project, type ProjectOutput, type OutputVersion } from '../src/shared/model'
 
 function project(id: string): Project {
   const event: BusinessEvent = { id: 'e' + id, projectId: id, templateId: '', templateIds: [], name: '验收', date: '', owner: '',
@@ -11,6 +11,29 @@ function project(id: string): Project {
 }
 describe('全局搜索结果', () => {
   const projects = [project('1'), project('2')]
+  it('按原名及产出名查找版本，标记归属和最终版并去除关联附件', () => {
+    const version = (id: string, number: number, attachmentId: string | null): OutputVersion => ({
+      id, outputId: 'o1', version: number, attachmentId, fileName: '存储名.pdf', originalName: number === 1 ? '签字原稿.pdf' : '最新稿.pdf',
+      path: '', sha256: '', exists: true, contentMismatch: false, status: 'confirmed', reversible: false, createdAt: ''
+    })
+    const output: ProjectOutput = { id: 'o1', projectId: '1', eventId: 'e1', itemId: 'i1', attachmentId: 'a1',
+      name: '交付产出', fileName: '最新稿.pdf', path: '', sha256: '', currentVersion: 2, finalVersionId: 'v1',
+      exists: true, contentMismatch: false, versions: [version('v1', 1, 'a1'), version('v2', 2, null)], pendingVersions: [], createdAt: '', updatedAt: '' }
+    const results = globalSearchResults(projects, '.pdf', [output])
+    expect(results.map(r => r.key)).toEqual(['version:v1', 'version:v2', 'attachment:a2'])
+    expect(results[0]).toMatchObject({ kind: 'output', title: '签字原稿.pdf', context: '同名项目 · 客户1 · 负责人 · 验收 · 验收单 · 交付产出 · V1 · 最终版' })
+    expect(results[1].context).toContain('当前版')
+    expect(globalSearchResults(projects, '交付产出', [output]).map(r => r.key)).toEqual(['version:v2'])
+    const tagged = { ...output, versions: [{ ...output.versions[0], label: '初审定稿' }, output.versions[1]] }
+    expect(globalSearchResults(projects, '初审', [tagged])).toMatchObject([
+      { key: 'version:v1', matchedField: '版本标签', matchedText: '初审定稿' }
+    ])
+    expect(globalSearchResults(projects, '验收记录', [tagged]).map(r => r.key)).toEqual(['version:v1', 'attachment:a2'])
+    const missing = { ...output, versions: [{ ...output.versions[0], status: 'missing' as const }, output.versions[1]] }
+    expect(globalSearchResults(projects, '验收记录', [missing]).map(r => r.key)).toEqual(['attachment:a1', 'attachment:a2'])
+    expect(globalSearchResults(projects, '签字原稿', [missing])[0].context).toContain('缺少原件')
+    expect(globalSearchResults(projects, '签字原稿', [{ ...output, versions: [{ ...output.versions[0], status: 'deleted' }] }])).toEqual([])
+  })
   it('保留同名项目及事项，附带可区分的上下文并保持原首选顺序', () => {
     expect(globalSearchResults(projects, '同名').map(r => [r.key, r.context])).toEqual([
       ['project:1', '客户1 · 负责人'], ['project:2', '客户2 · 负责人']

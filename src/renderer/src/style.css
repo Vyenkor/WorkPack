@@ -457,7 +457,7 @@ small { font-size: var(--font-body-sm); }
 .document-task label { display: flex; align-items: center; gap: var(--spacing-sm); min-width: 0; cursor: pointer; }
 .document-task label span { overflow-wrap: anywhere; }
 .document-task input { appearance: none; padding: 0; width: 22px; height: 22px; flex-shrink: 0; border: 1px solid var(--color-control-border); border-radius: var(--radius-sm); background: var(--color-surface); display: grid; place-content: center; margin: 0; }
-[data-search-key]:focus { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+[data-search-key]:focus, [data-output-key]:focus { outline: 2px solid var(--color-primary); outline-offset: 2px; }
 .document-task input:checked { background: var(--color-primary); border-color: var(--color-primary); }
 .document-task input:checked::before { content: ''; width: 10px; height: 6px; border-left: 2px solid var(--color-on-primary); border-bottom: 2px solid var(--color-on-primary); transform: translateY(-1px) rotate(-45deg); }
 .document-task input:disabled { background: var(--color-surface-subtle); cursor: not-allowed; }

@@ -135,10 +135,10 @@ function itemHasPendingHistory(itemId: string) {
   return pendingOutputsForItem(itemId).length > 0
 }
 
-function reversibleMissingVersionsForItem(itemId: string) {
+function missingVersionsForItem(itemId: string) {
   return itemOutputs(itemId).flatMap(output =>
     output.versions
-      .filter(ver => ver.status === 'missing' && ver.reversible)
+      .filter(ver => ver.status === 'missing')
       .map(ver => ({ output, version: ver }))
   )
 }
@@ -482,7 +482,7 @@ function toggle(id: string, event: Event) {
           </button>
           <h4>{{ item.name }}</h4>
         </div>
-        <div class="inline-actions"><button type="button" class="button secondary small" :disabled="busy" title="选择文件，或将文件拖到此卡片" @click="emit('addAttachments', item.id)"><UiIcon name="plus" />{{ dropTarget === item.id ? '松开添加' : '添加附件' }}</button><ActionMenu :label="`${item.name}操作`" :disabled="busy"><button @click="emit('edit', item)"><UiIcon name="edit" />编辑</button><template v-if="pendingOutputsForItem(item.id).length || hasReversibleHistoryForItem(item.id)"><hr><button @click="emit('reconcileOutputBackup')">用备份核对历史版本</button><button v-for="entry in reversibleMissingVersionsForItem(item.id)" :key="entry.version.id" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: entry.version.id })">撤回 {{ entry.output.name }} {{ formatOutputVersion(entry.version.version, entry.version.label) }} 的缺失标记</button></template><hr><button class="danger" @click="emit('remove', item)">{{ itemOutputs(item.id).length ? '移除文件项' : '删除文件项' }}</button></ActionMenu></div></div>
+        <div class="inline-actions"><button type="button" class="button secondary small" :disabled="busy" title="选择文件，或将文件拖到此卡片" @click="emit('addAttachments', item.id)"><UiIcon name="plus" />{{ dropTarget === item.id ? '松开添加' : '添加附件' }}</button><ActionMenu :label="`${item.name}操作`" :disabled="busy"><button @click="emit('edit', item)"><UiIcon name="edit" />编辑</button><template v-if="pendingOutputsForItem(item.id).length || hasReversibleHistoryForItem(item.id)"><hr><button @click="emit('reconcileOutputBackup')">用备份核对历史版本</button><button v-for="entry in missingVersionsForItem(item.id).filter(row => row.version.reversible)" :key="entry.version.id" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: entry.version.id })">撤回 {{ entry.output.name }} {{ formatOutputVersion(entry.version.version, entry.version.label) }} 的缺失标记</button></template><hr><button class="danger" @click="emit('remove', item)">{{ itemOutputs(item.id).length ? '移除文件项' : '删除文件项' }}</button></ActionMenu></div></div>
       <div :id="`item-body-${item.id}`" class="document-card-body" :inert="collapsedItems.has(item.id)">
         <p v-if="item.note" class="document-card-note">{{ item.note }}</p>
         <div class="document-task-area"><div class="document-tasks"><div v-for="task in item.tasks" :key="task.id" class="document-task" :data-search-key="'task:' + task.id" tabindex="-1"><label><input type="checkbox" :checked="task.done && (task.position !== 0 || item.attachments.some(file => file.exists))" :disabled="busy || (task.position === 0 && !task.done && !item.attachments.some(file => file.exists))" @change="toggle(task.id, $event)"><span>{{ task.name }}</span></label><button v-if="task.position !== 0" class="task-remove" :disabled="busy" :aria-label="`删除${task.name}`" @click.prevent="emit('removeTask', task.id)">×</button></div><button class="link" :disabled="busy" @click="emit('addTask', item)"><UiIcon name="plus" />添加待办</button></div></div>
@@ -593,8 +593,15 @@ function toggle(id: string, event: Event) {
                 </div>
               </div>
             </div>
+            <template v-if="group.id === 'outputs'">
+              <div v-for="{ output, version } in missingVersionsForItem(item.id)" :key="version.id"
+                class="output-history-row" :data-output-key="'version:' + version.id" tabindex="-1">
+                <span>{{ output.name }} · {{ formatOutputVersion(version.version, version.label) }} · 缺少原件</span>
+              </div>
+            </template>
             <div class="document-attachments">
-              <div v-for="row in group.rows" :key="row.key" class="document-attachment" :data-search-key="row.file ? 'attachment:' + row.file.id : undefined" tabindex="-1">
+              <div v-for="row in group.rows" :key="row.key" class="document-attachment"
+                :data-search-key="row.file ? 'attachment:' + row.file.id : undefined" :data-output-key="row.info ? row.key : undefined" tabindex="-1">
                 <UiIcon name="file" />
                 <div class="attachment-details">
                   <button class="attachment-name" :title="attachmentTitle(row)" :disabled="busy || !canOpenRow(row)" @click="openRow(row)">

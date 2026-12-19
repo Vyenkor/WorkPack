@@ -972,13 +972,13 @@ async function removeEntry(kind: RemovalKind, entry: Project | BusinessEvent | I
   const key = { project: 'projectId', event: 'eventId', item: 'itemId' } as const
   if (snapshot.value.editSessions.some(session => session[key[kind]] === entry.id)) {
     showToast('还有未处理的草稿。请先保存到项目或放弃草稿。', 'error')
-    return false
+    return
   }
   const retain = retainedOwners.value[kind].has(entry.id)
   const message = retain
     ? `移除${removalLabels[kind]}「${entry.name}」？文件、待办、版本历史和最终版选择都会保留。可在左侧「已移除」中恢复。`
     : warning
-  if (!window.confirm(message)) return false
+  if (!window.confirm(message)) return
   const target = document.querySelector<HTMLElement>(kind === 'item' ? '.document-list' : 'main.view')
   const operation = retain ? () => window.workpack.removeRecord({ kind, targetId: entry.id }) : permanent
   const feedback = retain ? '已移除，可在「已移除」中恢复' : kind === 'project' ? '已删除，文件夹已保留' : '已删除'
@@ -997,7 +997,7 @@ async function removeEvent(event: BusinessEvent) {
   const removed = await removeEntry('event', event, () => window.workpack.deleteEvent(event.id),
     `删除事项「${event.name}」？此事项的清单、工作副本和附件将一并删除。`)
   if (removed) closeDrawer(true)
-  else {
+  else if (removed === false) {
     await refresh(false)
     if (!activeEvent.value) closeDrawer(true)
   }

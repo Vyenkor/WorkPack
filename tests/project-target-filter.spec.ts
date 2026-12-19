@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { localDateInput } from '../src/shared/model'
 
-test('项目目标日期筛选组合、返回及跨日更新', async () => {
+test('项目目标日期筛选组合、返回及跨日更新', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-project-target-'))
   const projects = path.join(root, 'projects')
   fs.mkdirSync(projects)
@@ -56,12 +56,17 @@ test('项目目标日期筛选组合、返回及跨日更新', async () => {
     await expect(cards).toHaveCount(6)
     await target.selectOption('unset')
     await expect(cards).toHaveText(['项目未设'])
+    await page.getByRole('searchbox', { name: '搜索项目', exact: true }).fill('无匹配')
+    await expect(page.getByRole('heading', { name: '没有符合条件的项目' })).toBeVisible()
+    await page.getByRole('button', { name: '清除筛选' }).click()
+    await expect(cards).toHaveCount(6)
+    await expect(page.getByLabel('项目排序')).toHaveValue('urgency')
     await target.selectOption('next7')
-    for (const [width, height] of [[1280, 800], [1050, 700]]) {
+    for (const [width, height] of [[1600, 1000], [1280, 800], [1050, 700]]) {
       await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size[0], size[1]), [width, height])
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
       expect(await page.locator('.project-filters').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
-      await page.screenshot({ path: path.resolve('..', `project-target-${width}.png`), scale: 'css' })
+      await page.screenshot({ path: info.outputPath(`project-target-${width}.png`), scale: 'css' })
     }
     await page.clock.install({ time: now })
     const tomorrow = new Date(now); tomorrow.setDate(tomorrow.getDate() + 1)

@@ -30,7 +30,26 @@ describe('项目日历定位', () => {
       .toMatchObject({ eventId: 'free', view: { undated: true } })
     expect(projectCalendarDestination(project([event('done', '2026-12-22', '', true)]), today))
       .toMatchObject({ eventId: 'done', view: { day: '2026-12-22', undated: false } })
-    expect(projectCalendarDestination(project([]), today)).toMatchObject({ view: { day: '', undated: false } })
-    expect(projectCalendarDestination(project([]), today).eventId).toBeUndefined()
+    const empty = { ...project([]), targetDate: '', plannedStart: '' }
+    expect(projectCalendarDestination(empty, today)).toMatchObject({ view: { day: '', undated: false } })
+    expect(projectCalendarDestination(empty, today).eventId).toBeUndefined()
+  })
+  it('无事项时定位今天或未来最近的项目节点，再回退最近过去节点', () => {
+    const base = project([])
+    const destination = (plannedStart: string, targetDate: string) =>
+      projectCalendarDestination({ ...base, plannedStart, targetDate }, today)
+    expect(destination('2027-02-01', '2027-03-01')).toMatchObject({ view: { day: '2027-02-01', undated: false } })
+    expect(destination('2026-12-01', '2027-01-01')).toMatchObject({ view: { day: '2027-01-01' } })
+    expect(destination('2026-12-01', today)).toMatchObject({ view: { day: '' } })
+    expect(destination('2026-11-01', '2026-12-19')).toMatchObject({ view: { day: '2026-12-19' } })
+    expect(destination('2026-12-19', '')).toMatchObject({ view: { day: '2026-12-19' } })
+    expect(destination('', '2027-01-01').eventId).toBeUndefined()
+  })
+  it('项目节点不改变未排期和已完成事项的优先级', () => {
+    const base = { ...project([]), plannedStart: today }
+    expect(projectCalendarDestination({ ...base, events: [event('free')] }, today))
+      .toMatchObject({ eventId: 'free', view: { undated: true } })
+    expect(projectCalendarDestination({ ...base, events: [event('done', '2026-12-22', '', true)] }, today))
+      .toMatchObject({ eventId: 'done', view: { day: '2026-12-22' } })
   })
 })

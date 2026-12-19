@@ -42,6 +42,8 @@ describe('output display names', () => {
       const renamed = service.snapshot().outputs[0]
       expect(renamed).toMatchObject({ name: '客户签收单', fileName: before.fileName, currentVersion: 1, finalVersionId: first.id })
       expect(renamed.versions).toEqual(before.versions)
+      service.renameOutput({ outputId, name: ' 客户签收单 ' })
+      expect(service.snapshot().outputs[0].updatedAt).toBe(renamed.updatedAt)
       expect(service.db.prepare('SELECT * FROM edit_sessions WHERE id=?').get(sessionId)).toEqual(draft)
       service.deleteEditSessionRecord(sessionId)
       expect(fs.readFileSync(path.join(service.projectPath(projectId), renamed.path), 'utf8')).toBe('第一版')

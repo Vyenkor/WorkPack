@@ -16,6 +16,7 @@ test('产出显示名称可从文件库及事项修改并保留原件', async ({
   try {
     const page = await app.firstWindow()
     await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
     await app.evaluate(({ dialog }, folder) => {
       Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: false, filePaths: [folder] }) })
     }, projects)
@@ -46,6 +47,8 @@ test('产出显示名称可从文件库及事项修改并保留原件', async ({
     const dialog = page.getByRole('dialog', { name: '修改产出显示名称' })
     const field = dialog.getByRole('textbox', { name: '显示名称' })
     await expect(field).toHaveValue('原稿')
+    await expect(dialog).toContainText('V1 · 原稿.docx')
+    await expect(dialog.getByRole('button', { name: '保存' })).toBeDisabled()
     await field.fill('  ')
     await expect(dialog.getByRole('button', { name: '保存' })).toBeDisabled()
     await field.fill('临时名称')
@@ -56,7 +59,7 @@ test('产出显示名称可从文件库及事项修改并保留原件', async ({
     await panel.getByRole('button', { name: '修改显示名称' }).click()
     await expect(field).toHaveValue('原稿')
     await field.fill('客户签收单')
-    await page.screenshot({ path: info.outputPath('output-display-name.png') })
+    await page.screenshot({ path: info.outputPath('output-display-name.png'), scale: 'css' })
     await dialog.getByRole('button', { name: '保存' }).click()
     await expect(dialog).toBeHidden()
     await page.reload()

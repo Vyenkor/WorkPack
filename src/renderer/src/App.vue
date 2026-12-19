@@ -401,7 +401,7 @@ const linkedEventTemplates = computed(() => {
 })
 const templateForm = reactive({ id: '', name: '', purpose: '', categoryId: '' })
 const categoryForm = reactive({ id: '', name: '' })
-const outputNameForm = reactive({ id: '', name: '' })
+const outputNameForm = reactive({ id: '', name: '', original: '', file: '', version: 0 })
 const taskForm = reactive({ itemId: '', name: '' })
 const itemForm = reactive({ id: '', eventId: '', name: '', note: '' })
 const templateEditForm = reactive({ templateId: '', assetId: '', templateName: '', projectId: '', eventId: '', editorId: 'system', fileName: '' })
@@ -1002,8 +1002,13 @@ async function deleteTemplate(template: Template) {
   if (!window.confirm(`删除文件“${template.name}”？已创建事项和磁盘文件会保留。`)) return
   await flipRows(document.querySelector<HTMLElement>('main.view'), () => run(() => window.workpack.deleteLibraryFile(template.id), '已删除'))
 }
-function openOutputName(output: { id: string; name: string }) {
-  Object.assign(outputNameForm, { id: output.id, name: output.name })
+function openOutputName({ id }: { id: string }) {
+  const output = snapshot.value.outputs.find(row => row.id === id)
+  if (!output) return
+  const current = output.versions.find(row => row.version === output.currentVersion)
+  Object.assign(outputNameForm, {
+    id, name: output.name, original: output.name, file: current?.originalName || output.fileName, version: output.currentVersion
+  })
   modal.value = 'outputName'
   markModalClean()
 }
@@ -1771,7 +1776,22 @@ onBeforeUnmount(() => {
       </template>
 
       <template v-else-if="modal === 'template'"><div class="modal-heading"><div><h2 id="modal-title">{{ templateForm.id ? '编辑文件模板' : '添加文件模板' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveTemplate"><fieldset class="form-grid" :disabled="busy"><label class="full-width">文件名称<input v-model="templateForm.name" required maxlength="100"></label><label class="full-width">用途说明<textarea v-model="templateForm.purpose" rows="3" maxlength="4000"></textarea></label><label class="full-width">分类<select v-model="templateForm.categoryId"><option value="">未分类</option><option v-for="category in snapshot.categories ?? []" :key="category.id" :value="category.id">{{ category.name }}</option></select></label><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">保存</button></div></fieldset></form></template>
-<template v-else-if="modal === 'outputName'"><div class="modal-heading"><div><h2 id="modal-title">修改产出显示名称</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveOutputName"><fieldset class="form-grid" :disabled="busy"><label class="full-width">显示名称<input v-model="outputNameForm.name" required maxlength="100"></label><p class="full-width form-help">显示名称用于识别产出，原始文件名和版本内容保持不变。</p><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy || !outputNameForm.name.trim()">保存</button></div></fieldset></form></template>
+      <template v-else-if="modal === 'outputName'">
+        <div class="modal-heading">
+          <h2 id="modal-title">修改产出显示名称</h2>
+          <button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button>
+        </div>
+        <form @submit.prevent="saveOutputName">
+          <fieldset class="form-grid" :disabled="busy">
+            <label class="full-width">显示名称<input v-model="outputNameForm.name" required maxlength="100" aria-describedby="output-original"></label>
+            <p id="output-original" class="full-width form-help">当前版 V{{ outputNameForm.version }} · {{ outputNameForm.file }}</p>
+            <div class="modal-actions full-width">
+              <button type="button" class="button secondary" @click="requestCloseModal">取消</button>
+              <button type="submit" class="button primary" :disabled="busy || !outputNameForm.name.trim() || outputNameForm.name.trim() === outputNameForm.original">保存</button>
+            </div>
+          </fieldset>
+        </form>
+      </template>
       <template v-else-if="modal === 'category'"><div class="modal-heading"><div><h2 id="modal-title">{{ categoryForm.id ? '编辑分类' : '新建分类' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveCategory"><fieldset class="form-grid" :disabled="busy"><label class="full-width">分类名称<input v-model="categoryForm.name" required maxlength="100"></label><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">保存</button></div></fieldset></form></template>
       <template v-else-if="modal === 'task'"><div class="modal-heading"><div><h2 id="modal-title">添加待办</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveTask"><fieldset class="form-grid" :disabled="busy"><label class="full-width">待办名称<input v-model="taskForm.name" required maxlength="100"></label><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">添加</button></div></fieldset></form></template>
 

@@ -183,13 +183,21 @@ export function calendarSearchDetails(entry: CalendarEntry, query: string) {
   if (entry.event) {
     add('Linear 编号', entry.event.linear?.identifier ?? '')
     for (const item of entry.event.items) {
-      add('文件', item.name)
-      for (const name of entry.outputNames?.get(item.id) ?? []) add('产出 · ' + item.name, name, outputDetails)
-      for (const task of calendarTaskRows(item, query)) {
-        if (details.size >= 3) break
-        add('待办', task.name)
+      for (const name of entry.outputNames?.get(item.id) ?? []) {
+        add('产出 · ' + item.name, name, outputDetails)
+        if (outputDetails.size === 3) return [...outputDetails]
       }
-      for (const file of item.attachments) add('附件', file.name)
+      if (details.size + outputDetails.size >= 3) continue
+      add('文件', item.name)
+      if (details.size + outputDetails.size >= 3) continue
+      for (const task of calendarTaskRows(item, query)) {
+        add('待办', task.name)
+        if (details.size + outputDetails.size >= 3) break
+      }
+      for (const file of item.attachments) {
+        if (details.size + outputDetails.size >= 3) break
+        add('附件', file.name)
+      }
     }
   }
   return [...outputDetails, ...details].slice(0, 3)

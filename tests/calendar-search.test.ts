@@ -100,3 +100,15 @@ it('按有效产出显示名称搜索并优先列出所属文件项，改名和�
   expect(filterCalendarIndex(renamed, '客户终版').dates).toEqual([])
   expect(filterCalendarIndex(indexCalendar([p], '2026-12-20', '', false), '新名称').dates).toEqual([])
 })
+
+it('待办已占满摘要时仍优先展示后续文件的产出', () => {
+  const first = event.items[0]
+  const crowded = { ...first, tasks: Array.from({ length: 50 }, (_, n) => ({ ...first.tasks[0], name: '交接 ' + n, position: n + 1 })) }
+  const last = { ...first, id: 'last', name: '设备', tasks: [], attachments: [] }
+  const p = { ...project, events: [{ ...event, items: [crowded, last] }] }
+  const outputs = ['甲', '乙', '丙', '丁'].map(name => ({ itemId: last.id, name: '交接' + name }))
+  const details = (size: number) => calendarSearchDetails(
+    indexCalendar([p], '2026-12-20', '', false, outputs.slice(0, size)).days.get('2027-01-01')![0], '交接 49')
+  expect(details(1)).toEqual(['产出 · 设备 · 交接甲', '待办 · 交接 49', '待办 · 交接 0'])
+  expect(details(4)).toEqual(['产出 · 设备 · 交接甲', '产出 · 设备 · 交接乙', '产出 · 设备 · 交接丙'])
+})

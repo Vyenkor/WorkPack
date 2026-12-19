@@ -193,7 +193,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     live.restoreRecord(first.id)
     live.removeRecord(target)
     const second = live.snapshot().removed![0]
-    live.db.exec('DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links')
+    live.db.exec('DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links')
     const backup = await createWorkspaceBackup(live, git, root)
     const manifest = await readBackupIndex(backup.folder)
     expect(manifest.schema).toBe(8)
@@ -223,7 +223,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
 
   it('upgrades a v9 workspace and restores its original backup without a Linear link table', async () => {
     const { projectId } = fixture()
-    live.db.exec('DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links; PRAGMA user_version = 9')
+    live.db.exec('DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links; PRAGMA user_version = 9')
     const backup = await createWorkspaceBackup(live, git, root)
     live.close()
     live = new WorkPackService(data, undefined, { projectRoot })

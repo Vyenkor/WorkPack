@@ -118,6 +118,7 @@ export interface WorkPackAPI {
   linearIssues(input: import('./linear-issues').LinearIssuesInput): Promise<import('./linear-issues').LinearIssuePage>
   importLinearIssues(input: import('./linear-issues').LinearIssueImport): Promise<import('./linear-issues').LinearIssueResult[]>
   closeLinearIssues(previewId: string): Promise<void>
+  linearImportHistory(input: { projectId: string; before: number | null }): Promise<import('./linear-issues').LinearImportPage>
   linearIssueSource(id: string): Promise<import('./linear-issues').LinearIssueDetails>
   previewLinearIssueUpdate(id: string): Promise<import('./linear-issues').LinearIssuePreview>
   discardLinearIssueUpdate(ticket: string): Promise<void>

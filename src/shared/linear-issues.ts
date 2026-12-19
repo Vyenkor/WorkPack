@@ -66,6 +66,27 @@ export type LinearIssueResult = { externalId: string; identifier: string } & (
   | { status: 'created'; eventId: string }
   | { status: 'skipped' | 'failed'; message: string }
 )
+export const issueImportReasons = {
+  removed: '已移除，可从「已移除」恢复',
+  existing: '已导入当前项目',
+  transferred: '已关联其他项目，请核对事项归属',
+  failed: '未保存，请检查项目文件夹及工作空间写入权限后重试'
+} as const
+
+export type LinearImportRecord = { externalId: string; identifier: string; title: string } & (
+  | { status: 'created'; localFields: Array<keyof LinearIssueFields> }
+  | { status: 'skipped'; reason: 'removed' | 'existing' | 'transferred' }
+  | { status: 'failed' }
+)
+export interface LinearImportBatch {
+  sequence: number
+  finishedAt: string
+  records: LinearImportRecord[]
+}
+export interface LinearImportPage {
+  batches: LinearImportBatch[]
+  next: number | null
+}
 export type LinearIssuePage = import('./linear').LinearPage<LinearIssue> & {
   previewId: string
 }

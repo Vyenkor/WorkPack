@@ -978,6 +978,10 @@ async function removeEvent(event: BusinessEvent) {
   if (!window.confirm(message + historyRemovalNotice('eventId', event.id))) return
   const removed = await flipRows(document.querySelector<HTMLElement>('main.view'), () => run(() => window.workpack.deleteEvent(event.id), '已删除'))
   if (removed) closeDrawer(true)
+  else {
+    await refresh(false)
+    if (!activeEvent.value) closeDrawer(true)
+  }
 }
 async function keepFocus<T>(action: () => Promise<T>, control: HTMLElement | null) {
   const result = await action()

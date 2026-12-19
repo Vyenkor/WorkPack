@@ -1,16 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { compareDates, eventOverdue, gaps, projectOverdue, progress, projectComplete, type Project, type BusinessEvent, type Snapshot } from '../../../shared/model'
+import { compareDates, compareUrgency, urgencyText, eventUrgencyText, effectiveUrgency, type DateUrgencySort, eventOverdue, gaps, projectOverdue, progress, projectComplete, type Project, type BusinessEvent, type Snapshot } from '../../../shared/model'
 import { activityTime, recentActivity, summarizePending } from '../workbench'
 import MotionNumber from './MotionNumber.vue'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ snapshot: Snapshot; rows: { gaps: string[] }[]; today: string }>()
 const emit = defineEmits<{ project: [project: Project]; event: [project: Project, event: BusinessEvent]; pending: [label: string] }>()
-const dateSort = ref(false)
+const dateSort = ref<DateUrgencySort>('default')
 const projects = computed(() => props.snapshot.projects.map(project => ({
   project, deadline: nextDeadline(project), summary: progress(project.events.flatMap(event => event.items)), complete: projectComplete(project)
-})).sort((a, b) => dateSort.value ? compareDates(a.project.targetDate, b.project.targetDate) : Number(a.complete) - Number(b.complete)))
+})).sort((a, b) => dateSort.value === 'date' ? compareDates(a.project.targetDate, b.project.targetDate) : dateSort.value === 'urgency' ? compareUrgency(a.project.urgency, b.project.urgency) : Number(a.complete) - Number(b.complete)))
 const expanded = ref(false)
 const root = ref<HTMLElement>()
 const columns = ref(4)
@@ -44,7 +44,7 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
   <section ref="root" class="page-section home-page" aria-label="工作台">
     <div class="page-heading">
       <div class="title-with-count"><h2>项目进度</h2><span v-if="projects.length" class="count-badge">{{ projects.length }}</span></div>
-      <label v-if="snapshot.projects.length > 1 && snapshot.projects.some(p => p.targetDate)" class="date-sort"><select v-model="dateSort" aria-label="工作台排序"><option :value="false">默认排序</option><option :value="true">按目标日期排序</option></select></label>
+      <label v-if="snapshot.projects.length > 1 && snapshot.projects.some(p => p.targetDate || (p.urgency && p.urgency !== 'none'))" class="date-sort"><select v-model="dateSort" aria-label="工作台排序"><option value="default">默认排序</option><option value="date">按目标日期排序</option><option value="urgency">按紧急程度排序</option></select></label>
       <button v-if="projects.length > columns * 2" class="link" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '查看全部' }}</button>
     </div>
     <div v-if="projects.length" class="home-projects">
@@ -60,9 +60,10 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
           <strong><MotionNumber :value="summary.percent" />%</strong>
         </span>
         <strong class="home-project-name">{{ project.name }}</strong>
+        <small v-if="project.urgency && project.urgency !== 'none'" class="urgency-label">紧急程度 {{ urgencyText(project.urgency) }}</small>
         <small v-if="project.targetDate || project.plannedStart" :class="{ overdue: projectOverdue(project, today) }">{{ project.targetDate ? '目标 ' + project.targetDate : '开始 ' + project.plannedStart }}{{ projectOverdue(project, today) ? ' · 已逾期' : '' }}</small>
         <small v-if="deadline" class="home-deadline" :class="{ overdue: eventOverdue(deadline, today) }">
-          <span :title="deadline.name">{{ deadline.name }}</span>截止 {{ deadline.deadline }}{{ eventOverdue(deadline, today) ? ' · 已逾期' : '' }}
+          <span :title="deadline.name">{{ deadline.name }}</span><span v-if="effectiveUrgency(deadline, project) !== 'none' || (deadline.urgency && deadline.urgency !== 'inherit')">{{ eventUrgencyText(deadline, project) }}</span>截止 {{ deadline.deadline }}{{ eventOverdue(deadline, today) ? ' · 已逾期' : '' }}
         </small>
         <small>{{ summary.total ? `已完成 ${summary.done} 项，共 ${summary.total} 项` : '暂无待办' }}</small>
       </button>

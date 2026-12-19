@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import {
   formatOutputVersion,
+  urgencyLevels,
   isSupportedDocumentName,
   EDITOR_PREFERENCE_KEY,
   normalizePendingViewState,
@@ -40,11 +41,13 @@ const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
   const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
   return year >= 1 && month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1]
 }, '日期无效')
+const urgencySchema = z.enum(urgencyLevels)
+const eventUrgencySchema = z.union([urgencySchema, z.literal('inherit')])
 const optionalDate = dateSchema.or(z.literal('')).optional()
-const projectSchema = z.object({ id: id.optional(), name, customer: name, contact: text, owner: name, note: text, plannedStart: optionalDate, targetDate: optionalDate })
+const projectSchema = z.object({ id: id.optional(), name, customer: name, contact: text, owner: name, note: text, plannedStart: optionalDate, targetDate: optionalDate, urgency: urgencySchema.optional() })
   .refine(value => !value.plannedStart || !value.targetDate || value.plannedStart <= value.targetDate, '目标完成日期不能早于计划开始日期')
 const distinctTemplateIds = z.array(id).max(100).refine(ids => new Set(ids).size === ids.length)
-const eventFields = z.object({ projectId: id, name, date: dateSchema.or(z.literal('')), deadline: optionalDate, owner: z.string().trim().max(100) })
+const eventFields = z.object({ projectId: id, name, date: dateSchema.or(z.literal('')), deadline: optionalDate, urgency: eventUrgencySchema.optional(), owner: z.string().trim().max(100) })
 const eventCreateSchema = eventFields.partial({ date: true, owner: true }).extend({ templateIds: distinctTemplateIds.default([]) })
 const eventUpdateSchema = eventFields.extend({ id, addTemplateIds: distinctTemplateIds.optional() })
 const itemSchema = z.object({ id: id.optional(), eventId: id, name, note: text })
@@ -168,7 +171,7 @@ function unlinkProjectFile(filePath: string) {
   }
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
-const currentSchemaVersion = 4
+const currentSchemaVersion = 5
 export type ArchiveLocator = { projectId: string; outputId: string; version: number; commit: string; sha256: string }
 export type OutputFileTarget = { archive?: ArchiveLocator; sourceFile: string; expectedSha256: string; version: number }
 export type OutputCopy = { attachmentId: string; path: string; fingerprint: string | null }
@@ -306,6 +309,11 @@ export class WorkPackService {
       if (!pc.some(c => c.name === 'target_date')) this.db.exec("ALTER TABLE projects ADD COLUMN target_date TEXT NOT NULL DEFAULT ''")
       if (!ec.some(c => c.name === 'deadline')) this.db.exec("ALTER TABLE events ADD COLUMN deadline TEXT NOT NULL DEFAULT ''")
       this.db.pragma('user_version = 4')
+    })()
+    if ((this.db.pragma('user_version', { simple: true }) as number) < 5) this.db.transaction(() => {
+      this.db.exec("ALTER TABLE projects ADD COLUMN urgency TEXT NOT NULL DEFAULT 'none' CHECK (urgency IN ('none','low','normal','high','urgent'))")
+      this.db.exec("ALTER TABLE events ADD COLUMN urgency TEXT NOT NULL DEFAULT 'inherit' CHECK (urgency IN ('inherit','none','low','normal','high','urgent'))")
+      this.db.pragma('user_version = 5')
     })()
   }
   private ensureEditSessionOutputColumn() {
@@ -590,9 +598,9 @@ export class WorkPackService {
       let folderExists = false
       try { this.root(p); folderExists = true } catch { /* A replaced directory is not the original project. */ }
       return {
-      plannedStart: p.planned_start, targetDate: p.target_date, id: p.id, createdAt: activity.get(p.id), name: p.name, customer: p.customer, contact: p.contact, owner: p.owner, note: p.note, folder: p.folder, folderExists,
+      urgency: p.urgency, plannedStart: p.planned_start, targetDate: p.target_date, id: p.id, createdAt: activity.get(p.id), name: p.name, customer: p.customer, contact: p.contact, owner: p.owner, note: p.note, folder: p.folder, folderExists,
       events: (allEvents.get(p.id) ?? []).map(e => ({
-        deadline: e.deadline, id: e.id, createdAt: activity.get(e.id), projectId: p.id, templateId: e.template_id, templateIds: (eventTemplates.get(e.id) ?? []).map(link => link.template_id), name: e.name, date: e.date, owner: e.owner,
+        urgency: e.urgency, deadline: e.deadline, id: e.id, createdAt: activity.get(e.id), projectId: p.id, templateId: e.template_id, templateIds: (eventTemplates.get(e.id) ?? []).map(link => link.template_id), name: e.name, date: e.date, owner: e.owner,
         items: (allItems.get(e.id) ?? []).map(i => ({
           id: i.id, eventId: e.id, name: i.name, note: i.note, templateId: i.template_id ?? null, tasks: (tasks.get(i.id) ?? []).sort((a,b) => a.position - b.position).map(task => ({ id: task.id, completedAt: activity.get(task.id), itemId: i.id, name: task.name, done: Boolean(task.done), position: task.position })),
           attachments: (attachments.get(i.id) ?? []).map(a => {
@@ -691,7 +699,7 @@ export class WorkPackService {
         fs.mkdirSync(root); dirs.push(root)
         const marker = path.join(root, '.workpack-project.json')
         fs.writeFileSync(marker, JSON.stringify({ id: projectId, version: 1 }), { flag: 'wx' }); files.push(marker)
-        this.db.prepare('INSERT INTO projects (id,name,customer,contact,owner,note,folder,template_ids,planned_start,target_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(projectId, projectName, data.customer, data.contact, data.owner, data.note, root, '[]', data.plannedStart ?? '', data.targetDate ?? '')
+        this.db.prepare('INSERT INTO projects (id,name,customer,contact,owner,note,folder,template_ids,planned_start,target_date,urgency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(projectId, projectName, data.customer, data.contact, data.owner, data.note, root, '[]', data.plannedStart ?? '', data.targetDate ?? '', data.urgency ?? 'none')
       })
       return projectId
     } else {
@@ -708,7 +716,7 @@ export class WorkPackService {
           fs.renameSync(oldRoot, newRoot); renamed = true
         }
         this.atomic(() => {
-          this.db.prepare('UPDATE projects SET name=?, customer=?, contact=?, owner=?, note=?, folder=?, planned_start=COALESCE(?,planned_start), target_date=COALESCE(?,target_date) WHERE id=?').run(projectName, data.customer, data.contact, data.owner, data.note, newRoot, data.plannedStart ?? null, data.targetDate ?? null, data.id)
+          this.db.prepare('UPDATE projects SET name=?, customer=?, contact=?, owner=?, note=?, folder=?, planned_start=COALESCE(?,planned_start), target_date=COALESCE(?,target_date), urgency=COALESCE(?,urgency) WHERE id=?').run(projectName, data.customer, data.contact, data.owner, data.note, newRoot, data.plannedStart ?? null, data.targetDate ?? null, data.urgency ?? null, data.id)
           this.endMoves('rename-project', previous.id, newRoot)
         })
       } catch (error) {
@@ -790,7 +798,7 @@ export class WorkPackService {
             this.db.prepare('UPDATE output_versions SET path=? WHERE id=?').run(path.relative(root, inside(newDir, path.relative(oldDir, current))), version.id)
           }
         }
-        this.db.prepare('UPDATE events SET name=?, date=?, owner=?, deadline=COALESCE(?,deadline) WHERE id=?').run(data.name, data.date, data.owner, data.deadline ?? null, data.id)
+        this.db.prepare('UPDATE events SET name=?, date=?, owner=?, deadline=COALESCE(?,deadline), urgency=COALESCE(?,urgency) WHERE id=?').run(data.name, data.date, data.owner, data.deadline ?? null, data.urgency ?? null, data.id)
         if (templates.length) {
           this.addEventTemplateItems(data.id, templates)
           this.db.prepare("UPDATE events SET template_id=? WHERE id=? AND template_id=''").run(templates[0].id, data.id)
@@ -1324,7 +1332,7 @@ export class WorkPackService {
     const templates = data.templateIds.map(templateId => this.get('templates', templateId))
     const eventId = randomUUID()
     this.atomic(() => {
-      this.db.prepare('INSERT INTO events (id,project_id,template_id,type,name,date,owner,deadline) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(eventId, data.projectId, data.templateIds[0] ?? '', '事项', data.name, data.date ?? '', data.owner ?? '', data.deadline ?? '')
+      this.db.prepare('INSERT INTO events (id,project_id,template_id,type,name,date,owner,deadline,urgency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(eventId, data.projectId, data.templateIds[0] ?? '', '事项', data.name, data.date ?? '', data.owner ?? '', data.deadline ?? '', data.urgency ?? 'inherit')
       this.addEventTemplateItems(eventId, templates)
     })
     return eventId

@@ -47,10 +47,10 @@ describe('calendar dates', () => {
     try {
       const id = service.saveProject({ name: '旧项目', customer: '客户', contact: '', owner: '负责人', note: '' })
       service.createLibraryEvent({ projectId: id, name: '旧事项', date: '2025-12-31' })
-      service.db.exec('ALTER TABLE projects DROP COLUMN planned_start; ALTER TABLE projects DROP COLUMN target_date; ALTER TABLE events DROP COLUMN deadline; PRAGMA user_version=3;')
+      service.db.exec('ALTER TABLE projects DROP COLUMN urgency; ALTER TABLE events DROP COLUMN urgency; ALTER TABLE projects DROP COLUMN planned_start; ALTER TABLE projects DROP COLUMN target_date; ALTER TABLE events DROP COLUMN deadline; PRAGMA user_version=3;')
       service.close()
       service = open()
-      expect(service.db.pragma('user_version', { simple: true })).toBe(4)
+      expect(service.db.pragma('user_version', { simple: true })).toBe(5)
       expect(service.snapshot().projects[0]).toMatchObject({ plannedStart: '', targetDate: '' })
       expect(service.snapshot().projects[0].events[0]).toMatchObject({ date: '2025-12-31', deadline: '' })
     } finally { service.close(); fs.rmSync(root, { recursive: true, force: true }) }

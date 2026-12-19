@@ -63,7 +63,7 @@ test('calendar fields survive editing and restart in the desktop app', async ({}
     const sort = page.getByLabel('项目排序')
     await sort.focus()
     await sort.selectOption({ label: '按目标日期排序' })
-    await expect(sort).toHaveValue('true')
+    await expect(sort).toHaveValue('date')
     await sort.focus()
     await expect(sort).toBeFocused()
     await page.keyboard.press('Tab')

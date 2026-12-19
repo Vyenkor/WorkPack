@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { BusinessEvent, Project } from '../src/shared/model'
-import { filterCalendarIndex, filterCalendarKinds, calendarWeek, calendarWeeks, indexCalendar, offsetDay, offsetMonth } from '../src/renderer/src/calendar'
+import { calendarMonthAgenda, filterCalendarKinds, filterCalendarIndex, calendarWeek, calendarWeeks, indexCalendar, offsetDay, offsetMonth } from '../src/renderer/src/calendar'
 
 const matter = (id: string, date: string, deadline = '', complete = false): BusinessEvent => ({
   id, projectId: 'p1', templateId: '', templateIds: [], name: '交付核对', date, deadline, owner: '',
@@ -82,4 +82,19 @@ it('日期类型筛选保留双标签并按日期去重，组合搜索与未完�
   const pending = indexCalendar([p], '2026-12-01', '', true)
   expect(filterCalendarKinds(pending, 'deadline').dates).toEqual(deadlines.dates)
   expect(base.days.get('')?.map(row => row.id)).toEqual(['free'])
+})
+
+it('月列表仅列本月有安排日期，保留总数并限制每组摘要', () => {
+  const events = Array.from({ length: 1000 }, (_, i) => matter('e' + i, '2026-12-31', '2027-01-01'))
+  const p = { ...project(events), plannedStart: '2026-12-01', targetDate: '2027-01-01' }
+  const index = indexCalendar([p], '2026-12-20', '', false)
+  const december = calendarMonthAgenda(index, '2026-12')
+  expect(december.map(group => group.day)).toEqual(['2026-12-01', '2026-12-31'])
+  expect(december[1].count).toBe(1000)
+  expect(december[1].preview).toHaveLength(3)
+  const january = calendarMonthAgenda(index, '2027-01')
+  expect(january).toHaveLength(1)
+  expect(january[0].count).toBe(1001)
+  expect(calendarMonthAgenda(filterCalendarKinds(index, 'start'), '2027-01')).toEqual([])
+  expect(calendarMonthAgenda(filterCalendarIndex(index, '不存在'), '2026-12')).toEqual([])
 })

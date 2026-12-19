@@ -1,0 +1,108 @@
+import { _electron, expect, test } from '@playwright/test'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+test('月列表浏览、筛选、键盘和密集日期清单', async ({}, info) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-month-list-'))
+  const projects = path.join(root, 'projects')
+  fs.mkdirSync(projects)
+  const app = await _electron.launch({ executablePath: require('electron'), args: ['.'],
+    env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') } })
+  try {
+    const page = await app.firstWindow()
+    await app.evaluate(({ dialog }, folder) => {
+      Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: false, filePaths: [folder] }) })
+    }, projects)
+    await page.getByRole('button', { name: '我的工作空间' }).click()
+    await page.getByRole('button', { name: '设置', exact: true }).click()
+    await page.locator('.storage-row').first().getByRole('button', { name: '更改位置' }).click()
+    await expect(page.locator('.storage-row').first()).toContainText(projects)
+    await page.keyboard.press('Escape')
+    const dates = await page.evaluate(async () => {
+      const api = window.workpack
+      const now = new Date()
+      const key = (monthOffset: number, day: number) => {
+        const d = new Date(now.getFullYear(), now.getMonth() + monthOffset, day, 12)
+        return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-')
+      }
+      const first = key(0, 1), second = key(0, 2), next = key(1, 1)
+      const projectId = await api.saveProject({ name: '设备项目', customer: '客户', owner: '李工', contact: '', note: '', plannedStart: first, targetDate: next })
+      const ids: string[] = []
+      for (let i = 0; i < 25; i++) ids.push(await api.createLibraryEvent({ projectId, name: '验收事项 ' + i, date: first, deadline: first, owner: '王工' }))
+      await api.saveItem({ eventId: ids[0], name: '验收文件', note: '' })
+      for (let i = 0; i < 14; i++) await api.saveItem({ eventId: ids[0], name: '附件清单 ' + i, note: '' })
+      const event = (await api.snapshot()).projects.find(p => p.id === projectId)!.events.find(e => e.id === ids[0])!
+      await api.saveDocumentTask({ itemId: event.items[0].id, name: '客户签字' })
+      await api.createLibraryEvent({ projectId, name: '验收第二天', date: second })
+      await api.createLibraryEvent({ projectId, name: '验收资料核对', date: key(0, 12) })
+      await api.createLibraryEvent({ projectId, name: '验收现场复核', date: key(0, 18) })
+      await api.createLibraryEvent({ projectId, name: '验收下月', deadline: next })
+      await api.createLibraryEvent({ projectId, name: '验收未排期' })
+      return { first, second, next, projectId, firstId: ids[0] }
+    })
+    await page.reload()
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '日历' }).click()
+    await page.getByRole('button', { name: '列表视图' }).click()
+    const list = page.locator('.calendar-month-list')
+    const day = (date: string) => list.locator(`[data-date="${date}"]`)
+    const agenda = page.getByRole('complementary', { name: '日历清单' })
+    await expect(list.locator('.calendar-list-day')).toHaveCount(4)
+    await expect(day(dates.first)).toContainText('26 项')
+    await expect(day(dates.first).locator('.calendar-list-item')).toHaveCount(3)
+    await expect(day(dates.first)).toContainText('另有 23 项')
+    await day(dates.first).focus()
+    await page.keyboard.press('ArrowDown')
+    await expect(day(dates.second)).toBeFocused()
+    await expect(agenda).toContainText('验收第二天')
+    await page.keyboard.press('Home')
+    await expect(day(dates.first)).toBeFocused()
+    await expect(agenda.locator('.calendar-entry')).toHaveCount(20)
+    const busyEntry = agenda.locator(`[data-event-id="${dates.firstId}"]`)
+    await expect(busyEntry.locator('.calendar-file-name')).toHaveCount(12)
+    await busyEntry.getByRole('button', { name: '显示更多文件项' }).click()
+    await expect(busyEntry.locator('.calendar-file-name')).toHaveCount(15)
+    await agenda.getByRole('button', { name: /显示更多/ }).click()
+    await expect(agenda.locator('.calendar-entry')).toHaveCount(26)
+    await expect(agenda.locator('.calendar-entry-open').nth(20)).toBeFocused()
+    await day(dates.first).focus()
+    await page.keyboard.press('PageDown')
+    await expect(day(dates.next)).toBeFocused()
+    await page.keyboard.press('PageUp')
+    await expect(day(dates.first)).toBeFocused()
+    const search = page.getByRole('searchbox', { name: '搜索日历' })
+    const kind = page.getByRole('combobox', { name: '日期类型' })
+    await search.fill('验收')
+    await kind.selectOption('deadline')
+    await expect(list.locator('.calendar-list-day')).toHaveCount(1)
+    await page.getByLabel('日历项目').selectOption(dates.projectId)
+    await page.getByLabel('只看未完成').check()
+    await kind.selectOption('all')
+    await day(dates.first).click()
+    for (const [width, height] of [[1050, 700], [1280, 800], [1600, 1000]]) {
+      await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size[0], size[1]), [width, height])
+      await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
+      expect(await page.locator('.calendar-page').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await page.mouse.move(1, 1)
+      await page.screenshot({ path: info.outputPath('month-list-' + width + '.png'), scale: 'css' })
+    }
+    await agenda.getByRole('button', { name: /未排期/ }).click()
+    await expect(agenda).toContainText('验收未排期')
+    await expect(kind).toHaveValue('all')
+    await day(dates.second).click()
+    await expect(agenda).toContainText('验收第二天')
+    await search.fill('不存在的内容')
+    await expect(list.getByText('本月没有匹配的安排')).toBeVisible()
+    await page.getByRole('button', { name: '清除搜索' }).click()
+    await page.getByRole('button', { name: '月视图' }).click()
+    await page.getByRole('button', { name: '周视图' }).click()
+    await page.getByRole('button', { name: '列表视图' }).click()
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '工作台' }).click()
+    await page.keyboard.press('Alt+ArrowLeft')
+    await expect(page.getByRole('button', { name: '列表视图' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(day(dates.second)).toHaveAttribute('aria-pressed', 'true')
+  } finally {
+    await app.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

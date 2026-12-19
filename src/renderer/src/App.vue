@@ -210,6 +210,7 @@ const outputLibraryRows = computed<OutputLibraryRow[]>(() => {
       customer: project.customer,
       eventId: event.id,
       eventName: event.name,
+      updatedAt: output.updatedAt,
       currentVersion: output.currentVersion,
       currentVersionLabel: current?.label ?? '',
       files: output.versions.filter(version => version.status === 'confirmed').reverse().map(version => ({

@@ -7,6 +7,8 @@ import UiIcon from './UiIcon.vue'
 import {
   defaultOutputLibraryFilters,
   filterOutputLibrary,
+  formatOutputUpdatedAt,
+  outputDateRangeError,
   groupOutputLibrary,
   type OutputGroupBy,
   outputEventOptions,
@@ -43,6 +45,19 @@ function filterControl(key: keyof OutputLibraryFilters) {
   })
 }
 
+const updatedFrom = filterControl('updatedFrom')
+const updatedTo = filterControl('updatedTo')
+const dateError = computed(() => outputDateRangeError(filters.value))
+const dateFilterActive = computed(() => Boolean(updatedFrom.value || updatedTo.value))
+const formattedTimes = computed(() => new Map(props.rows.map(row => [row.id, formatOutputUpdatedAt(row.updatedAt)])))
+const advancedFilters = ref<HTMLDetailsElement | null>(null)
+watch([dateError, advancedFilters], ([error, details]) => {
+  if (error && details) details.open = true
+}, { immediate: true, flush: 'post' })
+function keepDateErrorVisible(event: Event) {
+  const details = event.currentTarget as HTMLDetailsElement
+  if (dateError.value && !details.open) details.open = true
+}
 const keyword = filterControl('keyword')
 const selectedProject = filterControl('projectId')
 const selectedCustomer = filterControl('customer')
@@ -79,6 +94,15 @@ function clearFilters() {
     <button v-if="filtersActive" type="button" class="link" @click="clearFilters">清除筛选</button>
   </div>
 
+  <details ref="advancedFilters" class="output-advanced-filters" @toggle="keepDateErrorVisible">
+    <summary @click="dateError && advancedFilters?.open && $event.preventDefault()">更多筛选 <span v-if="dateFilterActive" class="tag">日期筛选</span></summary>
+    <div class="output-date-filters">
+      <label>更新开始日期<input v-model="updatedFrom" type="date" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined"></label>
+      <label>更新结束日期<input v-model="updatedTo" type="date" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined"></label>
+      <p v-if="dateError" id="output-date-error" role="alert" class="file-warning">{{ dateError }}</p>
+    </div>
+  </details>
+
   <div class="output-group-tools" role="group" aria-label="产出分组">
     <span>分组</span>
     <div v-slide-indicator class="segmented">
@@ -87,10 +111,10 @@ function clearFilters() {
   </div>
   <div v-if="visibleRows.length" ref="outputTable" class="table-wrap">
     <table class="library-table output-library-table" aria-label="产出文件列表">
-      <thead><tr><th scope="col">产出名称</th><th scope="col">项目</th><th scope="col">客户</th><th scope="col">事项</th><th scope="col">当前版本</th><th scope="col">操作</th></tr></thead>
+      <thead><tr><th scope="col">产出名称</th><th scope="col">项目</th><th scope="col">客户</th><th scope="col">事项</th><th scope="col">当前版本</th><th scope="col">更新时间</th><th scope="col">操作</th></tr></thead>
       <tbody v-for="group in groups" :key="group.key">
         <tr v-if="groupBy !== 'none'">
-          <th colspan="6" scope="rowgroup">
+          <th colspan="7" scope="rowgroup">
             <div class="output-library-group"><span>{{ group.label }}</span><span class="pending-group-count">{{ group.rows.length }} 份</span></div>
           </th>
         </tr>
@@ -109,6 +133,7 @@ function clearFilters() {
           <td>{{ row.customer || '—' }}</td>
           <td>{{ row.eventName }}</td>
           <td><span class="tag" :class="outputLibraryActionState(row).canEdit ? 'green' : 'orange'">{{ formatOutputVersion(row.currentVersion, row.currentVersionLabel) }}</span></td>
+          <td><time v-if="formattedTimes.get(row.id) !== '—'" :datetime="row.updatedAt">{{ formattedTimes.get(row.id) }}</time><span v-else>—</span></td>
           <td>
             <div class="inline-actions">
               <button type="button" class="button secondary small" title="打开只读副本" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)">只读打开</button>

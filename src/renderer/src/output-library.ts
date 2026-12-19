@@ -1,3 +1,4 @@
+import { localDateInput } from '../../shared/model'
 import type { OutputVersion, Project, ProjectOutput } from '../../shared/model'
 
 export function canDeleteOutputVersion(output: ProjectOutput, version: OutputVersion | undefined) {
@@ -20,6 +21,7 @@ export interface OutputLibraryRow {
   customer: string
   eventId: string
   eventName: string
+  updatedAt?: string
   currentVersion: number
   currentVersionLabel?: string
   files?: readonly OutputFileName[]
@@ -48,13 +50,15 @@ export function outputLibraryActionState(row: OutputLibraryRow) {
 
 export interface OutputLibraryFilters {
   keyword?: string
+  updatedFrom?: string
+  updatedTo?: string
   projectId: string
   customer: string
   eventId: string
 }
 
 export function defaultOutputLibraryFilters(): OutputLibraryFilters {
-  return { keyword: '', projectId: '', customer: '', eventId: '' }
+  return { keyword: '', projectId: '', customer: '', eventId: '', updatedFrom: '', updatedTo: '' }
 }
 
 type OutputScope = Pick<OutputLibraryFilters, 'projectId' | 'customer'>
@@ -72,10 +76,33 @@ export function outputEventOptions(projects: readonly Project[], scope: OutputSc
     })))
 }
 
+export function outputDateRangeError(filters: OutputLibraryFilters) {
+  return filters.updatedFrom && filters.updatedTo && filters.updatedFrom > filters.updatedTo
+    ? '开始日期不能晚于结束日期。' : ''
+}
+
+export function outputLocalDay(timestamp?: string) {
+  if (!timestamp) return ''
+  const date = new Date(timestamp)
+  return Number.isNaN(date.getTime()) ? '' : localDateInput(date)
+}
+
+export function formatOutputUpdatedAt(timestamp?: string) {
+  if (!timestamp) return '—'
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) return '—'
+  return `${localDateInput(date)} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+}
+
 export function filterOutputLibrary(rows: readonly OutputLibraryRow[], filters: OutputLibraryFilters): OutputLibraryRow[] {
+  if (outputDateRangeError(filters)) return []
   const keyword = filters.keyword?.trim().toLowerCase()
   const result: OutputLibraryRow[] = []
   for (const row of rows) {
+    if (filters.updatedFrom || filters.updatedTo) {
+      const day = outputLocalDay(row.updatedAt)
+      if (!day || (filters.updatedFrom && day < filters.updatedFrom) || (filters.updatedTo && day > filters.updatedTo)) continue
+    }
     if (!matchesScope(row, filters) || (filters.eventId && row.eventId !== filters.eventId)) continue
     if (!keyword || [row.name, row.projectName, row.customer, row.eventName].some(value => value.toLowerCase().includes(keyword))) {
       result.push(row)

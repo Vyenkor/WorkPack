@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { listRetainedCopies, retainedCopyFolder } from '../src/main/retained-copies'
 import { WorkPackService } from '../src/main/service'
-import { defaultOutputLibraryFilters, filterOutputLibrary, groupOutputLibrary, outputEventOptions, outputLibraryActionState, type OutputLibraryRow } from '../src/renderer/src/output-library'
+import { defaultOutputLibraryFilters, filterOutputLibrary, groupOutputLibrary, formatOutputUpdatedAt, outputLocalDay, outputDateRangeError, outputEventOptions, outputLibraryActionState, type OutputLibraryRow } from '../src/renderer/src/output-library'
 import { recentActivity, summarizePending } from '../src/renderer/src/workbench'
 import { gaps, progress, type Project } from '../src/shared/model'
 
@@ -367,5 +367,27 @@ describe('保留稿件', () => {
       expect(() => retainedCopyFolder(project, activeIds, id + '/深层/子目录/~$锁.docx')).toThrow()
       expect(() => retainedCopyFolder(project, activeIds, id + '/深层/子目录/链接.docx')).toThrow()
     } finally { fs.rmSync(root, { recursive: true, force: true }) }
+  })
+})
+
+describe('产出更新时间', () => {
+  it('按本地自然日含首尾筛选并与搜索、分组组合', () => {
+    const at = (day: number, hour: number, minute: number) => new Date(2026, 11, day, hour, minute).toISOString()
+    const timed = [
+      { ...rows[0], updatedAt: at(18, 23, 59) },
+      { ...rows[1], updatedAt: at(19, 0, 0) },
+      { ...rows[2], updatedAt: at(20, 23, 59) },
+      { ...rows[3], updatedAt: at(21, 0, 0) }
+    ]
+    const filters = { ...defaultOutputLibraryFilters(), updatedFrom: '2026-12-19', updatedTo: '2026-12-20' }
+    expect(filterOutputLibrary(timed, filters).map(row => row.id)).toEqual(['乙', '丙'])
+    expect(filterOutputLibrary(timed, { ...filters, updatedFrom: '', updatedTo: '2026-12-18' }).map(row => row.id)).toEqual(['甲'])
+    expect(filterOutputLibrary(timed, { ...filters, updatedTo: '', keyword: '丙' }).map(row => row.id)).toEqual(['丙'])
+    expect(groupOutputLibrary(filterOutputLibrary(timed, filters), 'project').flatMap(group => group.rows)).toHaveLength(2)
+    expect(outputLocalDay(at(19, 0, 0))).toBe('2026-12-19')
+    expect(formatOutputUpdatedAt(at(19, 9, 5))).toBe('2026-12-19 09:05')
+    expect(formatOutputUpdatedAt('invalid')).toBe('—')
+    expect(outputDateRangeError({ ...filters, updatedFrom: '2026-12-21' })).toBe('开始日期不能晚于结束日期。')
+    expect(filterOutputLibrary(timed, { ...filters, updatedFrom: '2026-12-21' })).toEqual([])
   })
 })

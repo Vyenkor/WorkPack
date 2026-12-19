@@ -4,8 +4,8 @@ export interface LibraryCategory { id: string; name: string }
 export interface DocumentTask { completedAt?: string; id: string; itemId: string; name: string; done: boolean; position: number }
 export interface Attachment extends Asset { itemId: string; createdAt: string }
 export interface Item { id: string; eventId: string; name: string; note: string; attachments: Attachment[]; tasks: DocumentTask[]; templateId: string | null }
-export interface BusinessEvent { createdAt?: string; id: string; projectId: string; templateId: string; templateIds: string[]; name: string; date: string; owner: string; items: Item[] }
-export interface Project { createdAt?: string; id: string; name: string; customer: string; contact: string; owner: string; note: string; folder: string; folderExists: boolean; events: BusinessEvent[] }
+export interface BusinessEvent { deadline?: string; createdAt?: string; id: string; projectId: string; templateId: string; templateIds: string[]; name: string; date: string; owner: string; items: Item[] }
+export interface Project { plannedStart?: string; targetDate?: string; createdAt?: string; id: string; name: string; customer: string; contact: string; owner: string; note: string; folder: string; folderExists: boolean; events: BusinessEvent[] }
 export type EditorKind = 'system' | 'word' | 'wps' | 'onlyoffice' | 'libreoffice' | 'custom'
 export interface DetectedEditor { id: string; kind: EditorKind; name: string; executablePath: string | null; available: boolean; source: 'system' | 'registry' | 'path' | 'custom' }
 export interface EditorPreference { preferredEditorId: string; customEditorPath: string }
@@ -56,9 +56,9 @@ export interface CommitEditSessionInput { sessionId: string; selectedFile?: stri
 export interface Snapshot { projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState; editSessions: EditSession[]; outputs: ProjectOutput[] }
 export interface StorageLocations { project: string; template: string; workspace: string }
 export interface StorageChangeResult { locations: StorageLocations; unavailable: (keyof StorageLocations)[]; warning?: string }
-export interface ProjectInput { id?: string; name: string; customer: string; contact: string; owner: string; note: string }
-export interface EventInput { projectId: string; templateIds?: string[]; name: string; date?: string; owner?: string }
-export interface EventUpdateInput { id: string; projectId: string; name: string; date: string; owner: string; addTemplateIds?: string[] }
+export interface ProjectInput { plannedStart?: string; targetDate?: string; id?: string; name: string; customer: string; contact: string; owner: string; note: string }
+export interface EventInput { deadline?: string; projectId: string; templateIds?: string[]; name: string; date?: string; owner?: string }
+export interface EventUpdateInput { deadline?: string; id: string; projectId: string; name: string; date: string; owner: string; addTemplateIds?: string[] }
 export interface ItemInput { id?: string; eventId: string; name: string; note: string }
 export interface WorkPackAPI {
   snapshot(): Promise<Snapshot>
@@ -240,4 +240,15 @@ export function isWordDocumentName(fileName: string) {
 }
 export function isSupportedDocumentName(fileName: string) {
   return /\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z|rtf|odt|wps)$/i.test(fileName.trim())
+}
+
+export function eventOverdue(event: BusinessEvent, today = localDateInput()) {
+  return Boolean(event.deadline && event.deadline < today && event.items.some(item => gaps(item).length > 0))
+}
+export function compareDates(a?: string, b?: string) {
+  return a && b ? a.localeCompare(b) : a ? -1 : b ? 1 : 0
+}
+
+export function projectOverdue(project: Project, today = localDateInput()) {
+  return Boolean(project.targetDate && project.targetDate < today && project.events.some(event => event.items.some(item => gaps(item).length > 0)))
 }

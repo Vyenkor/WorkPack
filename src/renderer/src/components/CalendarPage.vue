@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project, type Item, type DocumentTask } from '../../../shared/model'
-import { calendarFileRows, calendarKinds, calendarLabel, calendarSearchDetails, calendarWeek, calendarWeeks, filterCalendarIndex, filterCalendarKinds, indexCalendar, offsetDay, offsetMonth, weekdays,
+import { calendarFileRows, calendarMonthAgenda, calendarKinds, calendarLabel, calendarSearchDetails, calendarWeek, calendarWeeks, filterCalendarIndex, filterCalendarKinds, indexCalendar, offsetDay, offsetMonth, weekdays,
   type CalendarEntry, type CalendarKindFilter, type CalendarView } from '../calendar'
 import { vFadeOnChange, vSlideIndicator } from '../motion'
 import UiIcon from './UiIcon.vue'
@@ -24,6 +24,7 @@ const month = computed(() => selected.value.slice(0, 7))
 const yearMonth = computed(() => `${Number(month.value.slice(0, 4))}年${Number(month.value.slice(5))}月`)
 const weeks = computed(() => calendarWeeks(month.value))
 const weekly = computed(() => view.value.mode === 'week')
+const listMode = computed(() => view.value.mode === 'list')
 const week = computed(() => calendarWeek(selected.value))
 const shiftPeriod = (day: string, delta: number) => weekly.value ? offsetDay(day, delta * 7) : offsetMonth(day, delta)
 const previousPeriod = computed(() => shiftPeriod(selected.value, -1))
@@ -37,16 +38,24 @@ const index = computed(() => filterCalendarKinds(searchedIndex.value, view.value
 const undatedCount = computed(() => searchedIndex.value.days.get('')?.length ?? 0)
 const matchCount = computed(() => index.value.dates.length + (index.value.days.get('')?.length ?? 0))
 const onDay = (date: string) => index.value.days.get(date) ?? []
+const monthAgenda = computed(() => calendarMonthAgenda(index.value, month.value))
+const listFocusDay = computed(() => monthAgenda.value.find(group => group.day === selected.value)?.day ?? monthAgenda.value[0]?.day)
+const expansionScope = computed(() => JSON.stringify([selected.value, view.value.undated, view.value.query, projectId.value, onlyPending.value, view.value.kind]))
+const expansion = computed(() => view.value.expansion?.scope === expansionScope.value ? view.value.expansion :
+  { scope: expansionScope.value, agendaLimit: 20, fileLimits: {} as Record<string, number> })
+const agendaLimit = computed(() => expansion.value.agendaLimit)
+const fileLimit = (id: string) => expansion.value.fileLimits[id] ?? 12
 const summaryKind = (entry: CalendarEntry) => view.value.kind === 'all' ? entry.kinds[0] : view.value.kind
 const agendaTitle = computed(() => view.value.undated ? '未排期事项' : calendarLabel(selected.value))
 const entries = computed(() => onDay(view.value.undated ? '' : selected.value))
+const renderedEntries = computed(() => listMode.value ? entries.value.slice(0, agendaLimit.value) : entries.value)
 const previous = computed(() => index.value.dates.filter(date => date < selected.value).at(-1))
 const next = computed(() => index.value.dates.find(date => date > selected.value))
 const agendaKey = computed(() => [agendaTitle.value, projectId.value, onlyPending.value, view.value.kind].join('|'))
-const fileRows = computed(()=> new Map(entries.value.map(entry => [entry.id, calendarFileRows(entry, view.value.query)])))
+const fileRows = computed(()=> new Map(renderedEntries.value.map(entry => [entry.id, calendarFileRows(entry, view.value.query)])))
 const duplicateItemIds = computed(() => {
   const duplicates = new Set<string>()
-  for (const entry of entries.value) {
+  for (const entry of renderedEntries.value) {
     const seen = new Map<string, string>()
     for (const item of entry.event?.items ?? []) {
       const previous = seen.get(item.name)
@@ -66,6 +75,56 @@ watch([agendaKey, () => view.value.query], () => {
   if (agenda.value) agenda.value.scrollTop = 0
 }, { flush: 'post' })
 
+watch([month, () => view.value.query, projectId, onlyPending, () => view.value.kind], () => {
+  if (listMode.value && grid.value) grid.value.scrollTop = 0
+}, { flush: 'post' })
+watch([selected, listMode], () => {
+  if (!listMode.value) return
+  const list = grid.value
+  const row = list?.querySelector<HTMLElement>(`[data-date="${selected.value}"]`)
+  if (!list || !row) return
+  const bounds = list.getBoundingClientRect(), box = row.getBoundingClientRect()
+  if (box.top < bounds.top) list.scrollTop += box.top - bounds.top
+  else if (box.bottom > bounds.bottom) list.scrollTop += box.bottom - bounds.bottom
+}, { flush: 'post' })
+function navigateList(event: KeyboardEvent, day: string) {
+  if (event.altKey || event.ctrlKey || event.metaKey) return
+  const days = monthAgenda.value.map(group => group.day)
+  const position = days.indexOf(day)
+  let target = ''
+  if (event.key === 'ArrowDown') target = days[Math.min(position + 1, days.length - 1)]
+  else if (event.key === 'ArrowUp') target = days[Math.max(position - 1, 0)]
+  else if (event.key === 'Home') target = days[0]
+  else if (event.key === 'End') target = days.at(-1) ?? ''
+  else if (event.key === 'PageUp' || event.key === 'PageDown') {
+    const shifted = event.shiftKey ? offsetMonth(day, event.key === 'PageUp' ? -12 : 12) : offsetMonth(day, event.key === 'PageUp' ? -1 : 1)
+    if (shifted) target = index.value.dates.find(date => date.startsWith(shifted.slice(0, 7) + '-')) ?? shifted
+  } else return
+  event.preventDefault()
+  if (target) {
+    chooseDay(target, true)
+    if (!index.value.dates.some(date => date.startsWith(target.slice(0, 7) + '-'))) {
+      void nextTick(() => document.querySelector<HTMLElement>('.calendar-month')?.focus())
+    }
+  }
+}
+function visibleFiles(entry: CalendarEntry) {
+  const rows = fileRows.value.get(entry.id) ?? []
+  return listMode.value ? rows.slice(0, fileLimit(entry.id)) : rows
+}
+async function moreFiles(entry: CalendarEntry) {
+  const previous = fileLimit(entry.id)
+  update({ expansion: { ...expansion.value, fileLimits: { ...expansion.value.fileLimits, [entry.id]: previous + 12 } } })
+  await nextTick()
+  const row = agenda.value?.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(entry.id)}"]`)
+  row?.querySelectorAll<HTMLElement>('.calendar-file-name')[previous]?.focus()
+}
+async function moreAgenda() {
+  const first = agendaLimit.value
+  update({ expansion: { ...expansion.value, agendaLimit: first + 20 } })
+  await nextTick()
+  agenda.value?.querySelectorAll<HTMLElement>('.calendar-entry-open')[first]?.focus()
+}
 function changeKind(kind: CalendarKindFilter) {
   update({ kind, undated: kind === 'all' ? view.value.undated : false })
 }
@@ -169,8 +228,9 @@ function shortDate(day: string) {
         <button type="button" class="icon-button" :aria-label="weekly ? '下一周' : '下个月'" :disabled="!nextPeriod" @click="chooseDay(nextPeriod)"><UiIcon name="forward" /></button>
         <button type="button" class="button secondary calendar-today" @click="update({ day: '', undated: false, selectedForScheduling: today })">今天</button>
         <div class="segmented calendar-mode" v-slide-indicator role="group" aria-label="日历视图">
-          <button type="button" aria-label="月视图" :aria-pressed="!weekly" :class="{ active: !weekly }" @click="update({ mode: 'month' })">月</button>
+          <button type="button" aria-label="月视图" :aria-pressed="view.mode === 'month'" :class="{ active: view.mode === 'month' }" @click="update({ mode: 'month' })">月</button>
           <button type="button" aria-label="周视图" :aria-pressed="weekly" :class="{ active: weekly }" @click="update({ mode: 'week' })">周</button>
+          <button type="button" aria-label="列表视图" :aria-pressed="listMode" :class="{ active: listMode }" @click="update({ mode: 'list' })">列表</button>
         </div>
       </div>
       <div class="calendar-filters">
@@ -206,7 +266,38 @@ function shortDate(day: string) {
     </div>
     <div class="calendar-body">
       <div class="calendar-month-panel">
-        <div v-if="weekly" ref="grid" class="calendar-week-list" role="group" aria-label="本周安排" v-fade-on-change="week[0]">
+        <div v-if="listMode" ref="grid" class="calendar-month-list" role="group" :aria-label="yearMonth + '安排列表'">
+          <button v-for="group in monthAgenda" :key="group.day" type="button" class="calendar-list-day"
+            :data-date="group.day" :class="{ selected: group.day === selected && !view.undated }"
+            :aria-pressed="group.day === selected && !view.undated" :aria-current="group.day === today ? 'date' : undefined"
+            :tabindex="group.day === listFocusDay ? 0 : -1"
+            @keydown="navigateList($event, group.day)" @click="chooseDay(group.day)">
+            <span class="calendar-list-date"><strong>{{ Number(group.day.slice(5, 7)) }}月{{ Number(group.day.slice(-2)) }}日</strong>
+              <small>{{ group.day === today ? '今天' : '周' + weekdays[(new Date(group.day + 'T12:00:00').getDay() + 6) % 7] }}</small></span>
+            <span class="calendar-list-preview">
+              <span v-for="entry in group.preview" :key="entry.id" class="calendar-list-item">
+                <span class="calendar-kind" :class="[summaryKind(entry), { overdue: entry.overdue, done: entry.complete }]">
+                  {{ entry.complete ? '已完成' : entry.overdue ? '已逾期' : calendarKinds[summaryKind(entry)] }}
+                </span>
+                <span class="calendar-list-name">{{ entry.name }}<small v-if="entry.event"> · {{ entry.project.name }}</small></span>
+                <small v-if="entry.files.length" class="calendar-list-gap" :title="entry.files[0].name + ' · ' + entry.files[0].gaps.join('、')">
+                  {{ entry.files[0].name }} · {{ entry.files[0].gaps.slice(0, 2).join('、') }}{{ entry.files.length > 1 ? ' 等 ' + entry.files.length + ' 份' : '' }}
+                </small>
+                <small v-else-if="entry.event && !entry.event.items.length" class="calendar-list-gap">尚未添加文件项</small>
+              </span>
+              <small v-if="group.count > group.preview.length" class="calendar-list-rest">另有 {{ group.count - group.preview.length }} 项</small>
+            </span>
+            <span class="calendar-list-count">{{ group.count }} 项</span>
+          </button>
+          <div v-if="!monthAgenda.length" class="calendar-empty">
+            <p>{{ searching ? '本月没有匹配的安排' : '本月暂无此类型的安排' }}</p>
+            <button v-if="searching" type="button" class="link" @click="clearSearch">清除搜索</button>
+            <button v-if="view.kind !== 'all'" type="button" class="link" @click="changeKind('all')">查看全部日期类型</button>
+            <button v-if="onlyPending" type="button" class="link" @click="update({ onlyPending: false })">显示已完成</button>
+            <button v-if="projectId" type="button" class="link" @click="update({ projectId: '' })">查看全部项目</button>
+          </div>
+        </div>
+        <div v-else-if="weekly" ref="grid" class="calendar-week-list" role="group" aria-label="本周安排" v-fade-on-change="week[0]">
           <div v-for="(day, column) in week" :key="column" class="calendar-week-slot">
             <button v-if="day" type="button" class="calendar-day calendar-week-button" :data-date="day" :title="dayTitle(day)"
               :class="{ selected: day === selected }" :aria-pressed="day === selected"
@@ -265,7 +356,7 @@ function shortDate(day: string) {
           <h2>{{ agendaTitle }}</h2><span>{{ entries.length }} 项</span>
         </div>
         <div ref="agenda" class="calendar-agenda-list" v-fade-on-change="agendaKey" tabindex="-1">
-          <div v-for="entry in entries" :key="entry.id" class="calendar-entry" :data-event-id="entry.event?.id">
+          <div v-for="entry in renderedEntries" :key="entry.id" class="calendar-entry" :data-event-id="entry.event?.id" :data-entry-id="entry.id">
             <button type="button" class="calendar-entry-open" @click="open(entry)">
               <span v-if="entry.event" class="calendar-project"><UiIcon name="cube" />{{ entry.project.name }}{{ entry.event.owner ? ' · ' + entry.event.owner : '' }}</span>
               <strong>{{ entry.name }}</strong>
@@ -281,7 +372,7 @@ function shortDate(day: string) {
               :aria-label="`安排日期：${entry.name}`" @click="emit('schedule', entry.project, entry.event, view.selectedForScheduling === selected ? selected : '')">
               <UiIcon name="event" />安排日期
             </button>
-            <template v-for="row in fileRows.get(entry.id) ?? []" :key="row.item.id">
+            <template v-for="row in visibleFiles(entry)" :key="row.item.id">
               <p v-if="row.section" class="calendar-file-section">{{ row.section === 'matched' ? '匹配文件项' : '其他文件项' }}</p>
               <div class="calendar-file-tasks" role="group" :aria-label="row.item.name">
                 <button type="button" class="calendar-file-name" :aria-label="`定位文件项 ${row.index + 1}：${row.item.name}`"
@@ -297,8 +388,11 @@ function shortDate(day: string) {
                 <small v-if="row.item.attachments.some(file => !file.exists)" class="calendar-file-warning">附件失效</small>
               </div>
             </template>
+            <button v-if="listMode && (fileRows.get(entry.id)?.length ?? 0) > fileLimit(entry.id)" type="button"
+              class="button secondary small calendar-more" @click="moreFiles(entry)">显示更多文件项</button>
             <small v-if="entry.event && !entry.event.items.length" class="calendar-no-files">尚未添加文件项</small>
           </div>
+          <button v-if="renderedEntries.length < entries.length" type="button" class="button secondary small calendar-more" @click="moreAgenda">显示更多（剩余 {{ entries.length - renderedEntries.length }} 项）</button>
           <p v-if="!entries.length" class="calendar-empty">{{ searching ? '当前范围没有匹配的安排' : view.undated ? '暂无未排期事项' : '当天暂无安排' }}</p>
         </div>
         <div v-if="(!view.undated || searching) && (previous || next)" class="calendar-adjacent">

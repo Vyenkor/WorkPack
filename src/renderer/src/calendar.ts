@@ -1,7 +1,7 @@
 import { eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type Item, type Project } from '../../shared/model'
 
 export interface CalendarView {
-  mode: 'month' | 'week'
+  mode: 'month' | 'week' | 'list'
   day: string
   projectId: string
   onlyPending: boolean
@@ -9,6 +9,7 @@ export interface CalendarView {
   query: string
   selectedForScheduling?: string
   kind: CalendarKindFilter
+  expansion?: { scope: string; agendaLimit: number; fileLimits: Record<string, number> }
 }
 
 export function initialCalendarView(): CalendarView {
@@ -202,4 +203,15 @@ export function filterCalendarKinds(index: ReturnType<typeof indexCalendar>, kin
     if (filtered.length) days.set(day, filtered)
   }
   return { days, dates: index.dates.filter(day => days.has(day)) }
+}
+
+// A month contains at most 31 groups. Keep each preview bounded even on busy days.
+export function calendarMonthAgenda(index: CalendarIndex, month: string) {
+  const groups: { day: string; count: number; preview: CalendarEntry[] }[] = []
+  for (const day of index.dates) {
+    if (!day.startsWith(month + '-')) continue
+    const entries = index.days.get(day) ?? []
+    if (entries.length) groups.push({ day, count: entries.length, preview: entries.slice(0, 3) })
+  }
+  return groups
 }

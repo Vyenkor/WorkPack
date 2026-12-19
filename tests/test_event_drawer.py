@@ -44,7 +44,10 @@ class EventDrawerTest(unittest.TestCase):
         self.assertIn('class="drawer-scrim"', APP)
         self.assertIn("view.value === 'pending'", APP)
         self.assertIn("openEvent(result.project, result.event, { projectPage: true })", APP)
-        self.assertIn('@click="openEvent(row.project, row.event)"', APP)
+        self.assertIn('@click="openPendingFile(row.project, row.event, row.item)"', APP)
+        pending = APP.split('function openPendingFile(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('drawerFocusSelector', pending)
+        self.assertIn('showEventDrawer(project, event)', pending)
         self.assertIn("closeDrawer(true)", APP)
         self.assertIn("restoreDrawerFocus", APP)
 

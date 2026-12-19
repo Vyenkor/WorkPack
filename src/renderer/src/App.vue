@@ -1009,11 +1009,12 @@ const retainedOwners = computed(() => {
   for (const record of snapshot.value.removed ?? []) {
     projects.add(record.projectId)
     if (record.eventId) events.add(record.eventId)
+    if (record.itemId) items.add(record.itemId)
   }
   return { project: projects, event: events, item: items }
 })
 
-async function removeEntry(kind: RemovalKind, entry: Project | BusinessEvent | Item, permanent: () => Promise<void>, warning: string) {
+async function removeEntry(kind: Exclude<RemovalKind, 'output'>, entry: Project | BusinessEvent | Item, permanent: () => Promise<void>, warning: string) {
   const key = { project: 'projectId', event: 'eventId', item: 'itemId' } as const
   if (snapshot.value.editSessions.some(session => session[key[kind]] === entry.id)) {
     showToast('还有未处理的草稿。请先保存到项目或放弃草稿。', 'error')
@@ -1029,9 +1030,26 @@ async function removeEntry(kind: RemovalKind, entry: Project | BusinessEvent | I
   const feedback = retain ? '已移除，可在「已移除」中恢复' : kind === 'project' ? '已删除，文件夹已保留' : '已删除'
   return flipRows(target, () => run(operation, feedback))
 }
+async function removeOutput(outputId: string) {
+  const output = snapshot.value.outputs.find(entry => entry.id === outputId)
+  if (!output || busy.value) return
+  const current = output.versions.find(version => version.version === output.currentVersion)
+  const fileName = current?.originalName || output.fileName
+  if (!window.confirm(`移除产出「${output.name}」？\n当前版 V${output.currentVersion} · ${fileName}\n文件、历史版本和最终版选择会保留，可在左侧「已移除」中恢复。`)) return
+  const removed = await run(() => window.workpack.removeRecord({
+    kind: 'output', targetId: output.id, expectedVersionId: current?.id ?? null
+  }), '产出已移除，可在左侧「已移除」中恢复')
+  if (removed && drawerOpen.value) {
+    await nextTick()
+    drawerCard.value?.querySelector<HTMLElement>(`[data-search-key="item:${CSS.escape(output.itemId)}"]`)?.focus()
+  }
+}
 async function restoreRecord(record: RemovedRecord) {
-  const context = record.kind === 'project' ? record.projectFolder : [record.projectName, record.kind === 'item' ? record.eventName : '', record.eventDate].filter(Boolean).join(' · ')
-  const note = record.kind === 'item' ? '' : '\n单独移除的下级记录会留在「已移除」中。'
+  const context = record.kind === 'project' ? record.projectFolder : [
+    record.projectName, record.kind === 'event' ? '' : record.eventName, record.eventDate,
+    record.kind === 'output' ? record.itemName : '', record.currentVersion ? `V${record.currentVersion}` : '', record.fileName
+  ].filter(Boolean).join(' · ')
+  const note = record.kind === 'output' ? '' : '\n单独移除的下级记录会留在「已移除」中。'
   if (!window.confirm(`恢复${removalLabels[record.kind]}「${record.name}」？\n${context}${note}`)) return
   await flipRows(document.querySelector<HTMLElement>('.removed-list'), () => run(() => window.workpack.restoreRecord(record.id), '已恢复'))
 }
@@ -1583,7 +1601,7 @@ onBeforeUnmount(() => {
             </template>
             </div>
             <div v-show="libraryTab === 'outputs'" id="library-panel-outputs" v-fade-on-change="libraryTab" role="tabpanel" aria-labelledby="library-tab-outputs">
-              <OutputLibraryPanel v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" v-model:group-by="outputGroupBy" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @open-version="openOutputVersion" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" @export-current="exportOutputVersion" @export-final="exportOutputFinal" @edit-stages="openOutputStages" @batch-export="openBatchExport" />
+              <OutputLibraryPanel v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" v-model:group-by="outputGroupBy" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @open-version="openOutputVersion" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" @remove-output="removeOutput" @export-current="exportOutputVersion" @export-final="exportOutputFinal" @edit-stages="openOutputStages" @batch-export="openBatchExport" />
             </div>
           </section>
 
@@ -1618,7 +1636,7 @@ onBeforeUnmount(() => {
 
     <Transition name="wp-drawer" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="drawerOpen && drawerProject && activeEvent" ref="drawerCard" class="event-drawer" role="dialog" aria-modal="true" aria-labelledby="event-drawer-title" :aria-hidden="modal ? 'true' : undefined" tabindex="-1" @keydown="handleDrawerKeydown">
       <div class="event-detail">
-        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(drawerProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">{{ retainedOwners.event.has(activeEvent.id) ? '移除事项' : '删除事项' }}</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p v-if="effectiveUrgency(activeEvent, drawerProject) !== 'none' || activeEvent.urgency === 'none'">{{ eventUrgencyText(activeEvent, drawerProject) }}</p><p v-if="activeEvent.date || activeEvent.deadline || activeEvent.owner">{{ [activeEvent.date && "业务 " + formatDate(activeEvent.date), activeEvent.deadline && "截止 " + formatDate(activeEvent.deadline) + (eventOverdue(activeEvent, today) ? " · 已逾期" : ""), activeEvent.owner].filter(Boolean).join(' · ') }}</p></div><div :key="activeEvent.id" class="event-progress-large"><strong><DoneCheck :done="eventProgress(activeEvent).percent === 100" /><MotionNumber :value="eventProgress(activeEvent).percent" />%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><ItemChecklist @add-item="openItemModal(activeEvent)" :saving-session-id="savingSessionId" :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @add-attachments="importAttachments" @import-output="importOutput" @import-with-tasks="openOutputTasks" @drop-error="message => showToast(message, 'error')" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @set-output-final="setOutputFinal" @edit-stages="openOutputStages" @export-output-final="exportOutputFinal" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
+        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(drawerProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">{{ retainedOwners.event.has(activeEvent.id) ? '移除事项' : '删除事项' }}</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p v-if="effectiveUrgency(activeEvent, drawerProject) !== 'none' || activeEvent.urgency === 'none'">{{ eventUrgencyText(activeEvent, drawerProject) }}</p><p v-if="activeEvent.date || activeEvent.deadline || activeEvent.owner">{{ [activeEvent.date && "业务 " + formatDate(activeEvent.date), activeEvent.deadline && "截止 " + formatDate(activeEvent.deadline) + (eventOverdue(activeEvent, today) ? " · 已逾期" : ""), activeEvent.owner].filter(Boolean).join(' · ') }}</p></div><div :key="activeEvent.id" class="event-progress-large"><strong><DoneCheck :done="eventProgress(activeEvent).percent === 100" /><MotionNumber :value="eventProgress(activeEvent).percent" />%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><ItemChecklist @add-item="openItemModal(activeEvent)" :saving-session-id="savingSessionId" :items="activeEvent.items" :retained-item-ids="retainedOwners.item" @remove-output="removeOutput" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @add-attachments="importAttachments" @import-output="importOutput" @import-with-tasks="openOutputTasks" @drop-error="message => showToast(message, 'error')" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @set-output-final="setOutputFinal" @edit-stages="openOutputStages" @export-output-final="exportOutputFinal" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
       </div>
     </div></Transition>
 

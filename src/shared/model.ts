@@ -87,13 +87,17 @@ export interface OutputTaskConfirmation {
   tasks: { id: string; name: string }[]
   expectedCurrentVersionId?: string
 }
-export type RemovalKind = 'project' | 'event' | 'item'
-export const removalLabels: Record<RemovalKind, string> = { project: '项目', event: '事项', item: '文件项' }
-export interface RemovalTarget { kind: RemovalKind; targetId: string }
-export interface RemovedRecord extends RemovalTarget {
+export type RemovalKind = 'project' | 'event' | 'item' | 'output'
+export const removalLabels: Record<RemovalKind, string> = { project: '项目', event: '事项', item: '文件项', output: '产出' }
+export type RemovalTarget =
+  | { kind: Exclude<RemovalKind, 'output'>; targetId: string }
+  | { kind: 'output'; targetId: string; expectedVersionId: string | null }
+export interface RemovedRecord {
+  kind: RemovalKind; targetId: string; itemId: string | null; itemName: string | null
+  currentVersion: number | null; fileName: string | null
   id: string; name: string; projectId: string; projectName: string; eventId: string | null; eventName: string | null
   templateId: string | null; projectFolder: string; customer: string; eventDate: string | null
-  removedAt: string; blockedBy: 'project' | 'event' | null
+  removedAt: string; blockedBy: 'project' | 'event' | 'item' | null
 }
 export interface Snapshot { removed?: RemovedRecord[]; projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState; editSessions: EditSession[]; outputs: ProjectOutput[] }
 export interface StorageLocations { project: string; template: string; workspace: string }

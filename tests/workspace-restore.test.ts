@@ -94,6 +94,54 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     expect(live.snapshot().projects[0].folder).toBe(project.folder)
   })
 
+  it('migrates v8 removal records in place and from a backup with the same columns', async () => {
+    const { itemId, source } = fixture()
+    const old = manager(live)
+    try { await old.history.importFile(itemId, null, source) } finally { old.close() }
+    const output = live.listOutputs()[0]
+    live.db.exec(`
+      DROP TABLE record_removals;
+      CREATE TABLE record_removals (
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('project','event','item')),
+        target_id TEXT NOT NULL, project_id TEXT NOT NULL, event_id TEXT,
+        removed_at TEXT NOT NULL, restored_at TEXT
+      );
+      CREATE UNIQUE INDEX active_removal ON record_removals(kind, target_id) WHERE restored_at IS NULL;
+      PRAGMA user_version=8;
+    `)
+    const target = { kind: 'item', targetId: itemId }
+    live.removeRecord(target)
+    const first = live.snapshot().removed![0]
+    live.restoreRecord(first.id)
+    live.removeRecord(target)
+    const second = live.snapshot().removed![0]
+    const backup = await createWorkspaceBackup(live, git, root)
+    const manifest = await readBackupIndex(backup.folder)
+    expect(manifest.schema).toBe(8)
+    const backupFile = path.join(backup.folder, backupDatabaseName)
+    const hash = await sha256File(backupFile)
+    live.close()
+    live = new WorkPackService(data, undefined, { projectRoot })
+    const verify = (copy: WorkPackService) => {
+      expect(copy.db.pragma('user_version', { simple: true })).toBe(9)
+      expect(copy.snapshot().removed).toEqual([expect.objectContaining({ id: second.id, targetId: itemId })])
+      expect(copy.db.prepare('SELECT id FROM record_removals WHERE restored_at IS NOT NULL').get()).toEqual({ id: first.id })
+      copy.restoreRecord(second.id)
+      copy.removeRecord({ kind: 'output', targetId: output.id, expectedVersionId: output.versions[0].id })
+      expect(copy.snapshot().removed![0].kind).toBe('output')
+      expect(copy.listOutputs()).toHaveLength(0)
+      copy.restoreRecord(copy.snapshot().removed![0].id)
+      expect(copy.listOutputs()[0].id).toBe(output.id)
+    }
+    verify(live)
+    const paths = await restoreWorkspaceBackup(live, git, backup.folder, destination)
+    const copy = new WorkPackService(paths.workspace, undefined, { projectRoot: paths.project, templateRoot: paths.template })
+    try { verify(copy) } finally { copy.close() }
+    expect(await sha256File(backupFile)).toBe(hash)
+    fs.writeFileSync(path.join(backup.folder, backupIndexName), JSON.stringify({ ...manifest, schema: 9 }))
+    await expect(restoreWorkspaceBackup(live, git, backup.folder, destination)).rejects.toThrow('数据库版本不匹配')
+  })
+
   it('discards imported triggers and checks database paths and pending operations even if file hashes match', async () => {
     fixture()
     const backup = await createWorkspaceBackup(live, git, root)
@@ -176,6 +224,8 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
       live.setOutputStages({ versionId: version.id, expectedRevision: 0, stages: ['signed'] })
       fs.writeFileSync(source, 'second')
       await original.history.importFile(itemId, output.id, source)
+      const current = live.currentOutputVersion(output.id)
+      await original.history.removeRecord({ kind: 'output', targetId: output.id, expectedVersionId: current.id })
       await original.history.removeRecord({ kind: 'item', targetId: itemId })
       live.saveEditorPreference({ preferredEditorId: 'custom', customEditorPath: path.join(root, 'original-editor.exe') })
       const backup = await createWorkspaceBackup(live, git, root)
@@ -202,7 +252,10 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
         expect(fs.readFileSync(snapshot.editSessions[0].draftFullPath, 'utf8')).toBe('draft contents')
         expect(snapshot.editSessions[0].extraFiles).toContain('副本.docx')
         expect(snapshot.removed![0].targetId).toBe(itemId)
+        expect(snapshot.removed![1]).toMatchObject({ kind: 'output', targetId: output.id, blockedBy: 'item' })
         next.restoreRecord(snapshot.removed![0].id)
+        expect(next.listOutputs()).toEqual([])
+        next.restoreRecord(snapshot.removed![1].id)
         const record = next.listOutputs()[0]
         expect(record.finalVersionId).toBe(version.id)
         expect(record.versions.find(row => row.id === version.id)?.stages).toEqual(['signed'])

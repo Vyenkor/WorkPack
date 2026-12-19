@@ -11,6 +11,7 @@ export interface DetectedEditor { id: string; kind: EditorKind; name: string; ex
 export interface EditorPreference { preferredEditorId: string; customEditorPath: string }
 export type ExternalLinkKind = 'repo' | 'releases' | 'license'
 export type EditSourceKind = 'template' | 'attachment' | 'output'
+export interface RetainedCopy { relative: string; name: string; bytes: number; modifiedAt: number }
 export interface EditSession {
   id: string; projectId: string; eventId: string; itemId: string
   sourceKind: EditSourceKind; sourceId: string; outputId: string | null
@@ -70,6 +71,8 @@ export interface WorkPackAPI {
   saveProject(input: ProjectInput): Promise<string>
   deleteProject(id: string): Promise<void>
   relocateProject(id: string): Promise<boolean>
+  listRetainedCopies(projectId: string): Promise<RetainedCopy[]>
+  openRetainedCopyFolder(input: { projectId: string; relative: string }): Promise<void>
   openProject(id: string): Promise<void>
   deleteLibraryFile(id: string): Promise<void>
   importLibraryFile(id: string): Promise<boolean>
@@ -110,7 +113,7 @@ export interface WorkPackAPI {
   reopenEditSession(input: ReopenEditSessionInput): Promise<EditSession>
   openEditSessionFolder(sessionId: string): Promise<void>
   refreshEditSession(sessionId: string): Promise<EditSession>
-  commitEditSession(input: CommitEditSessionInput): Promise<void>
+  commitEditSession(input: CommitEditSessionInput): Promise<void | false>
   discardEditSession(sessionId: string): Promise<void>
   resolveOutputVersion(input: ResolveOutputVersionInput): Promise<void>
   deleteOutputVersion(input: DeleteOutputVersionInput): Promise<void>

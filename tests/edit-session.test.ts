@@ -9,6 +9,7 @@ import { WorkPackService } from '../src/main/service'
 import { GitOutputStore } from '../src/main/git-output-store'
 import { developmentGit } from '../src/main/output-history'
 import { fileDigest } from '../src/main/storage'
+import { listRetainedCopies } from '../src/main/retained-copies'
 import { formatOutputVersion } from '../src/shared/model'
 
 let root: string
@@ -60,6 +61,68 @@ function legacyManager(detector: EditorDetector) {
 
 // These scenarios launch real Git processes and Windows file-lock probes for multiple versions.
 describe('EditSessionManager', { timeout: 30_000 }, () => {
+  it('confirms stale drafts inside the project queue and preserves them on cancellation', async () => {
+    const { itemId } = makeFixture()
+    const confirm = vi.fn(async (_version: number) => false)
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }), undefined, { confirmCurrent: confirm })
+    try {
+      const first = await manager.startTemplateEdit({ itemId })
+      fs.writeFileSync(first.draftFullPath, 'V1')
+      await manager.commit({ sessionId: first.id })
+      const output = service.listOutputs()[0]
+      const a = await manager.startOutputEdit({ outputId: output.id })
+      const b = await manager.startOutputEdit({ outputId: output.id })
+      fs.writeFileSync(a.draftFullPath, 'A')
+      fs.writeFileSync(b.draftFullPath, 'B')
+      const results = await Promise.allSettled([manager.commit({ sessionId: a.id }), manager.commit({ sessionId: b.id })])
+      expect(results.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected'])
+      const remaining = results[0].status === 'rejected' ? a : b
+      const remainingText = remaining.id === a.id ? 'A' : 'B'
+      expect(confirm).toHaveBeenCalledWith(2)
+      expect(service.listOutputs()[0].currentVersion).toBe(2)
+      expect(service.getEditSession(remaining.id).fileExists).toBe(true)
+      expect(fs.readFileSync(remaining.draftFullPath, 'utf8')).toBe(remainingText)
+      confirm.mockResolvedValue(true)
+      await manager.commit({ sessionId: remaining.id })
+      expect(service.listOutputs()[0].currentVersion).toBe(3)
+      const historical = await manager.startOutputEdit({ outputId: output.id, versionId: output.versions[0].id })
+      fs.writeFileSync(historical.draftFullPath, 'historical edit')
+      await manager.commit({ sessionId: historical.id })
+      expect(service.listOutputs()[0].currentVersion).toBe(4)
+      expect(confirm).toHaveBeenCalledTimes(2)
+    } finally { manager.close() }
+  })
+  it('requires confirmation for an older persisted session and rechecks the version after confirmation', async () => {
+    const { itemId } = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    let manager = new EditSessionManager(service, detector)
+    try {
+      const first = await manager.startTemplateEdit({ itemId })
+      fs.writeFileSync(first.draftFullPath, 'V1')
+      await manager.commit({ sessionId: first.id })
+      const output = service.listOutputs()[0]
+      await manager.history.restore(output.versions[0].id)
+      const draft = await manager.startOutputEdit({ outputId: output.id })
+      fs.writeFileSync(draft.draftFullPath, 'draft')
+      service.db.exec('ALTER TABLE edit_sessions DROP COLUMN base_current_version_id')
+      manager.close()
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      const confirm = vi.fn(async (_version: number) => {
+        // Simulate a current-version change while confirmation is open.
+        service.db.prepare('UPDATE outputs SET current_version=1 WHERE id=?').run(output.id)
+        return true
+      })
+      manager = new EditSessionManager(service, detector, undefined, { confirmCurrent: confirm })
+      await expect(manager.commit({ sessionId: draft.id })).rejects.toThrow('当前版本已变化')
+      expect(confirm).toHaveBeenCalledWith(2)
+      expect(service.getEditSession(draft.id).fileExists).toBe(true)
+      service.db.prepare('UPDATE outputs SET current_version=2 WHERE id=?').run(output.id)
+      confirm.mockResolvedValue(false)
+      await expect(manager.commit({ sessionId: draft.id })).rejects.toThrow()
+      expect(service.listOutputs()[0].currentVersion).toBe(2)
+    } finally { manager.close() }
+  })
   it('creates a name-only event and edits an attachment without a template', async () => {
     const projectId = service.saveProject({ name: '收件', customer: '客户', contact: '', owner: '负责人', note: '' })
     expect(() => service.createLibraryEvent({ projectId, name: '   ' })).toThrow()
@@ -620,11 +683,16 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       fs.mkdirSync(path.dirname(nestedFileC), { recursive: true })
       fs.writeFileSync(nestedFileC, Buffer.from('SUBFOLDER-DISCARD-KEEP-C'))
 
+      const retained = async () => (await listRetainedCopies(fixture.projectFolder, service.activeEditSessionIds(fixture.projectId)))
+        .map(file => file.name).sort()
+      expect(await retained()).toEqual(['最新合同.docx', '合同模板.docx'].sort())
+
       await manager.discard(sessionC.id)
       expect(service.listEditSessions()).toHaveLength(0)
       expect(fs.existsSync(draftC)).toBe(false)
       expect(fs.existsSync(nestedFileC)).toBe(true)
       expect(fs.readFileSync(nestedFileC, 'utf8')).toBe('SUBFOLDER-DISCARD-KEEP-C')
+      expect(await retained()).toEqual(['最新合同.docx', '合同模板.docx', '放弃保留稿.docx'].sort())
     } finally {
       manager.close()
     }
@@ -1020,7 +1088,8 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
 
   it('serializes concurrent saves, checks archive integrity and never replaces an unrelated file', async () => {
     const fixture = makeFixture()
-    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    const confirmCurrent = vi.fn(async () => true)
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }), undefined, { confirmCurrent })
     try {
       const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
       fs.writeFileSync(session.draftFullPath, 'v1')
@@ -1029,6 +1098,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const drafts = await Promise.all([1, 2].map(() => manager.startOutputEdit({ outputId: first.id })))
       drafts.forEach((d, i) => fs.writeFileSync(d.draftFullPath, 'bytes-' + i))
       await Promise.all(drafts.map(d => manager.commit({ sessionId: d.id })))
+      expect(confirmCurrent).toHaveBeenCalledWith(2)
       const versions = service.listOutputs()[0].versions
       expect(versions.map(v => v.version)).toEqual([1, 2, 3])
       const read = await Promise.all(versions.map(v => manager.openOutputVersionPreview(v.id)))

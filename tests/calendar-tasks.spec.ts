@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-test('日历直接处理文件待办并保留筛选和焦点', async () => {
+test('日历直接处理文件待办并保留筛选和焦点', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-calendar-tasks-'))
   const projects = path.join(root, 'projects')
   const file = path.join(root, '签收单.pdf')
@@ -56,6 +56,8 @@ test('日历直接处理文件待办并保留筛选和焦点', async () => {
     const taskA = entry(data.a).getByRole('checkbox', { name: '甲文件 · 客户签字' })
     const prepB = entry(data.b).getByRole('checkbox', { name: '乙文件 · 准备文件' })
     await expect(prepB).toBeDisabled()
+    await expect(prepB).toHaveAccessibleDescription('请先添加文件')
+    await expect(prepB).toHaveCSS('width', '22px')
     await expect(entry(data.a).getByRole('checkbox', { name: '甲文件 · 准备文件' })).toBeChecked()
     const snapshotBefore = await page.evaluate(() => window.workpack.snapshot())
     const project = snapshotBefore.projects.find(p => p.events.some(e => e.id === data.c))!
@@ -101,10 +103,10 @@ test('日历直接处理文件待办并保留筛选和焦点', async () => {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(1050)
     expect(await agenda.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
-    const folder = path.resolve('.workpack-test/calendar-task-screenshots')
-    fs.mkdirSync(folder, { recursive: true })
     await page.mouse.move(1, 1)
-    await page.screenshot({ path: path.join(folder, 'tasks-1050.png'), scale: 'css' })
+    await taskA.focus()
+    await taskA.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: info.outputPath('tasks-1050.png'), scale: 'css' })
     await page.reload()
     const snapshot = await page.evaluate(() => window.workpack.snapshot())
     const saved = snapshot.projects.flatMap(p => p.events).find(e => e.id === data.a)!

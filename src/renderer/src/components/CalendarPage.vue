@@ -237,9 +237,9 @@ function shortDate(day: string) {
             </button>
             <div v-for="item in entry.event?.items ?? []" :key="item.id" class="calendar-file-tasks" role="group" :aria-label="item.name">
               <span class="calendar-file-name"><UiIcon name="file" />{{ item.name }}</span>
-              <label v-for="task in item.tasks" :key="task.id" class="calendar-task-control">
+              <label v-for="task in item.tasks" :key="task.id" class="document-task calendar-task-control" :title="task.position === 0 && !item.attachments.some(file => file.exists) ? '请先添加文件' : undefined">
                 <input type="checkbox" :aria-label="`${item.name} · ${task.name}`" :checked="taskChecked(item, task)"
-                  :disabled="taskUnavailable(item, task)" :title="task.position === 0 && !item.attachments.some(file => file.exists) ? '请先添加文件' : undefined"
+                  :disabled="taskUnavailable(item, task)" :aria-description="task.position === 0 && !item.attachments.some(file => file.exists) ? '请先添加文件' : undefined"
                   @change="changeTask(task.id, $event)">
                 <span>{{ task.name }}</span>
               </label>

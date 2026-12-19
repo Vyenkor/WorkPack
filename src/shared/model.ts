@@ -316,7 +316,7 @@ export function findSearchTarget(projects: readonly Project[], keyword: string):
   if (!first) return null
   return first.event ? { project: first.project, event: first.event } : { project: first.project }
 }
-export type PendingGroupBy = 'project' | 'event' | 'owner' | 'none'
+export type PendingGroupBy = 'project' | 'event' | 'owner' | 'deadline' | 'none'
 export interface PendingGroup<T> { key: string; label: string; rows: T[] }
 export interface PendingViewState { filter: PendingFilterQuery; groupBy: PendingGroupBy }
 export const PENDING_VIEW_PREFERENCE_KEY = 'pending.view'
@@ -336,7 +336,7 @@ export function parsePendingViewState(raw: unknown): PendingViewState {
       deadline: filter.deadline === 'overdue' || filter.deadline === 'today' || filter.deadline === 'next7' || filter.deadline === 'unset' ? filter.deadline : 'all',
       status: filter.status === 'all' || filter.status === 'open' || filter.status === 'done' ? filter.status : fallback.filter.status
     },
-    groupBy: record.groupBy === 'event' || record.groupBy === 'owner' || record.groupBy === 'none' ? record.groupBy : 'project'
+    groupBy: record.groupBy === 'event' || record.groupBy === 'owner' || record.groupBy === 'deadline' || record.groupBy === 'none' ? record.groupBy : 'project'
   }
 }
 export function serializePendingViewState(state: PendingViewState) { return JSON.stringify(parsePendingViewState(state)) }
@@ -346,19 +346,19 @@ export function normalizePendingViewState(state: PendingViewState, existing: { p
   const eventId = existing.eventProjectId && (!projectId || existing.eventProjectId === projectId) ? parsed.filter.eventId : ''
   return { ...parsed, filter: { ...parsed.filter, projectId, eventId } }
 }
-export function groupPendingRows<T extends { project: Pick<Project, 'id' | 'name'>; event: Pick<BusinessEvent, 'id' | 'name' | 'owner'> }>(rows: readonly T[], groupBy: PendingGroupBy): PendingGroup<T>[] {
+export function groupPendingRows<T extends { project: Pick<Project, 'id' | 'name'>; event: Pick<BusinessEvent, 'id' | 'name' | 'owner' | 'deadline'> }>(rows: readonly T[], groupBy: PendingGroupBy): PendingGroup<T>[] {
   if (!rows.length) return []
   if (groupBy === 'none') return [{ key: '', label: '', rows: [...rows] }]
   const groups: PendingGroup<T>[] = [], index = new Map<string, PendingGroup<T>>()
   for (const row of rows) {
     const byOwner = groupBy === 'owner', byEvent = groupBy === 'event'
-    const key = byOwner ? row.event.owner.trim() : byEvent ? row.event.id : row.project.id
-    const label = byOwner ? key || '未填写经办人' : byEvent ? row.event.name : row.project.name.trim() || '未命名项目'
+    const key = groupBy === 'deadline' ? row.event.deadline || '' : byOwner ? row.event.owner.trim() : byEvent ? row.event.id : row.project.id
+    const label = groupBy === 'deadline' ? key || '未设截止' : byOwner ? key || '未填写经办人' : byEvent ? row.event.name : row.project.name.trim() || '未命名项目'
     const existing = index.get(key)
     if (existing) existing.rows.push(row)
     else { const group = { key, label, rows: [row] }; index.set(key, group); groups.push(group) }
   }
-  return groups
+  return groupBy === 'deadline' ? groups.sort((a, b) => compareDates(a.key, b.key)) : groups
 }
 export const EDITOR_PREFERENCE_KEY = 'editor.preference'
 export function defaultEditorPreference(): EditorPreference {

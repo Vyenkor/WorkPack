@@ -61,6 +61,9 @@ const api: WorkPackAPI = {
   setDocumentTaskDone: input => call('setDocumentTaskDone', input),
   deleteDocumentTask: id => call('deleteDocumentTask', id),
   createWorkspaceBackup: () => call('createWorkspaceBackup'),
+  restoreWorkspaceBackup: () => call('restoreWorkspaceBackup'),
+  previousWorkspace: () => call('previousWorkspace'),
+  switchPreviousWorkspace: () => call('switchPreviousWorkspace'),
   cancelWorkspaceBackup: () => call('cancelWorkspaceBackup'),
   onWorkspaceBackupProgress: listener => {
     const handler = (_event: IpcRendererEvent, progress: WorkspaceBackupProgress) => listener(progress)

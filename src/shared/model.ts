@@ -148,6 +148,9 @@ export interface WorkPackAPI {
   setDocumentTaskDone(input: { id: string; done: boolean }): Promise<void>
   deleteDocumentTask(id: string): Promise<void>
   createWorkspaceBackup(): Promise<WorkspaceBackupResult | null>
+  restoreWorkspaceBackup(): Promise<boolean>
+  previousWorkspace(): Promise<string | null>
+  switchPreviousWorkspace(): Promise<boolean>
   cancelWorkspaceBackup(): Promise<void>
   onWorkspaceBackupProgress(listener: (progress: WorkspaceBackupProgress) => void): () => void
   storageLocations(): Promise<StorageLocations>

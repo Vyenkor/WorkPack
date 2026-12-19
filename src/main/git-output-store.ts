@@ -173,6 +173,21 @@ export class GitOutputStore {
     return copy
   }
 
+  /** Import a verified pack into a fresh repository. Build its index locally and ignore all external Git settings. */
+  async restorePack(pack: string, expectedHead: string) {
+    if (await this.head()) throw new Error('恢复目标版本库已有内容。')
+    const head = oid.parse(expectedHead)
+    const fileName = path.basename(pack)
+    if (!/^pack-[0-9a-f]{40}\.pack$/.test(fileName)) throw new Error('版本存档文件名无效。')
+    const destination = path.join(this.repository, 'objects', 'pack', fileName)
+    await fs.copyFile(pack, destination, fs.constants.COPYFILE_EXCL)
+    const checksum = await this.run(['index-pack', '--strict', destination])
+    if (fileName !== `pack-${checksum}.pack`) throw new Error('版本存档校验失败。')
+    await this.run(['update-ref', '--no-deref', outputRef, head, noPreviousCommit])
+    await this.run(['fsck', '--strict', '--full', '--no-progress'])
+    if (await this.head() !== head) throw new Error('版本库与备份记录不一致。')
+  }
+
   async prepare(stagedFile: string, value: OutputManifest, previous: string | null): Promise<PreparedOutput> {
     const manifest = manifestSchema.parse(value)
     if (manifest.projectId !== this.projectId) throw new Error('版本清单与项目不匹配')

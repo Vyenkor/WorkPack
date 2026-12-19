@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { type readBackupIndex, restoreWorkspaceBackup } from './workspace-restore'
 import { createWorkspaceBackup } from './workspace-backup'
 import type { WorkspaceBackupProgress, OutputBatchInput, OutputBatchResult, SetOutputFinalInput, OutputTaskConfirmation } from '../shared/model'
 import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
@@ -36,6 +37,12 @@ export class OutputHistory {
   async backupWorkspace(parent: string, report: (value: WorkspaceBackupProgress) => void) {
     if (this.queues.size) throw new Error('正在处理项目文件，请稍后再备份。')
     return createWorkspaceBackup(this.service, this.git, parent, report)
+  }
+
+  async restoreWorkspace(folder: string, parent: string, report: (progress: WorkspaceBackupProgress) => void,
+    index: Awaited<ReturnType<typeof readBackupIndex>>) {
+    if (this.queues.size) throw new Error('正在处理项目文件，请稍后再恢复。')
+    return restoreWorkspaceBackup(this.service, this.git, folder, parent, report, index)
   }
 
   private async serial<T>(projectId: string, task: () => Promise<T>): Promise<T> {

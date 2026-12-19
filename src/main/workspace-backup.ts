@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { GitOutputStore, sha256File, type ManagedGit } from './git-output-store'
 import { listRetainedCopies } from './retained-copies'
+import { maxIndexBytes, validateBackupPaths } from './workspace-backup-paths'
 import { fileFingerprint, inside, isSameOrInside, matchesProjectMarker, type WorkPackService } from './service'
 import type { WorkspaceBackupResult, WorkspaceBackupProgress } from '../shared/model'
 
@@ -14,7 +15,7 @@ export const backupIndexName = 'workpack-backup.json'
 // A snapshot must never be mistaken for a live workspace pointing at the original project folders.
 export const backupDatabaseName = 'workspace.sqlite'
 type BackupFile = { path: string; bytes: number; sha256: string }
-type ProjectRow = { id: string; name: string; folder: string; repository: string | null; head: string | null }
+export type ProjectRow = { id: string; name: string; folder: string; repository: string | null; head: string | null }
 type Source = { base: string; relative: string; fingerprint: string }
 
 function revision(service: WorkPackService) {
@@ -69,7 +70,7 @@ function registeredFiles(service: WorkPackService) {
   `).all()
 }
 
-async function collectSources(service: WorkPackService, projects: ProjectRow[]) {
+export async function collectSources(service: WorkPackService, projects: ProjectRow[]) {
   const sources = new Map<string, Source>()
   const roots = new Map<string, string>()
   const add = (prefix: string, base: string, relative: string) => {
@@ -134,6 +135,22 @@ async function copyHistory(root: string, git: ManagedGit, project: ProjectRow, e
   await walk(copy.repository)
 }
 
+export function backupProjects(service: WorkPackService) {
+  return service.db.prepare<[], ProjectRow>(`
+    SELECT p.id, p.name, p.folder, h.project_id AS repository, h.head FROM projects p
+    LEFT JOIN output_git_heads h ON h.project_id=p.id ORDER BY p.id
+  `).all()
+}
+
+export async function requireSeparateDestination(service: WorkPackService, destination: string, label: string) {
+  const forbidden = [service.dataDirectory, service.templateRoot, ...service.projectFolders()]
+  // The Windows temp folder can be an 8.3 alias. Use the same native real path for both sides.
+  for (const folder of forbidden) {
+    const resolved = await files.realpath(folder).catch(() => path.resolve(folder))
+    if (isSameOrInside(destination, resolved)) throw new Error(`请在工作空间、模板和项目文件夹之外选择${label}。`)
+  }
+}
+
 /** The last step publishes a new folder. No existing backup is reused. */
 export async function createWorkspaceBackup(service: WorkPackService, git: ManagedGit, parent: string,
   report: (value: WorkspaceBackupProgress) => void = () => {}): Promise<WorkspaceBackupResult> {
@@ -141,22 +158,15 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
   if (!path.isAbsolute(parent)) throw new Error('请先选择备份目录。')
   const destination = await files.realpath(parent)
   if (!(await files.stat(destination)).isDirectory()) throw new Error('请选择一个可写入的文件夹。')
-  const forbidden = [service.dataDirectory, service.templateRoot, ...service.projectFolders()]
-  // The Windows temp folder can be an 8.3 alias. Use the same native real path for both sides.
-  for (const folder of forbidden) {
-    const resolved = await files.realpath(folder).catch(() => path.resolve(folder))
-    if (isSameOrInside(destination, resolved)) throw new Error('请在工作空间、模板和项目文件夹之外选择备份位置。')
-  }
+  await requireSeparateDestination(service, destination, '备份位置')
   const starting = revision(service)
-  const projects = service.db.prepare<[], ProjectRow>(`
-    SELECT p.id, p.name, p.folder, h.project_id AS repository, h.head FROM projects p
-    LEFT JOIN output_git_heads h ON h.project_id=p.id ORDER BY p.id
-  `).all()
+  const projects = backupProjects(service)
   const incomplete = service.db.prepare(`SELECT 1 FROM output_versions v JOIN outputs o ON o.id=v.output_id
     LEFT JOIN output_git_heads h ON h.project_id=o.project_id
     WHERE v.git_commit IS NOT NULL AND h.head IS NULL LIMIT 1`).get()
   if (incomplete) throw new Error('找不到产出版本对应的版本库记录，请先核对工作空间。')
   const sources = await collectSources(service, projects)
+  validateBackupPaths(sources.keys())
   assertRevision(service, starting)
   const createdAt = new Date().toISOString()
   const name = 'WorkPack-' + createdAt.slice(0, 19).replace(/[-:]/g, '') + 'Z-' + randomUUID().slice(0, 8)
@@ -181,7 +191,9 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
       projects: projects.map(({ id, name, head }) => ({ id, name, head })),
       files: entries.sort((a, b) => a.path.localeCompare(b.path))
     }
-    await files.writeFile(path.join(stage, backupIndexName), JSON.stringify(index, null, 2), { flag: 'wx' })
+    const manifest = JSON.stringify(index, null, 2)
+    if (Buffer.byteLength(manifest) > maxIndexBytes) throw new Error('备份清单过大，无法生成可恢复的备份。')
+    await files.writeFile(path.join(stage, backupIndexName), manifest, { flag: 'wx' })
     // A changed draft or a newly saved extra file must not be silently left out.
     const current = await collectSources(service, projects)
     if (sources.size !== current.size || [...sources].some(([name, source]) => current.get(name)?.fingerprint !== source.fingerprint)) {

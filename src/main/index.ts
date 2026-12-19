@@ -8,6 +8,8 @@ import { DraftSaveCancelled } from './output-history'
 import { EditorDetector } from './editor-detector'
 import { listRetainedCopies, retainedCopyFolder } from './retained-copies'
 import { WorkPackService } from './service'
+import { readBackupIndex } from './workspace-restore'
+import type { WorkspaceBackupProgress, StorageLocations } from '../shared/model'
 import { StorageManager, WorkspaceMissingError, type StorageKind, type WorkspaceRecovery } from './storage'
 
 let service: WorkPackService
@@ -42,20 +44,20 @@ async function openWithSystem(file: string) {
 }
 
 function registerIPC() {
-  let backup: AbortController | undefined
+  let backup: { controller: AbortController; label: string } | undefined
   let inFlight = 0
   // Editor discovery and content checks can outlive opening Settings. They do not write workspace data.
-  const passive = new Set(['cancelWorkspaceBackup', 'snapshot', 'detectEditors', 'editorPreference', 'storageLocations',
+  const passive = new Set(['cancelWorkspaceBackup', 'snapshot', 'detectEditors', 'editorPreference', 'storageLocations', 'previousWorkspace',
     'unavailableStorage', 'checkEventOutputContents', 'checkLibraryOutputContents', 'copyPath', 'outputStageHistory'])
   function handle(channel: string, action: (value: any) => unknown) {
     const exclusive = !passive.has(channel)
     ipcMain.handle(`workpack:${channel}`, async (event, value) => {
       if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !validRendererFrame(event.senderFrame.url)) throw new Error('请求来源无效')
       if (backup && exclusive) {
-        return { ok: false, error: '正在创建备份，请稍后重试。' }
+        return { ok: false, error: `正在${backup.label}，请稍后重试。` }
       }
-      if (channel === 'createWorkspaceBackup' && inFlight) {
-        return { ok: false, error: '请等待当前操作完成后再备份。' }
+      if (inFlight && ['createWorkspaceBackup', 'restoreWorkspaceBackup', 'switchPreviousWorkspace'].includes(channel)) {
+        return { ok: false, error: '请等待当前操作完成后再试。' }
       }
       if (exclusive) inFlight++
       try { return { ok: true, value: await action(value) } }
@@ -194,25 +196,75 @@ function registerIPC() {
   handle('saveDocumentTask', value => service.saveDocumentTask(value))
   handle('setDocumentTaskDone', value => service.setDocumentTaskDone(value))
   handle('deleteDocumentTask', value => service.deleteDocumentTask(stringId.parse(value)))
-  handle('cancelWorkspaceBackup', () => { backup?.abort() })
-  handle('createWorkspaceBackup', async () => {
-    const controller = backup = new AbortController()
-    try {
-      const choice = await dialog.showOpenDialog(window, {
-        title: '选择备份存放位置', buttonLabel: '在此创建备份', properties: ['openDirectory', 'createDirectory']
-      })
-      if (choice.canceled || !choice.filePaths[0]) return null
-      let lastUpdate = 0, lastPhase = ''
-      return await editSessions.history.backupWorkspace(choice.filePaths[0], progress => {
-        if (controller.signal.aborted || window.isDestroyed()) throw new Error('已取消备份。')
-        if (progress.phase !== lastPhase || Date.now() - lastUpdate >= 120) {
-          lastUpdate = Date.now()
-          lastPhase = progress.phase
-          window.webContents.send('workpack:backup-progress', progress)
-        }
-      })
-    } finally { backup = undefined }
-  })
+  function workspaceAction(label: string, action: (report: (value: WorkspaceBackupProgress) => void) => Promise<unknown>) {
+    return async () => {
+      const controller = new AbortController()
+      backup = { controller, label }
+      try {
+        let lastUpdate = 0, lastPhase = ''
+        return await action(progress => {
+          if (controller.signal.aborted || window.isDestroyed()) throw new Error(label === '创建备份' ? '已取消备份。' : '已取消恢复。')
+          if (progress.phase !== lastPhase || Date.now() - lastUpdate >= 120) {
+            lastUpdate = Date.now()
+            lastPhase = progress.phase
+            window.webContents.send('workpack:backup-progress', progress)
+          }
+        })
+      } finally { backup = undefined }
+    }
+  }
+  function activateWorkspace(restored?: StorageLocations) {
+    try { storage.activateWorkspace(restored) }
+    finally {
+      service = storage.service
+      editSessions.rebindService(service)
+    }
+  }
+  handle('previousWorkspace', () => storage.previousWorkspace())
+  handle('cancelWorkspaceBackup', () => { backup?.controller.abort() })
+  handle('createWorkspaceBackup', workspaceAction('创建备份', async report => {
+    const choice = await dialog.showOpenDialog(window, {
+      title: '选择备份存放位置', buttonLabel: '在此创建备份', properties: ['openDirectory', 'createDirectory']
+    })
+    if (choice.canceled || !choice.filePaths[0]) return null
+    return editSessions.history.backupWorkspace(choice.filePaths[0], report)
+  }))
+  handle('restoreWorkspaceBackup', workspaceAction('恢复备份', async report => {
+    const source = await dialog.showOpenDialog(window, {
+      title: '选择包含 workpack-backup.json 的备份文件夹', buttonLabel: '选择备份', properties: ['openDirectory']
+    })
+    const folder = source.filePaths[0]
+    if (source.canceled || !folder) return false
+    const index = await readBackupIndex(folder)
+    const destination = await dialog.showOpenDialog(window, {
+      title: '选择恢复副本的存放位置', buttonLabel: '在此创建副本', properties: ['openDirectory', 'createDirectory']
+    })
+    const parent = destination.filePaths[0]
+    if (destination.canceled || !parent) return false
+    const confirm = await dialog.showMessageBox(window, {
+      title: '恢复工作空间', type: 'question', noLink: true, buttons: ['取消', '恢复并切换'], defaultId: 0, cancelId: 0,
+      message: `恢复 ${new Date(index.createdAt).toLocaleString('zh-CN')} 的备份并切换工作空间？`,
+      detail: `备份含 ${index.projects.length} 个项目。请确认来源可信。\n${folder}\n\n将在以下位置新建副本，保留当前数据和原备份。关闭外部编辑器后再继续。\n${parent}`
+    })
+    if (confirm.response !== 1) return false
+    const restored = await editSessions.history.restoreWorkspace(folder, parent, report, index)
+    try { activateWorkspace(restored) }
+    catch (error) {
+      throw new Error(`已创建恢复副本，但切换失败。\n${restored.workspace}\n${error instanceof Error ? error.message : ''}`, { cause: error })
+    }
+    return true
+  }))
+  handle('switchPreviousWorkspace', workspaceAction('切换工作空间', async () => {
+    const target = storage.previousWorkspace()
+    if (!target) throw new Error('没有可切换的工作空间。')
+    const confirm = await dialog.showMessageBox(window, {
+      title: '切换工作空间', type: 'question', noLink: true, buttons: ['取消', '切换'], defaultId: 0, cancelId: 0,
+      message: '切换到上一个工作空间？', detail: `两个工作空间的文件分别保留。请先关闭外部编辑器。\n${target}`
+    })
+    if (confirm.response !== 1) return false
+    activateWorkspace()
+    return true
+  }))
   handle('storageLocations', () => ({ ...storage.locations }))
   handle('unavailableStorage', () => storage.unavailable())
   handle('chooseStorageLocation', async value => {

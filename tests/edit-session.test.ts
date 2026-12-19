@@ -2871,6 +2871,82 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally { manager.close() }
   })
 
+  it.each(['current', 'last', 'historical'])('preserves external changes before deleting the %s output version', async scenario => {
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = scenario === 'historical' ? legacyManager(detector) : new EditSessionManager(service, detector)
+    try {
+      const { outputId, original, current, v1, v2 } = await createTwoVersions(manager)
+      if (scenario === 'last') await manager.deleteOutputVersion({ outputId, versionId: v1.id })
+      const file = scenario === 'historical' ? original : current
+      const target = scenario === 'historical' ? v1 : v2
+      const before = service.listOutputs()[0]
+      // Simulate a stale drawer. No content check has been requested by the renderer.
+      fs.writeFileSync(file, 'external work not in the archive')
+      const remove = () => scenario === 'last'
+        ? manager.deleteAttachment(target.attachmentId!)
+        : manager.deleteOutputVersion({ outputId, versionId: target.id })
+      await expect(remove()).rejects.toThrow(/不一致/)
+      expect(fs.readFileSync(file, 'utf8')).toBe('external work not in the archive')
+      expect(service.listOutputs()[0].versions).toEqual(before.versions)
+      expect(service.db.prepare('SELECT * FROM pending_operations').all()).toEqual([])
+      fs.writeFileSync(file, scenario === 'historical' ? 'first' : 'second')
+      await remove()
+      if (scenario === 'last') expect(service.listOutputs()).toHaveLength(0)
+      else expect(fs.readFileSync(current, 'utf8')).toBe(scenario === 'current' ? 'first' : 'second')
+    } finally { manager.close() }
+  })
+
+  it('rolls back an externally changed output staged during deletion', async () => {
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const { outputId, current, v2 } = await createTwoVersions(manager)
+      const rename = fs.renameSync
+      const change = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        rename(from, to)
+        if (String(from) === current && path.basename(String(to)).startsWith('.workpack-delete-')) {
+          fs.writeFileSync(to, 'last external edit')
+        }
+      })
+      try {
+        await expect(manager.deleteOutputVersion({ outputId, versionId: v2.id })).rejects.toThrow(/变化|不一致/)
+      } finally { change.mockRestore() }
+      expect(fs.readFileSync(current, 'utf8')).toBe('last external edit')
+      expect(service.listOutputs()[0].currentVersion).toBe(2)
+      expect(service.db.prepare('SELECT * FROM pending_operations').all()).toEqual([])
+    } finally { manager.close() }
+  })
+
+  it('preserves a replaced staged output when cleanup resumes after restart', async () => {
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    let staged = ''
+    try {
+      const { outputId, current, v2 } = await createTwoVersions(manager)
+      const unlink = fs.unlinkSync
+      const lock = vi.spyOn(fs, 'unlinkSync').mockImplementation(file => {
+        if (path.basename(String(file)).startsWith('.workpack-delete-')) {
+          staged = String(file)
+          throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+        }
+        unlink(file)
+      })
+      try { await manager.deleteOutputVersion({ outputId, versionId: v2.id }) } finally { lock.mockRestore() }
+      expect(fs.readFileSync(current, 'utf8')).toBe('first')
+      expect(fs.readFileSync(staged, 'utf8')).toBe('second')
+    } finally { manager.close() }
+    const restart = () => {
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+    }
+    fs.writeFileSync(staged, 'unsaved work')
+    restart()
+    expect(fs.readFileSync(staged, 'utf8')).toBe('unsaved work')
+    expect(service.db.prepare('SELECT * FROM pending_operations').all()).toHaveLength(1)
+    fs.writeFileSync(staged, 'second')
+    restart()
+    expect(fs.existsSync(staged)).toBe(false)
+    expect(service.db.prepare('SELECT * FROM pending_operations').all()).toEqual([])
+  })
+
   it('recovers an interrupted same-name promotion without deleting an external edit', async () => {
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
     try {

@@ -63,6 +63,8 @@ const eventCreateSchema = eventFields.partial({ date: true, owner: true }).exten
 const eventUpdateSchema = eventFields.extend({ id, addTemplateIds: distinctTemplateIds.optional() })
 const itemSchema = z.object({ id: id.optional(), eventId: id, name, note: text })
 type Row = Record<string, any>
+type DeletionProof = { sha256: string; files: ReadonlyMap<string, string> }
+const changedOutput = '本地文件与产出版本内容不一致。请先另存修改，再重新定位原件。'
 type PathExclusions = {
   versionId?: string
   entireOutputId?: string
@@ -479,8 +481,15 @@ export class WorkPackService {
       const stat = fs.lstatSync(staged, { throwIfNoEntry: false })
       if (!stat) return true
       if (!stat.isFile()) return false
-      if (kind === 'cleanup-deleted-file') unlinkProjectFile(staged)
-      else {
+      if (kind === 'cleanup-deleted-file') {
+        // Cleanup can resume after a restart. A staged file may have been edited or replaced in the meantime.
+        if (p.deletedSha256 && fileFingerprint(staged) !== p.stagedFingerprint) {
+          const before = fileFingerprint(staged)
+          if (!before || this.diskDigestForRelativePath(p.root, path.relative(p.root, staged)) !== p.deletedSha256 ||
+            fileFingerprint(staged) !== before) return false
+        }
+        unlinkProjectFile(staged)
+      } else {
         const replacement = fs.lstatSync(file, { throwIfNoEntry: false })
         if (replacement) {
           // A crash can leave the verified predecessor at the original path before SQLite commits.
@@ -1371,18 +1380,45 @@ export class WorkPackService {
       } : undefined
     }
   }
-  applyDeleteOutputVersion(input: {
+  private async verifyDeletionTarget(plan: ReturnType<WorkPackService['resolveOutputDeletionPlan']>): Promise<DeletionProof> {
+    const current = plan.kind !== 'historical'
+    const sha256 = String(plan.targetVersion?.sha256 || (current && plan.output.sha256) || '')
+    const files = new Map<string, string>()
+    const root = this.resolveProjectFolderIfPresent(plan.project)
+    if (!root) return { sha256, files }
+    // A historical Git version may only exist in the archive. Never treat another
+    // version's working file as its local copy.
+    for (const relative of [plan.targetVersion?.path, current && plan.output.path]) {
+      if (!relative) continue
+      const file = inside(root, relative)
+      const key = pathKey(file)
+      if (files.has(key)) continue
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+      if (!stat) continue
+      if (!stat.isFile()) throw new Error('只能删除普通文件。')
+      const before = fileFingerprint(file)
+      if (!before || !sha256 || (current && plan.output.sha256 && plan.output.sha256 !== sha256) ||
+        await fileDigest(file) !== sha256 || fileFingerprint(file) !== before) throw new Error(changedOutput)
+      files.set(key, before)
+    }
+    return { sha256, files }
+  }
+  async applyDeleteOutputVersion(input: {
     outputId: string; versionId?: string
     verified?: { id: string; file: string; sha256: string; fingerprint: string | null; fromArchive: boolean }
   }) {
+    const initial = this.resolveOutputDeletionPlan(input)
+    const proof = await this.verifyDeletionTarget(initial)
     const plan = this.resolveOutputDeletionPlan(input)
-    if ((plan.kind === 'promote') !== Boolean(input.verified)) throw new Error('版本已变化，请刷新后重试。')
+    if (initial.kind !== plan.kind || initial.targetVersion?.id !== plan.targetVersion?.id ||
+      initial.targetVersion?.sha256 !== plan.targetVersion?.sha256 || initial.output.sha256 !== plan.output.sha256 ||
+      (plan.kind === 'promote') !== Boolean(input.verified)) throw new Error('版本已变化，请刷新后重试。')
     if (plan.kind === 'complete') {
-      this.deleteOutputCompletely(plan)
+      this.deleteOutputCompletely(plan, proof)
       return
     }
     if (plan.kind === 'historical') {
-      this.deleteHistoricalOutputVersion(plan)
+      this.deleteHistoricalOutputVersion(plan, proof)
       return
     }
     const verified = input.verified
@@ -1391,7 +1427,7 @@ export class WorkPackService {
       !verified.fingerprint || fileFingerprint(verified.file) !== verified.fingerprint) {
       throw new Error('历史版本已变化，请刷新后重试。')
     }
-    this.promoteVersionAfterDeletingCurrent(plan, verified.fromArchive ? verified.file : undefined)
+    this.promoteVersionAfterDeletingCurrent(plan, proof, verified.fromArchive ? verified.file : undefined)
   }
   private resolveProjectFolderIfPresent(project: Row): string | null {
     if (!folderPresent(project.folder)) return null
@@ -1425,7 +1461,7 @@ export class WorkPackService {
     projectId: string, root: string | null, paths: unknown[],
     exclude: PathExclusions,
     action: (files: string[], dirs: string[]) => void,
-    replacementSha256?: string
+    proof?: DeletionProof, replacementSha256?: string
   ) {
     if (!root) return this.atomic(action)
     const reserved = this.reservedProjectPaths(projectId, root, exclude)
@@ -1449,6 +1485,8 @@ export class WorkPackService {
         const stat = fs.lstatSync(file, { throwIfNoEntry: false })
         if (!stat) continue
         if (!stat.isFile()) throw new Error('只能删除普通文件。')
+        const expected = proof?.files.get(key)
+        if (proof && (!expected || expected !== fileFingerprint(file))) throw new Error(changedOutput)
         const operation = this.beginOperation('restore-deleted-file', payload)
         moves.push({ operation, payload })
         try { fs.renameSync(file, staged) }
@@ -1456,11 +1494,26 @@ export class WorkPackService {
           if (isBusyFileError(error)) throw new Error('文件正在使用中，请关闭相关程序后重试')
           throw error
         }
+        if (proof && expected) {
+          // A rename may change ctime. The device, inode, length and modification time must still match.
+          const after = fileFingerprint(staged)
+          if (!after || after.slice(0, after.lastIndexOf(':')) !== expected.slice(0, expected.lastIndexOf(':'))) {
+            throw new Error(changedOutput)
+          }
+          payload.stagedFingerprint = after
+          payload.deletedSha256 = proof.sha256
+        }
       }
       this.atomic((files, dirs) => {
         action(files, dirs)
-        const commit = this.db.prepare("UPDATE pending_operations SET kind='cleanup-deleted-file' WHERE id=?")
-        for (const { operation } of moves) commit.run(operation)
+        const commit = this.db.prepare("UPDATE pending_operations SET kind='cleanup-deleted-file', payload=? WHERE id=?")
+        for (const { operation, payload } of moves) {
+          if (payload.stagedFingerprint &&
+            fileFingerprint(this.deletionPaths(root, payload.relative, payload.token).staged) !== payload.stagedFingerprint) {
+            throw new Error(changedOutput)
+          }
+          commit.run(JSON.stringify(payload), operation)
+        }
       })
     } catch (error) {
       settle('restore-deleted-file')
@@ -1508,7 +1561,7 @@ export class WorkPackService {
     if (!prevFile && !prev.git_commit) throw new Error('找不到上一版本的原件，请先重新定位。')
     return { kind: 'promote' as const, output, item, event, project, targetVersion: targetVersion!, prev, prevFile }
   }
-  private deleteOutputCompletely(plan: Extract<ReturnType<WorkPackService['resolveOutputDeletionPlan']>, { kind: 'complete' }>) {
+  private deleteOutputCompletely(plan: Extract<ReturnType<WorkPackService['resolveOutputDeletionPlan']>, { kind: 'complete' }>, proof: DeletionProof) {
     const projectFolder = this.resolveProjectFolderIfPresent(plan.project)
     const attachmentIds = new Set<string>()
     if (plan.output.attachment_id) attachmentIds.add(String(plan.output.attachment_id))
@@ -1528,12 +1581,12 @@ export class WorkPackService {
         this.db.prepare('DELETE FROM attachments WHERE id=?').run(attId)
       }
       this.resetPrepTaskIfNoAttachments(plan.output.item_id)
-    })
+    }, proof)
     if (projectFolder) {
       this.pruneEmptyEventDirs(projectFolder, { id: String(plan.event.id), date: String(plan.event.date) }, String(plan.item.id))
     }
   }
-  private deleteHistoricalOutputVersion(plan: Extract<ReturnType<WorkPackService['resolveOutputDeletionPlan']>, { kind: 'historical' }>) {
+  private deleteHistoricalOutputVersion(plan: Extract<ReturnType<WorkPackService['resolveOutputDeletionPlan']>, { kind: 'historical' }>, proof: DeletionProof) {
     const projectFolder = this.resolveProjectFolderIfPresent(plan.project)
     const attId = plan.targetVersion.attachment_id ? String(plan.targetVersion.attachment_id) : null
     const attRow = attId ? this.db.prepare('SELECT id, path FROM attachments WHERE id=?').get(attId) as Row | undefined : undefined
@@ -1548,14 +1601,14 @@ export class WorkPackService {
         this.db.prepare('DELETE FROM attachments WHERE id=?').run(attId)
       }
       this.resetPrepTaskIfNoAttachments(plan.output.item_id)
-    })
+    }, proof)
     if (projectFolder) {
       this.pruneEmptyEventDirs(projectFolder, { id: String(plan.event.id), date: String(plan.event.date) }, String(plan.item.id))
     }
   }
   private promoteVersionAfterDeletingCurrent(
     plan: Extract<ReturnType<WorkPackService['resolveOutputDeletionPlan']>, { kind: 'promote' }>,
-    stagedPrevFile?: string
+    proof: DeletionProof, stagedPrevFile?: string
   ) {
     const projectFolder = this.root(plan.project)
     const rawTargetAttId = plan.targetVersion.attachment_id ? String(plan.targetVersion.attachment_id) : null
@@ -1615,7 +1668,7 @@ export class WorkPackService {
         this.db.prepare('DELETE FROM attachments WHERE id=?').run(deletableAttId)
       }
       this.resetPrepTaskIfNoAttachments(plan.output.item_id)
-    }, stagedPrevFile ? plan.prev.sha256 : undefined)
+    }, proof, stagedPrevFile ? plan.prev.sha256 : undefined)
     this.pruneEmptyEventDirs(projectFolder, { id: String(plan.event.id), date: String(plan.event.date) }, String(plan.item.id))
   }
   saveLibraryCategory(input: unknown) {

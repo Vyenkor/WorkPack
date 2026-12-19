@@ -2,7 +2,7 @@
 import { useLinearSource, type SourceTools } from '../linear-source'
 import LinearIssueCompare from './LinearIssueCompare.vue'
 import { linearDateLabel } from '../../../shared/linear'
-import type { LinearIssueDetails, LinearIssueField, LinearIssueUpdate } from '../../../shared/linear-issues'
+import { linearIssueFieldLabels as labels, type LinearIssueDetails, type LinearIssueField, type LinearIssueUpdate } from '../../../shared/linear-issues'
 import { urgencyLabels, type BusinessEvent } from '../../../shared/model'
 
 const props = defineProps<SourceTools & { event: BusinessEvent }>()
@@ -13,10 +13,6 @@ const { draft, opened, source, reading, previewButton, error, feedback, failure,
     read: id => window.workpack.previewLinearIssueUpdate(id),
     discard: ticket => window.workpack.discardLinearIssueUpdate(ticket)
   })
-
-const labels: Record<LinearIssueField, string> = {
-  name: '事项名称', owner: '经办人', deadline: '资料截止日期', urgency: '紧急程度'
-}
 
 function confirm(follow: LinearIssueField[]) {
   return apply(async ({ ticket }) => {

@@ -20,21 +20,23 @@ export function installImportHistory(db: Database.Database) {
   db.exec(`CREATE TABLE IF NOT EXISTS linear_issue_imports (
     sequence INTEGER PRIMARY KEY CHECK(sequence > 0),
     project_id TEXT NOT NULL REFERENCES linear_project_links(project_id) ON DELETE CASCADE,
+    action TEXT NOT NULL CHECK(action IN ('import', 'retry')),
     finished_at TEXT NOT NULL,
     records_json TEXT NOT NULL CHECK(json_valid(records_json))
   );
   CREATE INDEX IF NOT EXISTS issue_imports_by_project ON linear_issue_imports(project_id, sequence DESC)`)
 }
 
-export function saveImportHistory(db: Database.Database, projectId: string, rows: LinearImportRecord[]) {
-  db.prepare('INSERT INTO linear_issue_imports (project_id, finished_at, records_json) VALUES (?, ?, ?)')
-    .run(projectId, new Date().toISOString(), JSON.stringify(records.parse(rows)))
+export function saveImportHistory(db: Database.Database, projectId: string, action: LinearImportBatch['action'], rows: LinearImportRecord[]) {
+  db.prepare('INSERT INTO linear_issue_imports (project_id, action, finished_at, records_json) VALUES (?, ?, ?, ?)')
+    .run(projectId, action, new Date().toISOString(), JSON.stringify(records.parse(rows)))
 }
 
 export function parseImportBatch(row: Record<string, unknown>): LinearImportBatch {
   try {
     return {
       sequence: sequence.parse(row.sequence),
+      action: z.enum(['import', 'retry']).parse(row.action),
       finishedAt: z.iso.datetime().parse(row.finished_at),
       records: records.parse(JSON.parse(String(row.records_json)))
     }
@@ -45,7 +47,7 @@ export function importHistory(db: Database.Database, projectId: string, before: 
   linearProjectDetails(db, projectId)
   const limit = 5
   const rows = db.prepare<[string, number, number], Record<string, unknown>>(`
-    SELECT sequence, finished_at, records_json FROM linear_issue_imports
+    SELECT sequence, action, finished_at, records_json FROM linear_issue_imports
     WHERE project_id=? AND sequence<=? ORDER BY sequence DESC LIMIT ?
   `).all(projectId, before === null ? Number.MAX_SAFE_INTEGER : before - 1, limit + 1)
   const batches = rows.slice(0, limit).map(parseImportBatch)

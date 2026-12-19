@@ -60,12 +60,17 @@ export interface LinearIssueImport {
   projectId: string
   previewId: string
   selections: LinearIssueSelection[]
+  retry?: boolean
 }
 
 export type LinearIssueResult = { externalId: string; identifier: string } & (
   | { status: 'created'; eventId: string }
   | { status: 'skipped' | 'failed'; message: string }
 )
+export const linearIssueFieldLabels: Record<LinearIssueField, string> = {
+  name: '事项名称', owner: '经办人', deadline: '资料截止日期', urgency: '紧急程度'
+}
+
 export const issueImportReasons = {
   removed: '已移除，可从「已移除」恢复',
   existing: '已导入当前项目',
@@ -80,6 +85,7 @@ export type LinearImportRecord = { externalId: string; identifier: string; title
 )
 export interface LinearImportBatch {
   sequence: number
+  action: 'import' | 'retry'
   finishedAt: string
   records: LinearImportRecord[]
 }

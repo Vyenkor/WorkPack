@@ -21,6 +21,7 @@ const selection = z.object({
 }).strict()
 export const issueImportSchema = z.object({
   projectId: z.uuid(), previewId: z.uuid(),
+  retry: z.boolean().optional(),
   selections: z.array(selection).min(1).max(100)
     .refine(rows => new Set(rows.map(row => row.externalId)).size === rows.length)
 }).strict()
@@ -109,7 +110,7 @@ export function linearIssueDetails(db: Database.Database, eventId: string): Line
 }
 
 export function importLinearIssues(db: Database.Database, projectId: string,
-  source: { workspaceId: string; rows: ImportedIssue[] },
+  source: { workspaceId: string; rows: ImportedIssue[]; retry?: boolean },
   create: (values: LinearIssueFields) => string): LinearIssueResult[] {
   const project = linearProjectDetails(db, projectId)
   if (source.workspaceId !== project.workspaceId || source.rows.some(row => row.issue.projectId !== project.project.id)) {
@@ -159,7 +160,7 @@ export function importLinearIssues(db: Database.Database, projectId: string,
         }
       }
     })
-    try { saveImportHistory(db, projectId, outcomes.map(row => row.record)) }
+    try { saveImportHistory(db, projectId, source.retry ? 'retry' : 'import', outcomes.map(row => row.record)) }
     catch { throw new Error('导入记录未保存，本批事项已撤销。请检查工作空间后重试。') }
     return outcomes.map(row => row.result)
   })()

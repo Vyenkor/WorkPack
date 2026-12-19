@@ -30,7 +30,7 @@ async function save() {
   await props.run(async () => {
     try {
       const updates = await window.workpack.importLinearIssues({
-        projectId: props.projectId, previewId: props.previewId,
+        projectId: props.projectId, previewId: props.previewId, retry: retry.size > 0,
         selections: rows.map(({ externalId, updatedAt, values }) => ({ externalId, updatedAt, values: { ...values } }))
       })
       const byId = new Map(updates.map(row => [row.externalId, row]))

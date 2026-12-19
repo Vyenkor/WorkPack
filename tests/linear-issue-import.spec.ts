@@ -107,10 +107,20 @@ test('勾选跨页的 Linear 事项，核对日期和默认值，失败后重试
     await expect(first).toBeDisabled()
     await expect(panel.getByRole('checkbox', { name: /WP-22/ })).toBeEnabled()
     await page.keyboard.press('Escape')
-    const events = await page.evaluate(async () => {
-      await window.workpack.disconnectLinear()
-      return (await window.workpack.snapshot()).projects[0].events
-    })
+    const events = await page.evaluate(async projectId => {
+      // Reconfirm an already linked row to exercise duplicate receipts and page boundaries.
+      const api = window.workpack
+      const { previewId, items } = await api.linearIssues({ projectId, search: '', after: null })
+      const { id: externalId, updatedAt, title } = items[0]
+      for (let i = 0; i < 4; i++) {
+        const [result] = await api.importLinearIssues({ projectId, previewId, selections: [
+          { externalId, updatedAt, values: { name: title, owner: '', deadline: '', urgency: 'inherit' } }
+        ] })
+        if (result.status !== 'skipped') throw new Error('Duplicate import was not skipped')
+      }
+      await api.disconnectLinear()
+      return (await api.snapshot()).projects[0].events
+    }, project.id)
     expect(events.find(event => event.linear?.identifier === 'WP-21')).toMatchObject({ owner: '现场经办', date: '', deadline: today, items: [] })
     expect(events.find(event => event.linear?.identifier === 'WP-23')).toMatchObject({ date: '', deadline: '', urgency: 'inherit' })
     await page.reload()
@@ -131,6 +141,47 @@ test('勾选跨页的 Linear 事项，核对日期和默认值，失败后重试
     await agenda.getByRole('button', { name: /未排期 1/ }).click()
     await expect(agenda).toContainText('待排期签收')
     await expect(agenda).not.toContainText('暂不导入的资料')
+
+    await nav.getByRole('button', { name: '项目', exact: true }).click()
+    await page.locator('.project-card-main', { hasText: project.name }).click()
+    await page.locator('.linear-source > summary').click()
+    const toggle = page.getByRole('button', { name: '事项导入记录' })
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await toggle.focus()
+    await page.keyboard.press('Enter')
+    const history = page.getByRole('region', { name: '事项导入记录' })
+    const batches = history.locator('summary')
+    await expect(batches).toHaveCount(5)
+    await expect(batches.first()).toContainText('跳过 1 项')
+    await batches.first().click()
+    await expect(history.getByRole('listitem')).toContainText('已导入当前项目')
+    await batches.first().click()
+    await history.getByRole('button', { name: '加载更早记录' }).click()
+    await expect(batches).toHaveCount(6)
+    await expect(batches.last()).toBeFocused()
+    const retried = batches.nth(4)
+    await expect(retried).toContainText('重试失败项')
+    await expect(retried).toContainText('新增 2 项，跳过 0 项，失败 0 项')
+    await expect(batches.last()).toContainText('确认导入')
+    await expect(batches.last()).toContainText('新增 0 项，跳过 0 项，失败 2 项')
+    await retried.click()
+    await batches.last().click()
+    const records = history.getByRole('listitem')
+    await expect(records).toHaveCount(4)
+    await expect(records.nth(0)).toContainText('WP-21')
+    await expect(records.nth(0)).toContainText('本地另填经办人')
+    await expect(records.nth(1)).toContainText('本地另填事项名称')
+    await expect(records.nth(3)).toContainText('未保存')
+    await expect(history).not.toContainText('WP-22')
+    for (const [width, height] of [[1050, 700], [1280, 800], [1600, 1000]]) {
+      await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [width, height])
+      await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
+      await history.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+      expect(await records.evaluateAll(items => items.every(item => item.scrollWidth <= item.clientWidth))).toBe(true)
+      await page.screenshot({ path: info.outputPath('import-history-' + width + '.png'), scale: 'css' })
+    }
+    await toggle.click()
+    await expect(history).toHaveCount(0)
   } finally {
     await app.close()
     fs.rmSync(root, { recursive: true, force: true })

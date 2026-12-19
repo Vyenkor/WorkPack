@@ -890,7 +890,7 @@ export class WorkPackService {
   linearIssueSource(eventId: string) {
     return linearIssueDetails(this.db, eventId)
   }
-  importLinearIssues(projectId: string, source: { workspaceId: string; rows: { issue: LinearIssue; values: LinearIssueFields }[] }) {
+  importLinearIssues(projectId: string, source: { workspaceId: string; retry?: boolean; rows: { issue: LinearIssue; values: LinearIssueFields }[] }) {
     return importLinearIssues(this.db, projectId, source, values => this.createLibraryEvent({
       ...values, projectId, date: '', templateIds: []
     }))

@@ -313,7 +313,7 @@ it('validates the import batch shape, dates and fixed reasons before restoring a
   save()
   const record = service.db.prepare<[], { records_json: string }>('SELECT * FROM linear_issue_imports').get()!
   const [first] = JSON.parse(record.records_json)
-  for (const change of [{ sequence: -1 }, { finished_at: 'today' }, ...[[], [first, first],
+  for (const change of [{ sequence: -1 }, { action: 'unrecognized' }, { finished_at: 'today' }, ...[[], [first, first],
     [{ ...first, message: 'private' }], [{ ...first, localFields: ['unknown'] }],
     [{ ...first, status: 'skipped', reason: 'not-known' }]].map(items => ({ records_json: JSON.stringify(items) }))]) {
     expect(() => parseImportBatch({ ...record, ...change })).toThrow('无效')

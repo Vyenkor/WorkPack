@@ -133,6 +133,7 @@ export class LinearConnection {
     if (this.job || !this.active || !this.issuePreview) throw new Error('请重新读取 Linear 事项。')
     return {
       workspaceId: this.active.identity.workspaceId,
+      retry: input.retry,
       rows: this.issuePreview.selected(scope, this.active.identity, input)
     }
   }

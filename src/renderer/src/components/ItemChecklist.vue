@@ -2,6 +2,7 @@
 import { computed, nextTick, reactive, ref } from 'vue'
 import { finalVersion, formatOutputVersion, isSupportedDocumentName, type DetectedEditor, type EditSession, type Item, type OutputVersion, type ProjectOutput, type ResolveOutputVersionInput, type Template } from '../../../shared/model'
 import { canDeleteOutputVersion, canExportSavedVersion } from '../output-library'
+import { draftBadge as sessionBadge, hasSupportedDraft } from '../draft-inbox'
 import UiIcon from './UiIcon.vue'
 import ActionMenu from './ActionMenu.vue'
 
@@ -431,19 +432,6 @@ function cancelVersionLabelEdit(versionId: string) {
   })
 }
 
-function hasSupportedDraft(session: EditSession) {
-  return (session.fileExists && isSupportedDocumentName(session.fileName)) || session.extraFiles.some(isSupportedDocumentName)
-}
-
-function sessionBadge(session: EditSession) {
-  if (!session.fileExists && !session.extraFiles.length) return { label: '找不到草稿', tone: 'danger' }
-  if (!hasSupportedDraft(session)) return { label: '不支持此格式', tone: 'orange' }
-  if (session.locked) return { label: '文档占用中', tone: 'orange', live: true }
-  if (session.extraFiles.length) return { label: '有另存件', tone: 'orange' }
-  if (session.modified) return { label: '草稿已修改', tone: 'green' }
-  return { label: '编辑中', tone: 'neutral', live: true }
-}
-
 function sessionHint(session: EditSession) {
   if (!session.fileExists && !session.extraFiles.length) return '放弃草稿后可重新开始编辑。'
   if (!hasSupportedDraft(session)) return '请在草稿文件夹中处理此文件。'
@@ -497,7 +485,7 @@ function toggle(id: string, event: Event) {
         <p v-if="item.note" class="document-card-note">{{ item.note }}</p>
         <div class="document-task-area"><div class="document-tasks"><div v-for="task in item.tasks" :key="task.id" class="document-task"><label><input type="checkbox" :checked="task.done && (task.position !== 0 || item.attachments.some(file => file.exists))" :disabled="busy || (task.position === 0 && !task.done && !item.attachments.some(file => file.exists))" @change="toggle(task.id, $event)"><span>{{ task.name }}</span></label><button v-if="task.position !== 0" class="task-remove" :disabled="busy" :aria-label="`删除${task.name}`" @click.prevent="emit('removeTask', task.id)">×</button></div><button class="link" :disabled="busy" @click="emit('addTask', item)"><UiIcon name="plus" />添加待办</button></div></div>
         <div v-if="itemSessions(item.id).length" class="edit-session-list">
-          <div v-for="session in itemSessions(item.id)" :key="session.id" class="edit-session-banner" :data-testid="`edit-session-${session.id}`">
+          <div v-for="session in itemSessions(item.id)" :key="session.id" class="edit-session-banner" :data-session-id="session.id" tabindex="-1" :data-testid="`edit-session-${session.id}`">
             <div class="edit-session-info">
               <div class="edit-session-title">
                 <UiIcon name="file" />

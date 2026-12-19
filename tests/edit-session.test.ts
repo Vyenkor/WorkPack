@@ -5,11 +5,12 @@ import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EditSessionManager, isEditorLockFileName, normalizeDraftFileName } from '../src/main/edit-session'
 import { EditorDetector } from '../src/main/editor-detector'
-import { WorkPackService, libraryDatabaseFile } from '../src/main/service'
+import { WorkPackService, libraryDatabaseFile, numberedFileName } from '../src/main/service'
 import { createWorkspaceBackup, backupIndexName, backupDatabaseName } from '../src/main/workspace-backup'
 import Database from 'better-sqlite3'
 import { GitOutputStore } from '../src/main/git-output-store'
 import { developmentGit } from '../src/main/output-history'
+import { outputExportName } from '../src/main/output-export-name'
 import { fileDigest } from '../src/main/storage'
 import { listRetainedCopies } from '../src/main/retained-copies'
 import { finalVersion, formatOutputVersion } from '../src/shared/model'
@@ -63,6 +64,16 @@ function legacyManager(detector: EditorDetector) {
 
 // These scenarios launch real Git processes and Windows file-lock probes for multiple versions.
 describe('EditSessionManager', { timeout: 30_000 }, () => {
+  it('keeps export names safe, recognizable and within the Windows component limit', () => {
+    expect(outputExportName('项目甲', '交付', '客户签字稿.PDF', 2)).toBe('WP_项目甲_交付_客户签字稿_V2.PDF')
+    expect(outputExportName('项目/甲', '交付:验收', '原稿.docx', 1)).toBe('WP_项目_甲_交付_验收_原稿_V1.docx')
+    const long = outputExportName('项目'.repeat(80), '事项'.repeat(80), '中文😀'.repeat(100) + '.docx', 123)
+    expect(long.length).toBeLessThanOrEqual(247)
+    expect(long).toMatch(/_V123\.docx$/)
+    expect(long).not.toContain('\ufffd')
+    expect(long).not.toMatch(/[\uD800-\uDFFF]/u)
+    expect(numberedFileName(long, 9999).length).toBeLessThanOrEqual(255)
+  })
   it('backs up relocated and removed workspace records, templates, drafts and verified Git history', async () => {
     const { itemId, projectFolder, projectId, templateId } = makeFixture()
     const relocated = path.join(root, '异地项目')
@@ -265,6 +276,11 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(result[2].error).toBeTruthy()
       const again = await manager.history.exportBatch({ ...finalInput, items: [finalInput.items[0]] }, destination)
       expect(again[0].fileName).toContain(' (2).docx')
+      const sameName = await manager.history.exportBatch({ mode: 'current', items: [
+        { outputId: other.id, versionId: other.versions[0].id }
+      ] }, destination)
+      expect(sameName[0].fileName).toContain(' (3).docx')
+      expect(fs.readFileSync(path.join(destination, result[0].fileName!), 'utf8')).toBe('original')
       const latest = await manager.history.exportBatch({ mode: 'current', items: [
         { outputId: current.id, versionId: current.versions[1].id },
         { outputId: current.id, versionId: current.versions[0].id },
@@ -700,7 +716,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       await expect(manager.history.exportFinal(outputId, first.id, async () => destination)).rejects.toThrow('最终版已变更')
       await expect(manager.history.exportFinal(outputId, second.id, async () => undefined)).resolves.toBe(false)
       await manager.history.exportFinal(outputId, second.id, async suggested => {
-        expect(suggested).toBe('签字_V2.pdf')
+        expect(suggested).toBe('WP_调整后项目_设备交付_签字_V2.pdf')
         return destination
       })
       expect(fs.readFileSync(destination, 'utf8')).toBe('signed')
@@ -787,6 +803,11 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
         const copy = path.join(root, 'export.' + ext)
         await history.exportVersion(current.versions[index].id, async name => {
           expect(path.extname(name)).toBe('.' + ext)
+          expect(name).toBe([
+            'WP_测试项目A_设备交付_合同模板_V1.docx',
+            'WP_测试项目A_设备交付_签字_V2.pdf',
+            'WP_测试项目A_设备交付_盖章_V3.png'
+          ][index])
           return copy
         })
         expect(fs.readFileSync(copy, 'utf8')).toBe(['word original', 'signed pdf', 'stamped image'][index])
@@ -1591,7 +1612,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const head = await store.head()
       const choose = vi.fn(async (_name: string) => undefined)
       expect(await manager.history.exportVersion(v1.id, choose)).toBe(false)
-      expect(choose).toHaveBeenCalledWith('货物签收单_V1.docx')
+      expect(choose).toHaveBeenCalledWith('WP_测试项目A_设备交付_货物签收单_V1.docx')
       const copy = path.join(root, '发给客户.docx')
       expect(await manager.history.exportVersion(v1.id, async () => path.join(root, '发给客户'))).toBe(true)
       expect(fs.readFileSync(copy)).toEqual(bytes)

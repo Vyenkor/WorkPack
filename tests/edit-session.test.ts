@@ -313,7 +313,13 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       await expect(manager.history.removeRecord({ ...target, expectedVersionId: version.id })).rejects.toThrow('当前产出版本已变化')
       const prep = item().tasks.find(task => task.position === 0)!
       service.setDocumentTaskDone({ id: prep.id, done: true })
+      // importFile validates synchronously, stages asynchronously and only then joins the project queue.
+      const head = () => service.db.prepare('SELECT head, pending FROM output_git_heads WHERE project_id=?').get(projectId)
+      const beforeRemoval = head()
+      const lateUpload = expect(manager.history.importFile(itemId, output.id, source)).rejects.toThrow('找不到当前产出版本')
       await manager.history.removeRecord(target)
+      await lateUpload
+      expect(head()).toEqual(beforeRemoval)
       expect(item().attachments).toEqual([])
       expect(item().tasks.find(task => task.id === prep.id)?.done).toBe(false)
       expect(() => service.setDocumentTaskDone({ id: prep.id, done: true })).toThrow('请先添加文件')
@@ -341,6 +347,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       await manager.history.importFile(itemId, null, source)
       const separate = service.listOutputs()[0]
       expect(separate.id).not.toBe(output.id)
+      expect(item().tasks.find(task => task.id === prep.id)?.done).toBe(false)
       expect(item().attachments.map(file => file.id)).toEqual([separate.attachmentId])
       expect(fs.readFileSync(path.join(projectFolder, separate.path), 'utf8')).toBe('separate')
       for (const [kind, targetId] of [['item', itemId], ['event', eventId], ['project', projectId]] as const) {
@@ -360,6 +367,15 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const exported = path.join(root, '交付最终版.docx')
       await manager.history.exportFinal(output.id, version.id, async () => exported)
       expect(fs.readFileSync(exported, 'utf8')).toBe('v1')
+      service.setDocumentTaskDone({ id: prep.id, done: true })
+      await manager.history.removeRecord(target)
+      expect(item().tasks.find(task => task.id === prep.id)?.done).toBe(true)
+      await manager.history.removeRecord({ kind: 'output', targetId: separate.id, expectedVersionId: separate.versions[0].id })
+      service.importAttachments(itemId, [source])
+      expect(item().tasks.find(task => task.id === prep.id)?.done).toBe(false)
+      service.restoreRecord(removed(output.id).id)
+      expect(item().tasks.find(task => task.id === prep.id)?.done).toBe(false)
+      expect(item().attachments).toHaveLength(2)
     } finally { manager.close() }
   }, 60_000)
 

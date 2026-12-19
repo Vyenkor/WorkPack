@@ -1133,6 +1133,7 @@ export class WorkPackService {
     const { item, event, project } = this.projectForItem(value), root = this.root(project)
     if (sources.some(source => !present(source))) throw new Error('请添加可读取的文件，暂不支持文件夹。')
     this.atomic((files, dirs) => {
+      if (sources.length) this.clearInactivePreparation(item.id, root)
       const reserved = this.reservedProjectPaths(project.id, root)
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
       for (const source of sources) {
@@ -1323,6 +1324,11 @@ export class WorkPackService {
   private resolveProjectFolderIfPresent(project: Row): string | null {
     if (!folderPresent(project.folder)) return null
     return this.root(project)
+  }
+  private clearInactivePreparation(itemId: string, root: string) {
+    // An immediate restore keeps the original confirmation. A new file should not inherit it.
+    const task = this.db.prepare('SELECT id FROM document_tasks WHERE item_id=? AND position=0 AND done=1').get(itemId) as Row | undefined
+    if (task && !this.hasFile(itemId, root)) this.db.prepare('UPDATE document_tasks SET done=0 WHERE id=?').run(task.id)
   }
   private resetPrepTaskIfNoAttachments(itemId: string) {
     const remaining = this.db.prepare('SELECT 1 FROM active_attachments WHERE item_id=? LIMIT 1').get(itemId)
@@ -2631,7 +2637,7 @@ export class WorkPackService {
         if (!confirmation.tasks.length) throw new Error('请至少选择一项待办。')
         if (new Set(confirmation.tasks.map(task => task.id)).size !== confirmation.tasks.length) throw new Error('待办不能重复。')
         if (version > 1) {
-          const current = this.db.prepare(`SELECT v.id FROM outputs o JOIN output_versions v
+          const current = this.db.prepare(`SELECT v.id FROM active_outputs o JOIN output_versions v
             ON v.output_id=o.id AND v.version=o.current_version WHERE o.id=? AND o.item_id=?`).get(outputId, item.id) as Row | undefined
           if (!confirmation.expectedCurrentVersionId || current?.id !== confirmation.expectedCurrentVersionId) {
             throw new Error('当前产出版本已变化，请重新选择待办。')
@@ -2651,6 +2657,7 @@ export class WorkPackService {
       const relativePath = path.relative(root, copied)
       const fileName = path.basename(copied)
       const attachmentId = randomUUID()
+      this.clearInactivePreparation(item.id, root)
       this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(attachmentId, item.id, fileName, relativePath, now)
       if (version === 1 && (input.imported || (session && !session.output_id))) {
         this.db.prepare(`INSERT INTO outputs
@@ -2660,7 +2667,7 @@ export class WorkPackService {
             fileName, relativePath, sha256, session?.source_kind ?? 'import', session?.source_id ?? attachmentId, now, now)
       } else {
         const update = this.db.prepare(`UPDATE outputs SET attachment_id=?, file_name=?, path=?, sha256=?, current_version=?, updated_at=?
-          WHERE id=? AND item_id=? AND current_version=?`)
+          WHERE id=? AND item_id=? AND current_version=? AND EXISTS (SELECT 1 FROM active_outputs a WHERE a.id=outputs.id)`)
           .run(attachmentId, fileName, relativePath, sha256, version, now, outputId, item.id, previousVersion)
         if (!update.changes) throw new Error('当前版本已变化，请刷新后重试。')
       }

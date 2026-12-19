@@ -167,6 +167,7 @@ export function calendarSearchDetails(entry: CalendarEntry, query: string) {
   add('客户', entry.project.customer)
   if (entry.project.owner !== entry.event?.owner) add('项目负责人', entry.project.owner)
   if (entry.event) {
+    add('Linear 编号', entry.event.linear?.identifier ?? '')
     for (const item of entry.event.items) {
       add('文件', item.name)
       for (const task of item.tasks) add('待办', task.name)
@@ -181,7 +182,7 @@ function searchableText(values: string[]) {
 }
 
 function calendarFields({ project, event }: CalendarEntry) {
-  return [project.name, project.owner, project.customer, event?.name ?? '', event?.owner ?? '']
+  return [project.name, project.owner, project.customer, event?.name ?? '', event?.owner ?? '', event?.linear?.identifier ?? '']
 }
 
 function appendItemFields(fields: string[], item: Item) {

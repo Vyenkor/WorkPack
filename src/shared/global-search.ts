@@ -74,7 +74,7 @@ export function createGlobalSearchIndex(projects: readonly Project[], outputs: r
       const details = repeated ? label(event.date, event.owner, id) : ''
       const eventBase = { key: 'event:' + event.id, kind: 'event' as const, project, event, title: event.name }
       eventEntries.push({
-        name: entry({ ...eventBase, context: label(projectLabel, details) }, [['事项', event.name]]),
+        name: entry({ ...eventBase, context: label(projectLabel, details) }, [['事项', event.name], ['Linear 编号', event.linear?.identifier]]),
         owner: entry({ ...eventBase, context: label(projectLabel, repeated ? label(event.date, id) : '') }, [['经办人', event.owner]])
       })
       const context = label(projectLabel, event.name, details)
@@ -142,9 +142,18 @@ export function createGlobalSearchIndex(projects: readonly Project[], outputs: r
   return (keyword: string): GlobalSearchResult[] => {
     const query = keyword.trim().toLocaleLowerCase()
     if (!query) return []
+    const terms = query.split(/\s+/u)
+    const identifier = terms.length > 1 ? terms.find(term => /^[a-z][a-z0-9_]*-\d+$/i.test(term)) : undefined
     function match(entry: Entry): GlobalSearchResult | undefined {
       const field = entry.fields.find(field => field.folded.includes(query))
-      return field && { ...entry.base, matchedField: field.label, matchedText: field.text }
+      if (field) return { ...entry.base, matchedField: field.label, matchedText: field.text }
+      const event = entry.base.event
+      if (!identifier || event?.linear?.identifier.toLocaleLowerCase() !== identifier) return
+      const own = entry.fields.find(field => terms.some(term => field.folded.includes(term)))
+      if (!own) return
+      const context = [entry.base.context, event.name, event.owner, event.linear.identifier].join(' ').toLocaleLowerCase()
+      if (!terms.every(term => context.includes(term) || entry.fields.some(field => field.folded.includes(term)))) return
+      return { ...entry.base, matchedField: 'Linear 编号', matchedText: event.linear.identifier }
     }
     const results: GlobalSearchResult[] = [], matters: GlobalSearchResult[] = []
     const files: GlobalSearchResult[] = [], tasks: GlobalSearchResult[] = [], owners: GlobalSearchResult[] = []

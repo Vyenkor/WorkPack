@@ -229,8 +229,11 @@ test('指定最终版后仍能分开导出当前版和最终版，改选和取�
     }, file)
     await rows.getByRole('button', { name: /操作$/ }).click()
     await rows.getByRole('button', { name: action }).click()
-    await expect.poll(() => fs.existsSync(file) && fs.readFileSync(file, 'utf8')).toBe(name)
+    // Windows can expose the path while the exporter still holds an exclusive handle.
+    const message = action === '导出当前版' ? '已导出此版本' : '已导出最终版'
+    await expect(page.getByRole('status').filter({ hasText: message })).toBeVisible()
     await expect(rows.getByRole('button', { name: /操作$/ })).toBeEnabled()
+    expect(fs.readFileSync(file, 'utf8')).toBe(name)
   }
   await rows.getByRole('button', { name: /操作$/ }).click()
   await rows.getByRole('button', { name: '查看事项' }).click()

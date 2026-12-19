@@ -103,10 +103,14 @@ function directory(value: string) {
   if (!path.isAbsolute(value) || !fs.statSync(value).isDirectory()) throw new Error('目录不存在，请重新选择')
   return fs.realpathSync(value)
 }
-export function inside(root: string, relative: string, area = '项目'): string {
+function descendant(root: string, relative: string, area: string) {
   const target = path.resolve(root, relative)
   const rel = path.relative(root, target)
   if (path.isAbsolute(relative) || !rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`文件路径超出${area}目录`)
+  return target
+}
+export function inside(root: string, relative: string, area = '项目'): string {
+  const target = descendant(root, relative, area)
   let check = target
   while (check !== root) {
     if (fs.existsSync(check) && fs.lstatSync(check).isSymbolicLink()) throw new Error(`${area}内包含符号链接，请使用普通文件夹`)
@@ -155,11 +159,23 @@ function pathKey(filePath: string): string {
   const resolved = path.resolve(filePath)
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
+function fingerprintOf(stat: fs.BigIntStats) {
+  return stat.isFile() ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : null
+}
 export function fileFingerprint(file: string): string | null {
-  try {
-    const stat = fs.statSync(file, { bigint: true })
-    return stat.isFile() ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : null
-  } catch { return null }
+  try { return fingerprintOf(fs.statSync(file, { bigint: true })) }
+  catch { return null }
+}
+// Snapshot only. Inspect ancestors before the file and never follow a link to get a fingerprint.
+function listedFileFingerprint(root: string, file: string) {
+  let parent = root
+  const parts = path.relative(root, file).split(path.sep)
+  for (const part of parts.slice(0, -1)) {
+    parent = path.join(parent, part)
+    if (!fs.lstatSync(parent, { throwIfNoEntry: false })?.isDirectory()) return null
+  }
+  const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  return stat ? fingerprintOf(stat) : null
 }
 function unlinkUnchangedCopy(file: string, expected: string | null): boolean {
   if (!expected || fileFingerprint(file) !== expected) {
@@ -1970,8 +1986,8 @@ export class WorkPackService {
       if (prior) return prior
       let state: { exists: boolean; sha256?: string } = { exists: false }
       try {
-        const file = inside(folder, relPath)
-        const fingerprint = fileFingerprint(file)
+        const file = descendant(folder, relPath, '项目')
+        const fingerprint = listedFileFingerprint(folder, file)
         const cached = this.outputDigests.get(pathKey(file))
         state = { exists: fingerprint !== null, sha256: cached?.fingerprint === fingerprint ? cached.sha256 : undefined }
       } catch { /* Invalid paths are shown as missing. */ }

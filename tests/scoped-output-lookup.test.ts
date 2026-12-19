@@ -41,16 +41,19 @@ it('limits output lookups to the requested owner and preserves version metadata'
     all = service.listOutputs()
     const expected = all.find(row => row.id === first.outputId)!
     const stat = vi.spyOn(fs, 'statSync')
+    const lstat = vi.spyOn(fs, 'lstatSync')
+    const checkedPaths = () => [...stat.mock.calls, ...lstat.mock.calls].map(([file]) => String(file).toLowerCase())
     const tableScan = vi.spyOn(service as unknown as { all: (table: string) => unknown[] }, 'all')
     try {
       service.listOutputs().find(row => row.id === first.outputId)
-      const fullCalls = stat.mock.calls.length
+      const fullCalls = checkedPaths().length
       stat.mockClear()
+      lstat.mockClear()
       tableScan.mockClear()
       expect(service.outputVersionForAttachment(first.attachmentId!)).toEqual(expected.versions[0])
       expect(tableScan).not.toHaveBeenCalled()
-      const scopedCalls = stat.mock.calls.length
-      const paths = stat.mock.calls.map(([file]) => String(file).toLowerCase())
+      const paths = checkedPaths()
+      const scopedCalls = paths.length
       const p2Folder = path.join(projectRoot, '项目乙').toLowerCase()
       const siblingPath = path.join(projectRoot, '项目甲', all.find(row => row.id === sibling.outputId)!.path).toLowerCase()
       const otherPath = path.join(projectRoot, '项目甲', all.find(row => row.id === other.outputId)!.path).toLowerCase()
@@ -58,13 +61,14 @@ it('limits output lookups to the requested owner and preserves version metadata'
       expect(scopedCalls).toBeLessThan(fullCalls)
       console.info(`文件状态检查次数：全量 ${fullCalls}，单产出 ${scopedCalls}`)
       stat.mockClear()
+      lstat.mockClear()
       expect(service.listOutputs(e1.eventId)).toEqual(all.filter(row => row.eventId === e1.eventId))
-      const eventPaths = stat.mock.calls.map(([file]) => String(file).toLowerCase())
+      const eventPaths = checkedPaths()
       expect(eventPaths.some(file => file.startsWith(p2Folder) || file === otherPath)).toBe(false)
       expect(service.outputForAttachment(second.attachmentId!)).toEqual(expected)
       expect(service.outputForAttachment(remote.attachmentId!)).toEqual(all.find(row => row.id === remote.outputId))
       expect(tableScan).not.toHaveBeenCalled()
-    } finally { stat.mockRestore(); tableScan.mockRestore() }
+    } finally { stat.mockRestore(); lstat.mockRestore(); tableScan.mockRestore() }
     service.removeRecord({ kind: 'output', targetId: first.outputId, expectedVersionId: expected.versions[1].id })
     expect(service.outputForAttachment(second.attachmentId!)).toBeNull()
     expect(service.outputVersionForAttachment(first.attachmentId!)).toBeNull()

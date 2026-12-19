@@ -1704,7 +1704,8 @@ onBeforeUnmount(() => {
                 <div class="heading-actions"><ActionMenu label="项目操作" :disabled="busy"><button @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button><button @click="showRetainedCopies"><UiIcon name="file" />查看保留稿件</button><button v-if="!activeProject.folderExists" @click="relocateProject(activeProject)">重新定位</button><button class="danger" @click="deleteProject(activeProject)">{{ retainedOwners.project.has(activeProject.id) ? '移除项目' : '删除项目' }}</button></ActionMenu><button class="button secondary" @click="openProjectModal(activeProject)"><UiIcon name="edit" />编辑项目</button></div>
               </div>
               <p v-if="activeProject.note" class="project-note">{{ activeProject.note }}</p>
-              <LinearProjectSource v-if="activeProject.linear" :key="activeProject.id" :project="activeProject" />
+              <LinearProjectSource v-if="activeProject.linear" :key="activeProject.id" :project="activeProject"
+                :busy="busy" :run="withBusyFocus" :refresh="() => refresh(false)" />
             </div>
             <div v-if="!activeProject.folderExists" class="warning-banner"><UiIcon name="warning" /><span>项目目录不可用</span><button class="button secondary small" @click="relocateProject(activeProject)">重新定位</button></div>
             <div class="project-overview-grid"><article><span>整体资料进度</span><strong><MotionNumber :value="projectProgress(activeProject).percent" />%</strong><div class="progress-track"><i :style="{ width: `${projectProgress(activeProject).percent}%` }"></i></div></article><article><span>文件清单</span><strong>{{ activeProject.events.reduce((total, event) => total + event.items.length, 0) }} 个</strong></article><article><span>业务事项</span><strong>{{ activeProject.events.length }} 个</strong></article></div>

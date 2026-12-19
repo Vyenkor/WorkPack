@@ -68,7 +68,8 @@ export interface LinearProjectLink {
 }
 export interface LinearProjectDetails extends LinearProjectSource {
   syncedAt: string
-  localFields: Array<keyof LinearProjectFields>
+  local: LinearProjectFields
+  localFields: LinearProjectField[]
 }
 
 export function linearProjectFields(project: LinearProject, customer: LinearCustomer | null): LinearProjectFields {
@@ -78,4 +79,44 @@ export function linearProjectFields(project: LinearProject, customer: LinearCust
     targetDate: project.targetDateResolution ? '' : project.targetDate ?? '',
     urgency: project.urgency
   }
+}
+
+export const projectFields = ['name', 'owner', 'customer', 'plannedStart', 'targetDate', 'urgency'] as const
+export type LinearProjectField = typeof projectFields[number]
+export type LinearMissingSource = { state: 'archived' | 'deleted' | 'unavailable' }
+export interface LinearProjectUpdate {
+  state: 'ready'
+  ticket: string
+  projectId: string
+  previous: LinearProjectDetails
+  next: LinearProjectSource
+  customerUnavailable: boolean
+  blocked: Partial<Record<LinearProjectField, string>>
+}
+export type LinearProjectPreview = LinearMissingSource | LinearProjectUpdate
+export interface ApplyProjectUpdate {
+  ticket: string
+  customerId?: string
+  follow: LinearProjectField[]
+}
+
+export function suggestedProjectFields(update: LinearProjectUpdate) {
+  const { previous, next, blocked } = update
+  const source = linearProjectFields(next.project, next.customer)
+  return projectFields.filter(key => {
+    if (blocked[key] || previous.localFields.includes(key)) return false
+    // Renaming or removing a specific day requires an explicit choice.
+    if (key === 'name') return previous.local.name === source.name
+    return Boolean(source[key]) || !previous.local[key]
+  })
+}
+
+export function chosenProjectFields(update: LinearProjectUpdate, follow: LinearProjectField[]): LinearProjectFields {
+  const incoming = linearProjectFields(update.next.project, update.next.customer)
+  const result = { ...update.previous.local }
+  for (const field of follow) {
+    if (field === 'urgency') result.urgency = incoming.urgency
+    else result[field] = incoming[field]
+  }
+  return result
 }

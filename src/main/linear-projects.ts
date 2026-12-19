@@ -32,16 +32,37 @@ const customerNeed = z.object({
 export const projectsInput = z.object({ search: z.string().trim().max(200), after: cursor }).strict()
 export const customersInput = z.object({ projectId: linearId, after: cursor }).strict()
 
+const projectFields = `
+  id name url description priority updatedAt
+  status { id name type }
+  lead { id displayName }
+  startDate startDateResolution targetDate targetDateResolution
+`
+
+export const projectUpdateQuery = `query WorkPackLinkedProject($projectId: ID!) {
+  viewer { id }
+  organization { id }
+  projects(first: 1, includeArchived: true, filter: { id: { eq: $projectId } }) {
+    nodes { ${projectFields} archivedAt trashed }
+  }
+}`
+
+export const linkedCustomerQuery = `query WorkPackLinkedCustomer($projectId: ID!, $customerId: ID!) {
+  viewer { id }
+  organization { id }
+  customerNeeds(first: 1, includeArchived: false, filter: {
+    project: { id: { eq: $projectId } }, customer: { id: { eq: $customerId } }
+  }) {
+    nodes { project { id } customer { id name archivedAt } }
+    pageInfo { hasNextPage endCursor }
+  }
+}`
+
 export const projectsQuery = `query WorkPackProjects($after: String, $filter: ProjectFilter) {
   viewer { id }
   organization { id }
   projects(first: 20, after: $after, filter: $filter, includeArchived: false, orderBy: updatedAt) {
-    nodes {
-      id name url description priority updatedAt
-      status { id name type }
-      lead { id displayName }
-      startDate startDateResolution targetDate targetDateResolution
-    }
+    nodes { ${projectFields} }
     pageInfo { hasNextPage endCursor }
   }
 }`
@@ -82,4 +103,22 @@ export function customerPage(payload: unknown, input: z.infer<typeof customersIn
     customers.set(customer.id, { id: customer.id, name: customer.name })
   }
   return { items: [...customers.values()], next: nextPage(pageInfo, input.after) }
+}
+
+const updateResponse = z.object({
+  projects: z.object({ nodes: z.array(linearProjectSchema.extend({
+    archivedAt: z.iso.datetime({ offset: true }).nullable(), trashed: z.boolean().nullable()
+  })).max(1) })
+})
+
+export function linkedProject(payload: unknown, projectId: string) {
+  const parsed = updateResponse.safeParse(payload)
+  if (!parsed.success) throw new Error('Linear 项目信息不完整，请重试。')
+  const row = parsed.data.projects.nodes[0]
+  if (!row) return { state: 'unavailable' } as const
+  if (row.id !== projectId) throw new Error('来源项目不符，请重新读取。')
+  const { priority, archivedAt, trashed, ...project } = row
+  if (trashed) return { state: 'deleted' } as const
+  if (archivedAt) return { state: 'archived' } as const
+  return { state: 'ready', project: { ...project, urgency: priorities[priority] } } as const
 }

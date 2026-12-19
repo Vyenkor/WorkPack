@@ -1,5 +1,5 @@
 import { globalSearchResults } from './global-search'
-import type { LinearCustomer, LinearCustomersInput, LinearPage, LinearProject, LinearProjectDetails, LinearProjectImport, LinearProjectLink, LinearProjectsInput, LinearStatus } from './linear'
+import type { ApplyProjectUpdate, LinearProjectField, LinearProjectPreview, LinearCustomer, LinearCustomersInput, LinearPage, LinearProject, LinearProjectDetails, LinearProjectImport, LinearProjectLink, LinearProjectsInput, LinearStatus } from './linear'
 
 export interface Asset { id: string; name: string; path: string; exists: boolean }
 export type WorkspaceBackupProgress = { phase: 'collect' | 'copy' | 'history' | 'check'; done: number; total: number }
@@ -121,6 +121,10 @@ export interface WorkPackAPI {
   cancelLinearRead(): Promise<void>
   importLinearProject(input: LinearProjectImport): Promise<string>
   linearProjectSource(id: string): Promise<LinearProjectDetails>
+  previewLinearProjectUpdate(id: string): Promise<LinearProjectPreview>
+  linearUpdateCustomers(input: { ticket: string; after: string | null }): Promise<LinearPage<LinearCustomer>>
+  discardLinearProjectUpdate(ticket: string): Promise<void>
+  confirmLinearProjectUpdate(input: ApplyProjectUpdate): Promise<{ updated: LinearProjectField[]; kept: LinearProjectField[] }>
   connectLinear(input: { key: string; remember: boolean }): Promise<LinearStatus>
   checkLinear(): Promise<LinearStatus>
   disconnectLinear(): Promise<LinearStatus>

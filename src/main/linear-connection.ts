@@ -2,7 +2,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
 import type { LinearIssuesInput } from '../shared/linear-issues'
-import type { LinearCustomer, LinearIdentity, LinearProject, LinearProjectSource, LinearStatus, ProjectSelection } from '../shared/linear'
+import type {
+  LinearCustomer, LinearIdentity, LinearProject, LinearProjectPreview, LinearProjectSource, LinearProjectUpdate,
+  LinearStatus, ProjectSelection
+} from '../shared/linear'
+import type { WorkPackService } from './service'
+import { applyProjectUpdate, projectUpdateChoice, projectUpdatePreview } from './linear-project-update'
 import { customersInput, projectsInput } from './linear-projects'
 import { identitySchema, LinearReader } from './linear-api'
 
@@ -27,6 +32,10 @@ export class LinearConnection {
   private preview = new Map<string, LinearProject>()
   private contacts = new Map<string, LinearCustomer>()
   private customerProject = ''
+  private pendingUpdate?: {
+    service: WorkPackService; draft: LinearProjectUpdate
+    customers: Map<string, LinearCustomer>; cursor: string | null
+  }
 
   constructor(directory: string, private readonly reader: LinearReader,
     private readonly confirm: (identity: LinearIdentity) => Promise<boolean>,
@@ -91,6 +100,7 @@ export class LinearConnection {
   }
 
   private clearPreview() {
+    this.pendingUpdate = undefined
     this.preview.clear()
     this.contacts.clear()
     this.customerProject = ''
@@ -134,6 +144,56 @@ export class LinearConnection {
     if (input.customerId && !customer) throw new Error('请重新选择当前项目关联的客户。')
     return { workspaceId: identity.workspaceId, workspace: identity.workspace, project, customer: customer ?? null }
   }
+
+  previewProjectUpdate(service: WorkPackService, projectId: string): Promise<LinearProjectPreview> {
+    return this.read(async (binding, signal) => {
+      this.pendingUpdate = undefined
+      const previous = service.linearProjectSource(projectId)
+      const result = await this.reader.projectUpdate(binding, previous, signal)
+      if (result.state !== 'ready') return result
+      const draft = projectUpdatePreview(service, projectId, previous, result.next, result.customerUnavailable)
+      this.pendingUpdate = { service, draft, customers: new Map(), cursor: null }
+      return draft
+    })
+  }
+
+  updateCustomers(service: WorkPackService, input: unknown) {
+    return this.read(async (binding, signal) => {
+      const selection = z.object({ ticket: z.uuid(), after: projectsInput.shape.after }).strict().safeParse(input)
+      const pending = this.pendingUpdate
+      if (!selection.success || !pending || service !== pending.service || pending.draft.ticket !== selection.data.ticket ||
+        pending.draft.next.workspaceId !== binding.identity.workspaceId || pending.cursor !== selection.data.after) {
+        throw new Error('客户预览已失效，请重新读取项目。')
+      }
+      const page = await this.reader.customers(binding, {
+        projectId: pending.draft.next.project.id, after: pending.cursor
+      }, signal)
+      if (this.pendingUpdate !== pending || signal.aborted) throw new Error('已取消 Linear 请求。')
+      if (!pending.cursor) pending.customers.clear()
+      for (const customer of page.items) pending.customers.set(customer.id, customer)
+      pending.cursor = page.next
+      return page
+    })
+  }
+
+  discardProjectUpdate(ticket: string) {
+    if (this.pendingUpdate?.draft.ticket === ticket) this.pendingUpdate = undefined
+  }
+
+  confirmProjectUpdate(service: WorkPackService, input: unknown) {
+    const choice = projectUpdateChoice.safeParse(input)
+    const pending = this.pendingUpdate
+    if (!choice.success || !pending || this.job || pending.service !== service ||
+        pending.draft.ticket !== choice.data.ticket || this.active?.identity.workspaceId !== pending.draft.next.workspaceId) {
+      throw new Error('项目预览已失效，请重新读取。')
+    }
+    const customer = choice.data.customerId ? pending.customers.get(choice.data.customerId) : undefined
+    if (choice.data.customerId && !customer) throw new Error('请从此项目的候选客户中选择。')
+    const result = applyProjectUpdate(service, pending.draft, choice.data.follow, customer)
+    this.pendingUpdate = undefined
+    return result
+  }
+
   cancel() { if (this.reading) this.job?.abort() }
 
   connect(input: unknown) {

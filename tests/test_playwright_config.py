@@ -13,6 +13,18 @@ class PlaywrightConfigTest(unittest.TestCase):
         self.assertIn("testDir: './tests'", CONFIG)
         self.assertIn("testMatch: '*.spec.ts'", CONFIG)
 
+    @unittest.skipUnless(shutil.which("node"), "需要 Node.js")
+    def test_vitest_discovers_all_unit_suites_and_excludes_browser_tests(self):
+        result = subprocess.run(
+            [shutil.which("node"), "node_modules/vitest/vitest.mjs", "list", "--filesOnly"],
+            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        actual = {Path(line.strip()).as_posix() for line in result.stdout.splitlines() if line.strip()}
+        expected = {file.relative_to(ROOT).as_posix() for file in (ROOT / "tests").rglob("*.test.ts")}
+        self.assertIn("tests/service.test.ts", expected)
+        self.assertEqual(actual, expected)
+
     @unittest.skipUnless(shutil.which("npx"), "需要 npx")
     def test_playwright_does_not_load_vitest_files(self):
         result = subprocess.run(

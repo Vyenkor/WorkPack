@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-test('草稿箱快捷操作按会话定位并保留搜索与焦点', async () => {
+test('草稿箱快捷操作按会话定位并保留搜索与焦点', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-draft-actions-'))
   const projects = path.join(root, 'projects'), source = path.join(root, '交付方案.docx')
   const calls = path.join(root, 'opened.txt'), fail = path.join(root, 'fail')
@@ -55,8 +55,7 @@ test('草稿箱快捷操作按会话定位并保留搜索与焦点', async () =>
     const row = page.locator('.draft-row').filter({ hasText: '陶瓷项目' })
     await expect(row).toHaveCount(1)
     expect(await row.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
-    fs.mkdirSync(path.resolve('.workpack-test'), { recursive: true })
-    await page.screenshot({ path: path.resolve('.workpack-test/draft-inbox-actions.png') })
+    await page.screenshot({ path: info.outputPath('draft-inbox-actions.png'), scale: 'css' })
     const reopen = row.getByRole('button', { name: '继续编辑' })
     await reopen.focus()
     await page.keyboard.press('Enter')

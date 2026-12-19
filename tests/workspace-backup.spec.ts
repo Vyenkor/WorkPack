@@ -50,7 +50,8 @@ test('设置中创建本地备份，取消或失败不会替换已有备份', as
     await expect(panel.getByRole('status')).toContainText('已备份 1 个项目')
     await expect(panel.getByRole('alert')).toHaveCount(0)
     const [name] = fs.readdirSync(destination)
-    const folder = path.join(destination, name)
+    // The CI temp directory may be a short Windows alias of the displayed destination.
+    const folder = await fs.promises.realpath(path.join(destination, name))
     const manifest = fs.readFileSync(path.join(folder, 'workpack-backup.json'), 'utf8')
     expect(JSON.parse(manifest).projects[0].id).toBe(project.id)
     await expect(panel).toContainText(folder)

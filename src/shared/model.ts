@@ -40,8 +40,10 @@ export function outputStageText(stages?: readonly OutputStage[]) {
 }
 export interface OutputStageChange { revision: number; stages: OutputStage[]; changedAt: string }
 export interface SetOutputStagesInput { versionId: string; expectedRevision: number; stages: OutputStage[] }
+export interface OutputVersionDetails { note: string; operator: string }
 export interface OutputVersion {
   restoredFrom?: number
+  details?: OutputVersionDetails
   stages?: OutputStage[]
   stageRevision?: number
   archived?: boolean
@@ -86,6 +88,7 @@ export interface StartOutputEditInput { outputId: string; versionId?: string; ed
 export interface ReopenEditSessionInput { sessionId: string; editorId?: string }
 export interface CommitEditSessionInput { sessionId: string; selectedFile?: string; targetName?: string; completePrepTask?: boolean }
 export interface OutputUploadConfirmation {
+  details?: OutputVersionDetails
   displayName?: string
   stages?: OutputStage[]
   tasks: { id: string; name: string }[]

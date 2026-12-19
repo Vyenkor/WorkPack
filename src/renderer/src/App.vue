@@ -645,7 +645,7 @@ const modalDirty = computed(() => (modal.value === 'settings' || modal.value ===
 function clone<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T }
 function currentModalData() {
   if (modal.value === 'outputName') return clone(outputNameForm)
-  if (modal.value === 'outputTasks') return [outputTaskForm.outputId, uploadDisplayName.value, outputTaskForm.stages.slice().sort(), outputTaskForm.selected.slice().sort()]
+  if (modal.value === 'outputTasks') return [outputTaskForm.outputId, uploadDisplayName.value, uploadDetails.value, outputTaskForm.stages.slice().sort(), outputTaskForm.selected.slice().sort()]
   if (modal.value === 'outputStages') return [...stageForm.stages].sort()
   if (modal.value === 'project') return clone(projectForm)
   if (modal.value === 'event') return clone(eventForm)
@@ -1257,18 +1257,25 @@ async function importOutput(itemId: string, outputId: string | null, file?: File
   if (typeof number === 'number') showToast(outputId ? `已添加为第 ${number} 版` : '已新增产出文件')
 }
 const outputTaskForm = reactive({
-  itemId: '', outputId: '', displayName: '', selected: [] as string[], stages: [] as OutputStage[],
+  itemId: '', outputId: '', displayName: '', note: '', operator: '', selected: [] as string[], stages: [] as OutputStage[],
   tasks: [] as { id: string; name: string }[],
   outputs: [] as { id: string; name: string; currentId?: string }[]
 })
 const uploadDisplayName = computed(() => outputTaskForm.outputId ? '' : outputTaskForm.displayName.trim())
+const uploadDetails = computed(() => {
+  const note = outputTaskForm.note.trim()
+  const operator = outputTaskForm.operator.trim()
+  return note || operator ? { note, operator } : undefined
+})
+const uploadReady = computed(() => Boolean(uploadDisplayName.value || uploadDetails.value ||
+  outputTaskForm.selected.length || outputTaskForm.stages.length))
 const outputTaskFile = shallowRef<File>()
 function openOutputTasks(itemId: string, file?: File) {
   const item = snapshot.value.projects.flatMap(project => project.events.flatMap(event => event.items)).find(item => item.id === itemId)
   if (!item) return
   outputTaskFile.value = file
   Object.assign(outputTaskForm, {
-    itemId, outputId: '', displayName: '', selected: [], stages: [],
+    itemId, outputId: '', displayName: '', note: '', operator: '', selected: [], stages: [],
     tasks: item.tasks.filter(task => !task.done).map(({ id, name }) => ({ id, name })),
     outputs: snapshot.value.outputs.filter(output => output.itemId === itemId).map(output => ({
       id: output.id, name: `${output.name} · ${output.fileName} · V${output.currentVersion}`,
@@ -1286,9 +1293,9 @@ async function submitOutputTasks() {
   const currentId = outputTaskForm.outputs.find(output => output.id === outputId)?.currentId
   const stages = [...outputTaskForm.stages]
   const displayName = uploadDisplayName.value || undefined
-  if (!displayName && !tasks.length && !stages.length) return
+  if (!uploadReady.value) return
   const number = await run(() => window.workpack.importOutput(outputTaskForm.itemId, outputId, outputTaskFile.value,
-    { tasks, stages, displayName, expectedCurrentVersionId: currentId }))
+    { tasks, stages, displayName, details: uploadDetails.value, expectedCurrentVersionId: currentId }))
   if (typeof number !== 'number') return
   modal.value = null
   outputTaskFile.value = undefined
@@ -1879,8 +1886,14 @@ onBeforeUnmount(() => {
                 <option v-for="output in outputTaskForm.outputs" :key="output.id" :value="output.id">作为新版本 · {{ output.name }}</option>
               </select>
             </label>
-            <label v-if="!outputTaskForm.outputId" class="full-width">显示名称
+            <label v-if="!outputTaskForm.outputId">显示名称
               <input v-model="outputTaskForm.displayName" maxlength="100" placeholder="留空使用文件名">
+            </label>
+            <label :class="{ 'full-width': outputTaskForm.outputId }">操作人
+              <input v-model="outputTaskForm.operator" maxlength="100" placeholder="选填">
+            </label>
+            <label class="full-width">版本说明
+              <textarea v-model="outputTaskForm.note" rows="2" maxlength="500" placeholder="本次修改了哪些内容"></textarea>
             </label>
             <OutputStageOptions v-model="outputTaskForm.stages" :busy="busy" legend="本版已完成的阶段" />
             <div v-if="outputTaskForm.tasks.length" class="full-width output-task-options" role="group" aria-label="同时完成的待办">
@@ -1890,7 +1903,7 @@ onBeforeUnmount(() => {
             <p v-if="outputTaskFile" class="full-width form-help">{{ outputTaskFile.name }}</p>
             <div class="modal-actions full-width">
               <button type="button" class="button secondary" @click="requestCloseModal">取消</button>
-              <button type="submit" class="button primary" :disabled="busy || (!uploadDisplayName && !outputTaskForm.selected.length && !outputTaskForm.stages.length)">{{ outputTaskFile ? '上传文件' : '选择文件并上传' }}</button>
+              <button type="submit" class="button primary" :disabled="busy || !uploadReady">{{ outputTaskFile ? '上传文件' : '选择文件并上传' }}</button>
             </div>
           </fieldset>
         </form>

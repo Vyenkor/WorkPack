@@ -56,7 +56,7 @@ npm test
 npm run test:e2e
 ```
 
-`npm test` 依次运行 Vitest 和 Python `unittest`，覆盖服务行为、文档链接、设计 token、构建和安装配置。测试脚本会寻找 Python 3.9 或更高版本。单独运行 Python 检查：
+`npm test` 依次运行 Vitest 和 Python `unittest`，覆盖服务行为、文档链接、设计 token、构建和安装配置。新增单元测试放在 `tests` 目录，文件名以 `.test.ts` 结尾，Vitest 会自动收集。桌面交互用例使用 `.spec.ts`，由 Playwright 单独运行。测试脚本会寻找 Python 3.9 或更高版本。单独运行 Python 检查：
 
 ```bash
 python3 -m unittest discover -s tests -p 'test_*.py'

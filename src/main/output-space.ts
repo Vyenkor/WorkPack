@@ -39,25 +39,29 @@ function spaceMessage(location: string, available: bigint | undefined, required?
     ? '请清理此位置的磁盘空间或增加配额后重试。'
     : `本次写入至少需要 ${spaceText(required)}${available !== undefined && required > available
       ? `，还需释放至少 ${spaceText(required - available)}` : '，请检查剩余空间及磁盘配额'}。`
-  return `存储空间不足或磁盘配额已满。位置：${location}。${free}。 ${needed}`
+  return `存储空间不足或磁盘配额已满。写入位置为 ${location}。${free}。${needed}`
 }
 
 /** Only known, uncompressed file copies are checked in advance. Git growth is checked on write. */
+export async function checkOutputSpace(location: string, required: bigint, read: SpaceReader = availableOutputSpace) {
+  const available = await read(location).catch(() => undefined)
+  if (available !== undefined && available < required) {
+    throw new OutputSpaceError(spaceMessage(location, available, required))
+  }
+}
+
+export async function outputWriteFailure(error: unknown, location: string, required?: bigint, read: SpaceReader = availableOutputSpace): Promise<never> {
+  if (error instanceof OutputSpaceError || !diskFull(error)) throw error
+  const current = await read(location).catch(() => undefined)
+  throw new OutputSpaceError(spaceMessage(location, current, required), { cause: error })
+}
+
 export async function withOutputSpace<T>(
-  location: string, required: bigint | undefined, action: () => T | Promise<T>, read: SpaceReader = availableOutputSpace, preflight = true
+  location: string, required: bigint | undefined, action: () => T | Promise<T>, read: SpaceReader = availableOutputSpace
 ): Promise<T> {
-  if (preflight && required !== undefined) {
-    const available = await read(location).catch(() => undefined)
-    if (available !== undefined && available < required) {
-      throw new OutputSpaceError(spaceMessage(location, available, required))
-    }
-  }
+  if (required !== undefined) await checkOutputSpace(location, required, read)
   try { return await action() }
-  catch (error) {
-    if (error instanceof OutputSpaceError || !diskFull(error)) throw error
-    const current = await read(location).catch(() => undefined)
-    throw new OutputSpaceError(spaceMessage(location, current, required), { cause: error })
-  }
+  catch (error) { return outputWriteFailure(error, location, required, read) }
 }
 
 /** Cleanup after a save must not turn a committed version into a failed save. */

@@ -13,7 +13,7 @@ describe('产出空间检查', () => {
   it('报告目标、可用量和最低缺口，读不到容量时继续写入', async () => {
     const write = vi.fn(() => 'saved')
     await expect(withOutputSpace('项目位置', 100n, write, async () => 40n))
-      .rejects.toThrow('位置：项目位置。可用容量 40 B。 本次写入至少需要 100 B，还需释放至少 60 B')
+      .rejects.toThrow('写入位置为 项目位置。可用容量 40 B。本次写入至少需要 100 B，还需释放至少 60 B')
     expect(write).not.toHaveBeenCalled()
     await expect(withOutputSpace('项目位置', 100n, write, async () => { throw new Error('statfs unavailable') })).resolves.toBe('saved')
     expect(write).toHaveBeenCalledOnce()
@@ -21,14 +21,13 @@ describe('产出空间检查', () => {
   it('转换写入时的配额和 Git 空间错误，保留其他错误', async () => {
     for (const error of [Object.assign(new Error('quota'), { code: 'EDQUOT' }), new Error('Git: No space left on device')]) {
       await expect(withOutputSpace('版本库', undefined, () => { throw error }, async () => 500n))
-        .rejects.toThrow('位置：版本库。可用容量 500 B')
+        .rejects.toThrow('写入位置为 版本库。可用容量 500 B')
     }
     await expect(withOutputSpace('项目', 10n, () => { throw new Error('权限不足') }, async () => 100n)).rejects.toThrow('权限不足')
   })
-  it('未知用量和仅包装写入时不提前读取容量', async () => {
+  it('未知用量仅在写入失败后读取容量', async () => {
     const read = vi.fn(async () => 10n)
     await expect(withOutputSpace('版本库', undefined, () => 'saved', read)).resolves.toBe('saved')
-    await expect(withOutputSpace('项目', 100n, () => 'saved', read, false)).resolves.toBe('saved')
     expect(read).not.toHaveBeenCalled()
     await expect(withOutputSpace('版本库', undefined, () => {
       throw Object.assign(new Error('full'), { code: 'ENOSPC' })
@@ -74,6 +73,12 @@ describe('产出空间检查', () => {
       })
       await expect(manager.commit({ sessionId: draft.id })).rejects.toThrow('存储空间不足')
       copy.mockRestore()
+      expect(head()).toEqual(originalHead)
+      const record = vi.spyOn(service, 'recordOutput').mockImplementationOnce(() => {
+        throw Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' })
+      })
+      await expect(manager.commit({ sessionId: draft.id })).rejects.toThrow('写入位置为 ' + service.dataDirectory)
+      record.mockRestore()
       expect(head()).toEqual(originalHead)
       expect(service.listOutputs()[0].versions).toHaveLength(1)
       expect(fs.readFileSync(draft.draftFullPath, 'utf8')).toBe('edited document')

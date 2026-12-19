@@ -8,7 +8,7 @@ import type { WorkspaceBackupProgress, OutputBatchInput, OutputBatchResult, SetO
 import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
 import { fileFingerprint, inside, numberedFileName, safeFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
 import { outputExportName } from './output-export-name'
-import { reportOutputCleanupFailure, withOutputSpace } from './output-space'
+import { checkOutputSpace, outputWriteFailure, reportOutputCleanupFailure, withOutputSpace } from './output-space'
 
 export class DraftSaveCancelled extends Error {}
 
@@ -105,7 +105,7 @@ export class OutputHistory {
     const stat = await fs.promises.stat(file)
     if (!stat.isFile()) throw new Error('请选择一个文件。')
     const before = fileFingerprint(file)
-    const directory = await withOutputSpace(os.tmpdir(), BigInt(stat.size), () => fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-import-')))
+    const directory = await withOutputSpace(os.tmpdir(), undefined, () => fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-import-')))
     try {
       const staged = path.join(directory, path.basename(file))
       await withOutputSpace(directory, BigInt(stat.size), () => fs.promises.copyFile(file, staged, fs.constants.COPYFILE_EXCL))
@@ -283,7 +283,7 @@ export class OutputHistory {
       const destination = this.service.outputWriteDirectory(itemId)
       const size = BigInt((await fs.promises.stat(staged)).size)
       // The current project copy is a definite write. Git growth depends on its objects.
-      await withOutputSpace(destination, size, () => {})
+      await checkOutputSpace(destination, size)
       const { store, head } = await withOutputSpace(repositoryLocation, undefined, () => this.repository(projectId))
       const maxRow = db.prepare('SELECT COALESCE(MAX(version), 0) AS maxVersion FROM output_versions WHERE output_id=?').get(outputId) as { maxVersion: number }
       const version = Math.max(previous?.version ?? 0, Number(maxRow?.maxVersion) || 0) + 1
@@ -296,7 +296,7 @@ export class OutputHistory {
       if (previous?.git_commit) {
         await store.checkVersion(previous.git_commit, { outputId, version: previous.version, sha256: previous.sha256 })
       }
-      await withOutputSpace(destination, size, () => {})
+      await checkOutputSpace(destination, size)
       const claimed = await withOutputSpace(this.service.dataDirectory, undefined, () =>
         db.prepare(`INSERT INTO output_git_heads (project_id, head, pending) VALUES (?, ?, ?)
           ON CONFLICT(project_id) DO UPDATE SET pending=excluded.pending
@@ -318,10 +318,11 @@ export class OutputHistory {
             ...input, outputId, version, previousVersion: previous?.version ?? 0, prepared
           })
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'SQLITE_FULL' || (error instanceof Error && /database or disk is full/i.test(error.message))) {
-            return await withOutputSpace(this.service.dataDirectory, undefined, () => { throw error })
+          // Await the diagnostic here so the outer catch can roll the published head back.
+          if (error instanceof Error && ((error as NodeJS.ErrnoException).code === 'SQLITE_FULL' || /database or disk is full/i.test(error.message))) {
+            return await outputWriteFailure(error, this.service.dataDirectory)
           }
-          return await withOutputSpace(destination, size, () => { throw error }, undefined, false)
+          return await outputWriteFailure(error, destination, size)
         }
       } catch (error) {
         await this.repository(projectId).catch(() => { /* The journal remains for recovery. */ })

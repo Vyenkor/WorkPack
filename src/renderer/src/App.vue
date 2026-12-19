@@ -707,8 +707,8 @@ async function run<T>(action: () => Promise<T>, success?: string, options: { rea
   })
 }
 function go(next: MainView) {
-  if (next === 'pending') shortcut.value = null
   clearToast()
+  if (next === 'pending') shortcut.value = null
   workspaceMenu.value = false
   closeDrawer()
   const update = () => {

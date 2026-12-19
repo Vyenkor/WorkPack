@@ -13,7 +13,7 @@ import { ManagedGit } from './git-output-store'
 import { DraftSaveCancelled } from './output-history'
 import { EditorDetector } from './editor-detector'
 import { listRetainedCopies, retainedCopyFolder } from './retained-copies'
-import { stageSelection, WorkPackService } from './service'
+import { outputDisplayName, stageSelection, WorkPackService } from './service'
 import { readBackupIndex } from './workspace-restore'
 import type { WorkspaceBackupProgress, StorageLocations } from '../shared/model'
 import { StorageManager, WorkspaceMissingError, type StorageKind, type WorkspaceRecovery } from './storage'
@@ -192,12 +192,14 @@ function registerIPC() {
       itemId: stringId, outputId: stringId.nullable(), source: z.string().refine(path.isAbsolute).optional(),
       confirmation: z.object({
         tasks: z.array(z.object({ id: stringId, name: z.string().min(1).max(100) }).strict()),
+        displayName: outputDisplayName.optional(),
         stages: stageSelection.optional(),
         expectedCurrentVersionId: stringId.optional()
       }).strict()
-        .refine(data => data.tasks.length > 0 || Boolean(data.stages?.length), '请至少选择一个阶段或一项待办。')
+        .refine(data => Boolean(data.displayName) || data.tasks.length > 0 || Boolean(data.stages?.length), '请至少选择一个阶段、一项待办或填写显示名称。')
         .refine(data => new Set(data.tasks.map(task => task.id)).size === data.tasks.length, '待办不能重复。').optional()
     }).parse(value)
+    if (outputId && confirmation?.displayName) throw new Error('只能为新增产出填写显示名称。')
     const file = source ?? (await selectFiles(false))[0]
     return file ? editSessions.history.importFile(itemId, outputId, file, confirmation) : false
   })

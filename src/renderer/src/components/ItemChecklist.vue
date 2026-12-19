@@ -557,7 +557,7 @@ function toggle(id: string, event: Event) {
                   </button>
                 </template>
                 <hr>
-                <button type="button" @click="emit('importWithTasks', item.id, droppedOutput(item.id))">上传并确认阶段和待办</button>
+                <button type="button" @click="emit('importWithTasks', item.id, droppedOutput(item.id))">填写版本信息并上传</button>
                 <template v-if="droppedOutput(item.id)">
                   <hr>
                   <button type="button">取消</button>

@@ -22,13 +22,21 @@ describe('output display names', () => {
       service.saveItem({ eventId: event.id, name: '文件项', note: '' })
       const itemId = service.snapshot().projects[0].events[0].items[0].id
       const outputId = randomUUID()
-      const add = (fileName: string, content: string, version: number, id: string) => {
+      const add = (fileName: string, content: string, version: number, id: string, displayName?: string) => {
         const file = path.join(root, fileName)
         fs.writeFileSync(file, content)
         const sha256 = createHash('sha256').update(content).digest('hex')
-        service.recordOutput(file, { projectId, itemId, outputId: id, version, sha256, imported: true })
+        service.recordOutput(file, { projectId, itemId, outputId: id, version, sha256, imported: true,
+          confirmation: displayName === undefined ? undefined : { tasks: [], displayName } })
       }
-      add('原稿.docx', '第一版', 1, outputId)
+      for (const invalid of ['  ', '无效\n名称', '超'.repeat(101)]) {
+        expect(() => add('原稿.docx', '第一版', 1, outputId, invalid)).toThrow()
+      }
+      expect(service.snapshot().outputs).toHaveLength(0)
+      add('原稿.docx', '第一版', 1, outputId, '  客户核对原件  ')
+      expect(service.snapshot().outputs[0]).toMatchObject({ name: '客户核对原件', fileName: '原稿.docx' })
+      expect(() => add('新稿.pdf', '第二版', 2, outputId, '误改名称')).toThrow('只能为新增产出')
+      expect(service.snapshot().outputs[0].versions).toHaveLength(1)
       const first = service.snapshot().outputs[0].versions[0]
       service.recordOutputFinal({ outputId, versionId: first.id, expectedFinalId: null }, first.sha256)
       service.setOutputStages({ versionId: first.id, expectedRevision: 0, stages: ['signed'] })

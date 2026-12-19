@@ -85,6 +85,7 @@ export interface StartOutputEditInput { outputId: string; versionId?: string; ed
 export interface ReopenEditSessionInput { sessionId: string; editorId?: string }
 export interface CommitEditSessionInput { sessionId: string; selectedFile?: string; targetName?: string; completePrepTask?: boolean }
 export interface OutputUploadConfirmation {
+  displayName?: string
   stages?: OutputStage[]
   tasks: { id: string; name: string }[]
   expectedCurrentVersionId?: string

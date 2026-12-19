@@ -434,9 +434,9 @@ function shortDate(day: string) {
               <UiIcon name="event" />安排日期
             </button>
             <div v-if="entry.event && (entry.kinds.includes('deadline') || entry.kinds.includes('business'))" class="calendar-date-actions">
-              <button v-if="entry.kinds.includes('deadline')" type="button" :data-reschedule-id="entry.id" data-field="deadline"
+              <button v-if="entry.kinds.includes('deadline') && (view.kind === 'all' || view.kind === 'deadline')" type="button" data-field="deadline"
                 :aria-label="`调整资料截止日期：${entry.name}`" :disabled="busy" @click="emit('reschedule', entry.project, entry.event, 'deadline')">调整截止</button>
-              <button v-if="entry.kinds.includes('business')" type="button" :data-reschedule-id="entry.id" data-field="date"
+              <button v-if="entry.kinds.includes('business') && (view.kind === 'all' || view.kind === 'business')" type="button" data-field="date"
                 :aria-label="`调整业务日期：${entry.name}`" :disabled="busy" @click="emit('reschedule', entry.project, entry.event, 'date')">调整业务日期</button>
             </div>
             <template v-for="row in visibleFiles(entry)" :key="row.item.id">

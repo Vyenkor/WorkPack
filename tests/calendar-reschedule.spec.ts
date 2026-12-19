@@ -61,7 +61,19 @@ test('日历调整单个日期并保留筛选、文件和焦点', async ({}, inf
     page.once('dialog', dialog => dialog.accept())
     await modal.getByRole('button', { name: '取消' }).click()
     await expect(adjustDeadline).toBeFocused()
+    const checkCreate = async () => {
+      await page.getByRole('button', { name: '新建事项' }).click()
+      const title = page.getByRole('dialog').getByRole('heading').first()
+      await expect(title).toHaveText('新建业务事项')
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+    }
+    await checkCreate()
+    await page.getByLabel('日期类型').selectOption('business')
+    await expect(adjustDeadline).toHaveCount(0)
+    await expect(adjustBusiness).toBeVisible()
     await page.getByLabel('日期类型').selectOption('deadline')
+    await expect(adjustBusiness).toHaveCount(0)
     await adjustDeadline.click()
     await modal.getByLabel('资料截止日期').fill(deadline)
     for (const [width, height] of [[1050, 700], [1280, 800], [1600, 1000]]) {
@@ -91,6 +103,7 @@ test('日历调整单个日期并保留筛选、文件和焦点', async ({}, inf
     await businessModal.getByRole('button', { name: '确认调整' }).click()
     await expect(page.locator('.calendar-day.selected')).toHaveAttribute('data-date', business)
     await expect(adjustBusiness).toBeFocused()
+    await checkCreate()
     const saved = await snapshotEvent()
     expect(saved).toMatchObject({ date: business, deadline, owner: '王工', urgency: 'high', templateIds: [data.templateId] })
     expect(saved.items[0].id).toBe(data.itemId)

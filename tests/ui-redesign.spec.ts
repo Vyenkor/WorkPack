@@ -347,6 +347,7 @@ test('all pages and dialogs fit supported window sizes with real content', async
     for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '已移除']) {
       await nav(name).click(); await fits('.view'); await shot(`${width}-${name}`)
     }
+    await nav('文件库').click()
     await expect(page.getByRole('tabpanel', { name: '模板文件' }).locator('.table-wrap')).toHaveCSS('overflow-x', 'auto')
     await page.getByRole('tab', { name: '产出文件' }).click()
     await fits('.view'); await fits('.output-library-filters')

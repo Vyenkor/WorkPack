@@ -477,7 +477,7 @@ test('starts controlled template editing from File Library, enforces source form
   await page.getByRole('tab', { name: '产出文件' }).click()
   await expect(table.getByRole('button', { name: '只读打开' })).toBeEnabled()
 
-  // A pending draft protects its checklist item from deletion.
+  // This item has an output. A pending draft must block reversible removal too.
   await page.getByRole('tabpanel', { name: '产出文件' }).locator('.output-library-table tbody tr').getByRole('button', { name: /操作$/ }).click()
   await page.getByRole('tabpanel', { name: '产出文件' }).locator('.action-menu-panel').getByRole('button', { name: '查看事项', exact: true }).click()
   await expect(drawer).toBeVisible()
@@ -489,7 +489,7 @@ test('starts controlled template editing from File Library, enforces source form
   expect(fs.existsSync(draftFile)).toBe(true)
 
   await drawer.locator('.document-card').nth(1).getByRole('button', { name: '现场验收表操作' }).click()
-  await drawer.getByRole('button', { name: '删除文件项', exact: true }).click()
+  await drawer.getByRole('button', { name: '移除文件项', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('请先保存到项目或放弃草稿')
   await expect(drawer.locator('.document-card')).toHaveCount(2)
   await expect(drawer.locator('.edit-session-banner')).toBeVisible()

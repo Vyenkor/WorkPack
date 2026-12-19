@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { compareDates, compareUrgency, urgencyText, eventUrgencyText, effectiveUrgency, type DateUrgencySort, eventOverdue, gaps, projectOverdue, progress, projectComplete, type Project, type BusinessEvent, type Snapshot } from '../../../shared/model'
+import { compareDates, compareUrgency, urgencyText, eventUrgencyText, effectiveUrgency, type DateUrgencySort, eventComplete, eventOverdue, projectOverdue, progress, projectComplete, type Project, type BusinessEvent, type Snapshot } from '../../../shared/model'
 import { activityTime, overduePendingCount, recentActivity, summarizePending } from '../workbench'
 import { workbenchSchedule } from '../agenda'
 import { calendarKinds, calendarLabel } from '../calendar'
@@ -31,7 +31,7 @@ function nextPendingEvent(project: Project) {
   let next: BusinessEvent | undefined
   let priority: BusinessEvent | undefined
   for (const event of project.events) {
-    if (!event.items.some(item => gaps(item).length > 0)) continue
+    if (eventComplete(event)) continue
     if (event.deadline && (!next?.deadline || event.deadline < next.deadline)) next = event
     if ((event.urgency === 'urgent' || event.urgency === 'high') &&
         (!priority || compareUrgency(event.urgency, effectiveUrgency(priority, project)) < 0)) priority = event

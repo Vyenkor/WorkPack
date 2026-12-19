@@ -232,9 +232,6 @@ export function unfinished(items: Item[]): number { return items.filter(item => 
 export type CompletionFilter = 'all' | 'open' | 'done'
 export type PendingDeadlineFilter = 'all' | 'overdue' | 'today' | 'next7' | 'unset'
 export interface PendingFilterQuery { deadline: PendingDeadlineFilter; keyword: string; projectId: string; eventId: string; customer: string; owner: string; status: CompletionFilter }
-export function eventComplete(event: BusinessEvent) {
-  return event.items.length > 0 && event.items.every(item => gaps(item).length === 0)
-}
 /** Uses the same gaps as the pending page; the rounded percentage is for display only. */
 export function projectComplete(project: Project) {
   return project.events.length > 0 && project.events.every(eventComplete)
@@ -388,6 +385,9 @@ export function isSupportedDocumentName(fileName: string) {
   return /\.(docx?|xlsx?|pptx?|pdf|png|jpe?g|gif|bmp|webp|txt|csv|zip|7z|rtf|odt|wps)$/i.test(fileName.trim())
 }
 
+export function eventComplete(event: BusinessEvent) {
+  return event.items.length > 0 && event.items.every(item => gaps(item).length === 0)
+}
 export function eventOverdue(event: BusinessEvent, today = localDateInput()) {
   return Boolean(event.deadline && event.deadline < today && !eventComplete(event))
 }

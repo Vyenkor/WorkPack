@@ -29,6 +29,9 @@ test('过期且没有文件项的事项从日历继续添加文件', async ({}, 
       return { project, event }
     }, yesterday)
     await page.reload()
+    await expect(page.locator('.home-deadline')).toContainText('逾期事项')
+    await expect(page.locator('.home-deadline')).toContainText('已逾期')
+    await expect(page.locator('.overview-overdue')).toHaveCount(0)
     const nav = page.getByRole('navigation', { name: '主导航' })
     await nav.getByRole('button', { name: '日历' }).click()
     await page.locator('.calendar-day.selected').focus()
@@ -52,6 +55,8 @@ test('过期且没有文件项的事项从日历继续添加文件', async ({}, 
     await expect(entry).toContainText('已逾期')
     const saved = await page.evaluate(() => window.workpack.snapshot())
     expect(saved.projects[0].events[0].items).toHaveLength(1)
+    await nav.getByRole('button', { name: '工作台' }).click()
+    await expect(page.getByRole('button', { name: '已逾期 1 份' })).toBeVisible()
   } finally {
     await app.close()
     fs.rmSync(root, { recursive: true, force: true })

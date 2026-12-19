@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { globalSearchResults, type GlobalSearchResult } from '../../../shared/global-search'
 import type { Project } from '../../../shared/model'
 import UiIcon from './UiIcon.vue'
@@ -92,8 +92,11 @@ watch([query, () => props.projects, open], () => {
   if (list.value) list.value.scrollTop = 0
 }, { flush: 'sync' })
 watch(() => props.disabled, disabled => { if (disabled) close() })
-onMounted(() => document.addEventListener('pointerdown', outside))
-onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
+watch(visible, (shown, _, onCleanup) => {
+  if (!shown) return
+  document.addEventListener('pointerdown', outside)
+  onCleanup(() => document.removeEventListener('pointerdown', outside))
+})
 </script>
 
 <template>

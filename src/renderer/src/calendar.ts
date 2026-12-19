@@ -6,10 +6,11 @@ export interface CalendarView {
   projectId: string
   onlyPending: boolean
   undated: boolean
+  query: string
 }
 
 export function initialCalendarView(): CalendarView {
-  return { mode: 'month', day: '', projectId: '', onlyPending: false, undated: false }
+  return { mode: 'month', day: '', projectId: '', onlyPending: false, undated: false, query: '' }
 }
 
 export const weekdays = ['一', '二', '三', '四', '五', '六', '日']
@@ -98,4 +99,50 @@ export function indexCalendar(projects: readonly Project[], today: string, proje
       order[a.kinds[0]] - order[b.kinds[0]])
   }
   return { days, dates: [...days.keys()].filter(Boolean).sort() }
+}
+
+function searchTerms(query: string) {
+  return query.normalize('NFKC').toLowerCase().trim().split(/\s+/u).filter(Boolean)
+}
+
+export function filterCalendarIndex(index: ReturnType<typeof indexCalendar>, query: string) {
+  const terms = searchTerms(query)
+  if (!terms.length) return index
+  function matches(entry: CalendarEntry) {
+    const { project, event } = entry
+    const fields = [project.name, project.owner, project.customer]
+    if (event) {
+      fields.push(event.name, event.owner)
+      for (const item of event.items) {
+        fields.push(item.name, ...item.tasks.map(task => task.name), ...item.attachments.map(file => file.name))
+      }
+    }
+    const text = fields.join(' ').normalize('NFKC').toLowerCase()
+    return terms.every(term => text.includes(term))
+  }
+  const days = new Map<string, CalendarEntry[]>()
+  for (const [day, entries] of index.days) {
+    const filtered = entries.filter(matches)
+    if (filtered.length) days.set(day, filtered)
+  }
+  return { days, dates: index.dates.filter(day => days.has(day)) }
+}
+
+export function calendarSearchDetails(entry: CalendarEntry, query: string) {
+  const terms = searchTerms(query)
+  if (!terms.length) return []
+  const details: string[] = []
+  function add(label: string, value: string) {
+    const text = value.normalize('NFKC').toLowerCase()
+    if (terms.some(term => text.includes(term))) details.push(`${label} · ${value}`)
+  }
+  if (entry.event) {
+    if (entry.project.owner !== entry.event.owner) add('项目负责人', entry.project.owner)
+    for (const item of entry.event.items) {
+      add('文件', item.name)
+      for (const task of item.tasks) add('待办', task.name)
+      for (const file of item.attachments) add('附件', file.name)
+    }
+  }
+  return details.slice(0, 3)
 }

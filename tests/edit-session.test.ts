@@ -9,6 +9,7 @@ import { WorkPackService } from '../src/main/service'
 import { GitOutputStore } from '../src/main/git-output-store'
 import { developmentGit } from '../src/main/output-history'
 import { fileDigest } from '../src/main/storage'
+import { listRetainedCopies } from '../src/main/retained-copies'
 import { formatOutputVersion } from '../src/shared/model'
 
 let root: string
@@ -620,11 +621,16 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       fs.mkdirSync(path.dirname(nestedFileC), { recursive: true })
       fs.writeFileSync(nestedFileC, Buffer.from('SUBFOLDER-DISCARD-KEEP-C'))
 
+      const retained = async () => (await listRetainedCopies(fixture.projectFolder, service.activeEditSessionIds(fixture.projectId)))
+        .map(file => file.name).sort()
+      expect(await retained()).toEqual(['最新合同.docx', '合同模板.docx'].sort())
+
       await manager.discard(sessionC.id)
       expect(service.listEditSessions()).toHaveLength(0)
       expect(fs.existsSync(draftC)).toBe(false)
       expect(fs.existsSync(nestedFileC)).toBe(true)
       expect(fs.readFileSync(nestedFileC, 'utf8')).toBe('SUBFOLDER-DISCARD-KEEP-C')
+      expect(await retained()).toEqual(['最新合同.docx', '合同模板.docx', '放弃保留稿.docx'].sort())
     } finally {
       manager.close()
     }

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
-import type { EditSession, WorkPackAPI } from '../shared/model'
+import type { EditSession, WorkPackAPI, WorkspaceBackupProgress } from '../shared/model'
 
 async function call(channel: string, input?: unknown) {
   const result = await ipcRenderer.invoke(`workpack:${channel}`, input)
@@ -60,6 +60,13 @@ const api: WorkPackAPI = {
   saveDocumentTask: input => call('saveDocumentTask', input),
   setDocumentTaskDone: input => call('setDocumentTaskDone', input),
   deleteDocumentTask: id => call('deleteDocumentTask', id),
+  createWorkspaceBackup: () => call('createWorkspaceBackup'),
+  cancelWorkspaceBackup: () => call('cancelWorkspaceBackup'),
+  onWorkspaceBackupProgress: listener => {
+    const handler = (_event: IpcRendererEvent, progress: WorkspaceBackupProgress) => listener(progress)
+    ipcRenderer.on('workpack:backup-progress', handler)
+    return () => ipcRenderer.removeListener('workpack:backup-progress', handler)
+  },
   storageLocations: () => call('storageLocations'),
   unavailableStorage: () => call('unavailableStorage'),
   chooseStorageLocation: kind => call('chooseStorageLocation', kind),

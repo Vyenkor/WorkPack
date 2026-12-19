@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import ActionMenu from './components/ActionMenu.vue'
 import WorkspaceBackup from './components/WorkspaceBackup.vue'
+import LinearSettings from './components/LinearSettings.vue'
 import CalendarPage from './components/CalendarPage.vue'
 import { filterCalendarIndex, indexCalendar, initialCalendarView, type CalendarView } from './calendar'
 import RemovedRecords from './components/RemovedRecords.vue'
@@ -73,7 +74,7 @@ import {
 } from '../../shared/model'
 
 type MainView = 'home' | 'projects' | 'pending' | 'calendar' | 'drafts' | 'templates' | 'removed' | 'project'
-type SettingsTab = 'storage' | 'editors' | 'interface'
+type SettingsTab = 'storage' | 'editors' | 'interface' | 'linear'
 type PendingShortcut = { label: string; filter: PendingFilterQuery }
 type PageLocation = {
   view: MainView
@@ -90,7 +91,7 @@ const emit = defineEmits<{ workspaceChanged: [message: string] }>()
 const emptySnapshot = (): Snapshot => ({ projects: [], templates: [], categories: [], pendingView: { filter: defaultPendingFilter(), groupBy: 'project' }, editSessions: [], outputs: [] })
 const snapshot = ref<Snapshot>(emptySnapshot())
 const view = ref<MainView>('home')
-const settingsTabs = [{ id: 'storage', label: '存储' }, { id: 'editors', label: '文档编辑器' }, { id: 'interface', label: '界面' }] as const
+const settingsTabs = [{ id: 'storage', label: '存储' }, { id: 'editors', label: '文档编辑器' }, { id: 'interface', label: '界面' }, { id: 'linear', label: 'Linear' }] as const
 const motionOptions: { value: MotionPreference; label: string }[] = [{ value: 'system', label: '跟随系统' }, { value: 'reduce', label: '减少' }, { value: 'off', label: '关闭' }]
 const settingsTab = ref<SettingsTab>('storage')
 const editors = ref<DetectedEditor[]>([{ id: 'system', kind: 'system', name: '系统默认程序', executablePath: null, available: true, source: 'system' }])
@@ -1892,6 +1893,9 @@ onBeforeUnmount(() => {
             </section>
             <WorkspaceBackup :busy="busy" :copied="copiedPath" :run="withBusyFocus" @copy="copyPath" @switched="emit('workspaceChanged', $event)" />
             <div class="migration-notice"><UiIcon name="info" /><div><strong>工作空间数据迁移</strong><p>迁移会保留原数据。迁回前，请先备份并移走原目录中的 workpack-v3.sqlite 及同名的 -wal、-shm 文件。</p></div></div>
+          </div>
+          <div v-else-if="settingsTab === 'linear'" id="settings-panel-linear" role="tabpanel" aria-labelledby="settings-tab-linear" class="settings-panel">
+            <LinearSettings :busy="busy" :run="withBusyFocus" />
           </div>
           <div v-else-if="settingsTab === 'interface'" id="settings-panel-interface" role="tabpanel" aria-labelledby="settings-tab-interface" class="settings-panel">
             <section class="news-section" aria-label="界面动效">

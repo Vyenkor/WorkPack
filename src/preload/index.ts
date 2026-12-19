@@ -7,6 +7,10 @@ async function call(channel: string, input?: unknown) {
   return result.value
 }
 const api: WorkPackAPI = {
+  linearStatus: () => call('linearStatus'),
+  connectLinear: input => call('connectLinear', input),
+  checkLinear: () => call('checkLinear'),
+  disconnectLinear: () => call('disconnectLinear'),
   snapshot: () => call('snapshot'),
   checkEventOutputContents: eventId => call('checkEventOutputContents', eventId),
   checkLibraryOutputContents: () => call('checkLibraryOutputContents'),

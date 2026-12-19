@@ -185,6 +185,7 @@
 
 .calendar-search-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-xs); margin-bottom: var(--spacing-sm); }
 .calendar-search { flex: 0 1 320px; min-width: min(100%, 200px); max-width: 100%; }
+.calendar-kind-filter { width: 146px; max-width: 100%; height: var(--control-height); }
 .calendar-search input::-webkit-search-cancel-button { display: none; }
 .calendar-search-clear { min-height: var(--control-height); }
 .calendar-search-count { color: var(--color-ink-muted); font-size: var(--font-body-sm); }

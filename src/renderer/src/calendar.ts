@@ -8,10 +8,11 @@ export interface CalendarView {
   undated: boolean
   query: string
   selectedForScheduling?: string
+  kind: CalendarKindFilter
 }
 
 export function initialCalendarView(): CalendarView {
-  return { mode: 'month', day: '', projectId: '', onlyPending: false, undated: false, query: '' }
+  return { mode: 'month', day: '', projectId: '', onlyPending: false, undated: false, query: '', kind: 'all' }
 }
 
 export const weekdays = ['一', '二', '三', '四', '五', '六', '日']
@@ -170,4 +171,16 @@ export function calendarFileRows(entry: CalendarEntry, query: string) {
   matched[0].section = 'matched'
   if (others.length) others[0].section = 'other'
   return matched.concat(others)
+}
+
+export type CalendarKindFilter = 'all' | 'deadline' | 'business' | 'target' | 'start'
+
+export function filterCalendarKinds(index: ReturnType<typeof indexCalendar>, kind: CalendarKindFilter) {
+  if (kind === 'all') return index
+  const days = new Map<string, CalendarEntry[]>()
+  for (const [day, entries] of index.days) {
+    const filtered = entries.filter(entry => entry.kinds.includes(kind))
+    if (filtered.length) days.set(day, filtered)
+  }
+  return { days, dates: index.dates.filter(day => days.has(day)) }
 }

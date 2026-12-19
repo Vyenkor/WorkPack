@@ -917,7 +917,9 @@ function newCalendarEvent(date: string, projectId: string) {
   const projects = snapshot.value.projects
   const project = projects.length === 1 ? projects[0] : projects.find(item => item.id === projectId)
   clearToast()
-  resetEventForm(project, undefined, date)
+  const deadline = calendarView.value.kind === 'deadline' && Boolean(date)
+  resetEventForm(project, undefined, deadline ? '' : date)
+  if (deadline) eventForm.deadline = date
   modal.value = 'event'
   markModalClean()
 }
@@ -947,7 +949,10 @@ async function saveEvent() {
   const event = project?.events.find(item => item.id === (typeof saved === 'string' ? saved : eventForm.id))
   if (project && event) {
     if (fromCalendar) {
-      const day = event.date || event.deadline
+      const kind = calendarView.value.kind
+      const day = kind === 'deadline' ? event.deadline || event.date : event.date || event.deadline
+      const kindMatches = kind === 'all' || (kind === 'deadline' && Boolean(day) && event.deadline === day) ||
+        (kind === 'business' && Boolean(day) && event.date === day)
       const query = calendarView.value.query
       const matching = !query.trim() || filterCalendarIndex(indexCalendar([project], today.value, '', false), query)
         .days.get(day || '')?.some(entry => entry.event?.id === event.id)
@@ -958,6 +963,7 @@ async function saveEvent() {
         selectedForScheduling: '',
         query: matching ? query : '',
         onlyPending: calendarView.value.onlyPending && Boolean(visibleWhenPending),
+        kind: kindMatches ? kind : 'all',
         projectId: calendarView.value.projectId ? project.id : '',
         day: day || calendarView.value.day,
         undated: !day

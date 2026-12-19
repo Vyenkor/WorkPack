@@ -2,6 +2,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import { listRetainedCopies, retainedCopyFolder } from '../src/main/retained-copies'
 import { WorkPackService } from '../src/main/service'
 import { defaultOutputLibraryFilters, filterOutputLibrary, groupOutputLibrary, outputEventOptions, outputLibraryActionState, type OutputLibraryRow } from '../src/renderer/src/output-library'
 import { recentActivity, summarizePending } from '../src/renderer/src/workbench'
@@ -327,5 +329,43 @@ describe('产出分组', () => {
     expect(groupOutputLibrary(filtered, 'event')[0].rows).toEqual(filtered)
     expect(filters).toEqual({ projectId: 'p1', customer: '客户甲', eventId: 'e1' })
     expect(rows).toHaveLength(4)
+  })
+})
+
+describe('保留稿件', () => {
+  it('按项目列举非活动会话的普通文件并校验定位范围', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-retained-'))
+    try {
+      const project = path.join(root, '甲')
+      const other = path.join(root, '乙')
+      fs.mkdirSync(project)
+      fs.mkdirSync(other)
+      const id = randomUUID(), active = randomUUID()
+      const editing = path.join(project, '.workpack', 'editing')
+      expect(listRetainedCopies(project, new Set())).toEqual([])
+      const deep = path.join(editing, id, '深层', '子目录')
+      fs.mkdirSync(deep, { recursive: true })
+      fs.writeFileSync(path.join(deep, '另存.docx'), '保留')
+      for (const name of ['~$锁.docx', '临时.tmp', '.hidden']) fs.writeFileSync(path.join(deep, name), '')
+      fs.mkdirSync(path.join(editing, active))
+      fs.writeFileSync(path.join(editing, active, '活动.docx'), '')
+      fs.mkdirSync(path.join(editing, '.commit-' + randomUUID()))
+      fs.writeFileSync(path.join(editing, '.commit-' + randomUUID()), '')
+      try { fs.symlinkSync(path.join(deep, '另存.docx'), path.join(deep, '链接.docx'), 'file') }
+      catch (error) { if (!['EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error }
+      const relative = id + '/深层/子目录/另存.docx'
+      const activeIds = new Set([active])
+      expect(listRetainedCopies(project, activeIds)).toEqual([{ relative, name: '另存.docx' }])
+      expect(listRetainedCopies(other, activeIds)).toEqual([])
+      fs.mkdirSync(path.join(other, '.workpack'))
+      fs.writeFileSync(path.join(other, '.workpack', 'editing'), '无效目录')
+      expect(() => listRetainedCopies(other, activeIds)).toThrow('无法读取保留稿件目录')
+      expect(retainedCopyFolder(project, activeIds, relative)).toBe(deep)
+      expect(() => retainedCopyFolder(other, activeIds, relative)).toThrow()
+      expect(() => retainedCopyFolder(project, activeIds, active + '/活动.docx')).toThrow()
+      expect(() => retainedCopyFolder(project, activeIds, id + '/../另存.docx')).toThrow()
+      expect(() => retainedCopyFolder(project, activeIds, id + '/深层/子目录/~$锁.docx')).toThrow()
+      expect(() => retainedCopyFolder(project, activeIds, id + '/深层/子目录/链接.docx')).toThrow()
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
   })
 })

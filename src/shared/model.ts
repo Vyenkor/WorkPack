@@ -70,6 +70,8 @@ export interface WorkPackAPI {
   saveProject(input: ProjectInput): Promise<string>
   deleteProject(id: string): Promise<void>
   relocateProject(id: string): Promise<boolean>
+  listRetainedCopies(projectId: string): Promise<{ relative: string; name: string }[]>
+  openRetainedCopyFolder(input: { projectId: string; relative: string }): Promise<void>
   openProject(id: string): Promise<void>
   deleteLibraryFile(id: string): Promise<void>
   importLibraryFile(id: string): Promise<boolean>

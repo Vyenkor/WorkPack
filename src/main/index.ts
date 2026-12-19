@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { EditSessionManager } from './edit-session'
 import { ManagedGit } from './git-output-store'
 import { EditorDetector } from './editor-detector'
+import { listRetainedCopies, retainedCopyFolder } from './retained-copies'
 import { WorkPackService } from './service'
 import { StorageManager, WorkspaceMissingError, type StorageKind, type WorkspaceRecovery } from './storage'
 
@@ -83,6 +84,14 @@ function registerIPC() {
   handle('saveProject', input => service.saveProject(input))
   handle('deleteProject', value => { stringId.parse(value); service.deleteProject(value); editSessions?.pruneWatchers() })
   handle('relocateProject', async value => { stringId.parse(value); const folder = await selectFolder(); if (!folder) return false; service.relocateProject(value, folder); return true })
+  handle('listRetainedCopies', value => {
+    const id = stringId.parse(value)
+    return listRetainedCopies(service.projectPath(id), service.activeEditSessionIds(id))
+  })
+  handle('openRetainedCopyFolder', async value => {
+    const { projectId, relative } = z.object({ projectId: stringId, relative: z.string().min(1).max(4096) }).strict().parse(value)
+    await openWithSystem(retainedCopyFolder(service.projectPath(projectId), service.activeEditSessionIds(projectId), relative))
+  })
   handle('openProject', value => openWithSystem(service.projectPath(stringId.parse(value))))
   handle('deleteLibraryFile', value => service.deleteLibraryFile(stringId.parse(value)))
   handle('importLibraryFile', async value => { stringId.parse(value); const files = await selectFiles(false); if (!files.length) return false; service.importLibraryFile(value, files); return true })

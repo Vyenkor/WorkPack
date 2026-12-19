@@ -743,6 +743,11 @@ export class WorkPackService {
     if (path.basename(folder) !== project.name) throw new Error(`文件夹名称应为“${project.name}”，请先恢复名称`)
     this.db.prepare('UPDATE projects SET folder=? WHERE id=?').run(folder, value)
   }
+  activeEditSessionIds(projectId: string): Set<string> {
+    this.get('projects', projectId)
+    const rows = this.db.prepare('SELECT id FROM edit_sessions WHERE project_id=?').all(projectId) as { id: string }[]
+    return new Set(rows.map(row => row.id.toLowerCase()))
+  }
   projectPath(value: string) { return this.root(this.get('projects', value)) }
   updateEvent(input: unknown) {
     const data = eventUpdateSchema.parse(input), event = this.get('events', data.id)

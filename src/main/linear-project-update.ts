@@ -3,13 +3,14 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
   chosenProjectFields, linearProjectFields, projectFields,
-  type LinearProjectDetails, type LinearProjectField, type LinearProjectSource, type LinearProjectUpdate
+  type LinearCustomer, type LinearProjectDetails, type LinearProjectField, type LinearProjectSource, type LinearProjectUpdate
 } from '../shared/linear'
 import { sourceSchema } from './linear-project-links'
+import { linearId } from './linear-projects'
 import { safeName, type WorkPackService } from './service'
 
 export const projectUpdateChoice = z.object({
-  ticket: z.uuid(),
+  ticket: z.uuid(), customerId: linearId.optional(),
   follow: z.array(z.enum(projectFields)).max(projectFields.length).refine(keys => new Set(keys).size === keys.length)
 }).strict()
 
@@ -41,20 +42,22 @@ function blockedFields(service: WorkPackService, projectId: string, previous: Li
 }
 
 /** Keep all filesystem paths intact. Only an explicit choice may adopt a new display name. */
-export function applyProjectUpdate(service: WorkPackService, draft: LinearProjectUpdate, follow: LinearProjectField[]) {
+export function applyProjectUpdate(service: WorkPackService, draft: LinearProjectUpdate,
+  follow: LinearProjectField[], choice?: LinearCustomer) {
   const { db } = service
   const { projectId, next, previous } = draft
-  const incoming = sourceSchema.parse(next)
+  const incoming = sourceSchema.parse({ ...next, customer: choice ?? next.customer })
+  const customerUnavailable = draft.customerUnavailable && !choice
   return db.transaction(() => {
     const current = service.linearProjectSource(projectId)
     if (!isDeepStrictEqual(current, previous) || current.workspaceId !== incoming.workspaceId ||
-      current.project.id !== incoming.project.id || current.customer?.id !== incoming.customer?.id) {
+      current.project.id !== incoming.project.id || current.customer?.id !== next.customer?.id) {
       throw new Error('项目或来源已变化，请重新预览。')
     }
     // A conflicting local project could have been created while the preview was open.
-    const blocked = blockedFields(service, projectId, previous, incoming, draft.customerUnavailable)
+    const blocked = blockedFields(service, projectId, previous, incoming, customerUnavailable)
     for (const field of follow) if (blocked[field]) throw new Error(blocked[field])
-    const values = chosenProjectFields(draft, follow)
+    const values = chosenProjectFields({ ...draft, next: incoming }, follow)
     if (values.plannedStart && values.targetDate && values.plannedStart > values.targetDate) {
       throw new Error('目标完成日期不能早于计划开始日期。请核对两个日期的选择。')
     }
@@ -66,7 +69,7 @@ export function applyProjectUpdate(service: WorkPackService, draft: LinearProjec
     const pin = db.prepare('INSERT INTO linear_project_overrides(project_id,field) VALUES (?,?)')
     for (const key of projectFields) {
       if (follow.includes(key)) continue
-      if (draft.customerUnavailable && key === 'customer' && !previous.localFields.includes(key)) continue
+      if (customerUnavailable && key === 'customer' && !previous.localFields.includes(key)) continue
       pin.run(projectId, key)
     }
     return {

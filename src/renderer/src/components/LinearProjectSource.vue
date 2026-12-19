@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import LinearProjectCompare from './LinearProjectCompare.vue'
 import { linearDateLabel, type LinearProjectDetails, type LinearProjectField, type LinearProjectUpdate } from '../../../shared/linear'
 import { urgencyLabels, type Project } from '../../../shared/model'
@@ -12,6 +12,14 @@ const props = defineProps<{
 }>()
 const draft = ref<LinearProjectUpdate>()
 const reading = ref(false)
+let cancelled = false
+function discard(ticket: string) {
+  return window.workpack.discardLinearProjectUpdate(ticket).catch(() => {})
+}
+onBeforeUnmount(() => {
+  cancelled = true
+  if (draft.value) void discard(draft.value.ticket)
+})
 const feedback = ref('')
 const failure = ref('')
 const previewButton = ref<HTMLButtonElement>()
@@ -27,10 +35,14 @@ async function preview() {
   failure.value = ''
   feedback.value = ''
   await props.run(async () => {
+    cancelled = false
     reading.value = true
     try {
       const result = await window.workpack.previewLinearProjectUpdate(props.project.id)
-      if (result.state === 'ready') draft.value = result
+      if (cancelled) {
+        if (result.state === 'ready') await discard(result.ticket)
+        failure.value = '已取消 Linear 请求。'
+      } else if (result.state === 'ready') draft.value = result
       else {
         const status = { archived: '来源已归档', deleted: '来源已移至回收站', unavailable: '暂时无法访问来源' }
         feedback.value = status[result.state] + '。本地项目和文件已保留。'
@@ -43,28 +55,30 @@ async function preview() {
 }
 
 async function cancelReading() {
+  cancelled = true
   try { await window.workpack.cancelLinearRead() }
   catch { failure.value = '取消读取失败，请稍后重试。' }
 }
 
 async function cancel() {
+  if (draft.value) void discard(draft.value.ticket)
   draft.value = undefined
   failure.value = ''
   await nextTick()
   previewButton.value?.focus()
 }
 
-async function apply(follow: LinearProjectField[]) {
+async function apply(follow: LinearProjectField[], customerId?: string) {
   if (props.busy || !draft.value) return
   const { ticket, customerUnavailable } = draft.value
   failure.value = ''
   await props.run(async () => {
     try {
-      const result = await window.workpack.confirmLinearProjectUpdate({ ticket, follow })
+      const result = await window.workpack.confirmLinearProjectUpdate({ ticket, follow, customerId })
       draft.value = undefined
       await props.refresh()
       feedback.value = `已同步来源。更新 ${result.updated.length} 项，保留本地 ${result.kept.length} 项。`
-      if (customerUnavailable) feedback.value += '客户关联暂不可用，保留上次记录。'
+      if (customerUnavailable && !customerId) feedback.value += '客户关联暂不可用，保留上次记录。'
     } catch (reason) {
       failure.value = reason instanceof Error ? reason.message : '更新失败，请重新预览。'
     }
@@ -89,7 +103,7 @@ watch([opened, () => props.project], async ([open, project], _, onCleanup) => {
 <template>
   <details class="linear-source" @toggle="opened = ($event.target as HTMLDetailsElement).open">
     <summary>Linear 来源</summary>
-    <LinearProjectCompare v-if="draft" :draft="draft" :labels="labels" :busy="busy" @cancel="cancel" @apply="apply" />
+    <LinearProjectCompare v-if="draft" :draft="draft" :labels="labels" :busy="busy" :run="run" @cancel="cancel" @apply="apply" />
     <div v-else-if="source" class="linear-tools">
       <template v-if="reading">
         <span role="status">正在读取 Linear 项目…</span>

@@ -42,6 +42,11 @@ beforeEach(async () => {
     const { query, variables } = JSON.parse(String(init.body))
     queries.push(query)
     if (query.includes('WorkPackIdentity')) return Response.json({ data: identity })
+    if (query.includes('WorkPackProjectCustomers')) {
+      if (variables.projectId !== project.id) throw new Error()
+      const page = variables.after ? pageOf(customers.slice(1)) : pageOf(customers.slice(0, 1), 'next')
+      return Response.json({ data: { ...identity, customerNeeds: page } })
+    }
     if (query.includes('WorkPackLinkedCustomer')) {
       if (variables.projectId !== project.id || variables.customerId !== customer.id) throw new Error()
       return Response.json({ data: { ...identity, customerNeeds: pageOf(customers) } })
@@ -193,4 +198,35 @@ it('upgrades version 10 links and restores old backups while preserving differen
     expect(copy.linearProjectSource(id)).toEqual(service.linearProjectSource(id))
     expect(copy.linearProjectSource(id).localFields).toContain('owner')
   } finally { copy.close() }
+})
+
+it('requires an explicit, verified replacement when a customer relationship changes', async () => {
+  customers = [
+    { project: { id: 'different' }, customer: { id: 'wrong', name: '其他项目', archivedAt: null } },
+    { project: { id: project.id }, customer: { id: 'new', name: '更新后的客户', archivedAt: null } }
+  ]
+  const { ticket, customerUnavailable, follow } = await preview()
+  expect(customerUnavailable).toBe(true)
+  const apply = (customerId: string) => connection.confirmProjectUpdate(service, { ticket, follow, customerId })
+  expect(() => apply('new')).toThrow('候选客户')
+  await expect(connection.updateCustomers(service, { ticket, after: 'forged' })).rejects.toThrow('失效')
+  expect(await connection.updateCustomers(service, { ticket, after: null })).toEqual({ items: [], next: 'next' })
+  expect(await connection.updateCustomers(service, { ticket, after: 'next' })).toEqual({
+    items: [{ id: 'new', name: '更新后的客户' }], next: null
+  })
+  expect(() => apply('wrong')).toThrow('候选客户')
+  apply('new')
+  expect(service.linearProjectSource(id).customer?.id).toBe('new')
+  expect(service.linearProjectSource(id).local.customer).toBe(customer.name)
+  expect(service.linearProjectSource(id).localFields).toContain('customer')
+})
+
+it('invalidates a discarded preview without affecting a newer one', async () => {
+  const first = await preview()
+  connection.discardProjectUpdate(first.ticket)
+  expect(() => first.confirm()).toThrow('失效')
+  await expect(connection.updateCustomers(service, { ticket: first.ticket, after: null })).rejects.toThrow('失效')
+  const newer = await preview()
+  connection.discardProjectUpdate(first.ticket)
+  expect(newer.confirm().updated).toEqual(newer.follow)
 })

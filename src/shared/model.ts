@@ -122,6 +122,8 @@ export interface WorkPackAPI {
   importLinearProject(input: LinearProjectImport): Promise<string>
   linearProjectSource(id: string): Promise<LinearProjectDetails>
   previewLinearProjectUpdate(id: string): Promise<LinearProjectPreview>
+  linearUpdateCustomers(input: { ticket: string; after: string | null }): Promise<LinearPage<LinearCustomer>>
+  discardLinearProjectUpdate(ticket: string): Promise<void>
   confirmLinearProjectUpdate(input: ApplyProjectUpdate): Promise<{ updated: LinearProjectField[]; kept: LinearProjectField[] }>
   connectLinear(input: { key: string; remember: boolean }): Promise<LinearStatus>
   checkLinear(): Promise<LinearStatus>

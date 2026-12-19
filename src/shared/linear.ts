@@ -96,6 +96,7 @@ export interface LinearProjectUpdate {
 export type LinearProjectPreview = LinearMissingSource | LinearProjectUpdate
 export interface ApplyProjectUpdate {
   ticket: string
+  customerId?: string
   follow: LinearProjectField[]
 }
 

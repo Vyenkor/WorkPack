@@ -25,6 +25,9 @@ test('手动预览 Linear 字段、保留本地值并恢复跟随，来源不可
         const { query } = JSON.parse(String(init.body))
         if (query.startsWith('query WorkPackIdentity')) return Response.json({ data: identity })
         if (query.startsWith('query WorkPackProjects')) return Response.json({ data: { ...identity, projects: batch([project]) } })
+        if (query.startsWith('query WorkPackProjectCustomers')) return Response.json({ data: { ...identity, customerNeeds: batch([
+          { project: { id: project.id }, customer: { id: 'c2', name: '新客户', archivedAt: null } }
+        ]) } })
         if (!query.startsWith('query WorkPackLinkedProject')) throw new Error('Unexpected operation')
         ++read
         if (read === 4) return Response.json({ data: { ...identity, projects: batch([]) } })
@@ -78,11 +81,15 @@ test('手动预览 Linear 字段、保留本地值并恢复跟随，来源不可
     await expect(follow('负责人')).not.toBeChecked()
     await follow('负责人').check()
     await follow('项目名称').check()
+    await form.getByRole('button', { name: '选择关联客户' }).click()
+    await form.getByRole('combobox', { name: '选择关联客户' }).selectOption('c2')
+    await expect(follow('客户')).toBeChecked()
+    await page.screenshot({ path: info.outputPath('change-customer.png'), scale: 'css' })
     await update.click()
-    await expect(panel.getByRole('status')).toContainText('更新 2 项')
+    await expect(panel.getByRole('status')).toContainText('更新 3 项')
     await expect(page.locator('.project-heading')).toHaveText('新项目名称')
     const changed = await saved()
-    expect(changed).toMatchObject({ owner: '宋工', folder: original.folder, events: original.events })
+    expect(changed).toMatchObject({ owner: '宋工', customer: '新客户', folder: original.folder, events: original.events })
     await read.click()
     await expect(panel.getByRole('status')).toContainText('暂时无法访问来源')
     await read.click()

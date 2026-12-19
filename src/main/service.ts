@@ -767,9 +767,17 @@ export class WorkPackService {
       .get(id) as { name: string } | undefined
     if (selected) throw new Error(`“${selected.name}”已有最终版。请先在版本列表取消指定，再删除。`)
   }
+  private assertNoOwnedDrafts(column: 'project_id' | 'event_id' | 'item_id', id: string) {
+    const owner = column === 'project_id' ? 'e.project_id' : column === 'event_id' ? 'i.event_id' : 'i.id'
+    const draft = this.db.prepare(`SELECT 1 FROM edit_sessions s
+      JOIN items i ON i.id=s.item_id JOIN events e ON e.id=i.event_id
+      WHERE ${owner}=? OR s.${column}=? LIMIT 1`).get(id, id)
+    if (draft) throw new Error('还有未处理的草稿。请先保存到项目或放弃草稿，再删除。')
+  }
   deleteProject(value: string) {
     this.assertNoFinals('project_id', value)
     const project = this.get('projects', value)
+    this.assertNoOwnedDrafts('project_id', project.id)
     this.db.transaction(() => {
       const events = this.db.prepare('SELECT id FROM events WHERE project_id=?').all(project.id) as Array<{ id: string }>
       for (const event of events) {
@@ -857,6 +865,7 @@ export class WorkPackService {
   deleteEvent(value: string) {
     this.assertNoFinals('event_id', value)
     const event = this.get('events', value), project = this.get('projects', event.project_id)
+    this.assertNoOwnedDrafts('event_id', event.id)
     let root: string | null = null
     try { root = this.root(project) } catch { /* Records can still be removed when the project folder is gone. */ }
     const draftDirs = root ? this.draftDirectoriesFor('event_id', event.id, root) : []
@@ -923,6 +932,7 @@ export class WorkPackService {
   deleteItem(value: string) {
     this.assertNoFinals('item_id', value)
     const item = this.get('items', value)
+    this.assertNoOwnedDrafts('item_id', item.id)
     // Removing a checklist item removes database records only; existing files and edit drafts on disk stay preserved.
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM items WHERE id=?').run(value)
@@ -2262,6 +2272,16 @@ export class WorkPackService {
     editorId: string
     initialSha256: string
   }): EditSession {
+    // The target may have been removed while the editor or draft copy was being prepared.
+    const owner = this.db.prepare(`SELECT 1 FROM items i JOIN events e ON e.id=i.event_id
+      WHERE i.id=? AND e.id=? AND e.project_id=?`).get(record.itemId, record.eventId, record.projectId)
+    if (!owner) throw new Error('草稿所属项目、事项或文件项已变更，请刷新后重试。')
+    const sourceExists = record.sourceKind === 'template'
+      ? this.db.prepare('SELECT 1 FROM templates WHERE id=?').get(record.sourceId)
+      : record.sourceKind === 'attachment'
+        ? this.db.prepare('SELECT 1 FROM attachments WHERE id=? AND item_id=?').get(record.sourceId, record.itemId)
+        : this.db.prepare('SELECT 1 FROM outputs WHERE id=? AND item_id=?').get(record.sourceId, record.itemId)
+    if (!sourceExists) throw new Error('草稿来源已变更，请刷新后重试。')
     const now = new Date().toISOString()
     this.db.prepare(`INSERT INTO edit_sessions
       (id, project_id, event_id, item_id, source_kind, source_id, output_id, file_name, draft_path, editor_id, initial_sha256, current_sha256, created_at, updated_at, base_current_version_id)

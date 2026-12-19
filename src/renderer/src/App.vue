@@ -889,6 +889,7 @@ async function saveCategory() { const result=await run(() => window.workpack.sav
 async function deleteCategory(category:{id:string;name:string}) { if(window.confirm(`删除分类“${category.name}”？其中的文件会保留。`)) { const result = await run(() => window.workpack.deleteLibraryCategory(category.id),'已删除'); if (result) libraryCategory.value = null } }
 async function deleteProject(project: Project) {
   if (hasProtectedFinal('projectId', project.id)) return
+  if (hasOwnedDraft('projectId', project.id)) return
   const confirmed = window.confirm(`“${project.name}”的事项、清单及附件记录将被删除。项目文件夹和实际文件会保留。${historyRemovalNotice('projectId', project.id)}`)
   if (!confirmed) return
   const removed = await flipRows(document.querySelector<HTMLElement>('main.view'), () => run(() => window.workpack.deleteProject(project.id), '已删除，文件夹已保留'))
@@ -929,21 +930,22 @@ function hasProtectedFinal(key: 'itemId' | 'eventId' | 'projectId', id: string) 
 function historyRemovalNotice(key: 'itemId' | 'eventId' | 'projectId', id: string) {
   return snapshot.value.outputs.some(output => output[key] === id) ? '删除后将无法在应用中查看或恢复这些产出版本。' : ''
 }
+function hasOwnedDraft(key: 'itemId' | 'eventId' | 'projectId', id: string) {
+  if (!snapshot.value.editSessions.some(session => session[key] === id)) return false
+  showToast('还有未处理的草稿。请先保存到项目或放弃草稿，再删除。', 'error')
+  return true
+}
 async function removeItem(item: Item) {
   if (hasProtectedFinal('itemId', item.id)) return
-  const draftCount = snapshot.value.editSessions.filter(session => session.itemId === item.id).length
-  const message = draftCount
-    ? `删除文件项「${item.name}」？附件关联和 ${draftCount} 份草稿记录会移除。附件和草稿文件仍保存在项目文件夹中。`
-    : `删除文件项「${item.name}」？附件关联会一并移除。`
+  if (hasOwnedDraft('itemId', item.id)) return
+  const message = `删除文件项「${item.name}」？附件关联会一并移除。`
   if (!window.confirm(message + historyRemovalNotice('itemId', item.id))) return
   await flipRows(document.querySelector<HTMLElement>('.document-list'), () => run(() => window.workpack.deleteItem(item.id), '已删除'))
 }
 async function removeEvent(event: BusinessEvent) {
   if (hasProtectedFinal('eventId', event.id)) return
-  const hasDrafts = snapshot.value.editSessions.some(session => session.eventId === event.id)
-  const message = hasDrafts
-    ? `删除事项「${event.name}」？此事项的清单、工作副本、附件和草稿将一并删除。`
-    : `删除事项「${event.name}」？此事项的清单、工作副本和附件将一并删除。`
+  if (hasOwnedDraft('eventId', event.id)) return
+  const message = `删除事项「${event.name}」？此事项的清单、工作副本和附件将一并删除。`
   if (!window.confirm(message + historyRemovalNotice('eventId', event.id))) return
   const removed = await flipRows(document.querySelector<HTMLElement>('main.view'), () => run(() => window.workpack.deleteEvent(event.id), '已删除'))
   if (removed) closeDrawer(true)

@@ -539,7 +539,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     }
   })
 
-  it('preserves draft files on disk when deleting an item that has an active edit session', async () => {
+  it('protects an item and its draft until the session is handled', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
     let manager = new EditSessionManager(service, detector)
@@ -548,16 +548,117 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
       fs.writeFileSync(draftFullPath, Buffer.from('UNSAVED-USER-DRAFT'))
 
-      service.deleteItem(fixture.itemId)
-      manager.pruneWatchers()
-
-      expect(service.listEditSessions()).toHaveLength(0)
-      // Draft file on disk MUST remain preserved rather than silently destroyed.
+      expect(() => service.deleteItem(fixture.itemId)).toThrow('草稿')
+      expect(service.listEditSessions()).toHaveLength(1)
       expect(fs.existsSync(draftFullPath)).toBe(true)
       expect(fs.readFileSync(draftFullPath, 'utf8')).toBe('UNSAVED-USER-DRAFT')
+      await manager.discard(session.id)
+      service.deleteItem(fixture.itemId)
+      expect(service.snapshot().projects[0].events[0].items).toHaveLength(0)
     } finally {
       manager.close()
     }
+  })
+
+  it('protects project and matter drafts after restart and leaves unrelated records deletable', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    let manager = new EditSessionManager(service, detector)
+    const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+    const draft = session.draftFullPath
+    fs.writeFileSync(draft, '待恢复草稿')
+    const otherEvent = service.createLibraryEvent({ projectId: fixture.projectId, templateIds: [fixture.templateId], name: '其他事项', date: '', owner: '' })
+    manager.close()
+    service.close()
+    service = new WorkPackService(dataDir, undefined, { projectRoot })
+    manager = new EditSessionManager(service, detector)
+    try {
+      for (const remove of [
+        () => service.deleteProject(fixture.projectId),
+        () => service.deleteEvent(fixture.eventId),
+        () => service.deleteItem(fixture.itemId)
+      ]) expect(remove).toThrow('草稿')
+      expect(service.listEditSessions().map(s => s.id)).toEqual([session.id])
+      expect(fs.readFileSync(draft, 'utf8')).toBe('待恢复草稿')
+      expect(fs.existsSync(fixture.projectFolder)).toBe(true)
+      service.deleteEvent(otherEvent)
+      await manager.discard(session.id)
+      service.deleteEvent(fixture.eventId)
+      service.deleteProject(fixture.projectId)
+    } finally { manager.close() }
+  })
+
+  it('protects an output draft and its saved history from parent deletion', async () => {
+    const fixture = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const initial = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(initial.draftFullPath, '已保存版本')
+      await manager.commit({ sessionId: initial.id })
+      const output = service.listOutputs()[0]
+      const session = await manager.startOutputEdit({ outputId: output.id })
+      fs.writeFileSync(session.draftFullPath, '待保存版本')
+      expect(() => service.deleteProject(fixture.projectId)).toThrow('草稿')
+      expect(() => service.deleteEvent(fixture.eventId)).toThrow('草稿')
+      expect(() => service.deleteItem(fixture.itemId)).toThrow('草稿')
+      expect(service.listOutputs()[0].versions.map(v => v.id)).toEqual(output.versions.map(v => v.id))
+      expect(fs.readFileSync(session.draftFullPath, 'utf8')).toBe('待保存版本')
+      await manager.discard(session.id)
+      service.deleteItem(fixture.itemId)
+    } finally { manager.close() }
+  })
+
+  it('rejects a draft created after its target was removed during editor preparation', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const resolve = detector.resolve.bind(detector)
+    let release!: () => void, ready!: () => void, calls = 0
+    const gate = new Promise<void>(r => { release = r })
+    const preparing = new Promise<void>(r => { ready = r })
+    vi.spyOn(detector, 'resolve').mockImplementation(async (...args) => {
+      if (++calls === 2) { ready(); await gate }
+      return resolve(...args)
+    })
+    const manager = new EditSessionManager(service, detector)
+    try {
+      const opening = manager.startTemplateEdit({ itemId: fixture.itemId })
+      await preparing
+      service.deleteItem(fixture.itemId)
+      release()
+      await expect(opening).rejects.toThrow('草稿所属')
+      expect(service.listEditSessions()).toHaveLength(0)
+      expect(fs.existsSync(fixture.templateAssetPath)).toBe(true)
+    } finally { release(); manager.close() }
+  })
+
+  it('rejects an attachment draft if its source is removed during editor preparation', async () => {
+    const fixture = makeFixture()
+    const source = path.join(root, '附件.docx')
+    fs.writeFileSync(source, '附件内容')
+    service.importAttachments(fixture.itemId, [source])
+    const attachment = service.snapshot().projects[0].events[0].items[0].attachments[0]
+    // Keep the shared file on disk while removing the source record.
+    service.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(
+      randomUUID(), fixture.itemId, attachment.name, attachment.path, new Date().toISOString()
+    )
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const resolve = detector.resolve.bind(detector)
+    let release!: () => void, ready!: () => void, calls = 0
+    const gate = new Promise<void>(r => { release = r })
+    const preparing = new Promise<void>(r => { ready = r })
+    vi.spyOn(detector, 'resolve').mockImplementation(async (...args) => {
+      if (++calls === 2) { ready(); await gate }
+      return resolve(...args)
+    })
+    const manager = new EditSessionManager(service, detector)
+    try {
+      const opening = manager.startAttachmentEdit({ attachmentId: attachment.id })
+      await preparing
+      service.removeAttachment(attachment.id)
+      release()
+      await expect(opening).rejects.toThrow('草稿来源')
+      expect(service.listEditSessions()).toHaveLength(0)
+    } finally { release(); manager.close() }
   })
 
   it('persists uncommitted edit sessions across restart and cleans deferred draft folders on recovery', async () => {

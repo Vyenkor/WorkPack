@@ -44,6 +44,8 @@ watch(() => props.projects, projects => {
   if (projectId.value && !projects.some(project => project.id === projectId.value)) update({ projectId: '' })
 }, { immediate: true })
 watch(agendaKey, () => { if (agenda.value) agenda.value.scrollTop = 0 }, { flush: 'post' })
+// Search changes the list in place. Keep the selected day and input focus.
+watch(() => view.value.query, () => { if (agenda.value) agenda.value.scrollTop = 0 }, { flush: 'post' })
 
 function clearSearch() {
   update({ query: '' })

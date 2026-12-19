@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { removalLabels, type RemovedRecord } from '../../../shared/model'
+import { removalLabels, removalContextText, type RemovedRecord } from '../../../shared/model'
 import { formatOutputUpdatedAt } from '../output-library'
 import UiIcon from './UiIcon.vue'
 
@@ -19,9 +19,13 @@ function parents(record: RemovedRecord) {
     const project = byTarget.value.get('project:' + record.projectId)
     if (project) result.push(project)
   }
-  if (record.kind === 'item' && record.eventId) {
+  if ((record.kind === 'item' || record.kind === 'output') && record.eventId) {
     const event = byTarget.value.get('event:' + record.eventId)
     if (event) result.push(event)
+  }
+  if (record.kind === 'output' && record.itemId) {
+    const item = byTarget.value.get('item:' + record.itemId)
+    if (item) result.push(item)
   }
   return result
 }
@@ -29,12 +33,8 @@ const visible = computed(() => {
   if (focused.value) return [focused.value]
   const keyword = query.value.trim().toLowerCase()
   return props.entries.filter(record => (!kind.value || record.kind === kind.value) &&
-    [record.name, record.projectName, record.eventName, record.customer].some(text => text?.toLowerCase().includes(keyword)))
+    [record.name, record.projectName, record.eventName, record.customer, record.itemName, record.fileName].some(text => text?.toLowerCase().includes(keyword)))
 })
-function context(record: RemovedRecord) {
-  if (record.kind === 'project') return [record.customer, record.projectFolder].filter(Boolean).join(' · ')
-  return [record.projectName, record.kind === 'item' ? record.eventName : '', record.eventDate].filter(Boolean).join(' · ')
-}
 function viewport() { return document.querySelector<HTMLElement>('main.view') }
 async function locate(record: RemovedRecord, parent: RemovedRecord) {
   trail.value.push({ id: record.id, parentId: parent.id, query: query.value, kind: kind.value, scrollTop: viewport()?.scrollTop ?? 0 })
@@ -67,7 +67,7 @@ watch(() => focused.value, record => {
     <div class="page-heading"><div class="title-with-count"><h1 ref="heading" tabindex="-1">{{ focused ? '所属' + removalLabels[focused.kind] : '已移除' }}</h1><span v-if="!focused">{{ visible.length }} 项</span></div></div>
     <button v-if="focused" type="button" class="button secondary small removed-back" @click="back"><UiIcon name="back" />{{ trail.length > 1 ? '返回上一级' : '返回已移除列表' }}</button>
     <div v-else class="filter-bar">
-      <label class="filter-search"><UiIcon name="search" /><input v-model="query" type="search" aria-label="搜索已移除记录" placeholder="搜索项目、事项或文件项"></label>
+      <label class="filter-search"><UiIcon name="search" /><input v-model="query" type="search" aria-label="搜索已移除记录" placeholder="搜索项目、事项、文件项或产出"></label>
       <select v-model="kind" aria-label="记录类型">
         <option value="">全部类型</option>
         <option v-for="(label, type) in removalLabels" :key="type" :value="type">{{ label }}</option>
@@ -83,7 +83,7 @@ watch(() => focused.value, record => {
         <div>
           <span class="tag neutral">{{ removalLabels[record.kind] }}</span>
           <strong>{{ record.name }}</strong>
-          <p>{{ context(record) }}</p>
+          <p>{{ removalContextText(record) }}</p>
           <p v-if="child" class="removed-child">来自{{ removalLabels[child.kind] }}「{{ child.name }}」</p>
           <time :datetime="record.removedAt">移除于 {{ formatOutputUpdatedAt(record.removedAt) }}</time>
         </div>

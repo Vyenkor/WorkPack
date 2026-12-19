@@ -99,6 +99,12 @@ export interface RemovedRecord {
   templateId: string | null; projectFolder: string; customer: string; eventDate: string | null
   removedAt: string; blockedBy: 'project' | 'event' | 'item' | null
 }
+export function removalContextText(record: RemovedRecord) {
+  if (record.kind === 'project') return [record.customer, record.projectFolder].filter(Boolean).join(' · ')
+  return [record.projectName, record.kind === 'event' ? '' : record.eventName, record.eventDate,
+    record.kind === 'output' ? record.itemName : '', record.currentVersion ? `V${record.currentVersion}` : '', record.fileName
+  ].filter(Boolean).join(' · ')
+}
 export interface Snapshot { removed?: RemovedRecord[]; projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState; editSessions: EditSession[]; outputs: ProjectOutput[] }
 export interface StorageLocations { project: string; template: string; workspace: string }
 export interface StorageChangeResult { locations: StorageLocations; unavailable: (keyof StorageLocations)[]; warning?: string }

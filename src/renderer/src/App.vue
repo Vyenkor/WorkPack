@@ -59,7 +59,7 @@ import {
   type PendingViewState,
   type BusinessEvent,
   type Item,
-  removalLabels,
+  removalLabels, removalContextText,
   type RemovedRecord,
   type RemovalKind,
   type Project,
@@ -1045,10 +1045,7 @@ async function removeOutput(outputId: string) {
   }
 }
 async function restoreRecord(record: RemovedRecord) {
-  const context = record.kind === 'project' ? record.projectFolder : [
-    record.projectName, record.kind === 'event' ? '' : record.eventName, record.eventDate,
-    record.kind === 'output' ? record.itemName : '', record.currentVersion ? `V${record.currentVersion}` : '', record.fileName
-  ].filter(Boolean).join(' · ')
+  const context = removalContextText(record)
   const note = record.kind === 'output' ? '' : '\n单独移除的下级记录会留在「已移除」中。'
   if (!window.confirm(`恢复${removalLabels[record.kind]}「${record.name}」？\n${context}${note}`)) return
   await flipRows(document.querySelector<HTMLElement>('.removed-list'), () => run(() => window.workpack.restoreRecord(record.id), '已恢复'))

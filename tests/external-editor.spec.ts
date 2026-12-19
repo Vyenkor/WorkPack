@@ -477,8 +477,7 @@ test('starts controlled template editing from File Library, enforces source form
   await page.getByRole('tab', { name: '产出文件' }).click()
   await expect(table.getByRole('button', { name: '只读打开' })).toBeEnabled()
 
-  // Start another edit session and verify deleting the checklist item keeps the draft file on disk
-  // and explicitly mentions draft preservation in the confirmation dialog.
+  // A pending draft protects its checklist item from deletion.
   await page.getByRole('tabpanel', { name: '产出文件' }).locator('.output-library-table tbody tr').getByRole('button', { name: /操作$/ }).click()
   await page.getByRole('tabpanel', { name: '产出文件' }).locator('.action-menu-panel').getByRole('button', { name: '查看事项', exact: true }).click()
   await expect(drawer).toBeVisible()
@@ -489,15 +488,11 @@ test('starts controlled template editing from File Library, enforces source form
   const draftFile = path.join(draftDir, '验收表模板.docx')
   expect(fs.existsSync(draftFile)).toBe(true)
 
-  let confirmMessage = ''
-  page.once('dialog', dialog => {
-    confirmMessage = dialog.message()
-    void dialog.accept()
-  })
   await drawer.locator('.document-card').nth(1).getByRole('button', { name: '现场验收表操作' }).click()
   await drawer.getByRole('button', { name: '删除文件项', exact: true }).click()
-  await expect(drawer.locator('.document-card')).toHaveCount(1)
-  expect(confirmMessage).toContain('附件和草稿文件仍保存在项目文件夹中')
+  await expect(page.getByRole('alert')).toContainText('请先保存到项目或放弃草稿')
+  await expect(drawer.locator('.document-card')).toHaveCount(2)
+  await expect(drawer.locator('.edit-session-banner')).toBeVisible()
   expect(fs.existsSync(draftFile)).toBe(true)
 
   const templateRoot = path.join(root, 'data', 'templates')

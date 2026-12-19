@@ -17,6 +17,7 @@ import DraftInbox from './components/DraftInbox.vue'
 import GlobalSearch from './components/GlobalSearch.vue'
 import type { GlobalSearchResult } from '../../shared/global-search'
 import { draftRows } from './draft-inbox'
+import { matchesProjectMatter } from './project-matter-search'
 import MotionNumber from './components/MotionNumber.vue'
 import NavIcon from './components/NavIcon.vue'
 import OutputStageOptions from './components/OutputStageOptions.vue'
@@ -321,6 +322,13 @@ function searchShortcut(event: KeyboardEvent) {
 
 const dateSort = ref<DateUrgencySort>('default')
 const eventDateSort = ref<DateUrgencySort>('default')
+const matterSearch = ref('')
+const matterSearchField = ref<HTMLInputElement | null>(null)
+function clearMatterSearch() {
+  matterSearch.value = ''
+  void nextTick(() => matterSearchField.value?.focus())
+}
+watch(activeProjectId, () => { matterSearch.value = '' }, { flush: 'sync' })
 const today = ref(localDateInput())
 const calendarView = ref(initialCalendarView())
 const homeSort = ref<DateUrgencySort>('default')
@@ -341,6 +349,16 @@ const sortedEvents = computed(() => {
   const project = activeProject.value
   return eventDateSort.value === 'default' || !project ? events : [...events].sort((a, b) => eventDateSort.value === 'date' ? compareDates(a.deadline, b.deadline) : compareUrgency(effectiveUrgency(a, project), effectiveUrgency(b, project)))
 })
+const visibleProjectEvents = computed(() => sortedEvents.value.filter(event => matchesProjectMatter(event, matterSearch.value)))
+function revealProjectMatter(event: BusinessEvent) {
+  if (!matchesProjectMatter(event, matterSearch.value)) matterSearch.value = ''
+}
+async function refreshImportedMatters() {
+  const previous = new Set(activeProject.value?.events.map(event => event.id))
+  await refresh(false)
+  const added = activeProject.value?.events.filter(event => !previous.has(event.id)) ?? []
+  if (added.some(event => !matchesProjectMatter(event, matterSearch.value))) matterSearch.value = ''
+}
 const projectFilter = reactive({ keyword: '', status: 'all' as CompletionFilter, targetDate: 'all' as PendingDeadlineFilter })
 const projectFiltersActive = computed(() => Boolean(projectFilter.keyword.trim() || projectFilter.status !== 'all' || projectFilter.targetDate !== 'all'))
 function clearProjectFilters() {
@@ -886,6 +904,7 @@ function openProject(project: Project) {
   void playPage(update, view.value !== 'project' || activeProjectId.value !== project.id)
 }
 function showEventDrawer(project: Project, event: BusinessEvent, origin?: HTMLElement | null) {
+  if (view.value === 'project' && activeProjectId.value === project.id) revealProjectMatter(event)
   clearToast()
   captureDrawerOrigin(origin)
   drawerProjectId.value = project.id
@@ -930,6 +949,7 @@ function selectGlobalSearch(result: GlobalSearchResult) {
       openEvent(result.project, result.event, { projectPage: true })
     }
   } else {
+    matterSearch.value = ''
     openProject(result.project)
     nextTick(() => document.querySelector<HTMLElement>('main.view')?.focus({ preventScroll: true }))
   }
@@ -1767,7 +1787,15 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="!activeProject.folderExists" class="warning-banner"><UiIcon name="warning" /><span>项目目录不可用</span><button class="button secondary small" @click="relocateProject(activeProject)">重新定位</button></div>
             <div class="project-overview-grid"><article><span>待办进度</span><strong><MotionNumber :value="projectProgress(activeProject).percent" />%</strong><div class="progress-track"><i :style="{ width: `${projectProgress(activeProject).percent}%` }"></i></div><AttachmentHealth :count="projectMissingAttachments(activeProject)" /></article><article><span>文件清单</span><strong>{{ activeProject.events.reduce((total, event) => total + event.items.length, 0) }} 个</strong></article><article><span>业务事项</span><strong>{{ activeProject.events.length }} 个</strong></article></div>
-            <div class="event-list-section" tabindex="-1"><div class="section-heading"><div class="title-with-count"><h2>业务事项</h2><span class="count-badge"><MotionNumber :value="activeProject.events.length" mode="roll" /></span></div><label v-if="activeProject.events.length > 1 && activeProject.events.some(e => e.deadline || effectiveUrgency(e, activeProject!) !== 'none')" class="date-sort"><select v-model="eventDateSort" aria-label="事项排序"><option value="default">默认排序</option><option value="date">按截止日期排序</option><option value="urgency">按紧急程度排序</option></select></label><div class="inline-actions"><button v-if="activeProject.linear" type="button" class="button secondary" :disabled="busy" @click="openLinearIssues">Linear 事项</button><button class="button primary" @click="openEventModal(activeProject)"><UiIcon name="plus" />新建事项</button></div></div><div v-if="!activeProject.events.length" class="empty"><UiIcon name="event" class="empty-icon" /><h3>从第一件事项开始</h3></div><div v-else class="event-cards"><article v-for="event in sortedEvents" :key="event.id" :data-flip-key="event.id" class="event-card" tabindex="0" role="button" @click="openEvent(activeProject, event)" @keydown.enter.prevent="openEvent(activeProject, event)" @keydown.space.prevent="openEvent(activeProject, event)"><div class="event-card-head"><UiIcon name="event" /><h3>{{ event.name }}</h3><span class="tag" :class="eventPending(event) || !event.items.length ? 'orange' : 'green'"><DoneCheck :done="!eventPending(event) && event.items.length > 0" />{{ eventPending(event) || !event.items.length ? '未完成' : '已完成' }}</span></div><div class="event-card-meta"><span v-if="event.linear">{{ event.linear.identifier }}</span><span v-if="effectiveUrgency(event, activeProject) !== 'none' || (event.urgency && event.urgency !== 'inherit')" class="urgency-label">{{ eventUrgencyText(event, activeProject) }}</span><span v-if="event.date">业务 {{ formatDate(event.date) }}</span><span v-if="event.deadline" :class="{ overdue: eventOverdue(event, today) }">截止 {{ formatDate(event.deadline) }}{{ eventOverdue(event, today) ? " · 已逾期" : "" }}</span><span v-if="event.owner">{{ event.owner }}</span><span>{{ event.items.length }} 个文件</span></div><div class="progress-meta"><div class="progress-track"><i :style="{ width: `${eventProgress(event).percent}%` }"></i></div><strong><MotionNumber :value="eventProgress(event).percent" />%</strong></div><AttachmentHealth :count="eventMissingAttachments(event)" /></article></div></div>
+            <div class="event-list-section" tabindex="-1"><div class="section-heading"><div class="title-with-count"><h2>业务事项</h2><span class="count-badge"><MotionNumber :value="activeProject.events.length" mode="roll" /></span></div><label v-if="activeProject.events.length > 1 && activeProject.events.some(e => e.deadline || effectiveUrgency(e, activeProject!) !== 'none')" class="date-sort"><select v-model="eventDateSort" aria-label="事项排序"><option value="default">默认排序</option><option value="date">按截止日期排序</option><option value="urgency">按紧急程度排序</option></select></label><div class="inline-actions"><button v-if="activeProject.linear" type="button" class="button secondary" :disabled="busy" @click="openLinearIssues">Linear 事项</button><button class="button primary" @click="openEventModal(activeProject)"><UiIcon name="plus" />新建事项</button></div></div>
+              <div v-if="activeProject.events.length || matterSearch" class="filter-bar matter-filters">
+                <label class="filter-search"><UiIcon name="search" /><input ref="matterSearchField" v-model="matterSearch" type="search" aria-label="搜索项目事项" placeholder="搜索事项、编号、经办人、文件项或待办"></label>
+                <button v-if="matterSearch" type="button" class="link" @click="clearMatterSearch">清除搜索</button>
+                <span v-if="matterSearch.trim()" class="matter-result-count" aria-live="polite">找到 {{ visibleProjectEvents.length }} 项</span>
+              </div>
+              <div v-if="!activeProject.events.length" class="empty"><UiIcon name="event" class="empty-icon" /><h3>从第一件事项开始</h3></div>
+              <div v-else-if="!visibleProjectEvents.length" class="empty"><UiIcon name="search" class="empty-icon" /><h3>没有符合条件的事项</h3><button type="button" class="button secondary" @click="clearMatterSearch">清除搜索</button></div>
+              <div v-else class="event-cards"><article v-for="event in visibleProjectEvents" :key="event.id" :data-flip-key="event.id" class="event-card" tabindex="0" role="button" @click="openEvent(activeProject, event)" @keydown.enter.prevent="openEvent(activeProject, event)" @keydown.space.prevent="openEvent(activeProject, event)"><div class="event-card-head"><UiIcon name="event" /><h3>{{ event.name }}</h3><span class="tag" :class="eventPending(event) || !event.items.length ? 'orange' : 'green'"><DoneCheck :done="!eventPending(event) && event.items.length > 0" />{{ eventPending(event) || !event.items.length ? '未完成' : '已完成' }}</span></div><div class="event-card-meta"><span v-if="event.linear">{{ event.linear.identifier }}</span><span v-if="effectiveUrgency(event, activeProject) !== 'none' || (event.urgency && event.urgency !== 'inherit')" class="urgency-label">{{ eventUrgencyText(event, activeProject) }}</span><span v-if="event.date">业务 {{ formatDate(event.date) }}</span><span v-if="event.deadline" :class="{ overdue: eventOverdue(event, today) }">截止 {{ formatDate(event.deadline) }}{{ eventOverdue(event, today) ? " · 已逾期" : "" }}</span><span v-if="event.owner">{{ event.owner }}</span><span>{{ event.items.length }} 个文件</span></div><div class="progress-meta"><div class="progress-track"><i :style="{ width: `${eventProgress(event).percent}%` }"></i></div><strong><MotionNumber :value="eventProgress(event).percent" />%</strong></div><AttachmentHealth :count="eventMissingAttachments(event)" /></article></div></div>
           </section>
 
         </template>
@@ -1782,7 +1810,7 @@ onBeforeUnmount(() => {
     </div></Transition>
 
     <Transition name="wp-modal" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="modal" class="modal-backdrop" :class="{ 'news-backdrop': modal === 'news' || modal === 'license' || modal === 'settings' }" @click.self="requestCloseModal"><section aria-labelledby="modal-title" ref="modalCard" class="modal-card" :class="{ 'linear-issues-modal': modal === 'linearIssues', 'modal-wide': modal === 'event' || modal === 'item', 'news-modal': modal === 'news' || modal === 'license' || modal === 'settings', 'license-modal': modal === 'license', 'settings-modal': modal === 'settings' }" role="dialog" aria-modal="true" tabindex="-1" @keydown="handleModalKeydown">
-      <LinearIssues v-if="modal === 'linearIssues' && activeProject" v-model:dirty="linearDirty" :refresh="() => refresh(false)" :project="activeProject" :busy="busy" :run="withBusyFocus" @close="requestCloseModal" />
+      <LinearIssues v-if="modal === 'linearIssues' && activeProject" v-model:dirty="linearDirty" :refresh="refreshImportedMatters" :project="activeProject" :busy="busy" :run="withBusyFocus" @close="requestCloseModal" />
       <template v-else-if="modal === 'batchExport'">
         <div class="modal-heading"><h2 id="modal-title">批量导出产出</h2><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div>
         <template v-if="!batchResults">

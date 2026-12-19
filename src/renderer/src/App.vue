@@ -780,6 +780,11 @@ async function run<T>(action: () => Promise<T>, success?: string, options: { rea
     }
   })
 }
+function locateCalendarItem(project: Project, event: BusinessEvent, itemId: string) {
+  if (!event.items.some(item => item.id === itemId)) return
+  drawerFocusSelector = `[data-search-key="item:${CSS.escape(itemId)}"]`
+  showEventDrawer(project, event)
+}
 function openAgenda(day: string) {
   calendarView.value = { ...initialCalendarView(), day: day === today.value ? '' : day, onlyPending: true }
   go('calendar')
@@ -810,11 +815,6 @@ function showEventDrawer(project: Project, event: BusinessEvent, origin?: HTMLEl
   activeProjectId.value = project.id
   activeEventId.value = event.id
   drawerOpen.value = true
-}
-function locateCalendarItem(project: Project, event: BusinessEvent, itemId: string) {
-  if (!event.items.some(item => item.id === itemId)) return
-  drawerFocusSelector = `[data-search-key="item:${CSS.escape(itemId)}"]`
-  showEventDrawer(project, event)
 }
 function locateDraft(session: EditSession, origin: HTMLElement) {
   const project = snapshot.value.projects.find(p => p.id === session.projectId)

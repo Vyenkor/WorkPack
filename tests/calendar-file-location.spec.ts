@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-test('日历文件名定位对应文件项并返回原位置', async () => {
+test('日历文件名定位对应文件项并返回原位置', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-calendar-location-'))
   const projects = path.join(root, 'projects')
   fs.mkdirSync(projects)
@@ -11,6 +11,7 @@ test('日历文件名定位对应文件项并返回原位置', async () => {
     env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') } })
   try {
     const page = await app.firstWindow()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
     await app.evaluate(({ dialog }, folder) => {
       Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: false, filePaths: [folder] }) })
     }, projects)
@@ -45,6 +46,8 @@ test('日历文件名定位对应文件项并返回原位置', async () => {
     const list = agenda.locator('.calendar-agenda-list')
     await file.focus()
     const scrollTop = await list.evaluate(el => el.scrollTop)
+    expect(scrollTop).toBeGreaterThan(0)
+    await page.screenshot({ path: info.outputPath('calendar-file-1050.png'), scale: 'css' })
     await page.keyboard.press('Enter')
     const target = page.locator(`.event-drawer [data-search-key="item:${data.itemId}"]`)
     await expect(target).toBeFocused()

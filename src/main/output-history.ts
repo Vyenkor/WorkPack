@@ -6,7 +6,8 @@ import { type readBackupIndex, restoreWorkspaceBackup } from './workspace-restor
 import { createWorkspaceBackup } from './workspace-backup'
 import type { WorkspaceBackupProgress, OutputBatchInput, OutputBatchResult, SetOutputFinalInput, OutputTaskConfirmation } from '../shared/model'
 import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
-import { fileFingerprint, inside, numberedFileName, safeFileName, suffixedFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
+import { fileFingerprint, inside, numberedFileName, safeFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
+import { outputExportName } from './output-export-name'
 
 export class DraftSaveCancelled extends Error {}
 
@@ -175,13 +176,7 @@ export class OutputHistory {
           checkVersion()
           const saved = this.service.savedOutputVersion(item.versionId!)
           if (saved.outputId !== item.outputId) throw new Error('所选版本不属于该产出文件。')
-          const clean = (value: string) => {
-            const chars = Array.from(value.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().replace(/[. ]+$/, '') || '_').slice(0, 40)
-            while (chars.join('').length > 55) chars.pop()
-            return chars.join('') || '_'
-          }
-          const ext = path.extname(saved.name)
-          const base = safeFileName(`WP_${clean(context.projectName)}_${clean(context.eventName)}_${clean(name)}_V${saved.target.version}${ext}`)
+          const base = outputExportName(context.projectName, context.eventName, saved.name, saved.target.version)
           return this.withVerifiedCopy(saved.target, saved.name, async staged => {
             checkVersion()
             for (let n = 1; n <= 10000; n++) {
@@ -214,7 +209,7 @@ export class OutputHistory {
     if (state.versionId !== versionId) throw new Error('最终版已变更，请刷新后重新选择。')
     const saved = this.service.savedOutputVersion(versionId)
     if (saved.outputId !== outputId) throw new Error('所选版本不属于该产出文件。')
-    const selected = await choose(suffixedFileName(saved.name, `_V${saved.target.version}`))
+    const selected = await choose(this.suggestExportName(saved))
     if (!selected) return false
     return this.serial(state.projectId, async () => {
       if (this.service.outputFinalState(outputId).versionId !== versionId) throw new Error('最终版已变更，请刷新后重新选择。')
@@ -223,9 +218,10 @@ export class OutputHistory {
   }
 
   async exportVersion(versionId: string, choose: (suggested: string) => Promise<string | undefined>) {
-    const { target, name } = this.service.savedOutputVersion(versionId)
+    const saved = this.service.savedOutputVersion(versionId)
+    const { target, name } = saved
     const store = target.archive && await this.openArchive(target.archive)
-    const selected = await choose(suffixedFileName(name, `_V${target.version}`))
+    const selected = await choose(this.suggestExportName(saved))
     if (!selected) return false
     const ext = path.extname(name)
     const file = path.basename(selected)
@@ -248,6 +244,11 @@ export class OutputHistory {
       }
       return true
     }, store)
+  }
+
+  private suggestExportName(saved: ReturnType<WorkPackService['savedOutputVersion']>) {
+    const context = this.service.outputExportContext(saved.outputId)
+    return outputExportName(context.projectName, context.eventName, saved.name, saved.target.version)
   }
 
   save(staged: string, input: Save) {

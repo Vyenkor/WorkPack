@@ -414,6 +414,9 @@ small { font-size: var(--font-body-sm); }
 .project-overview-grid .progress-track { grid-column: 1 / -1; height: 4px; margin-top: var(--spacing-xxs); }
 .project-overview-grid article > .attachment-health { grid-column: 1 / -1; color: var(--color-status-pending); }
 .event-list-section { min-width: 0; }
+.matter-filters { margin: var(--spacing-xs) 0 0; }
+.matter-filters .filter-search { max-width: 420px; }
+.matter-result-count { color: var(--color-ink-muted); font-size: var(--font-body-sm); }
 .count-badge { background: var(--color-surface-subtle); padding: 0 12px; border-radius: var(--radius-pill); font: 600 var(--font-body-sm)/1.6 var(--font-family); }
 .event-cards { display: grid; gap: var(--spacing-xxs); padding-top: var(--spacing-xs); }
 .event-card { position: relative; cursor: pointer; padding: var(--spacing-xs) var(--spacing-sm); border-radius: var(--radius-md); }

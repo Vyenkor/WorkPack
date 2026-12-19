@@ -121,7 +121,7 @@ test('日历按日期列出事项和待办，切换项目、改期及返回保�
     await expect(page.getByLabel('日历项目')).toHaveValue(ids.one)
     await expect(page.getByLabel('只看未完成')).toBeChecked()
     await agenda.getByRole('button', { name: /未排期 1/ }).click()
-    await agenda.getByRole('button', { name: /附件整理/ }).click()
+    await agenda.getByRole('button', { name: /附件整理 未排期/ }).click()
     await drawer.getByRole('button', { name: '编辑', exact: true }).click()
     await page.getByLabel(/资料截止日期/).fill('2026-12-10')
     await page.locator('.modal-card button[type=submit]').click()

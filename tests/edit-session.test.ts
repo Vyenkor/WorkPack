@@ -290,6 +290,38 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally { manager.close() }
   })
 
+  it('hides linked legacy copies while keeping ordinary files and their editing rules independent', async () => {
+    const { itemId } = makeFixture()
+    const manager = legacyManager(new EditorDetector({ openWithSystem: async () => {} }))
+    const file = path.join(root, '说明.docx')
+    const item = () => service.snapshot().projects[0].events[0].items[0]
+    try {
+      fs.writeFileSync(file, 'ordinary')
+      service.importAttachments(itemId, [file])
+      const independent = item().attachments[0]
+      fs.writeFileSync(file, 'first')
+      await manager.history.importFile(itemId, null, file)
+      const output = service.listOutputs()[0], old = output.versions[0]
+      fs.writeFileSync(file, 'second')
+      await manager.history.importFile(itemId, output.id, file)
+      const current = service.currentOutputVersion(output.id)
+      service.db.prepare("UPDATE output_versions SET source='unverified_legacy' WHERE id=?").run(old.id)
+      expect(item().attachments).toHaveLength(3)
+      expect(service.attachmentNeedsReadOnlyPreview(independent.id)).toBe(true)
+      await manager.history.removeRecord({ kind: 'output', targetId: output.id, expectedVersionId: current.id })
+      expect(item().attachments).toEqual([independent])
+      expect(service.attachmentNeedsReadOnlyPreview(independent.id)).toBe(false)
+      expect(() => service.attachmentPath(old.attachmentId!)).toThrow('记录不存在')
+      expect(() => service.removeAttachment(old.attachmentId!)).toThrow('记录不存在')
+      expect(() => service.resolveOutputVersion({ action: 'confirm', versionId: old.id })).toThrow()
+      expect(fs.readFileSync(service.attachmentPath(independent.id), 'utf8')).toBe('ordinary')
+      service.restoreRecord(service.snapshot().removed![0].id)
+      expect(item().attachments).toHaveLength(3)
+      expect(fs.readFileSync(service.attachmentPath(old.attachmentId!), 'utf8')).toBe('first')
+      expect(service.itemHasPendingOutputHistory(itemId)).toBe(true)
+    } finally { manager.close() }
+  })
+
   it('removes just one output, protects drafts, and preserves history through rescheduling and nested removals', async () => {
     const { projectId, eventId, itemId, projectFolder } = makeFixture()
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))

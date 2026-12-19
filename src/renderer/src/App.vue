@@ -570,8 +570,8 @@ function handleModalKeydown(event: KeyboardEvent) {
 }
 type DrawerOrigin = { element: HTMLElement | null; list: HTMLElement | null; itemSelector: string; index: number }
 let drawerOrigin: DrawerOrigin | null = null
-function captureDrawerOrigin() {
-  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+function captureDrawerOrigin(origin?: HTMLElement | null) {
+  const active = origin ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
   if (!active || active === document.body || active === document.documentElement || active.closest('.event-drawer, .modal-backdrop')) return
   const item = active.closest<HTMLElement>('.event-card, .pending-row, .calendar-entry')
   const list = item?.parentElement ?? null
@@ -736,9 +736,9 @@ function openProject(project: Project) {
   }
   void playPage(update, view.value !== 'project' || activeProjectId.value !== project.id)
 }
-function showEventDrawer(project: Project, event: BusinessEvent) {
+function showEventDrawer(project: Project, event: BusinessEvent, origin?: HTMLElement | null) {
   clearToast()
-  captureDrawerOrigin()
+  captureDrawerOrigin(origin)
   activeProjectId.value = project.id
   activeEventId.value = event.id
   drawerOpen.value = true
@@ -773,10 +773,40 @@ async function saveProject() {
   if (project) openProject(project)
 }
 
-function resetEventForm(project: Project, event?: BusinessEvent) { Object.assign(eventForm, event ? { urgency: event.urgency ?? 'inherit', deadline: event.deadline ?? '', id: event.id, projectId: project.id, templateIds: [...event.templateIds], name: event.name, date: event.date, owner: event.owner } : { urgency: 'inherit', deadline: '', id: '', projectId: project.id, templateIds: [], name: '', date: localDateInput(), owner: project.owner }) }
-function openEventModal(project = activeProject.value, event?: BusinessEvent) { if (!project) return; clearToast(); resetEventForm(project, event); modal.value = 'event'; markModalClean() }
+const creatingFromCalendar = computed(() => view.value === 'calendar' && modal.value === 'event' && !eventForm.id)
+let eventOwnerEdited = false
+function resetEventForm(project: Project | undefined, event?: BusinessEvent, date = localDateInput()) {
+  eventOwnerEdited = false
+  Object.assign(eventForm, event ? {
+    urgency: event.urgency ?? 'inherit', deadline: event.deadline ?? '', id: event.id, projectId: event.projectId,
+    templateIds: [...event.templateIds], name: event.name, date: event.date, owner: event.owner
+  } : {
+    urgency: 'inherit', deadline: '', id: '', projectId: project?.id ?? '', templateIds: [], name: '', date, owner: project?.owner ?? ''
+  })
+}
+function openEventModal(project = activeProject.value, event?: BusinessEvent) {
+  if (!project) return
+  clearToast()
+  resetEventForm(project, event)
+  modal.value = 'event'
+  markModalClean()
+}
+function newCalendarEvent(date: string, projectId: string) {
+  const projects = snapshot.value.projects
+  const project = projects.length === 1 ? projects[0] : projects.find(item => item.id === projectId)
+  clearToast()
+  resetEventForm(project, undefined, date)
+  modal.value = 'event'
+  markModalClean()
+}
+function chooseEventProject(id: string) {
+  eventForm.projectId = id
+  if (!eventOwnerEdited) eventForm.owner = snapshot.value.projects.find(project => project.id === id)?.owner ?? ''
+}
 async function saveEvent() {
+  if (!eventForm.projectId) { showToast('请选择所属项目', 'error'); return }
   if (!eventForm.name.trim()) { showToast('请填写事项名称', 'error'); return }
+  const fromCalendar = creatingFromCalendar.value
   const saved = eventForm.id
     ? await run(() => window.workpack.updateEvent({
         urgency: eventForm.urgency, deadline: eventForm.deadline, id: eventForm.id, projectId: eventForm.projectId, name: eventForm.name, date: eventForm.date, owner: eventForm.owner,
@@ -788,6 +818,19 @@ async function saveEvent() {
   const project = snapshot.value.projects.find(item => item.id === eventForm.projectId)
   const event = project?.events.find(item => item.id === (typeof saved === 'string' ? saved : eventForm.id))
   if (project && event) {
+    if (fromCalendar) {
+      const day = event.date || event.deadline
+      calendarView.value = {
+        ...calendarView.value,
+        projectId: calendarView.value.projectId ? project.id : '',
+        day: day || calendarView.value.day,
+        undated: !day
+      }
+      await nextTick()
+      const entry = document.querySelector<HTMLElement>(`.calendar-entry[data-event-id="${CSS.escape(event.id)}"]`)
+      showEventDrawer(project, event, entry)
+      return
+    }
     if (view.value !== 'pending' && view.value !== 'home' && view.value !== 'calendar') view.value = 'project'
     showEventDrawer(project, event)
   }
@@ -1288,7 +1331,7 @@ onBeforeUnmount(() => {
           </section>
 
           <CalendarPage v-else-if="view === 'calendar'" key="calendar" v-model="calendarView" :projects="snapshot.projects"
-            :today="today" @project="openProject" @event="openEvent" />
+            :today="today" @project="openProject" @event="openEvent" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
           <section v-else-if="view === 'templates'" key="templates" class="page-section library-page">
             <div class="page-heading"><h1>文件库</h1><div v-if="libraryTab === 'templates'" class="heading-actions"><button class="button secondary" @click="openCategoryModal()">新建分类</button><button class="button primary" @click="openTemplateModal()"><UiIcon name="plus" />添加文件模板</button></div></div>
             <div v-slide-indicator class="status-tabs" role="tablist" aria-label="文件库视图" @keydown="navigateLibraryTabs">
@@ -1356,6 +1399,12 @@ onBeforeUnmount(() => {
         </div>
         <form @submit.prevent="saveEvent">
           <fieldset class="form-grid" :disabled="busy">
+            <label v-if="creatingFromCalendar" class="full-width">所属项目
+              <select :value="eventForm.projectId" required aria-label="所属项目" @change="chooseEventProject(($event.target as HTMLSelectElement).value)">
+                <option value="" disabled>选择项目</option>
+                <option v-for="project in snapshot.projects" :key="project.id" :value="project.id">{{ project.name }} · {{ project.customer }}</option>
+              </select>
+            </label>
             <label class="full-width">事项名称<input v-model="eventForm.name" required maxlength="100"></label>
             <fieldset v-if="snapshot.templates.length" class="full-width">
               <legend>模板文件（可选）</legend>
@@ -1369,7 +1418,7 @@ onBeforeUnmount(() => {
               </div>
             </fieldset>
             <label>紧急程度<select v-model="eventForm.urgency"><option value="inherit">继承项目</option><option v-for="level in urgencyLevels" :key="level" :value="level">{{ urgencyLabels[level] }}</option></select></label><label>事项日期（可选）<input v-model="eventForm.date" type="date"></label>
-            <label>资料截止日期（可选）<input v-model="eventForm.deadline" type="date" max="9999-12-31"></label><label>经办人（可选）<input v-model="eventForm.owner" maxlength="100"></label>
+            <label>资料截止日期（可选）<input v-model="eventForm.deadline" type="date" max="9999-12-31"></label><label>经办人（可选）<input v-model="eventForm.owner" maxlength="100" @input="eventOwnerEdited = true"></label>
             <div class="modal-actions full-width">
               <button type="button" class="button secondary" @click="requestCloseModal">取消</button>
               <button type="submit" class="button primary" :class="{ 'is-busy': busy }" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '保存中…' : eventForm.id ? '保存' : '创建' }}</span></button>

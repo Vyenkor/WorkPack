@@ -68,13 +68,16 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
       </div>
     </section>
     <section v-if="unplanned" class="home-unplanned" aria-label="未排期安排">
-      <button type="button" class="home-unplanned-link" @click="emit('unplanned')">
+      <button type="button" class="home-agenda-date home-unplanned-link" @click="emit('unplanned')">
         <span class="home-agenda-heading"><UiIcon name="clock" /><strong>未排期</strong><span>{{ unplanned.count }} 项未完成</span></span>
-        <span v-for="entry in unplanned.entries" :key="entry.id" class="home-unplanned-preview" :title="entry.name + ' · ' + entry.project.name">
-          {{ entry.name }} <small>· {{ entry.project.name }}</small>
-        </span>
-        <UiIcon name="forward" class="home-unplanned-arrow" />
       </button>
+      <div class="home-agenda-entries">
+        <button v-for="entry in unplanned.entries" :key="entry.id" type="button"
+          class="home-agenda-entry home-unplanned-preview" :title="entry.name + ' · ' + entry.project.name"
+          @click="entry.event && emit('event', entry.project, entry.event)">
+          <span><strong>{{ entry.name }}</strong> <small>· {{ entry.project.name }}</small></span>
+        </button>
+      </div>
     </section>
     <div class="page-heading">
       <div class="title-with-count"><h2>项目进度</h2><span v-if="projects.length" class="count-badge">{{ projects.length }}</span></div>

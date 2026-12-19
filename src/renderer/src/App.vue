@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import ActionMenu from './components/ActionMenu.vue'
 import CalendarPage from './components/CalendarPage.vue'
-import { initialCalendarView } from './calendar'
+import { initialCalendarView, type CalendarView } from './calendar'
 import RetainedCopies from './components/RetainedCopies.vue'
 import ItemChecklist from './components/ItemChecklist.vue'
 import DoneCheck from './components/DoneCheck.vue'
@@ -64,7 +64,14 @@ import {
 type MainView = 'home' | 'projects' | 'pending' | 'calendar' | 'templates' | 'project'
 type SettingsTab = 'storage' | 'editors' | 'interface'
 type PendingShortcut = { label: string; filter: PendingFilterQuery }
-type PageLocation = { view: MainView; projectId: string | null; pendingShortcut?: PendingShortcut | null; scrollTop?: number; agendaScrollTop?: number }
+type PageLocation = {
+  view: MainView
+  projectId: string | null
+  pendingShortcut?: PendingShortcut | null
+  scrollTop?: number
+  calendar?: CalendarView
+  agendaScrollTop?: number
+}
 type ModalName = 'retainedCopies' | 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | 'license' | 'settings' | null
 
 const emptySnapshot = (): Snapshot => ({ projects: [], templates: [], categories: [], pendingView: { filter: defaultPendingFilter(), groupBy: 'project' }, editSessions: [], outputs: [] })
@@ -395,6 +402,7 @@ function capturePageScroll(location: PageLocation) {
   const main = document.querySelector<HTMLElement>('main.view')
   location.scrollTop = main?.scrollTop ?? 0
   if (location.view === 'calendar') {
+    location.calendar = { ...calendarView.value }
     location.agendaScrollTop = document.querySelector<HTMLElement>('.calendar-agenda-list')?.scrollTop ?? 0
   }
 }
@@ -481,6 +489,7 @@ async function travelPage(direction: -1 | 1) {
     pageLocationIndex.value = index
     const location = pageLocations.value[index]
     shortcut.value = location.view === 'pending' ? restorePendingShortcut(location.pendingShortcut) : null
+    if (location.calendar) calendarView.value = { ...location.calendar }
     view.value = location.view
     activeProjectId.value = location.projectId
   })

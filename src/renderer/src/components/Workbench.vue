@@ -4,6 +4,8 @@ import { compareDates, compareUrgency, urgencyText, eventUrgencyText, effectiveU
 import { activityTime, overduePendingCount, recentActivity, summarizePending } from '../workbench'
 import { workbenchSchedule } from '../agenda'
 import { calendarKinds, calendarLabel } from '../calendar'
+import { missingAttachmentCount } from '../../../shared/model'
+import AttachmentHealth from './AttachmentHealth.vue'
 import MotionNumber from './MotionNumber.vue'
 import UiIcon from './UiIcon.vue'
 
@@ -106,6 +108,7 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
           <template v-if="pendingEvent.deadline">截止 {{ pendingEvent.deadline }}{{ eventOverdue(pendingEvent, today) ? ' · 已逾期' : '' }}</template>
         </small>
         <small>{{ summary.total ? `已完成 ${summary.done} 项，共 ${summary.total} 项` : '暂无待办' }}</small>
+        <AttachmentHealth :count="missingAttachmentCount(project.events.flatMap(event => event.items))" />
       </button>
     </div>
     <div v-else class="empty"><UiIcon name="cube" class="empty-icon" /><h3>暂无项目</h3></div>

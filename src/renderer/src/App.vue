@@ -400,7 +400,9 @@ const templateEditProjects = computed(() => snapshot.value.projects.filter(proje
 const templateEditEvents = computed(() => snapshot.value.projects.find(project => project.id === templateEditForm.projectId)?.events ?? [])
 
 const activeProject = computed(() => snapshot.value.projects.find(project => project.id === activeProjectId.value) ?? null)
-const activeEvent = computed(() => activeProject.value?.events.find(event => event.id === activeEventId.value) ?? null)
+const drawerProjectId = ref<string | null>(null)
+const drawerProject = computed(() => snapshot.value.projects.find(project => project.id === drawerProjectId.value) ?? null)
+const activeEvent = computed(() => drawerProject.value?.events.find(event => event.id === activeEventId.value) ?? null)
 
 function restorePendingShortcut(saved: PendingShortcut | null | undefined): PendingShortcut | null {
   if (!saved) return null
@@ -624,7 +626,6 @@ function handleModalKeydown(event: KeyboardEvent) {
 type DrawerOrigin = { element: HTMLElement | null; list: HTMLElement | null; itemSelector: string; index: number }
 let drawerOrigin: DrawerOrigin | null = null
 let drawerFocusSelector: string | null = null
-let drawerReturnProjectId: string | null = null
 function captureDrawerOrigin(origin?: HTMLElement | null) {
   const active = origin ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
   if (!active || active === document.body || active === document.documentElement || active.closest('.event-drawer, .modal-backdrop')) return
@@ -665,9 +666,7 @@ function closeDrawer(restoreFocus = false) {
   drawerOrigin = null
   drawerOpen.value = false
   activeEventId.value = null
-  if (view.value !== 'project') activeProjectId.value = null
-  else if (drawerReturnProjectId) activeProjectId.value = drawerReturnProjectId
-  drawerReturnProjectId = null
+  drawerProjectId.value = null
   if (restoreFocus) restoreDrawerFocus(origin)
 }
 function requestCloseDrawer() {
@@ -823,7 +822,7 @@ function openProject(project: Project) {
 function showEventDrawer(project: Project, event: BusinessEvent, origin?: HTMLElement | null) {
   clearToast()
   captureDrawerOrigin(origin)
-  activeProjectId.value = project.id
+  drawerProjectId.value = project.id
   activeEventId.value = event.id
   drawerOpen.value = true
 }
@@ -847,18 +846,22 @@ function openEvent(project: Project, event: BusinessEvent, options?: { projectPa
   const stay = !options?.projectPage && (
     view.value === 'home' || view.value === 'pending' || view.value === 'calendar' || (view.value === 'project' && activeProjectId.value === project.id)
   )
-  if (!stay) view.value = 'project'
+  if (!stay) {
+    activeProjectId.value = project.id
+    view.value = 'project'
+  }
   showEventDrawer(project, event)
 }
 function selectGlobalSearch(result: GlobalSearchResult) {
   clearToast()
   if (result.event) {
-    if (result.kind !== 'event') drawerFocusSelector = `[data-search-key="${CSS.escape(result.key)}"]`
     if (result.kind === 'output') {
-      if (view.value === 'project') drawerReturnProjectId = activeProjectId.value
+      drawerFocusSelector = `[data-output-key="${CSS.escape(result.key)}"]`
       showEventDrawer(result.project, result.event)
+    } else {
+      if (result.kind !== 'event') drawerFocusSelector = `[data-search-key="${CSS.escape(result.key)}"]`
+      openEvent(result.project, result.event, { projectPage: true })
     }
-    else openEvent(result.project, result.event, { projectPage: true })
   } else {
     openProject(result.project)
     nextTick(() => document.querySelector<HTMLElement>('main.view')?.focus({ preventScroll: true }))
@@ -941,7 +944,11 @@ async function saveEvent() {
       showEventDrawer(project, event, entry)
       return
     }
-    if (view.value !== 'pending' && view.value !== 'home' && view.value !== 'calendar') view.value = 'project'
+    if (drawerOpen.value && activeEventId.value === event.id) return
+    if (view.value !== 'pending' && view.value !== 'home' && view.value !== 'calendar') {
+      activeProjectId.value = project.id
+      view.value = 'project'
+    }
     showEventDrawer(project, event)
   }
 }
@@ -1592,9 +1599,9 @@ onBeforeUnmount(() => {
       <Transition name="wp-scrim" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="drawerOpen" class="drawer-scrim" @click="requestCloseDrawer"></div></Transition>
     </section>
 
-    <Transition name="wp-drawer" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="drawerOpen && activeProject && activeEvent" ref="drawerCard" class="event-drawer" role="dialog" aria-modal="true" aria-labelledby="event-drawer-title" :aria-hidden="modal ? 'true' : undefined" tabindex="-1" @keydown="handleDrawerKeydown">
+    <Transition name="wp-drawer" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="drawerOpen && drawerProject && activeEvent" ref="drawerCard" class="event-drawer" role="dialog" aria-modal="true" aria-labelledby="event-drawer-title" :aria-hidden="modal ? 'true' : undefined" tabindex="-1" @keydown="handleDrawerKeydown">
       <div class="event-detail">
-        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">{{ retainedOwners.event.has(activeEvent.id) ? '移除事项' : '删除事项' }}</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p v-if="effectiveUrgency(activeEvent, activeProject) !== 'none' || activeEvent.urgency === 'none'">{{ eventUrgencyText(activeEvent, activeProject) }}</p><p v-if="activeEvent.date || activeEvent.deadline || activeEvent.owner">{{ [activeEvent.date && "业务 " + formatDate(activeEvent.date), activeEvent.deadline && "截止 " + formatDate(activeEvent.deadline) + (eventOverdue(activeEvent, today) ? " · 已逾期" : ""), activeEvent.owner].filter(Boolean).join(' · ') }}</p></div><div :key="activeEvent.id" class="event-progress-large"><strong><DoneCheck :done="eventProgress(activeEvent).percent === 100" /><MotionNumber :value="eventProgress(activeEvent).percent" />%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><ItemChecklist @add-item="openItemModal(activeEvent)" :saving-session-id="savingSessionId" :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @add-attachments="importAttachments" @import-output="importOutput" @import-with-tasks="openOutputTasks" @drop-error="message => showToast(message, 'error')" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @set-output-final="setOutputFinal" @edit-stages="openOutputStages" @export-output-final="exportOutputFinal" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
+        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(drawerProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">{{ retainedOwners.event.has(activeEvent.id) ? '移除事项' : '删除事项' }}</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p v-if="effectiveUrgency(activeEvent, drawerProject) !== 'none' || activeEvent.urgency === 'none'">{{ eventUrgencyText(activeEvent, drawerProject) }}</p><p v-if="activeEvent.date || activeEvent.deadline || activeEvent.owner">{{ [activeEvent.date && "业务 " + formatDate(activeEvent.date), activeEvent.deadline && "截止 " + formatDate(activeEvent.deadline) + (eventOverdue(activeEvent, today) ? " · 已逾期" : ""), activeEvent.owner].filter(Boolean).join(' · ') }}</p></div><div :key="activeEvent.id" class="event-progress-large"><strong><DoneCheck :done="eventProgress(activeEvent).percent === 100" /><MotionNumber :value="eventProgress(activeEvent).percent" />%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><ItemChecklist @add-item="openItemModal(activeEvent)" :saving-session-id="savingSessionId" :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @add-attachments="importAttachments" @import-output="importOutput" @import-with-tasks="openOutputTasks" @drop-error="message => showToast(message, 'error')" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @set-output-final="setOutputFinal" @edit-stages="openOutputStages" @export-output-final="exportOutputFinal" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
       </div>
     </div></Transition>
 

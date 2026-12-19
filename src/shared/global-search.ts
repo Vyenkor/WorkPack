@@ -67,31 +67,41 @@ export function globalSearchResults(projects: readonly Project[], keyword: strin
           matchedField: '文件项', matchedText: item.name, context })
         const itemOutputs = (outputsByItem.get(item.id) ?? []).filter(output => output.projectId === project.id && output.eventId === event.id)
         const claimed = new Set<string>()
+        const attachmentNames = new Map(item.attachments.map(file => [file.id, file.name]))
         for (const output of itemOutputs) {
-          if (output.attachmentId) claimed.add(output.attachmentId)
-          for (const version of output.versions) if (version.attachmentId) claimed.add(version.attachmentId)
           const versions = output.versions.filter(version => version.status !== 'deleted')
-          const hasFilenameMatch = versions.some(version => matches(version.originalName || version.fileName) || matches(version.fileName))
-          if (!versions.some(version => version.version === output.currentVersion)) {
-            if (matches(output.name) || matches(output.fileName)) files.push({
+          const hasCurrent = versions.some(version => version.version === output.currentVersion && version.status !== 'missing')
+          if (!hasCurrent) {
+            const attachment = output.attachmentId && attachmentNames.get(output.attachmentId)
+            if (output.attachmentId) claimed.add(output.attachmentId)
+            const fileName = [output.fileName, attachment].find(name => name && matches(name))
+            if (matches(output.name) || fileName) files.push({
               kind: 'output', key: 'output:' + output.id, project, event, title: output.fileName || output.name,
-              matchedField: '产出名称', matchedText: matches(output.name) ? output.name : output.fileName,
+              matchedField: fileName ? '文件名' : '产出名称', matchedText: fileName || output.name,
               context: label(context, item.name, output.name, `V${output.currentVersion} · 当前版`)
             })
           }
-          for (const version of versions) {
-            const original = version.originalName || version.fileName
-            const matchedName = matches(original) ? original : matches(version.fileName) ? version.fileName
-              : !hasFilenameMatch && version.version === output.currentVersion && matches(output.name) ? output.name : ''
-            if (!matchedName) continue
+          const versionMatches = versions.map(version => {
+            const fields = [['原文件名', version.originalName], ['文件名', version.fileName], ['版本标签', version.label]]
+            if (version.status !== 'missing' && version.attachmentId) {
+              claimed.add(version.attachmentId)
+              fields.push(['附件', attachmentNames.get(version.attachmentId)])
+            }
+            return { version, match: fields.find(([, text]) => text && matches(text)) }
+          })
+          const byOutput = matches(output.name) && !versionMatches.some(entry => entry.match)
+          for (const { version, match } of versionMatches) {
+            const current = version.version === output.currentVersion && version.status !== 'missing'
+            if (!match && !(current && byOutput)) continue
             const flags = [
-              version.version === output.currentVersion ? '当前版' : '',
+              current ? '当前版' : '',
               version.id === output.finalVersionId ? '最终版' : '',
               version.status === 'unverified' ? '待核对' : version.status === 'missing' ? '缺少原件'
                 : version.archiveMissing || !version.exists ? '文件失效' : version.contentMismatch ? '内容不一致' : ''
             ].filter(Boolean).join('、')
-            files.push({ kind: 'output', key: 'version:' + version.id, project, event, title: original,
-              matchedField: '产出名称', matchedText: matchedName,
+            files.push({ kind: 'output', key: 'version:' + version.id, project, event,
+              title: version.originalName || version.fileName || output.name,
+              matchedField: match?.[0] ?? '产出名称', matchedText: match?.[1] ?? output.name,
               context: label(context, item.name, output.name, `V${version.version}`, flags) })
           }
         }

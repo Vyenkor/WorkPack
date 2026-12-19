@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-test('搜索产出原名定位版本并保留原页面筛选', async () => {
+test('搜索产出原名定位版本并保留原页面筛选', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-search-versions-'))
   const projects = path.join(root, 'projects')
   const oldFile = path.join(root, '签字原稿.pdf'), currentFile = path.join(root, '当前交付.pdf')
@@ -36,6 +36,7 @@ test('搜索产出原名定位版本并保留原页面筛选', async () => {
         const item = (await api.snapshot()).projects.find(p => p.id === projectId)!.events[0].items[0]
         await api.importOutput(item.id, null)
         const output = (await api.snapshot()).outputs.find(o => o.itemId === item.id)!
+        await api.updateOutputVersionLabel({ versionId: output.versions[0].id, label: '初审定稿' })
         await api.setOutputFinal({ outputId: output.id, versionId: output.versions[0].id, expectedFinalId: null })
       }
     })
@@ -64,6 +65,7 @@ test('搜索产出原名定位版本并保留原页面筛选', async () => {
     await expect(options.nth(1)).toContainText('客户乙项目')
     await expect(options.nth(1)).toContainText('V1')
     await expect(options.nth(1)).toContainText('最终版')
+    await page.screenshot({ path: info.outputPath('search-versions-1050.png'), scale: 'css' })
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('Enter')
     const drawer = page.locator('.event-drawer')
@@ -88,12 +90,19 @@ test('搜索产出原名定位版本并保留原页面筛选', async () => {
     await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).click()
     await page.locator('.project-card-main').filter({ hasText: '客户甲项目' }).click()
     await page.keyboard.press('Control+k')
-    await search.fill('签字原稿')
+    await search.fill('初审')
+    await expect(options).toHaveCount(2)
+    await expect(options.nth(1)).toContainText('匹配版本标签 · 初审定稿')
     await options.nth(1).click()
+    await expect(page.locator('.project-detail h1')).toHaveText('客户甲项目')
     await expect(drawer.locator('.document-attachment:focus')).toContainText('签字原稿.pdf')
     await page.keyboard.press('Escape')
     await expect(page.locator('.project-detail h1')).toHaveText('客户甲项目')
     await expect(search).toBeFocused()
+    await page.keyboard.press('Alt+ArrowLeft')
+    await expect(page.locator('.project-card-main')).toHaveCount(2)
+    await page.keyboard.press('Alt+ArrowRight')
+    await expect(page.locator('.project-detail h1')).toHaveText('客户甲项目')
   } finally {
     await app.close()
     fs.rmSync(root, { recursive: true, force: true })

@@ -24,7 +24,13 @@ describe('全局搜索结果', () => {
     expect(results[0]).toMatchObject({ kind: 'output', title: '签字原稿.pdf', context: '同名项目 · 客户1 · 负责人 · 验收 · 验收单 · 交付产出 · V1 · 最终版' })
     expect(results[1].context).toContain('当前版')
     expect(globalSearchResults(projects, '交付产出', [output]).map(r => r.key)).toEqual(['version:v2'])
+    const tagged = { ...output, versions: [{ ...output.versions[0], label: '初审定稿' }, output.versions[1]] }
+    expect(globalSearchResults(projects, '初审', [tagged])).toMatchObject([
+      { key: 'version:v1', matchedField: '版本标签', matchedText: '初审定稿' }
+    ])
+    expect(globalSearchResults(projects, '验收记录', [tagged]).map(r => r.key)).toEqual(['version:v1', 'attachment:a2'])
     const missing = { ...output, versions: [{ ...output.versions[0], status: 'missing' as const }, output.versions[1]] }
+    expect(globalSearchResults(projects, '验收记录', [missing]).map(r => r.key)).toEqual(['attachment:a1', 'attachment:a2'])
     expect(globalSearchResults(projects, '签字原稿', [missing])[0].context).toContain('缺少原件')
     expect(globalSearchResults(projects, '签字原稿', [{ ...output, versions: [{ ...output.versions[0], status: 'deleted' }] }])).toEqual([])
   })

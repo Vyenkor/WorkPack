@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { BusinessEvent, Project } from '../src/shared/model'
-import { calendarWeek, calendarWeeks, indexCalendar, offsetDay, offsetMonth } from '../src/renderer/src/calendar'
+import { filterCalendarIndex, filterCalendarKinds, calendarWeek, calendarWeeks, indexCalendar, offsetDay, offsetMonth } from '../src/renderer/src/calendar'
 
 const matter = (id: string, date: string, deadline = '', complete = false): BusinessEvent => ({
   id, projectId: 'p1', templateId: '', templateIds: [], name: '交付核对', date, deadline, owner: '',
@@ -59,4 +59,27 @@ describe('日历', () => {
       { id: event.id, files: [{ gaps: ['附件失效'] }] }
     ])
   })
+})
+
+it('日期类型筛选保留双标签并按日期去重，组合搜索与未完成', () => {
+  const both = matter('both', '2026-12-04', '2026-12-04')
+  const split = matter('split', '2026-12-06', '2026-12-05')
+  const free = matter('free', '')
+  const p = { ...project([both, split, free]), plannedStart: '2026-12-03', targetDate: '2026-12-03' }
+  const base = indexCalendar([p], '2026-12-01', '', false)
+  expect(filterCalendarKinds(base, 'all')).toBe(base)
+  const deadlines = filterCalendarKinds(base, 'deadline')
+  expect(deadlines.dates).toEqual(['2026-12-04', '2026-12-05'])
+  expect(deadlines.days.get('2026-12-04')).toMatchObject([{ id: 'both', kinds: ['deadline', 'business'] }])
+  expect(deadlines.days.has('')).toBe(false)
+  expect(filterCalendarKinds(base, 'business').dates).toEqual(['2026-12-04', '2026-12-06'])
+  for (const kind of ['target', 'start'] as const) {
+    expect(filterCalendarKinds(base, kind).days.get('2026-12-03')).toMatchObject([{ id: p.id, kinds: ['target', 'start'] }])
+  }
+  const searched = filterCalendarIndex(base, '签收单')
+  expect(filterCalendarKinds(searched, 'target').dates).toEqual([])
+  expect(filterCalendarKinds(searched, 'deadline').dates).toEqual(deadlines.dates)
+  const pending = indexCalendar([p], '2026-12-01', '', true)
+  expect(filterCalendarKinds(pending, 'deadline').dates).toEqual(deadlines.dates)
+  expect(base.days.get('')?.map(row => row.id)).toEqual(['free'])
 })

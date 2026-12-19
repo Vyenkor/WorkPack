@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project, type Item, type DocumentTask } from '../../../shared/model'
-import { calendarFileRows, calendarKinds, calendarLabel, calendarSearchDetails, calendarWeek, calendarWeeks, filterCalendarIndex, indexCalendar, offsetDay, offsetMonth, weekdays,
-  type CalendarEntry, type CalendarView } from '../calendar'
+import { calendarFileRows, calendarKinds, calendarLabel, calendarSearchDetails, calendarWeek, calendarWeeks, filterCalendarIndex, filterCalendarKinds, indexCalendar, offsetDay, offsetMonth, weekdays,
+  type CalendarEntry, type CalendarKindFilter, type CalendarView } from '../calendar'
 import { vFadeOnChange, vSlideIndicator } from '../motion'
 import UiIcon from './UiIcon.vue'
 
@@ -32,14 +32,17 @@ const projectId = computed(() => view.value.projectId)
 const onlyPending = computed(() => view.value.onlyPending)
 const baseIndex = computed(() => indexCalendar(props.projects, props.today, projectId.value, onlyPending.value))
 const searching = computed(() => Boolean(view.value.query.trim()))
-const index = computed(() => filterCalendarIndex(baseIndex.value, view.value.query))
+const searchedIndex = computed(() => filterCalendarIndex(baseIndex.value, view.value.query))
+const index = computed(() => filterCalendarKinds(searchedIndex.value, view.value.kind))
+const undatedCount = computed(() => searchedIndex.value.days.get('')?.length ?? 0)
 const matchCount = computed(() => index.value.dates.length + (index.value.days.get('')?.length ?? 0))
 const onDay = (date: string) => index.value.days.get(date) ?? []
+const summaryKind = (entry: CalendarEntry) => view.value.kind === 'all' ? entry.kinds[0] : view.value.kind
 const agendaTitle = computed(() => view.value.undated ? '未排期事项' : calendarLabel(selected.value))
 const entries = computed(() => onDay(view.value.undated ? '' : selected.value))
 const previous = computed(() => index.value.dates.filter(date => date < selected.value).at(-1))
 const next = computed(() => index.value.dates.find(date => date > selected.value))
-const agendaKey = computed(() => [agendaTitle.value, projectId.value, onlyPending.value].join('|'))
+const agendaKey = computed(() => [agendaTitle.value, projectId.value, onlyPending.value, view.value.kind].join('|'))
 const fileRows = computed(()=> new Map(entries.value.map(entry => [entry.id, calendarFileRows(entry, view.value.query)])))
 const duplicateItemIds = computed(() => {
   const duplicates = new Set<string>()
@@ -63,6 +66,9 @@ watch([agendaKey, () => view.value.query], () => {
   if (agenda.value) agenda.value.scrollTop = 0
 }, { flush: 'post' })
 
+function changeKind(kind: CalendarKindFilter) {
+  update({ kind, undated: kind === 'all' ? view.value.undated : false })
+}
 function clearSearch() {
   update({ query: '' })
   void nextTick(() => document.querySelector<HTMLInputElement>('.calendar-search input')?.focus())
@@ -185,9 +191,17 @@ function shortDate(day: string) {
         <input type="search" aria-label="搜索日历" placeholder="搜索事项、资料、待办或经办人"
           :value="view.query" @input="update({ query: ($event.target as HTMLInputElement).value })">
       </label>
+      <select class="calendar-kind-filter" aria-label="日期类型" :value="view.kind"
+        @change="changeKind(($event.target as HTMLSelectElement).value as CalendarKindFilter)">
+        <option value="all">全部日期类型</option>
+        <option value="deadline">资料截止</option>
+        <option value="business">业务日期</option>
+        <option value="target">目标完成</option>
+        <option value="start">计划开始</option>
+      </select>
       <button v-if="view.query" type="button" class="link calendar-search-clear" @click="clearSearch">清除搜索</button>
       <span v-if="searching" class="calendar-search-count" role="status">
-        {{ matchCount ? `匹配 ${index.dates.length} 个日期 · 未排期 ${onDay('').length} 项` : '没有匹配的安排' }}
+        {{ view.kind !== 'all' ? (index.dates.length ? `匹配 ${index.dates.length} 个日期` : '当前类型没有匹配的日期') : matchCount ? `匹配 ${index.dates.length} 个日期 · 未排期 ${onDay('').length} 项` : '没有匹配的安排' }}
       </span>
     </div>
     <div class="calendar-body">
@@ -205,8 +219,8 @@ function shortDate(day: string) {
               </span>
               <span class="calendar-week-events">
                 <span v-for="entry in onDay(day).slice(0, 3)" :key="entry.id" class="calendar-week-entry">
-                  <span class="calendar-kind" :class="[entry.kinds[0], { overdue: entry.overdue, done: entry.complete }]">
-                    {{ entry.complete ? '已完成' : entry.overdue ? '已逾期' : calendarKinds[entry.kinds[0]] }}
+                  <span class="calendar-kind" :class="[summaryKind(entry), { overdue: entry.overdue, done: entry.complete }]">
+                    {{ entry.complete ? '已完成' : entry.overdue ? '已逾期' : calendarKinds[summaryKind(entry)] }}
                   </span>
                   <strong>{{ entry.name }}</strong>
                   <span v-if="entry.event" class="calendar-week-project">{{ entry.project.name }}{{ entry.event.owner ? ' · ' + entry.event.owner : '' }}</span>
@@ -233,7 +247,7 @@ function shortDate(day: string) {
                   <small v-if="onDay(day).length > 1">{{ onDay(day).length }} 项</small>
                 </span>
                 <span v-for="entry in onDay(day).slice(0, 3)" :key="entry.id" class="calendar-mark"
-                  :class="[entry.kinds[0], { overdue: entry.overdue, done: entry.complete }]">{{ entry.name }}</span>
+                  :class="[summaryKind(entry), { overdue: entry.overdue, done: entry.complete }]">{{ entry.name }}</span>
               </button>
             </div>
           </div>
@@ -245,7 +259,7 @@ function shortDate(day: string) {
       <aside class="calendar-agenda" aria-label="日历清单">
         <div class="segmented" v-slide-indicator role="group" aria-label="日历清单范围">
           <button type="button" :aria-pressed="!view.undated" :class="{ active: !view.undated }" @click="update({ undated: false })">当日安排</button>
-          <button type="button" :aria-pressed="view.undated" :class="{ active: view.undated }" @click="update({ undated: true })">未排期 {{ onDay('').length }}</button>
+          <button type="button" :aria-pressed="view.undated" :class="{ active: view.undated }" @click="update({ undated: true, kind: 'all' })">未排期 {{ undatedCount }}</button>
         </div>
         <div class="calendar-agenda-heading" aria-live="polite">
           <h2>{{ agendaTitle }}</h2><span>{{ entries.length }} 项</span>

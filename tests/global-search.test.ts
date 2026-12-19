@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { computed, reactive, ref } from 'vue'
 import { createGlobalSearchIndex, globalSearchResults } from '../src/shared/global-search'
 import { findSearchTarget, type BusinessEvent, type Project, type ProjectOutput, type OutputVersion } from '../src/shared/model'
 
@@ -24,6 +25,35 @@ describe('全局搜索结果', () => {
     expect(next('新附件').map(row => row.key)).toEqual(['attachment:a1'])
     expect(next('同名项目')).toEqual([])
     expect(index('同名项目').map(row => row.key)).toEqual(['project:1', 'project:2'])
+  })
+  it('响应深层名称、待办和产出版本变化', () => {
+    const state = reactive({ projects: [project('1')], outputs: [] as ProjectOutput[] })
+    const query = ref('')
+    const index = computed(() => createGlobalSearchIndex(state.projects, state.outputs))
+    const results = computed(() => query.value ? index.value(query.value) : [])
+    query.value = '验收记录'
+    expect(results.value.map(row => row.key)).toEqual(['attachment:a1'])
+    state.projects[0].events[0].items[0].attachments[0].name = '新附件.pdf'
+    expect(results.value).toEqual([])
+    query.value = '新附件'
+    expect(results.value.map(row => row.key)).toEqual(['attachment:a1'])
+    state.projects[0].events[0].items[0].tasks[0].name = '复核待办'
+    query.value = '复核'
+    expect(results.value.map(row => row.key)).toEqual(['task:t1'])
+    state.outputs.push({
+      id: 'o1', projectId: '1', eventId: 'e1', itemId: 'i1', attachmentId: null, name: '产出', fileName: '稿.pdf',
+      path: '', sha256: '', currentVersion: 1, finalVersionId: null, exists: true, contentMismatch: false,
+      pendingVersions: [], createdAt: '', updatedAt: '', versions: [{
+        id: 'v1', outputId: 'o1', version: 1, attachmentId: null, fileName: '存储.pdf', originalName: '旧稿.pdf',
+        path: '', sha256: '', exists: true, contentMismatch: false, status: 'confirmed', reversible: false, createdAt: ''
+      }]
+    })
+    query.value = '旧稿'
+    expect(results.value.map(row => row.key)).toEqual(['version:v1'])
+    state.outputs[0].versions[0].originalName = '新稿.pdf'
+    expect(results.value).toEqual([])
+    query.value = '新稿'
+    expect(results.value.map(row => row.key)).toEqual(['version:v1'])
   })
   it('按原名及产出名查找版本，标记归属和最终版并去除关联附件', () => {
     const version = (id: string, number: number, attachmentId: string | null): OutputVersion => ({

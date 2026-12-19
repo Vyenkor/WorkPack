@@ -1,5 +1,6 @@
 // Bundle with esbuild and run with Node 26. See docs/DEVELOPMENT.md.
 import { performance } from 'node:perf_hooks'
+import { computed, reactive, ref } from 'vue'
 import { createGlobalSearchIndex, globalSearchResults } from '../src/shared/global-search'
 import type { Project, ProjectOutput } from '../src/shared/model'
 
@@ -53,5 +54,28 @@ const freshSequenceMs = median(() => {
   for (const query of queries) checksum += fresh(query).length
 })
 const perQuery = queries.map(query => ({ query, ms: median(() => { checksum += index(query).length }) }))
+const reactiveProjects = reactive(projects)
+const reactiveOutputs = reactive(outputs)
+function reactiveSequence() {
+  const query = ref('')
+  const search = computed(() => createGlobalSearchIndex(reactiveProjects, reactiveOutputs))
+  const results = computed(() => query.value.trim() ? search.value(query.value) : [])
+  for (const term of queries) { query.value = term; checksum += results.value.length }
+}
+const reactiveSequenceMs = median(reactiveSequence)
+const reactiveColdSamples = []
+for (let i = 0; i < 9; i++) {
+  const freshProjects = reactive(structuredClone(projects))
+  const freshOutputs = reactive(structuredClone(outputs))
+  const query = ref('')
+  const search = computed(() => createGlobalSearchIndex(freshProjects, freshOutputs))
+  const results = computed(() => query.value.trim() ? search.value(query.value) : [])
+  checksum += results.value.length
+  const start = performance.now()
+  query.value = queries[0]
+  checksum += results.value.length
+  if (i >= 2) reactiveColdSamples.push(performance.now() - start)
+}
+const reactiveColdMs = Number(reactiveColdSamples.sort((a, b) => a - b)[3].toFixed(2))
 console.log(JSON.stringify({ node: process.version, projects: 20, events: 1000, items: 4000, outputs: 4000,
-  versions: 8000, samples: 7, emptyBatchMs: emptyMs, initMs, coldMs, sequenceMs, freshSequenceMs, perQuery, checksum }, null, 2))
+  versions: 8000, samples: 7, emptyBatchMs: emptyMs, initMs, coldMs, sequenceMs, freshSequenceMs, reactiveSequenceMs, reactiveColdMs, perQuery, checksum }, null, 2))

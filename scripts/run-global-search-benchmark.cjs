@@ -5,6 +5,7 @@ const { build } = require('esbuild')
 
 async function runGlobalSearchBenchmark() {
   const revision = process.argv[2]
+  if (revision && !/^[0-9a-f]{7,40}$/i.test(revision)) throw new Error('Git revision must contain 7 to 40 hexadecimal characters.')
   const original = revision ? execFileSync('git', ['show', `${revision}:src/shared/global-search.ts`], { encoding: 'utf8' }) : null
   mkdirSync('.workpack-test', { recursive: true })
   await build({
@@ -15,7 +16,8 @@ async function runGlobalSearchBenchmark() {
       setup(builder) {
         builder.onResolve({ filter: /src\/shared\/global-search$/ }, () => ({ path: 'baseline', namespace: 'baseline' }))
         builder.onLoad({ filter: /.*/, namespace: 'baseline' }, () => ({
-          contents: original + '\nexport function createGlobalSearchIndex(projects, outputs) { return query => globalSearchResults(projects, query, outputs) }',
+          contents: original.includes('export function createGlobalSearchIndex(') ? original :
+            original + '\nexport function createGlobalSearchIndex(projects, outputs) { return query => globalSearchResults(projects, query, outputs) }',
           loader: 'ts'
         }))
       }

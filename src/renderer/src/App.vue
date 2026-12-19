@@ -1356,6 +1356,20 @@ async function openEditSessionFolder(sessionId: string) {
 async function refreshEditSession(sessionId: string) {
   const updated = await run(() => window.workpack.refreshEditSession(sessionId), undefined, { readOnly: true })
   if (updated && typeof updated === 'object') upsertEditSession(updated)
+  return updated
+}
+async function draftInboxAction(action: 'reopen' | 'folder' | 'refresh', sessionId: string, origin: HTMLElement) {
+  if (busy.value) return
+  if (action === 'reopen') await reopenEditSession(sessionId)
+  else if (action === 'folder') await openEditSessionFolder(sessionId)
+  else {
+    const updated = await refreshEditSession(sessionId)
+    if (updated && typeof updated === 'object') showToast('草稿状态已刷新')
+  }
+  await nextTick()
+  if (view.value !== 'drafts' || (document.activeElement !== document.body && document.activeElement !== origin)) return
+  const target = origin.isConnected ? origin : document.querySelector<HTMLElement>('[aria-label="搜索草稿"]')
+  target?.focus({ preventScroll: true })
 }
 const savingSessionId = ref<string | null>(null)
 async function commitEditSession(sessionId: string, selectedFile?: string) {
@@ -1530,7 +1544,7 @@ onBeforeUnmount(() => {
 
           <CalendarPage v-else-if="view === 'calendar'" key="calendar" v-model="calendarView" :projects="snapshot.projects"
             :today="today" :busy="busy" :toggle-task="toggleTask" @project="openProject" @event="openEvent" @locate="locateCalendarItem" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
-          <DraftInbox v-else-if="view === 'drafts'" :key="`drafts:${storageLocations.workspace}`" :projects="snapshot.projects" :sessions="snapshot.editSessions" @locate="locateDraft" />
+          <DraftInbox v-else-if="view === 'drafts'" :key="`drafts:${storageLocations.workspace}`" :projects="snapshot.projects" :sessions="snapshot.editSessions" :busy="busy" @locate="locateDraft" @action="draftInboxAction" />
           <RemovedRecords v-else-if="view === 'removed'" :key="`removed:${storageLocations.workspace}`" :entries="snapshot.removed ?? []" :busy="busy" @restore="restoreRecord" />
           <section v-else-if="view === 'templates'" key="templates" class="page-section library-page">
             <div class="page-heading"><h1>文件库</h1><div v-if="libraryTab === 'templates'" class="heading-actions"><button class="button secondary" @click="openCategoryModal()">新建分类</button><button class="button primary" @click="openTemplateModal()"><UiIcon name="plus" />添加文件模板</button></div></div>

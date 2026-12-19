@@ -131,18 +131,19 @@ export function filterCalendarIndex(index: ReturnType<typeof indexCalendar>, que
 export function calendarSearchDetails(entry: CalendarEntry, query: string) {
   const terms = searchTerms(query)
   if (!terms.length) return []
-  const details: string[] = []
+  const details = new Set<string>()
   function add(label: string, value: string) {
     const text = value.normalize('NFKC').toLowerCase()
-    if (terms.some(term => text.includes(term))) details.push(`${label} · ${value}`)
+    if (terms.some(term => text.includes(term))) details.add(`${label} · ${value}`)
   }
+  add('客户', entry.project.customer)
+  if (entry.project.owner !== entry.event?.owner) add('项目负责人', entry.project.owner)
   if (entry.event) {
-    if (entry.project.owner !== entry.event.owner) add('项目负责人', entry.project.owner)
     for (const item of entry.event.items) {
       add('文件', item.name)
       for (const task of item.tasks) add('待办', task.name)
       for (const file of item.attachments) add('附件', file.name)
     }
   }
-  return details.slice(0, 3)
+  return [...details].slice(0, 3)
 }

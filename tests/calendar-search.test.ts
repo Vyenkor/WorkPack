@@ -21,6 +21,10 @@ describe('日历搜索', () => {
       expect(result.days.get('2027-01-01')?.map(row => row.id)).toEqual(['e'])
     }
     expect(calendarSearchDetails(index.days.get('2027-01-01')![0], '客户签字')).toEqual(['待办 · 客户签字'])
+    expect(calendarSearchDetails(index.days.get('2027-01-01')![0], '实训中心 李工')).toEqual(['客户 · 实训中心', '项目负责人 · 李工'])
+    const repeated = { ...event, items: [...event.items, { ...event.items[0], id: 'another' }] }
+    const duplicate = indexCalendar([{ ...project, events: [repeated] }], '2026-12-20', '', false)
+    expect(calendarSearchDetails(duplicate.days.get('2027-01-01')![0], '客户签字')).toEqual(['待办 · 客户签字'])
     expect(filterCalendarIndex(index, '未排期').days.get('')?.map(row => row.id)).toEqual(['u'])
   })
   it('组合项目和未完成筛选，空查询恢复索引，零结果没有日期', () => {

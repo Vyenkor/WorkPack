@@ -106,6 +106,7 @@
 .calendar-project svg { color: var(--color-primary); }
 .calendar-status { align-items: center; flex-wrap: wrap; font-size: var(--font-caption); }
 .calendar-status .overdue, .calendar-status .done { color: var(--mark); font-weight: 500; }
+.calendar-priority { color: var(--color-ink-muted); }
 .calendar-task { margin-top: var(--spacing-xxs); }
 .calendar-task span { min-width: 0; }
 .calendar-task small { display: block; }

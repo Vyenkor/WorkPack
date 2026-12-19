@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import type { BusinessEvent, Project } from '../../../shared/model'
+import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project } from '../../../shared/model'
 import { calendarKinds, calendarLabel, calendarWeeks, indexCalendar, offsetDay, offsetMonth, weekdays,
   type CalendarEntry, type CalendarView } from '../calendar'
 import { vFadeOnChange, vSlideIndicator } from '../motion'
@@ -54,6 +54,11 @@ function navigate(event: KeyboardEvent, day: string, weekday: number) {
 function open(entry: CalendarEntry) {
   if (entry.event) emit('event', entry.project, entry.event)
   else emit('project', entry.project)
+}
+function priority(entry: CalendarEntry) {
+  const level = entry.event ? effectiveUrgency(entry.event, entry.project) : entry.project.urgency
+  if (!level || level === 'none') return ''
+  return entry.event ? eventUrgencyText(entry.event, entry.project) : urgencyText(level)
 }
 function dayTitle(day: string) {
   const rows = onDay(day)
@@ -125,12 +130,13 @@ function shortDate(day: string) {
         </div>
         <div ref="agenda" class="calendar-agenda-list" v-fade-on-change="agendaKey" tabindex="-1">
           <button v-for="entry in entries" :key="entry.id" type="button" class="calendar-entry" @click="open(entry)">
-            <span v-if="entry.event" class="calendar-project"><UiIcon name="cube" />{{ entry.project.name }}</span>
+            <span v-if="entry.event" class="calendar-project"><UiIcon name="cube" />{{ entry.project.name }}{{ entry.event.owner ? ' · ' + entry.event.owner : '' }}</span>
             <strong>{{ entry.name }}</strong>
             <span class="calendar-status">
               <span v-for="kind in entry.kinds" :key="kind" class="tag" :class="kind">{{ calendarKinds[kind] }}</span>
               <span v-if="entry.overdue" class="overdue">已逾期</span>
               <span v-else-if="entry.complete" class="done">已完成</span>
+              <span v-if="!entry.complete && priority(entry)" class="calendar-priority">{{ priority(entry) }}</span>
             </span>
             <span v-for="file in entry.files" :key="file.id" class="calendar-task">
               <UiIcon name="file" /><span>{{ file.name }}<small>{{ file.gaps.join('、') }}</small></span>

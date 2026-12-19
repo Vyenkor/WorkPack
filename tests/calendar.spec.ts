@@ -109,7 +109,7 @@ test('日历按日期列出事项和待办，切换项目、改期及返回保�
     await page.getByRole('button', { name: '上一周', exact: true }).click()
     await day('2026-12-09').click()
     await expect(day('2026-12-09').locator('.calendar-week-entry')).toHaveCount(1)
-    const sign = agenda.getByRole('button', { name: /验收签字/ })
+    const sign = agenda.getByRole('button', { name: /陶瓷生产线 验收签字/ })
     await sign.click()
     const drawer = page.locator('.event-drawer')
     await expect(drawer.locator('h2').first()).toHaveText('验收签字')

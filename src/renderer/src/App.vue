@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import ActionMenu from './components/ActionMenu.vue'
+import CalendarPage from './components/CalendarPage.vue'
+import { initialCalendarView } from './calendar'
 import RetainedCopies from './components/RetainedCopies.vue'
 import ItemChecklist from './components/ItemChecklist.vue'
 import DoneCheck from './components/DoneCheck.vue'
@@ -57,7 +59,7 @@ import {
   type Template
 } from '../../shared/model'
 
-type MainView = 'home' | 'projects' | 'pending' | 'templates' | 'project'
+type MainView = 'home' | 'projects' | 'pending' | 'calendar' | 'templates' | 'project'
 type SettingsTab = 'storage' | 'editors' | 'interface'
 type PageLocation = { view: MainView; projectId: string | null }
 type ModalName = 'retainedCopies' | 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | 'license' | 'settings' | null
@@ -271,6 +273,7 @@ function searchShortcut(event: KeyboardEvent) {
 const dateSort = ref<DateUrgencySort>('default')
 const eventDateSort = ref<DateUrgencySort>('default')
 const today = ref(localDateInput())
+const calendarView = ref(initialCalendarView())
 let calendarTimer: number | undefined
 function refreshCalendar() {
   today.value = localDateInput()
@@ -478,11 +481,11 @@ const filteredPending = computed(() => {
     : matchesPendingQuery(row, pendingFilter))
 })
 const pendingGroups = computed(() => groupPendingRows(filteredPending.value, pendingGroupBy.value))
-const breadcrumbIcons = { home: 'inbox', projects: 'cube', project: 'cube', pending: 'clock', templates: 'library' } as const
+const breadcrumbIcons = { home: 'inbox', projects: 'cube', project: 'cube', pending: 'clock', calendar: 'event', templates: 'library' } as const
 const showingOutputs = computed(() => view.value === 'templates' && libraryTab.value === 'outputs')
 const currentBreadcrumb = computed(() => {
   if (showingOutputs.value) return '产出文件'
-  if (view.value !== 'project') return ({ home: '工作台', projects: '项目', pending: '待处理', templates: '文件库' } as Record<Exclude<MainView, 'project'>, string>)[view.value]
+  if (view.value !== 'project') return ({ home: '工作台', projects: '项目', pending: '待处理', calendar: '日历', templates: '文件库' } as const)[view.value]
   return activeProject.value?.name ?? '项目详情'
 })
 const modalDirty = computed(() => Boolean(modal.value && modalBaseline.value && JSON.stringify(currentModalData()) !== modalBaseline.value))
@@ -538,14 +541,15 @@ let drawerOrigin: DrawerOrigin | null = null
 function captureDrawerOrigin() {
   const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
   if (!active || active === document.body || active === document.documentElement || active.closest('.event-drawer, .modal-backdrop')) return
-  const item = active.closest<HTMLElement>('.event-card, .pending-row')
+  const item = active.closest<HTMLElement>('.event-card, .pending-row, .calendar-entry')
   const list = item?.parentElement ?? null
-  const itemSelector = item?.classList.contains('event-card') ? ':scope > .event-card' : item?.classList.contains('pending-row') ? ':scope > .pending-row' : ''
+  const itemSelector = item ? ':scope > :is(.event-card, .pending-row, .calendar-entry)' : ''
   const items = list && itemSelector ? Array.from(list.querySelectorAll<HTMLElement>(itemSelector)) : []
   drawerOrigin = { element: item ?? active, list, itemSelector, index: item ? items.indexOf(item) : -1 }
 }
 function drawerFocusFallback(): HTMLElement | null {
   if (view.value === 'pending') return document.querySelector<HTMLElement>('.pending-table')
+  if (view.value === 'calendar') return document.querySelector<HTMLElement>('.calendar-agenda-list')
   if (view.value === 'project') return document.querySelector<HTMLElement>('.event-list-section')
   return document.querySelector<HTMLElement>('main.view')
 }
@@ -708,7 +712,7 @@ function showEventDrawer(project: Project, event: BusinessEvent) {
 }
 function openEvent(project: Project, event: BusinessEvent, options?: { projectPage?: boolean }) {
   const stay = !options?.projectPage && (
-    view.value === 'home' || view.value === 'pending' || (view.value === 'project' && activeProjectId.value === project.id)
+    view.value === 'home' || view.value === 'pending' || view.value === 'calendar' || (view.value === 'project' && activeProjectId.value === project.id)
   )
   if (!stay) view.value = 'project'
   showEventDrawer(project, event)
@@ -751,7 +755,7 @@ async function saveEvent() {
   const project = snapshot.value.projects.find(item => item.id === eventForm.projectId)
   const event = project?.events.find(item => item.id === (typeof saved === 'string' ? saved : eventForm.id))
   if (project && event) {
-    if (view.value !== 'pending' && view.value !== 'home') view.value = 'project'
+    if (view.value !== 'pending' && view.value !== 'home' && view.value !== 'calendar') view.value = 'project'
     showEventDrawer(project, event)
   }
 }
@@ -1175,6 +1179,7 @@ onBeforeUnmount(() => {
         <button type="button" :aria-current="(view === 'home') ? 'page' : undefined" @click="go('home')"><NavIcon class="nav-icon" name="home" />工作台</button>
         <button type="button" :aria-current="(view === 'projects' || view === 'project') ? 'page' : undefined" @click="go('projects')"><NavIcon class="nav-icon" name="projects" />项目</button>
         <button type="button" aria-label="待处理" :aria-current="(view === 'pending') ? 'page' : undefined" :class="{ 'sweep-clock': sweepPendingClock }" @click="go('pending')"><NavIcon class="nav-icon" name="pending" />待处理 <span v-if="navPending" class="nav-count"><MotionNumber :value="navPending" mode="roll" /></span></button>
+        <button type="button" :aria-current="(view === 'calendar') ? 'page' : undefined" @click="go('calendar')"><NavIcon class="nav-icon" name="calendar" />日历</button>
         <button type="button" :aria-current="(view === 'templates') ? 'page' : undefined" @click="go('templates')"><NavIcon class="nav-icon" name="library" />文件库</button>
       </nav>
     </aside>
@@ -1222,6 +1227,8 @@ onBeforeUnmount(() => {
             <div ref="pendingTable" v-fade-on-change="pendingListKey" class="pending-table" tabindex="-1"><div v-if="!filteredPending.length" class="empty"><UiIcon name="clock" class="empty-icon" /><h3>{{ pendingFiltersActive ? '没有符合条件的待处理事项' : '暂无待处理事项' }}</h3><button v-if="itemRows.length && pendingFiltersActive" class="button secondary" @click="clearPendingFilters">清除筛选</button><button v-else class="button secondary accent" @click="go('projects')">查看项目<UiIcon name="arrow" /></button></div><template v-else><div class="pending-table-head"><span>文件</span><span>事项</span><span>项目</span><span>待办状态</span><span title="事项经办人">经办人</span></div><section v-for="group in pendingGroups" :key="`${pendingGroupBy}:${group.key}`" class="pending-group"><h2 v-if="pendingGroupBy !== 'none'" class="pending-group-head"><span>{{ group.label }}</span><span class="pending-group-count">{{ group.rows.length }} 项</span></h2><button v-for="row in group.rows" :key="row.item.id" :data-flip-key="row.item.id" class="pending-row" :title="row.event.name" @click="openEvent(row.project, row.event)"><span class="pending-file"><UiIcon name="file" /><strong>{{ row.item.name }}</strong></span><span class="pending-event"><UiIcon name="event" />{{ row.event.name }}</span><span class="project-title"><UiIcon name="cube" class="project-mark" /><strong>{{ row.project.name }}</strong></span><span class="pending-gaps"><span v-for="gap in row.gaps" :key="gap" class="tag orange">{{ gap }}</span><span v-if="!row.gaps.length" class="tag green">已完成</span></span><span>{{ row.event.owner || '未填写经办人' }}</span></button></section></template></div>
           </section>
 
+          <CalendarPage v-else-if="view === 'calendar'" key="calendar" v-model="calendarView" :projects="snapshot.projects"
+            :today="today" @project="openProject" @event="openEvent" />
           <section v-else-if="view === 'templates'" key="templates" class="page-section library-page">
             <div class="page-heading"><h1>文件库</h1><div v-if="libraryTab === 'templates'" class="heading-actions"><button class="button secondary" @click="openCategoryModal()">新建分类</button><button class="button primary" @click="openTemplateModal()"><UiIcon name="plus" />添加文件模板</button></div></div>
             <div v-slide-indicator class="status-tabs" role="tablist" aria-label="文件库视图" @keydown="navigateLibraryTabs">

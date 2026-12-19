@@ -180,6 +180,10 @@ test('sidebar icons open on the current page and close when left', async () => {
   expect(ranOn(runs, 'nav-cube-flap-left', 'd')).toBe(true)
   expect(ranOn(runs, 'nav-inbox-letter', 'transform')).toBe(true)
   await expect(nav.getByRole('button', { name: '项目', exact: true }).locator('.nav-cube-flap-left')).toHaveCSS('d', 'path("M 3.75 7.35 L 1.15 6.35 L 9.4 1.75 L 12 2.75")')
+  await nav.getByRole('button', { name: '日历' }).click()
+  await expect(fill('日历')).toHaveCSS('opacity', '0.18')
+  await expect(nav.locator('.nav-calendar-check')).toHaveCSS('stroke-dashoffset', '0px')
+  await expect(fill('项目')).toHaveCSS('opacity', '0')
 })
 
 test('the pending hand sweeps clockwise once on pointer entry and resets without rewinding', async () => {

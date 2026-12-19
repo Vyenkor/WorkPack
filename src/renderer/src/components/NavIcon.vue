@@ -1,6 +1,6 @@
 <script setup lang="ts">
-defineProps<{ name: 'home' | 'projects' | 'pending' | 'library' }>()
-const icons = { home: 'inbox', projects: 'cube', pending: 'clock', library: 'library' } as const
+defineProps<{ name: 'home' | 'projects' | 'pending' | 'calendar' | 'library' }>()
+const icons = { home: 'inbox', projects: 'cube', pending: 'clock', calendar: 'event', library: 'library' } as const
 </script>
 
 <!-- Each icon draws its closed (idle) form; the open (current page) form lives in motion.css so the two can morph. -->
@@ -25,6 +25,12 @@ const icons = { home: 'inbox', projects: 'cube', pending: 'clock', library: 'lib
       <circle cx="12" cy="12" r="8.25" />
       <path class="nav-clock-minute" d="M12 12V7.25" />
       <path d="m12 12 3.25 2" />
+    </template>
+    <template v-else-if="name === 'calendar'">
+      <rect class="nav-fill" x="3.5" y="5" width="17" height="15.5" rx="2" />
+      <rect x="3.5" y="5" width="17" height="15.5" rx="2" />
+      <path d="M7.5 3v4m9-4v4m-13 3h17" />
+      <path class="nav-calendar-check" pathLength="1" d="m9 15 2 2 4-4" />
     </template>
     <template v-else>
       <path class="nav-fill" d="M6 3.75h10a2 2 0 0 1 2 2v3.5L12.5 15l-1.6 5.25H6a2 2 0 0 1-2-2V5.75a2 2 0 0 1 2-2Z" />

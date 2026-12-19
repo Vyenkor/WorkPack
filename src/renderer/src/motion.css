@@ -294,6 +294,13 @@ select:open::picker(select) {
   }
 }
 .nav-library-line { stroke-dasharray: 1; stroke-dashoffset: 1; }
+.nav-calendar-check { stroke-dasharray: 1; stroke-dashoffset: 1; }
+.nav button[aria-current="page"] .nav-calendar-check { stroke-dashoffset: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-motion-input="pointer"]:not([data-motion]) .nav-calendar-check {
+    transition: stroke-dashoffset var(--motion-duration-moderate-1) var(--motion-ease-standard);
+  }
+}
 .nav button[aria-current="page"] .nav-library-line { stroke-dashoffset: 0; }
 .nav button[aria-current="page"] .nav-library-pen { transform: translate(-1.5px, 1.5px); }
 @media (prefers-reduced-motion: reduce) {

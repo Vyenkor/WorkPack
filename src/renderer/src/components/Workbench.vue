@@ -2,16 +2,19 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { compareDates, compareUrgency, urgencyText, eventUrgencyText, effectiveUrgency, type DateUrgencySort, eventOverdue, gaps, projectOverdue, progress, projectComplete, type Project, type BusinessEvent, type Snapshot } from '../../../shared/model'
 import { activityTime, recentActivity, summarizePending } from '../workbench'
+import { workbenchAgenda } from '../agenda'
+import { calendarKinds, calendarLabel } from '../calendar'
 import MotionNumber from './MotionNumber.vue'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ snapshot: Snapshot; rows: { gaps: string[] }[]; today: string }>()
-const emit = defineEmits<{ project: [project: Project]; event: [project: Project, event: BusinessEvent]; pending: [label: string] }>()
-const dateSort = ref<DateUrgencySort>('default')
+const emit = defineEmits<{ project: [project: Project]; event: [project: Project, event: BusinessEvent]; pending: [label: string]; agenda: [day: string] }>()
+const dateSort = defineModel<DateUrgencySort>('sort', { required: true })
+const expanded = defineModel<boolean>('expanded', { required: true })
+const agenda = computed(() => workbenchAgenda(props.snapshot.projects, props.today))
 const projects = computed(() => props.snapshot.projects.map(project => ({
   project, pendingEvent: nextPendingEvent(project), summary: progress(project.events.flatMap(event => event.items)), complete: projectComplete(project)
 })).sort((a, b) => dateSort.value === 'date' ? compareDates(a.project.targetDate, b.project.targetDate) : dateSort.value === 'urgency' ? compareUrgency(a.project.urgency, b.project.urgency) : Number(a.complete) - Number(b.complete)))
-const expanded = ref(false)
 const root = ref<HTMLElement>()
 const columns = ref(4)
 const visibleProjects = computed(() => expanded.value ? projects.value : projects.value.slice(0, columns.value * 2))
@@ -45,6 +48,23 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
 
 <template>
   <section ref="root" class="page-section home-page" aria-label="工作台">
+    <section v-if="agenda" class="home-agenda" aria-label="近期安排">
+      <button type="button" class="home-agenda-date" @click="emit('agenda', agenda.day)">
+        <span class="home-agenda-heading">
+          <UiIcon name="event" /><strong>{{ agenda.day === today ? '今日安排' : '近期安排' }}</strong>
+          <span>{{ agenda.count }} 项未完成</span>
+        </span>
+        <time :datetime="agenda.day">{{ calendarLabel(agenda.day) }}</time>
+      </button>
+      <div class="home-agenda-entries">
+        <button v-for="entry in agenda.entries" :key="entry.id" type="button" class="home-agenda-entry"
+          :title="[entry.name, entry.event ? entry.project.name : '', entry.kinds.map(kind => calendarKinds[kind]).join('、')].filter(Boolean).join(' · ')"
+          @click="entry.event ? emit('event', entry.project, entry.event) : emit('project', entry.project)">
+          <strong>{{ entry.name }}</strong>
+          <small>{{ entry.event ? entry.project.name + ' · ' : '' }}{{ entry.kinds.map(kind => calendarKinds[kind]).join('、') }}</small>
+        </button>
+      </div>
+    </section>
     <div class="page-heading">
       <div class="title-with-count"><h2>项目进度</h2><span v-if="projects.length" class="count-badge">{{ projects.length }}</span></div>
       <label v-if="snapshot.projects.length > 1 && snapshot.projects.some(p => p.targetDate || (p.urgency && p.urgency !== 'none'))" class="date-sort"><select v-model="dateSort" aria-label="工作台排序"><option value="default">默认排序</option><option value="date">按目标日期排序</option><option value="urgency">按紧急程度排序</option></select></label>

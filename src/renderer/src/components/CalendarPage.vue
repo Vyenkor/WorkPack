@@ -1,13 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project } from '../../../shared/model'
-import { calendarKinds, calendarLabel, calendarWeeks, indexCalendar, offsetDay, offsetMonth, weekdays,
+import { calendarKinds, calendarLabel, calendarWeek, calendarWeeks, indexCalendar, offsetDay, offsetMonth, weekdays,
   type CalendarEntry, type CalendarView } from '../calendar'
 import { vFadeOnChange, vSlideIndicator } from '../motion'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ projects: readonly Project[]; today: string }>()
-const emit = defineEmits<{ project: [project: Project]; event: [project: Project, event: BusinessEvent] }>()
+const emit = defineEmits<{
+  project: [project: Project]
+  event: [project: Project, event: BusinessEvent]
+  createEvent: [date: string, projectId: string]
+  createProject: []
+}>()
 const view = defineModel<CalendarView>({ required: true })
 const grid = ref<HTMLElement>()
 const agenda = ref<HTMLElement>()
@@ -16,6 +21,11 @@ const selected = computed(() => view.value.day || props.today)
 const month = computed(() => selected.value.slice(0, 7))
 const yearMonth = computed(() => `${Number(month.value.slice(0, 4))}年${Number(month.value.slice(5))}月`)
 const weeks = computed(() => calendarWeeks(month.value))
+const weekly = computed(() => view.value.mode === 'week')
+const week = computed(() => calendarWeek(selected.value))
+const shiftPeriod = (day: string, delta: number) => weekly.value ? offsetDay(day, delta * 7) : offsetMonth(day, delta)
+const previousPeriod = computed(() => shiftPeriod(selected.value, -1))
+const nextPeriod = computed(() => shiftPeriod(selected.value, 1))
 const projectId = computed(() => view.value.projectId)
 const onlyPending = computed(() => view.value.onlyPending)
 const index = computed(() => indexCalendar(props.projects, props.today, projectId.value, onlyPending.value))
@@ -45,11 +55,13 @@ function chooseMonth(value: string) {
 }
 function navigate(event: KeyboardEvent, day: string, weekday: number) {
   if (event.altKey || event.ctrlKey || event.metaKey) return
-  const steps: Record<string, number> = { ArrowRight: 1, ArrowLeft: -1, ArrowUp: -7, ArrowDown: 7, Home: -weekday, End: 6 - weekday }
+  const steps: Record<string, number> = { ArrowRight: 1, ArrowLeft: -1, ArrowUp: weekly.value ? -1 : -7, ArrowDown: weekly.value ? 1 : 7, Home: -weekday, End: 6 - weekday }
   const page = event.key === 'PageUp' ? -1 : event.key === 'PageDown' ? 1 : 0
   if (!page && !(event.key in steps)) return
   event.preventDefault()
-  chooseDay(page ? offsetMonth(day, page * (event.shiftKey ? 12 : 1)) : offsetDay(day, steps[event.key]), true)
+  const target = !page ? offsetDay(day, steps[event.key])
+    : event.shiftKey ? offsetMonth(day, page * 12) : shiftPeriod(day, page)
+  chooseDay(target, true)
 }
 function open(entry: CalendarEntry) {
   if (entry.event) emit('event', entry.project, entry.event)
@@ -83,9 +95,13 @@ function shortDate(day: string) {
           <input ref="monthPicker" aria-label="年月" tabindex="-1" type="month" min="0001-01" max="9999-12"
             :value="month" @change="chooseMonth(($event.target as HTMLInputElement).value)">
         </h1>
-        <button type="button" class="icon-button" aria-label="上个月" :disabled="!offsetMonth(selected, -1)" @click="chooseDay(offsetMonth(selected, -1))"><UiIcon name="back" /></button>
-        <button type="button" class="icon-button" aria-label="下个月" :disabled="!offsetMonth(selected, 1)" @click="chooseDay(offsetMonth(selected, 1))"><UiIcon name="forward" /></button>
+        <button type="button" class="icon-button" :aria-label="weekly ? '上一周' : '上个月'" :disabled="!previousPeriod" @click="chooseDay(previousPeriod)"><UiIcon name="back" /></button>
+        <button type="button" class="icon-button" :aria-label="weekly ? '下一周' : '下个月'" :disabled="!nextPeriod" @click="chooseDay(nextPeriod)"><UiIcon name="forward" /></button>
         <button type="button" class="button secondary calendar-today" @click="update({ day: '', undated: false })">今天</button>
+        <div class="segmented calendar-mode" v-slide-indicator role="group" aria-label="日历视图">
+          <button type="button" aria-label="月视图" :aria-pressed="!weekly" :class="{ active: !weekly }" @click="update({ mode: 'month' })">月</button>
+          <button type="button" aria-label="周视图" :aria-pressed="weekly" :class="{ active: weekly }" @click="update({ mode: 'week' })">周</button>
+        </div>
       </div>
       <div class="calendar-filters">
         <select aria-label="日历项目" :value="projectId" @change="update({ projectId: ($event.target as HTMLSelectElement).value })">
@@ -93,11 +109,42 @@ function shortDate(day: string) {
           <option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option>
         </select>
         <label><input type="checkbox" :checked="onlyPending" @change="update({ onlyPending: !onlyPending })">只看未完成</label>
+        <button v-if="projects.length" type="button" class="button primary" @click="emit('createEvent', view.undated ? '' : selected, projectId)">
+          <UiIcon name="plus" />新建事项
+        </button>
+        <button v-else type="button" class="button primary" @click="emit('createProject')"><UiIcon name="plus" />新建项目</button>
       </div>
     </div>
     <div class="calendar-body">
       <div class="calendar-month-panel">
-        <div ref="grid" class="calendar-grid" role="grid" :aria-label="yearMonth" v-fade-on-change="month">
+        <div v-if="weekly" ref="grid" class="calendar-week-list" role="group" aria-label="本周安排" v-fade-on-change="week[0]">
+          <div v-for="(day, column) in week" :key="column" class="calendar-week-slot">
+            <button v-if="day" type="button" class="calendar-day calendar-week-button" :data-date="day" :title="dayTitle(day)"
+              :class="{ selected: day === selected }" :aria-pressed="day === selected"
+              :aria-label="`${calendarLabel(day)}，周${weekdays[column]}，${onDay(day).length} 项`"
+              :aria-current="day === today ? 'date' : undefined" :tabindex="day === selected ? 0 : -1"
+              @keydown="navigate($event, day, column)" @click="chooseDay(day, true)">
+              <span class="calendar-week-date">
+                <strong>{{ Number(day.slice(5, 7)) }}月{{ Number(day.slice(-2)) }}日</strong>
+                <small>周{{ weekdays[column] }}{{ day === today ? ' · 今天' : day.slice(0, 4) !== month.slice(0, 4) ? ' · ' + Number(day.slice(0, 4)) : '' }}</small>
+              </span>
+              <span class="calendar-week-events">
+                <span v-for="entry in onDay(day).slice(0, 3)" :key="entry.id" class="calendar-week-entry">
+                  <span class="calendar-kind" :class="[entry.kinds[0], { overdue: entry.overdue, done: entry.complete }]">
+                    {{ entry.complete ? '已完成' : entry.overdue ? '已逾期' : calendarKinds[entry.kinds[0]] }}
+                  </span>
+                  <strong>{{ entry.name }}</strong>
+                  <span v-if="entry.event" class="calendar-week-project">{{ entry.project.name }}{{ entry.event.owner ? ' · ' + entry.event.owner : '' }}</span>
+                  <span v-if="entry.files.length" class="calendar-week-files">
+                    {{ entry.files[0].name }}{{ entry.files.length > 1 ? ' 等 ' + entry.files.length + ' 份' : ' · ' + entry.files[0].gaps.join('、') }}
+                  </span>
+                </span>
+              </span>
+              <small v-if="onDay(day).length" class="calendar-week-count">{{ onDay(day).length }} 项</small>
+            </button>
+          </div>
+        </div>
+        <div v-else ref="grid" class="calendar-grid" role="grid" :aria-label="yearMonth" v-fade-on-change="month">
           <div class="calendar-weekdays" role="row">
             <span v-for="name in weekdays" :key="name" role="columnheader">周{{ name }}</span>
           </div>
@@ -129,7 +176,7 @@ function shortDate(day: string) {
           <h2>{{ agendaTitle }}</h2><span>{{ entries.length }} 项</span>
         </div>
         <div ref="agenda" class="calendar-agenda-list" v-fade-on-change="agendaKey" tabindex="-1">
-          <button v-for="entry in entries" :key="entry.id" type="button" class="calendar-entry" @click="open(entry)">
+          <button v-for="entry in entries" :key="entry.id" type="button" class="calendar-entry" :data-event-id="entry.event?.id" @click="open(entry)">
             <span v-if="entry.event" class="calendar-project"><UiIcon name="cube" />{{ entry.project.name }}{{ entry.event.owner ? ' · ' + entry.event.owner : '' }}</span>
             <strong>{{ entry.name }}</strong>
             <span class="calendar-status">

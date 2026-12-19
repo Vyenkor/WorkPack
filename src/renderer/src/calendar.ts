@@ -1,6 +1,7 @@
 import { eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type Project } from '../../shared/model'
 
 export interface CalendarView {
+  mode: 'month' | 'week'
   day: string
   projectId: string
   onlyPending: boolean
@@ -8,7 +9,7 @@ export interface CalendarView {
 }
 
 export function initialCalendarView(): CalendarView {
-  return { day: '', projectId: '', onlyPending: false, undated: false }
+  return { mode: 'month', day: '', projectId: '', onlyPending: false, undated: false }
 }
 
 export const weekdays = ['一', '二', '三', '四', '五', '六', '日']
@@ -56,6 +57,12 @@ export function calendarWeeks(key: string) {
   const leading = (calendarDate(year, month, 1).getDay() + 6) % 7
   return Array.from({ length: 6 }, (_, week) => Array.from({ length: 7 }, (_, weekday) =>
     dateKey(calendarDate(year, month, 1 - leading + week * 7 + weekday))))
+}
+
+export function calendarWeek(day: string) {
+  const [year, month, date] = day.split('-').map(Number)
+  const leading = (calendarDate(year, month, date).getDay() + 6) % 7
+  return weekdays.map((_, index) => dateKey(calendarDate(year, month, date - leading + index)))
 }
 
 export function indexCalendar(projects: readonly Project[], today: string, projectId: string, onlyPending: boolean) {

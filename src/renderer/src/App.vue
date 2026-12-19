@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import ActionMenu from './components/ActionMenu.vue'
 import CalendarPage from './components/CalendarPage.vue'
-import { initialCalendarView } from './calendar'
+import { initialCalendarView, type CalendarView } from './calendar'
 import RetainedCopies from './components/RetainedCopies.vue'
 import ItemChecklist from './components/ItemChecklist.vue'
 import DoneCheck from './components/DoneCheck.vue'
@@ -64,7 +64,14 @@ import {
 type MainView = 'home' | 'projects' | 'pending' | 'calendar' | 'templates' | 'project'
 type SettingsTab = 'storage' | 'editors' | 'interface'
 type PendingShortcut = { label: string; filter: PendingFilterQuery }
-type PageLocation = { view: MainView; projectId: string | null; pendingShortcut?: PendingShortcut | null }
+type PageLocation = {
+  view: MainView
+  projectId: string | null
+  pendingShortcut?: PendingShortcut | null
+  scrollTop?: number
+  calendar?: CalendarView
+  agendaScrollTop?: number
+}
 type ModalName = 'batchExport' | 'retainedCopies' | 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | 'license' | 'settings' | null
 
 const emptySnapshot = (): Snapshot => ({ projects: [], templates: [], categories: [], pendingView: { filter: defaultPendingFilter(), groupBy: 'project' }, editSessions: [], outputs: [] })
@@ -282,6 +289,8 @@ const dateSort = ref<DateUrgencySort>('default')
 const eventDateSort = ref<DateUrgencySort>('default')
 const today = ref(localDateInput())
 const calendarView = ref(initialCalendarView())
+const homeSort = ref<DateUrgencySort>('default')
+const homeExpanded = ref(false)
 let calendarTimer: number | undefined
 function refreshCalendar() {
   today.value = localDateInput()
@@ -391,6 +400,22 @@ function copyPendingShortcut(value: PendingShortcut | null): PendingShortcut | n
 const pageLocations = ref<PageLocation[]>([{ view: 'home', projectId: null }])
 const pageLocationIndex = ref(0)
 let restoringPage = false
+function capturePageScroll(location: PageLocation) {
+  const main = document.querySelector<HTMLElement>('main.view')
+  location.scrollTop = main?.scrollTop ?? 0
+  if (location.view === 'calendar') {
+    location.calendar = { ...calendarView.value }
+    location.agendaScrollTop = document.querySelector<HTMLElement>('.calendar-agenda-list')?.scrollTop ?? 0
+  }
+}
+function restorePageScroll(location: PageLocation) {
+  const main = document.querySelector<HTMLElement>('main.view')
+  if (main) main.scrollTop = location.scrollTop ?? 0
+  if (location.view === 'calendar') {
+    const agenda = document.querySelector<HTMLElement>('.calendar-agenda-list')
+    if (agenda) agenda.scrollTop = location.agendaScrollTop ?? 0
+  }
+}
 watch([view, activeProjectId], () => {
   if (restoringPage || loading.value || (view.value === 'project' && !activeProject.value)) return
   const location: PageLocation = {
@@ -400,9 +425,16 @@ watch([view, activeProjectId], () => {
   }
   const current = pageLocations.value[pageLocationIndex.value]
   if (current.view === location.view && current.projectId === location.projectId) return
+  // The previous page is still mounted until Vue updates the DOM.
+  capturePageScroll(current)
   pageLocations.value = [...pageLocations.value.slice(0, pageLocationIndex.value + 1), location]
   pageLocationIndex.value = pageLocations.value.length - 1
-}, { flush: 'post' })
+  const index = pageLocationIndex.value
+  const entry = pageLocations.value[index]
+  void nextTick(() => {
+    if (pageLocationIndex.value === index && pageLocations.value[index] === entry) restorePageScroll(entry)
+  })
+}, { flush: 'pre' })
 // Keep edits and an explicit exit in the current history entry.
 watch(shortcut, value => {
   if (restoringPage || view.value !== 'pending') return
@@ -428,7 +460,6 @@ async function playPage(update: () => void, changed = true) {
   clearTimeout(pageEnteringTimer)
   await nextTick()
   const viewport = document.querySelector('main.view')
-  viewport?.scrollTo(0, 0)
   pageFade?.cancel()
   if (!pointerMotion()) return
   // Animate the live page so its controls receive clicks from the first frame.
@@ -454,16 +485,19 @@ async function travelPage(direction: -1 | 1) {
   clearToast()
   workspaceMenu.value = false
   closeDrawer()
+  capturePageScroll(pageLocations.value[pageLocationIndex.value])
   await playPage(() => {
     restoringPage = true
     pageLocationIndex.value = index
     const location = pageLocations.value[index]
     shortcut.value = location.view === 'pending' ? restorePendingShortcut(location.pendingShortcut) : null
+    if (location.calendar) calendarView.value = { ...location.calendar }
     view.value = location.view
     activeProjectId.value = location.projectId
   })
+  if (pageLocationIndex.value === index) restorePageScroll(pageLocations.value[index])
   restoringPage = false
-  if (document.activeElement?.matches('button:disabled')) document.querySelector<HTMLElement>('main.view')?.focus()
+  if (document.activeElement?.matches('button:disabled')) document.querySelector<HTMLElement>('main.view')?.focus({ preventScroll: true })
 }
 function toggleSidebar() {
   workspaceMenu.value = false
@@ -570,8 +604,8 @@ function handleModalKeydown(event: KeyboardEvent) {
 }
 type DrawerOrigin = { element: HTMLElement | null; list: HTMLElement | null; itemSelector: string; index: number }
 let drawerOrigin: DrawerOrigin | null = null
-function captureDrawerOrigin() {
-  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+function captureDrawerOrigin(origin?: HTMLElement | null) {
+  const active = origin ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
   if (!active || active === document.body || active === document.documentElement || active.closest('.event-drawer, .modal-backdrop')) return
   const item = active.closest<HTMLElement>('.event-card, .pending-row, .calendar-entry')
   const list = item?.parentElement ?? null
@@ -716,6 +750,10 @@ async function run<T>(action: () => Promise<T>, success?: string, options: { rea
     }
   })
 }
+function openAgenda(day: string) {
+  calendarView.value = { ...initialCalendarView(), day: day === today.value ? '' : day, onlyPending: true }
+  go('calendar')
+}
 function go(next: MainView) {
   clearToast()
   if (next === 'pending') shortcut.value = null
@@ -736,9 +774,9 @@ function openProject(project: Project) {
   }
   void playPage(update, view.value !== 'project' || activeProjectId.value !== project.id)
 }
-function showEventDrawer(project: Project, event: BusinessEvent) {
+function showEventDrawer(project: Project, event: BusinessEvent, origin?: HTMLElement | null) {
   clearToast()
-  captureDrawerOrigin()
+  captureDrawerOrigin(origin)
   activeProjectId.value = project.id
   activeEventId.value = event.id
   drawerOpen.value = true
@@ -773,10 +811,40 @@ async function saveProject() {
   if (project) openProject(project)
 }
 
-function resetEventForm(project: Project, event?: BusinessEvent) { Object.assign(eventForm, event ? { urgency: event.urgency ?? 'inherit', deadline: event.deadline ?? '', id: event.id, projectId: project.id, templateIds: [...event.templateIds], name: event.name, date: event.date, owner: event.owner } : { urgency: 'inherit', deadline: '', id: '', projectId: project.id, templateIds: [], name: '', date: localDateInput(), owner: project.owner }) }
-function openEventModal(project = activeProject.value, event?: BusinessEvent) { if (!project) return; clearToast(); resetEventForm(project, event); modal.value = 'event'; markModalClean() }
+const creatingFromCalendar = computed(() => view.value === 'calendar' && modal.value === 'event' && !eventForm.id)
+let eventOwnerEdited = false
+function resetEventForm(project: Project | undefined, event?: BusinessEvent, date = localDateInput()) {
+  eventOwnerEdited = false
+  Object.assign(eventForm, event ? {
+    urgency: event.urgency ?? 'inherit', deadline: event.deadline ?? '', id: event.id, projectId: event.projectId,
+    templateIds: [...event.templateIds], name: event.name, date: event.date, owner: event.owner
+  } : {
+    urgency: 'inherit', deadline: '', id: '', projectId: project?.id ?? '', templateIds: [], name: '', date, owner: project?.owner ?? ''
+  })
+}
+function openEventModal(project = activeProject.value, event?: BusinessEvent) {
+  if (!project) return
+  clearToast()
+  resetEventForm(project, event)
+  modal.value = 'event'
+  markModalClean()
+}
+function newCalendarEvent(date: string, projectId: string) {
+  const projects = snapshot.value.projects
+  const project = projects.length === 1 ? projects[0] : projects.find(item => item.id === projectId)
+  clearToast()
+  resetEventForm(project, undefined, date)
+  modal.value = 'event'
+  markModalClean()
+}
+function chooseEventProject(id: string) {
+  eventForm.projectId = id
+  if (!eventOwnerEdited) eventForm.owner = snapshot.value.projects.find(project => project.id === id)?.owner ?? ''
+}
 async function saveEvent() {
+  if (!eventForm.projectId) { showToast('请选择所属项目', 'error'); return }
   if (!eventForm.name.trim()) { showToast('请填写事项名称', 'error'); return }
+  const fromCalendar = creatingFromCalendar.value
   const saved = eventForm.id
     ? await run(() => window.workpack.updateEvent({
         urgency: eventForm.urgency, deadline: eventForm.deadline, id: eventForm.id, projectId: eventForm.projectId, name: eventForm.name, date: eventForm.date, owner: eventForm.owner,
@@ -788,6 +856,19 @@ async function saveEvent() {
   const project = snapshot.value.projects.find(item => item.id === eventForm.projectId)
   const event = project?.events.find(item => item.id === (typeof saved === 'string' ? saved : eventForm.id))
   if (project && event) {
+    if (fromCalendar) {
+      const day = event.date || event.deadline
+      calendarView.value = {
+        ...calendarView.value,
+        projectId: calendarView.value.projectId ? project.id : '',
+        day: day || calendarView.value.day,
+        undated: !day
+      }
+      await nextTick()
+      const entry = document.querySelector<HTMLElement>(`.calendar-entry[data-event-id="${CSS.escape(event.id)}"]`)
+      showEventDrawer(project, event, entry)
+      return
+    }
     if (view.value !== 'pending' && view.value !== 'home' && view.value !== 'calendar') view.value = 'project'
     showEventDrawer(project, event)
   }
@@ -1281,8 +1362,9 @@ onBeforeUnmount(() => {
         <div v-else-if="errorMessage" class="error-state"><div class="empty-icon"><UiIcon name="error" /></div><h2>读取失败</h2><p>{{ errorMessage }}</p><button class="button primary" @click="refresh">重试</button></div>
 
         <template v-else>
-          <Workbench v-if="view === 'home'" key="home" :snapshot="snapshot" :rows="itemRows" :today="today"
-            @project="openProject" @event="openEvent" @pending="openPendingGroup" />
+          <Workbench v-if="view === 'home'" key="home" v-model:sort="homeSort" v-model:expanded="homeExpanded"
+            :snapshot="snapshot" :rows="itemRows" :today="today"
+            @project="openProject" @event="openEvent" @pending="openPendingGroup" @agenda="openAgenda" />
           <section v-else-if="view === 'projects'" key="projects" class="page-section projects-page">
             <div class="page-heading"><h1>项目</h1><button class="button primary" @click="openProjectModal()"><UiIcon name="plus" />新建项目</button></div>
             <div class="filter-bar project-filters"><label class="filter-search"><UiIcon name="search" /><input v-model="projectFilter.keyword" type="search" aria-label="搜索项目" placeholder="搜索项目、客户或负责人"></label><div v-slide-indicator class="segmented" role="group" aria-label="项目完成状态"><button v-for="option in statusOptions" :key="option.value" :aria-pressed="projectFilter.status === option.value" :class="{ active: projectFilter.status === option.value }" @click="projectFilter.status = option.value">{{ option.value === 'open' ? '进行中' : option.label }}</button></div><label v-if="snapshot.projects.length > 1 && snapshot.projects.some(p => p.targetDate || (p.urgency && p.urgency !== 'none'))" class="date-sort"><select v-model="dateSort" aria-label="项目排序"><option value="default">默认排序</option><option value="date">按目标日期排序</option><option value="urgency">按紧急程度排序</option></select></label></div>
@@ -1308,7 +1390,7 @@ onBeforeUnmount(() => {
           </section>
 
           <CalendarPage v-else-if="view === 'calendar'" key="calendar" v-model="calendarView" :projects="snapshot.projects"
-            :today="today" @project="openProject" @event="openEvent" />
+            :today="today" @project="openProject" @event="openEvent" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
           <section v-else-if="view === 'templates'" key="templates" class="page-section library-page">
             <div class="page-heading"><h1>文件库</h1><div v-if="libraryTab === 'templates'" class="heading-actions"><button class="button secondary" @click="openCategoryModal()">新建分类</button><button class="button primary" @click="openTemplateModal()"><UiIcon name="plus" />添加文件模板</button></div></div>
             <div v-slide-indicator class="status-tabs" role="tablist" aria-label="文件库视图" @keydown="navigateLibraryTabs">
@@ -1398,6 +1480,12 @@ onBeforeUnmount(() => {
         </div>
         <form @submit.prevent="saveEvent">
           <fieldset class="form-grid" :disabled="busy">
+            <label v-if="creatingFromCalendar" class="full-width">所属项目
+              <select :value="eventForm.projectId" required aria-label="所属项目" @change="chooseEventProject(($event.target as HTMLSelectElement).value)">
+                <option value="" disabled>选择项目</option>
+                <option v-for="project in snapshot.projects" :key="project.id" :value="project.id">{{ project.name }} · {{ project.customer }}</option>
+              </select>
+            </label>
             <label class="full-width">事项名称<input v-model="eventForm.name" required maxlength="100"></label>
             <fieldset v-if="snapshot.templates.length" class="full-width">
               <legend>模板文件（可选）</legend>
@@ -1411,7 +1499,7 @@ onBeforeUnmount(() => {
               </div>
             </fieldset>
             <label>紧急程度<select v-model="eventForm.urgency"><option value="inherit">继承项目</option><option v-for="level in urgencyLevels" :key="level" :value="level">{{ urgencyLabels[level] }}</option></select></label><label>事项日期（可选）<input v-model="eventForm.date" type="date"></label>
-            <label>资料截止日期（可选）<input v-model="eventForm.deadline" type="date" max="9999-12-31"></label><label>经办人（可选）<input v-model="eventForm.owner" maxlength="100"></label>
+            <label>资料截止日期（可选）<input v-model="eventForm.deadline" type="date" max="9999-12-31"></label><label>经办人（可选）<input v-model="eventForm.owner" maxlength="100" @input="eventOwnerEdited = true"></label>
             <div class="modal-actions full-width">
               <button type="button" class="button secondary" @click="requestCloseModal">取消</button>
               <button type="submit" class="button primary" :class="{ 'is-busy': busy }" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '保存中…' : eventForm.id ? '保存' : '创建' }}</span></button>

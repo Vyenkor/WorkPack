@@ -546,3 +546,8 @@ option:disabled { color: var(--color-ink-muted); cursor: not-allowed; }
   .library-table { min-width: 740px; }
   .event-drawer { max-width: calc(100vw - 192px); }
 }
+
+.date-sort { display: inline-flex; align-items: center; gap: 6px; color: var(--color-ink-secondary); font-size: 12px; cursor: pointer; }
+.date-sort input { width: auto; margin: 0; accent-color: var(--color-primary); }
+.project-customer small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
+.overdue { color: var(--color-status-pending); }

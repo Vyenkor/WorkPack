@@ -15,6 +15,9 @@ import { LICENSE_INFO } from './license'
 import { flipRows, highlightAddedRows, inertOnLeave, motionEnabled, motionPreference, nudge, pointerMotion, reducedMotion, setMotionPreference, type MotionPreference, vFadeOnChange, vSlideIndicator, token } from './motion'
 import {
   formatOutputVersion,
+  compareDates,
+  eventOverdue,
+  projectOverdue,
   gaps,
   isSupportedDocumentName,
   defaultEditorPreference,
@@ -251,6 +254,18 @@ function searchShortcut(event: KeyboardEvent) {
   }
 }
 
+const dateSort = ref(false)
+const eventDateSort = ref(false)
+const today = ref(localDateInput())
+let calendarTimer: number | undefined
+function refreshCalendar() {
+  today.value = localDateInput()
+  window.clearTimeout(calendarTimer)
+  const midnight = new Date(); midnight.setHours(24, 0, 0, 0)
+  calendarTimer = window.setTimeout(refreshCalendar, midnight.getTime() - Date.now() + 20)
+}
+onMounted(() => { refreshCalendar(); window.addEventListener('focus', refreshCalendar) })
+onBeforeUnmount(() => { window.clearTimeout(calendarTimer); window.removeEventListener('focus', refreshCalendar) })
 const projectFilter = reactive({ keyword: '', status: 'all' as CompletionFilter })
 const pendingFilter = reactive<PendingFilterQuery>(defaultPendingFilter())
 // A workbench shortcut has its own filters so it never overwrites the saved view.
@@ -308,8 +323,8 @@ const modalCard = ref<HTMLElement | null>(null)
 const modalFeedback = ref<HTMLElement | null>(null)
 const modalBaseline = ref('')
 
-const projectForm = reactive({ id: '', name: '', customer: '', contact: '', owner: '', note: '', directoryPath: '' })
-const eventForm = reactive({ id: '', projectId: '', templateIds: [] as string[], name: '', date: localDateInput(), owner: '' })
+const projectForm = reactive({ plannedStart: '', targetDate: '', id: '', name: '', customer: '', contact: '', owner: '', note: '', directoryPath: '' })
+const eventForm = reactive({ deadline: '', id: '', projectId: '', templateIds: [] as string[], name: '', date: localDateInput(), owner: '' })
 const linkedEventTemplates = computed(() => {
   const project = snapshot.value.projects.find(project => project.id === eventForm.projectId)
   return new Set(project?.events.find(event => event.id === eventForm.id)?.templateIds)
@@ -574,7 +589,7 @@ function showToast(message: string, tone: 'success' | 'error' = 'success') {
 }
 function formatDate(date: string) {
   const value = new Date(`${date}T00:00:00`)
-  return Number.isNaN(value.getTime()) ? date : value.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' })
+  return !date ? '' : Number.isNaN(value.getTime()) ? date : value.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })
 }
 function projectProgress(project: Project) { return progress(project.events.flatMap(event => event.items)) }
 function eventProgress(event: BusinessEvent) { return progress(event.items) }
@@ -682,12 +697,12 @@ function runGlobalSearch() {
 }
 
 function resetProjectForm(project?: Project) {
-  Object.assign(projectForm, project ? { id: project.id, name: project.name, customer: project.customer, contact: project.contact, owner: project.owner, note: project.note, directoryPath: project.folder } : { id: '', name: '', customer: '', contact: '', owner: '', note: '', directoryPath: '' })
+  Object.assign(projectForm, project ? { plannedStart: project.plannedStart ?? '', targetDate: project.targetDate ?? '', id: project.id, name: project.name, customer: project.customer, contact: project.contact, owner: project.owner, note: project.note, directoryPath: project.folder } : { plannedStart: '', targetDate: '', id: '', name: '', customer: '', contact: '', owner: '', note: '', directoryPath: '' })
 }
 function openProjectModal(project?: Project) { clearToast(); resetProjectForm(project); modal.value = 'project'; markModalClean() }
 async function saveProject() {
   if (!projectForm.name.trim() || !projectForm.customer.trim() || !projectForm.owner.trim()) { showToast('请填写项目名称、客户和负责人', 'error'); return }
-  const input = { id: projectForm.id || undefined, name: projectForm.name, customer: projectForm.customer, contact: projectForm.contact, owner: projectForm.owner, note: projectForm.note }
+  const input = { plannedStart: projectForm.plannedStart, targetDate: projectForm.targetDate, id: projectForm.id || undefined, name: projectForm.name, customer: projectForm.customer, contact: projectForm.contact, owner: projectForm.owner, note: projectForm.note }
   const saved = await run(() => window.workpack.saveProject(input), '已保存')
   if (typeof saved !== 'string') return
   modal.value = null
@@ -695,16 +710,16 @@ async function saveProject() {
   if (project) openProject(project)
 }
 
-function resetEventForm(project: Project, event?: BusinessEvent) { Object.assign(eventForm, event ? { id: event.id, projectId: project.id, templateIds: [...event.templateIds], name: event.name, date: event.date, owner: event.owner } : { id: '', projectId: project.id, templateIds: [], name: '', date: localDateInput(), owner: project.owner }) }
+function resetEventForm(project: Project, event?: BusinessEvent) { Object.assign(eventForm, event ? { deadline: event.deadline ?? '', id: event.id, projectId: project.id, templateIds: [...event.templateIds], name: event.name, date: event.date, owner: event.owner } : { deadline: '', id: '', projectId: project.id, templateIds: [], name: '', date: localDateInput(), owner: project.owner }) }
 function openEventModal(project = activeProject.value, event?: BusinessEvent) { if (!project) return; clearToast(); resetEventForm(project, event); modal.value = 'event'; markModalClean() }
 async function saveEvent() {
   if (!eventForm.name.trim()) { showToast('请填写事项名称', 'error'); return }
   const saved = eventForm.id
     ? await run(() => window.workpack.updateEvent({
-        id: eventForm.id, projectId: eventForm.projectId, name: eventForm.name, date: eventForm.date, owner: eventForm.owner,
+        deadline: eventForm.deadline, id: eventForm.id, projectId: eventForm.projectId, name: eventForm.name, date: eventForm.date, owner: eventForm.owner,
         addTemplateIds: eventForm.templateIds.filter(id => !linkedEventTemplates.value.has(id))
       }), '已保存')
-    : await run(() => window.workpack.createLibraryEvent({ projectId: eventForm.projectId, templateIds: [...eventForm.templateIds], name: eventForm.name, date: eventForm.date, owner: eventForm.owner }), '已保存')
+    : await run(() => window.workpack.createLibraryEvent({ deadline: eventForm.deadline, projectId: eventForm.projectId, templateIds: [...eventForm.templateIds], name: eventForm.name, date: eventForm.date, owner: eventForm.owner }), '已保存')
   if (!saved) return
   modal.value = null
   const project = snapshot.value.projects.find(item => item.id === eventForm.projectId)
@@ -1155,12 +1170,12 @@ onBeforeUnmount(() => {
           <section v-else-if="view === 'projects'" key="projects" class="page-section projects-page">
             <div class="page-heading"><h1>项目</h1><button class="button primary" @click="openProjectModal()"><UiIcon name="plus" />新建项目</button></div>
             <div class="filter-bar project-filters"><label class="filter-search"><UiIcon name="search" /><input v-model="projectFilter.keyword" type="search" aria-label="搜索项目" placeholder="搜索项目、客户或负责人"></label><div v-slide-indicator class="segmented" role="group" aria-label="项目完成状态"><button v-for="option in statusOptions" :key="option.value" :aria-pressed="projectFilter.status === option.value" :class="{ active: projectFilter.status === option.value }" @click="projectFilter.status = option.value">{{ option.value === 'open' ? '进行中' : option.label }}</button></div></div>
-            <div v-fade-on-change="projectFilter.status" class="project-list">
+            <label class="date-sort"><input type="checkbox" v-model="dateSort">按目标日期排序</label><div v-fade-on-change="projectFilter.status" class="project-list">
               <div v-if="filteredProjects.length" class="project-columns" aria-hidden="true">
                 <span>名称</span><span>客户</span><span>负责人</span><span>事项</span><span>进度</span><span>操作</span>
               </div>
-              <article v-for="project in filteredProjects" :key="project.id" :data-flip-key="project.id" class="project-card">
-                <button class="project-card-main" @click="openProject(project)"><span class="project-title"><UiIcon name="cube" class="project-mark" /><strong>{{ project.name }}</strong></span><span class="project-customer">{{ project.customer }}</span><span class="project-owner" :title="`负责人：${project.owner}`">{{ project.owner }}</span><span class="project-events" :title="`${project.events.length} 项事项`">{{ project.events.length }}</span><span class="project-progress"><span class="progress-track"><i :style="{ width: `${projectProgress(project).percent}%` }"></i></span><strong><MotionNumber :value="projectProgress(project).percent" />%</strong></span></button>
+              <article v-for="project in (dateSort ? [...filteredProjects].sort((a,b) => compareDates(a.targetDate,b.targetDate)) : filteredProjects)" :key="project.id" :data-flip-key="project.id" class="project-card">
+                <button class="project-card-main" @click="openProject(project)"><span class="project-title"><UiIcon name="cube" class="project-mark" /><strong>{{ project.name }}</strong></span><span class="project-customer" :title="project.customer + (project.targetDate ? ' · 目标 ' + formatDate(project.targetDate) : '')">{{ project.customer }}<small v-if="project.targetDate || project.plannedStart">{{ project.targetDate ? '目标 ' + formatDate(project.targetDate) : '开始 ' + formatDate(project.plannedStart || '') }}<span v-if="projectOverdue(project, today)" class="overdue"> · 已逾期</span></small></span><span class="project-owner" :title="`负责人：${project.owner}`">{{ project.owner }}</span><span class="project-events" :title="`${project.events.length} 项事项`">{{ project.events.length }}</span><span class="project-progress"><span class="progress-track"><i :style="{ width: `${projectProgress(project).percent}%` }"></i></span><strong><MotionNumber :value="projectProgress(project).percent" />%</strong></span></button>
                 <div class="project-card-footer"><button class="icon-button" aria-label="打开文件夹" title="打开文件夹" :disabled="busy" @click="openProjectFolder(project)"><UiIcon name="project" /></button><ActionMenu :label="`${project.name}操作`" :disabled="busy"><button @click="openProjectModal(project)"><UiIcon name="edit" />编辑项目</button><button v-if="!project.folderExists" @click="relocateProject(project)"><UiIcon name="project" />重新定位</button><button class="danger" @click="deleteProject(project)">删除项目</button></ActionMenu></div>
                 <span v-if="!project.folderExists" class="project-folder-warning"><UiIcon name="warning" />目录不可用<button class="link" @click="relocateProject(project)">重新定位</button></span>
               </article>
@@ -1205,7 +1220,7 @@ onBeforeUnmount(() => {
                   <div class="project-metadata">
                     <span class="owner-avatar">{{ activeProject.owner.slice(0, 1) }}</span>
                     <span>负责人 {{ activeProject.owner }}</span>
-                    <span v-if="activeProject.customer" class="customer-name">{{ activeProject.customer }}</span>
+                    <span v-if="activeProject.plannedStart">计划开始 {{ formatDate(activeProject.plannedStart) }}</span><span v-if="activeProject.targetDate">目标完成 {{ formatDate(activeProject.targetDate) }}<span v-if="projectOverdue(activeProject, today)" class="overdue"> · 已逾期</span></span><span v-if="activeProject.customer" class="customer-name">{{ activeProject.customer }}</span>
                     <span v-if="activeProject.contact">{{ activeProject.contact }}</span>
                   </div>
                   <button type="button" class="link project-folder" :disabled="busy" :title="activeProject.folder" @click="openProjectFolder(activeProject)">
@@ -1218,7 +1233,7 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="!activeProject.folderExists" class="warning-banner"><UiIcon name="warning" /><span>项目目录不可用</span><button class="button secondary small" @click="relocateProject(activeProject)">重新定位</button></div>
             <div class="project-overview-grid"><article><span>整体资料进度</span><strong><MotionNumber :value="projectProgress(activeProject).percent" />%</strong><div class="progress-track"><i :style="{ width: `${projectProgress(activeProject).percent}%` }"></i></div></article><article><span>文件清单</span><strong>{{ activeProject.events.reduce((total, event) => total + event.items.length, 0) }} 个</strong></article><article><span>业务事项</span><strong>{{ activeProject.events.length }} 个</strong></article></div>
-            <div class="event-list-section" tabindex="-1"><div class="section-heading"><div class="title-with-count"><h2>业务事项</h2><span class="count-badge"><MotionNumber :value="activeProject.events.length" mode="roll" /></span></div><button class="button primary" @click="openEventModal(activeProject)"><UiIcon name="plus" />新建事项</button></div><div v-if="!activeProject.events.length" class="empty"><UiIcon name="event" class="empty-icon" /><h3>从第一件事项开始</h3></div><div v-else class="event-cards"><article v-for="event in activeProject.events" :key="event.id" :data-flip-key="event.id" class="event-card" tabindex="0" role="button" @click="openEvent(activeProject, event)" @keydown.enter.prevent="openEvent(activeProject, event)" @keydown.space.prevent="openEvent(activeProject, event)"><div class="event-card-head"><UiIcon name="event" /><h3>{{ event.name }}</h3><span class="tag" :class="eventPending(event) || !event.items.length ? 'orange' : 'green'"><DoneCheck :done="!eventPending(event) && event.items.length > 0" />{{ eventPending(event) || !event.items.length ? '未完成' : '已完成' }}</span></div><div class="event-card-meta"><span v-if="event.date">{{ formatDate(event.date) }}</span><span v-if="event.owner">{{ event.owner }}</span><span>{{ event.items.length }} 个文件</span></div><div class="progress-meta"><div class="progress-track"><i :style="{ width: `${eventProgress(event).percent}%` }"></i></div><strong><MotionNumber :value="eventProgress(event).percent" />%</strong></div></article></div></div>
+            <div class="event-list-section" tabindex="-1"><div class="section-heading"><div class="title-with-count"><h2>业务事项</h2><label class="date-sort"><input type="checkbox" v-model="eventDateSort">按截止日期排序</label><span class="count-badge"><MotionNumber :value="activeProject.events.length" mode="roll" /></span></div><button class="button primary" @click="openEventModal(activeProject)"><UiIcon name="plus" />新建事项</button></div><div v-if="!activeProject.events.length" class="empty"><UiIcon name="event" class="empty-icon" /><h3>从第一件事项开始</h3></div><div v-else class="event-cards"><article v-for="event in (eventDateSort ? [...activeProject.events].sort((a,b) => compareDates(a.deadline,b.deadline)) : activeProject.events)" :key="event.id" :data-flip-key="event.id" class="event-card" tabindex="0" role="button" @click="openEvent(activeProject, event)" @keydown.enter.prevent="openEvent(activeProject, event)" @keydown.space.prevent="openEvent(activeProject, event)"><div class="event-card-head"><UiIcon name="event" /><h3>{{ event.name }}</h3><span class="tag" :class="eventPending(event) || !event.items.length ? 'orange' : 'green'"><DoneCheck :done="!eventPending(event) && event.items.length > 0" />{{ eventPending(event) || !event.items.length ? '未完成' : '已完成' }}</span></div><div class="event-card-meta"><span v-if="event.date">业务 {{ formatDate(event.date) }}</span><span v-if="event.deadline" :class="{ overdue: eventOverdue(event, today) }">截止 {{ formatDate(event.deadline) }}{{ eventOverdue(event, today) ? " · 已逾期" : "" }}</span><span v-if="event.owner">{{ event.owner }}</span><span>{{ event.items.length }} 个文件</span></div><div class="progress-meta"><div class="progress-track"><i :style="{ width: `${eventProgress(event).percent}%` }"></i></div><strong><MotionNumber :value="eventProgress(event).percent" />%</strong></div></article></div></div>
           </section>
 
         </template>
@@ -1228,12 +1243,12 @@ onBeforeUnmount(() => {
 
     <Transition name="wp-drawer" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="drawerOpen && activeProject && activeEvent" ref="drawerCard" class="event-drawer" role="dialog" aria-modal="true" aria-labelledby="event-drawer-title" :aria-hidden="modal ? 'true' : undefined" tabindex="-1" @keydown="handleDrawerKeydown">
       <div class="event-detail">
-        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p v-if="activeEvent.date || activeEvent.owner">{{ [formatDate(activeEvent.date), activeEvent.owner].filter(Boolean).join(' · ') }}</p></div><div :key="activeEvent.id" class="event-progress-large"><strong><DoneCheck :done="eventProgress(activeEvent).percent === 100" /><MotionNumber :value="eventProgress(activeEvent).percent" />%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><ItemChecklist @add-item="openItemModal(activeEvent)" :saving-session-id="savingSessionId" :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @add-attachments="importAttachments" @import-output="importOutput" @drop-error="message => showToast(message, 'error')" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
+        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p v-if="activeEvent.date || activeEvent.deadline || activeEvent.owner">{{ [activeEvent.date && "业务 " + formatDate(activeEvent.date), activeEvent.deadline && "截止 " + formatDate(activeEvent.deadline) + (eventOverdue(activeEvent, today) ? " · 已逾期" : ""), activeEvent.owner].filter(Boolean).join(' · ') }}</p></div><div :key="activeEvent.id" class="event-progress-large"><strong><DoneCheck :done="eventProgress(activeEvent).percent === 100" /><MotionNumber :value="eventProgress(activeEvent).percent" />%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><ItemChecklist @add-item="openItemModal(activeEvent)" :saving-session-id="savingSessionId" :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @add-attachments="importAttachments" @import-output="importOutput" @drop-error="message => showToast(message, 'error')" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
       </div>
     </div></Transition>
 
     <Transition name="wp-modal" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="modal" class="modal-backdrop" :class="{ 'news-backdrop': modal === 'news' || modal === 'license' || modal === 'settings' }" @click.self="requestCloseModal"><section aria-labelledby="modal-title" ref="modalCard" class="modal-card" :class="{ 'modal-wide': modal === 'event' || modal === 'item', 'news-modal': modal === 'news' || modal === 'license' || modal === 'settings', 'license-modal': modal === 'license', 'settings-modal': modal === 'settings' }" role="dialog" aria-modal="true" tabindex="-1" @keydown="handleModalKeydown">
-      <template v-if="modal === 'project'"><div class="modal-heading"><div><h2 id="modal-title">{{ projectForm.id ? '编辑项目' : '新建项目' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveProject"><fieldset class="form-grid" :disabled="busy"><label>项目名称<input v-model="projectForm.name" required maxlength="100"></label><label>客户名称<input v-model="projectForm.customer" required maxlength="100"></label><label>负责人<input v-model="projectForm.owner" required maxlength="100"></label><label>联系方式<input v-model="projectForm.contact" maxlength="4000"></label><label class="full-width">项目备注<textarea v-model="projectForm.note" rows="3" maxlength="4000"></textarea></label><div class="full-width folder-picker"><div><span class="form-label">项目存储位置</span><span class="selected-path" :title="storageLocations.project">{{ projectForm.id ? projectForm.directoryPath : storageLocations.project }}</span></div></div><div class="modal-actions"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :class="{ 'is-busy': busy }" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '保存中…' : '保存' }}</span></button></div></fieldset></form></template>
+      <template v-if="modal === 'project'"><div class="modal-heading"><div><h2 id="modal-title">{{ projectForm.id ? '编辑项目' : '新建项目' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveProject"><fieldset class="form-grid" :disabled="busy"><label>项目名称<input v-model="projectForm.name" required maxlength="100"></label><label>客户名称<input v-model="projectForm.customer" required maxlength="100"></label><label>负责人<input v-model="projectForm.owner" required maxlength="100"></label><label>联系方式<input v-model="projectForm.contact" maxlength="4000"></label><label>计划开始日期<input v-model="projectForm.plannedStart" type="date"></label><label>目标完成日期<input v-model="projectForm.targetDate" type="date"></label><label class="full-width">项目备注<textarea v-model="projectForm.note" rows="3" maxlength="4000"></textarea></label><div class="full-width folder-picker"><div><span class="form-label">项目存储位置</span><span class="selected-path" :title="storageLocations.project">{{ projectForm.id ? projectForm.directoryPath : storageLocations.project }}</span></div></div><div class="modal-actions"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :class="{ 'is-busy': busy }" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '保存中…' : '保存' }}</span></button></div></fieldset></form></template>
 
       <template v-else-if="modal === 'event'">
         <div class="modal-heading">
@@ -1254,8 +1269,8 @@ onBeforeUnmount(() => {
                 </label>
               </div>
             </fieldset>
-            <label>日期（可选）<input v-model="eventForm.date" type="date"></label>
-            <label>经办人（可选）<input v-model="eventForm.owner" maxlength="100"></label>
+            <label>业务日期（可选）<input v-model="eventForm.date" type="date"></label>
+            <label>资料截止日期（可选）<input v-model="eventForm.deadline" type="date"></label><label>经办人（可选）<input v-model="eventForm.owner" maxlength="100"></label>
             <div class="modal-actions full-width">
               <button type="button" class="button secondary" @click="requestCloseModal">取消</button>
               <button type="submit" class="button primary" :class="{ 'is-busy': busy }" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '保存中…' : eventForm.id ? '保存' : '创建' }}</span></button>

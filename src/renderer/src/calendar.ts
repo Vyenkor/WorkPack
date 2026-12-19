@@ -16,6 +16,24 @@ export function initialCalendarView(): CalendarView {
   return { mode: 'month', day: '', projectId: '', onlyPending: false, undated: false, query: '', kind: 'all' }
 }
 
+/** Choose a real event date for the project shortcut. Project milestones stay independent. */
+export function projectCalendarDestination(project: Project, today: string): { view: CalendarView; eventId?: string } {
+  const candidates = project.events.flatMap(event => {
+    const complete = event.items.length > 0 && event.items.every(item => gaps(item).length === 0)
+    const dates = [...new Set([event.deadline, event.date].filter((day): day is string => Boolean(day)))]
+    return (dates.length ? dates : ['']).map(day => ({ eventId: event.id, day, complete }))
+  })
+  const rank = (day: string) => !day ? 2 : day >= today ? 0 : 1
+  candidates.sort((a, b) => Number(a.complete) - Number(b.complete) || rank(a.day) - rank(b.day) ||
+    (rank(a.day) === 1 ? b.day.localeCompare(a.day) : a.day.localeCompare(b.day)))
+  const selected = candidates[0]
+  return {
+    view: { ...initialCalendarView(), projectId: project.id, day: selected?.day && selected.day !== today ? selected.day : '',
+      undated: Boolean(selected && !selected.day) },
+    eventId: selected?.eventId
+  }
+}
+
 export const weekdays = ['一', '二', '三', '四', '五', '六', '日']
 type Kind = 'deadline' | 'business' | 'target' | 'start' | 'undated'
 export const calendarKinds: Record<Kind, string> = {

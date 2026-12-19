@@ -30,6 +30,21 @@ const week = computed(() => calendarWeek(selected.value))
 const shiftPeriod = (day: string, delta: number) => weekly.value ? offsetDay(day, delta * 7) : offsetMonth(day, delta)
 const previousPeriod = computed(() => shiftPeriod(selected.value, -1))
 const nextPeriod = computed(() => shiftPeriod(selected.value, 1))
+const projectOptions = computed(() => {
+  const names = new Map<string, number>()
+  const customers = new Map<string, number>()
+  for (const project of props.projects) {
+    names.set(project.name, (names.get(project.name) ?? 0) + 1)
+    const key = JSON.stringify([project.name, project.customer])
+    customers.set(key, (customers.get(key) ?? 0) + 1)
+  }
+  return props.projects.map(project => {
+    const sameName = (names.get(project.name) ?? 0) > 1
+    const sameCustomer = (customers.get(JSON.stringify([project.name, project.customer])) ?? 0) > 1
+    const detail = sameName ? [project.customer, sameCustomer ? project.id.slice(-8) : ''].filter(Boolean).join(' · ') : ''
+    return { id: project.id, label: detail ? project.name + ' · ' + detail : project.name }
+  })
+})
 const projectId = computed(() => view.value.projectId)
 const onlyPending = computed(() => view.value.onlyPending)
 const baseIndex = computed(() => indexCalendar(props.projects, props.today, projectId.value, onlyPending.value))
@@ -237,7 +252,7 @@ function shortDate(day: string) {
       <div class="calendar-filters">
         <select aria-label="日历项目" :value="projectId" @change="update({ projectId: ($event.target as HTMLSelectElement).value })">
           <option value="">全部项目</option>
-          <option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option>
+          <option v-for="project in projectOptions" :key="project.id" :value="project.id">{{ project.label }}</option>
         </select>
         <label><input type="checkbox" :checked="onlyPending" @change="update({ onlyPending: !onlyPending })">只看未完成</label>
         <button v-if="projects.length" type="button" class="button primary" @click="emit('createEvent', view.undated ? '' : selected, projectId)">

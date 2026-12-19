@@ -6,7 +6,7 @@ import LinearSettings from './components/LinearSettings.vue'
 import LinearIssues from './components/LinearIssues.vue'
 import LinearProjectSource from './components/LinearProjectSource.vue'
 import CalendarPage from './components/CalendarPage.vue'
-import { filterCalendarIndex, indexCalendar, initialCalendarView, type CalendarView } from './calendar'
+import { filterCalendarIndex, indexCalendar, initialCalendarView, projectCalendarDestination, type CalendarView } from './calendar'
 import RemovedRecords from './components/RemovedRecords.vue'
 import RetainedCopies from './components/RetainedCopies.vue'
 import ItemChecklist from './components/ItemChecklist.vue'
@@ -826,6 +826,25 @@ function locateCalendarItem(project: Project, event: BusinessEvent, itemId: stri
 function openAgenda(day: string) {
   calendarView.value = { ...initialCalendarView(), day: day === today.value ? '' : day, onlyPending: true }
   go('calendar')
+}
+function openProjectCalendar(project: Project) {
+  const destination = projectCalendarDestination(project, today.value)
+  calendarView.value = destination.view
+  go('calendar')
+  void nextTick(async () => {
+    await nextTick()
+    const event = destination.eventId
+      ? document.querySelector<HTMLElement>(`.calendar-entry[data-event-id="${CSS.escape(destination.eventId)}"] .calendar-entry-open`)
+      : null
+    const target = event ?? document.querySelector<HTMLElement>('.calendar-day.selected')
+    target?.focus({ preventScroll: true })
+    const agenda = target?.closest<HTMLElement>('.calendar-agenda-list')
+    if (target && agenda) {
+      const box = target.getBoundingClientRect(), bounds = agenda.getBoundingClientRect()
+      if (box.top < bounds.top) agenda.scrollTop += box.top - bounds.top
+      else if (box.bottom > bounds.bottom) agenda.scrollTop += box.bottom - bounds.bottom
+    }
+  })
 }
 function openUnplanned() {
   calendarView.value = { ...initialCalendarView(), undated: true, onlyPending: true }
@@ -1707,7 +1726,7 @@ onBeforeUnmount(() => {
                     <UiIcon name="project" />打开项目文件夹
                   </button>
                 </div>
-                <div class="heading-actions"><ActionMenu label="项目操作" :disabled="busy"><button @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button><button @click="showRetainedCopies"><UiIcon name="file" />查看保留稿件</button><button v-if="!activeProject.folderExists" @click="relocateProject(activeProject)">重新定位</button><button class="danger" @click="deleteProject(activeProject)">{{ retainedOwners.project.has(activeProject.id) ? '移除项目' : '删除项目' }}</button></ActionMenu><button class="button secondary" @click="openProjectModal(activeProject)"><UiIcon name="edit" />编辑项目</button></div>
+                <div class="heading-actions"><ActionMenu label="项目操作" :disabled="busy"><button @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button><button @click="openProjectCalendar(activeProject)"><UiIcon name="event" />在日历中查看</button><button @click="showRetainedCopies"><UiIcon name="file" />查看保留稿件</button><button v-if="!activeProject.folderExists" @click="relocateProject(activeProject)">重新定位</button><button class="danger" @click="deleteProject(activeProject)">{{ retainedOwners.project.has(activeProject.id) ? '移除项目' : '删除项目' }}</button></ActionMenu><button class="button secondary" @click="openProjectModal(activeProject)"><UiIcon name="edit" />编辑项目</button></div>
               </div>
               <p v-if="activeProject.note" class="project-note">{{ activeProject.note }}</p>
               <LinearProjectSource v-if="activeProject.linear" :key="activeProject.id" :project="activeProject"

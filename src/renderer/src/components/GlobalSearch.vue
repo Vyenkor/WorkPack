@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { globalSearchResults, type GlobalSearchResult } from '../../../shared/global-search'
-import type { Project } from '../../../shared/model'
+import type { Project, ProjectOutput } from '../../../shared/model'
 import UiIcon from './UiIcon.vue'
 
-const props = defineProps<{ projects: Project[]; disabled?: boolean }>()
+const props = defineProps<{ projects: Project[]; outputs: ProjectOutput[]; disabled?: boolean }>()
 const emit = defineEmits<{ select: [result: GlobalSearchResult]; empty: []; missing: [] }>()
 const root = ref<HTMLElement | null>(null)
 const input = ref<HTMLInputElement | null>(null)
@@ -16,12 +16,12 @@ const composing = ref(false)
 const batchSize = 40
 const start = ref(0)
 const end = ref(batchSize)
-const results = computed(() => globalSearchResults(props.projects, query.value))
+const results = computed(() => globalSearchResults(props.projects, query.value, props.outputs))
 const rows = computed(() => results.value.slice(start.value, end.value).map((result, offset) => ({
   result, index: start.value + offset, title: highlight(result.title)
 })))
 const visible = computed(() => !props.disabled && open.value && Boolean(query.value.trim()))
-const kindLabels = { project: '项目', event: '事项', item: '文件项', attachment: '附件', task: '待办' } as const
+const kindLabels = { project: '项目', event: '事项', item: '文件项', attachment: '附件', task: '待办', output: '产出版本' } as const
 function highlight(text: string) {
   const term = query.value.trim().toLocaleLowerCase()
   const index = text.toLocaleLowerCase().indexOf(term)
@@ -84,7 +84,7 @@ function keydown(event: KeyboardEvent) {
   else { close(); emit('missing') }
 }
 watch(query, () => { if (document.activeElement === input.value) open.value = true })
-watch([query, () => props.projects, open], () => {
+watch([query, () => props.projects, () => props.outputs, open], () => {
   if (!open.value) return
   active.value = 0
   start.value = 0

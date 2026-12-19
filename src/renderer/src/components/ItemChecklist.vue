@@ -128,7 +128,7 @@ function itemOutputs(itemId: string) {
 }
 
 function pendingOutputsForItem(itemId: string) {
-  return itemOutputs(itemId).filter(output => output.pendingVersions.length > 0 || output.versions.some(ver => ver.status === 'unverified'))
+  return itemOutputs(itemId).filter(output => output.pendingVersions.length > 0 || output.versions.some(ver => ver.status === 'unverified' || ver.status === 'missing'))
 }
 
 function itemHasPendingHistory(itemId: string) {
@@ -573,12 +573,16 @@ function toggle(id: string, event: Event) {
                 <button class="button secondary small" :disabled="busy" @click="emit('reconcileOutputBackup')">用备份核对</button>
               </div>
               <div v-for="output in pendingOutputsForItem(item.id)" :key="output.id" class="output-history-group">
-                <div v-for="ver in output.versions.filter(v => v.status === 'unverified')" :key="ver.id" class="output-history-row">
+                <div v-for="ver in output.versions.filter(v => v.status === 'unverified')" :key="ver.id" class="output-history-row" :data-search-key="'version:' + ver.id" tabindex="-1">
                   <span>{{ output.name }} · 待核对 {{ formatOutputVersion(ver.version, ver.label) }} · {{ ver.fileName }}</span>
                   <div class="output-history-actions">
                     <button class="button secondary small" :disabled="busy" @click="emit('resolveOutputVersion', { action: 'confirm', versionId: ver.id })">确认关联</button>
                     <button class="link danger" :disabled="busy" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: ver.id })">撤回关联</button>
                   </div>
+                </div>
+                <div v-for="ver in output.versions.filter(v => v.status === 'missing')" :key="ver.id"
+                  class="output-history-row" :data-search-key="'version:' + ver.id" tabindex="-1">
+                  <span>{{ output.name }} · V{{ ver.version }} · {{ ver.fileName }} · 缺少原件</span>
                 </div>
                 <div v-for="missingVer in output.pendingVersions" :key="`${output.id}-${missingVer}`" class="output-history-row">
                   <span>{{ output.name }} · 待确认 {{ formatOutputVersion(missingVer) }}</span>
@@ -594,7 +598,7 @@ function toggle(id: string, event: Event) {
               </div>
             </div>
             <div class="document-attachments">
-              <div v-for="row in group.rows" :key="row.key" class="document-attachment" :data-search-key="row.file ? 'attachment:' + row.file.id : undefined" tabindex="-1">
+              <div v-for="row in group.rows" :key="row.key" class="document-attachment" :data-search-key="row.info ? row.key : row.file ? 'attachment:' + row.file.id : undefined" tabindex="-1">
                 <UiIcon name="file" />
                 <div class="attachment-details">
                   <button class="attachment-name" :title="attachmentTitle(row)" :disabled="busy || !canOpenRow(row)" @click="openRow(row)">

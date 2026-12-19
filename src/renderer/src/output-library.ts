@@ -10,6 +10,8 @@ export function canDeleteOutputVersion(output: ProjectOutput, version: OutputVer
   return previous?.status !== 'unverified'
 }
 
+interface OutputFileName { version: number; name: string }
+
 export interface OutputLibraryRow {
   id: string
   name: string
@@ -20,6 +22,8 @@ export interface OutputLibraryRow {
   eventName: string
   currentVersion: number
   currentVersionLabel?: string
+  files?: readonly OutputFileName[]
+  matchedFile?: OutputFileName
   canDelete?: boolean
   exists: boolean
   contentMismatch: boolean
@@ -43,13 +47,14 @@ export function outputLibraryActionState(row: OutputLibraryRow) {
 }
 
 export interface OutputLibraryFilters {
+  keyword?: string
   projectId: string
   customer: string
   eventId: string
 }
 
 export function defaultOutputLibraryFilters(): OutputLibraryFilters {
-  return { projectId: '', customer: '', eventId: '' }
+  return { keyword: '', projectId: '', customer: '', eventId: '' }
 }
 
 type OutputScope = Pick<OutputLibraryFilters, 'projectId' | 'customer'>
@@ -67,8 +72,20 @@ export function outputEventOptions(projects: readonly Project[], scope: OutputSc
     })))
 }
 
-export function filterOutputLibrary(rows: readonly OutputLibraryRow[], filters: OutputLibraryFilters) {
-  return rows.filter(row => matchesScope(row, filters) && (!filters.eventId || row.eventId === filters.eventId))
+export function filterOutputLibrary(rows: readonly OutputLibraryRow[], filters: OutputLibraryFilters): OutputLibraryRow[] {
+  const keyword = filters.keyword?.trim().toLowerCase()
+  const result: OutputLibraryRow[] = []
+  for (const row of rows) {
+    if (!matchesScope(row, filters) || (filters.eventId && row.eventId !== filters.eventId)) continue
+    if (!keyword || [row.name, row.projectName, row.customer, row.eventName].some(value => value.toLowerCase().includes(keyword))) {
+      result.push(row)
+      continue
+    }
+    // Show why a historical name matched, while actions still target the current version.
+    const matchedFile = row.files?.find(file => file.name.toLowerCase().includes(keyword))
+    if (matchedFile) result.push({ ...row, matchedFile })
+  }
+  return result
 }
 
 export type OutputGroupBy = 'none' | 'project' | 'customer' | 'event'

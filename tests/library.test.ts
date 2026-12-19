@@ -210,6 +210,21 @@ describe('output file library', () => {
     expect(filterOutputLibrary([], scope)).toEqual([])
   })
 
+  it('finds one current row by a past file name and respects project, customer and matter filters', () => {
+    const files = [{ version: 2, name: '客户签字.PDF' }, { version: 1, name: 'Draft-A.docx' }]
+    const rows = [{ ...first, files }, ...outputs.slice(1)]
+    const search = (keyword: string) => filterOutputLibrary(rows, { ...defaultOutputLibraryFilters(), keyword })
+    expect(search('  DRAFT-a.  ')).toEqual([{ ...rows[0], matchedFile: files[1] }])
+    expect(search('.pdf')).toEqual([{ ...rows[0], matchedFile: files[0] }])
+    expect(search('签收单')).toEqual(rows)
+    expect(search('归档')).toEqual([rows[1]])
+    expect(search('项目乙')).toEqual([rows[2]])
+    expect(search('客户丙')).toEqual([rows[3]])
+    expect(search('  ')).toEqual(rows)
+    expect(filterOutputLibrary(rows, { projectId: 'beta', customer: '', eventId: '', keyword: 'Draft' })).toEqual([])
+    expect(rows[0]).not.toHaveProperty('matchedFile')
+  })
+
   it('scopes identically named matters by project and customer', () => {
     function project(id: string, name: string, customer: string): Project {
       return { id, name, customer, contact: '', owner: '', note: '', folder: '', folderExists: true,

@@ -1575,6 +1575,7 @@ export class WorkPackService {
           label: typeof ver.label === 'string' ? ver.label : '',
           attachmentId: ver.attachment_id ?? null,
           fileName: ver.file_name,
+          originalName: ver.git_name || ver.file_name,
           path: ver.path,
           sha256: ver.sha256,
           archived: Boolean(ver.git_commit),

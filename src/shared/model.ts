@@ -23,6 +23,7 @@ export type OutputVersionStatus = 'confirmed' | 'unverified' | 'missing' | 'dele
 export interface OutputVersion {
   archived?: boolean
   archiveMissing?: boolean
+  originalName?: string
   id: string; outputId: string; version: number; label?: string; attachmentId: string | null
   fileName: string; path: string; sha256: string; exists: boolean; contentMismatch: boolean; status: OutputVersionStatus; reversible: boolean; createdAt: string
 }

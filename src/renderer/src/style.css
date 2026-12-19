@@ -281,7 +281,9 @@ small { font-size: var(--font-body-sm); }
 .output-library-table .library-name { min-width: 0; }
 .output-library-table .title-button { overflow-wrap: anywhere; min-width: 0; text-align: left; }
 
-.output-library-filters select { width: 160px; max-width: 100%; height: var(--control-height); text-overflow: ellipsis; }
+.output-library-filters select { width: clamp(116px, 12vw, 160px); max-width: 100%; height: var(--control-height); text-overflow: ellipsis; }
+.output-library-filters .filter-search { min-width: min(100%, 248px); }
+.output-filename-match { color: var(--color-ink-muted); font-size: var(--font-caption); overflow-wrap: anywhere; }
 .library-name { display: flex; gap: var(--spacing-md); align-items: center; }
 .file-tile { display: inline-grid; place-items: center; width: 26px; height: 26px; flex-shrink: 0; background: var(--color-surface-subtle); border-radius: var(--radius-md); }
 .library-asset { display: flex; gap: var(--spacing-xs); align-items: center; color: var(--color-primary); font-size: var(--font-body-sm); overflow-wrap: anywhere; }

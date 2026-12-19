@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-test('urgency inheritance, overrides and sorting in the desktop app', async () => {
+test('urgency inheritance, overrides and sorting in the desktop app', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-urgency-ui-'))
   const projects = path.join(root, 'projects')
   fs.mkdirSync(projects)
@@ -45,23 +45,27 @@ test('urgency inheritance, overrides and sorting in the desktop app', async () =
       const urgent = await window.workpack.createLibraryEvent({ projectId: project.id, name: '紧急事项', urgency: 'urgent', deadline: '2020-01-01' })
       await window.workpack.saveItem({ eventId: urgent, name: '交付资料', note: '' })
       await window.workpack.createLibraryEvent({ projectId: project.id, name: '未设置事项', urgency: 'none' })
-      await window.workpack.saveProject({ name: '普通项目', customer: '客户', owner: '负责人', contact: '', note: '', urgency: 'normal' })
+      const normal = await window.workpack.saveProject({ name: '普通项目', customer: '客户', owner: '负责人', contact: '', note: '', urgency: 'normal' })
+      const noDate = await window.workpack.createLibraryEvent({ projectId: normal, name: '临时加急核对', urgency: 'urgent' })
+      await window.workpack.saveItem({ eventId: noDate, name: '待核对资料', note: '' })
+      await window.workpack.saveProject({ name: '待分级项目', customer: '客户', owner: '负责人', contact: '', note: '' })
     })
     await app.close()
     app = await launch()
     page = await app.firstWindow()
     await page.getByLabel('工作台排序').selectOption('urgency')
-    if (process.env.WORKPACK_URGENCY_SCREENSHOTS) {
-      const screenshots = path.resolve('.workpack-test/urgency-screenshots')
-      fs.mkdirSync(screenshots, { recursive: true })
-      for (const [width, height] of [[1600, 1000], [1280, 800], [1050, 700]]) {
-        await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setSize(size[0], size[1]), [width, height])
-        await page.waitForTimeout(350)
-        await page.screenshot({ path: path.join(screenshots, 'workbench-' + width + '.png') })
-      }
+    await expect(page.locator('.home-project-name')).toHaveText(['紧急程度项目', '普通项目', '待分级项目'])
+    await expect(page.locator('.home-project').nth(1)).toContainText('临时加急核对')
+    await expect(page.locator('.home-project').nth(1)).not.toContainText('截止')
+    for (const [width, height] of [[1600, 1000], [1280, 800], [1050, 700]]) {
+      await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size[0], size[1]), [width, height])
+      await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
+      expect(await page.locator('.home-projects').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await page.screenshot({ path: info.outputPath('workbench-' + width + '.png'), scale: 'css' })
     }
     await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).click()
     await page.getByLabel('项目排序').selectOption('urgency')
+    await expect(page.locator('.project-title-text strong')).toHaveText(['紧急程度项目', '普通项目', '待分级项目'])
     await page.getByRole('button', { name: /紧急程度项目/ }).first().click()
     await page.getByLabel('事项排序').selectOption('urgency')
     await expect(page.locator('.event-card').first()).toContainText('紧急事项')

@@ -264,9 +264,7 @@ export function effectiveUrgency(event: BusinessEvent, project: Project): Urgenc
   return !event.urgency || event.urgency === 'inherit' ? project.urgency ?? 'none' : event.urgency
 }
 export function compareUrgency(a?: Urgency, b?: Urgency) {
-  const rank = (value?: Urgency) => !value || value === 'none' ? 0 : urgencyLevels.indexOf(value)
-  const x = rank(a), y = rank(b)
-  return x === y ? 0 : !x ? 1 : !y ? -1 : y - x
+  return urgencyLevels.indexOf(b ?? 'none') - urgencyLevels.indexOf(a ?? 'none')
 }
 export function urgencyText(value?: Urgency) {
   return urgencyLabels[value ?? 'none']

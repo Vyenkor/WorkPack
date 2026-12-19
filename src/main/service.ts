@@ -42,6 +42,7 @@ import {
   type Template
 } from '../shared/model'
 import { fileDigest } from './file-digest'
+import { outputVersionDetails } from './output-version-details'
 import { extraDraftFiles } from './draft-files'
 
 const name = z.string().trim().min(1, '名称不能为空').max(100)
@@ -220,7 +221,7 @@ function unlinkProjectFile(filePath: string) {
   }
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
-export const currentSchemaVersion = 14
+export const currentSchemaVersion = 15
 export const stageSelection = z.array(z.enum(outputStages)).max(outputStages.length).refine(
   values => new Set(values).size === values.length, '请勿重复选择同一阶段。'
 )
@@ -432,6 +433,15 @@ export class WorkPackService {
       );
       CREATE INDEX IF NOT EXISTS output_restore_source ON output_restore_sources(source_id)`)
       this.db.pragma('user_version = 14')
+    })()
+    if (version < 15) this.db.transaction(() => {
+      this.db.exec(`CREATE TABLE IF NOT EXISTS output_version_details (
+        version_id TEXT PRIMARY KEY NOT NULL REFERENCES output_versions(id) ON DELETE CASCADE,
+        note TEXT NOT NULL CHECK(length(note) <= 500),
+        operator_name TEXT NOT NULL CHECK(length(operator_name) <= 100),
+        CHECK(note <> '' OR operator_name <> '')
+      )`)
+      this.db.pragma('user_version = 15')
     })()
     // A reconciled legacy row can keep its ID while its bytes change.
     this.db.exec(`CREATE TRIGGER IF NOT EXISTS detach_changed_restore_source
@@ -1988,9 +1998,10 @@ export class WorkPackService {
   // Keep file checks and project lookups within the requested output or event.
   private loadOutputs(eventId?: string, outputId?: string): ProjectOutput[] {
     // The outer cursor already applies visibility. Only read versions of those IDs.
-    const readVersions = this.db.prepare<[string], Row>(`SELECT v.*, s.revision AS stage_revision, s.stages,
+    const readVersions = this.db.prepare<[string], Row>(`SELECT v.*, s.revision AS stage_revision, s.stages, d.note, d.operator_name,
         (SELECT source_number FROM output_restore_sources WHERE version_id=v.id) AS restored_from
       FROM output_versions v
+      LEFT JOIN output_version_details d ON d.version_id=v.id
       LEFT JOIN output_stage_changes s ON s.revision=(
         SELECT revision FROM output_stage_changes WHERE version_id=v.id AND sha256=v.sha256 ORDER BY revision DESC LIMIT 1
       ) WHERE v.output_id IN (SELECT value FROM json_each(?)) ORDER BY v.output_id, v.version`)
@@ -2043,6 +2054,7 @@ export class WorkPackService {
           outputId: ver.output_id,
           version: versionNum,
           restoredFrom: ver.restored_from ?? undefined,
+          details: ver.note || ver.operator_name ? { note: ver.note, operator: ver.operator_name } : undefined,
           stages: ver.stages ? stageSelection.parse(JSON.parse(ver.stages)) : [],
           stageRevision: ver.stage_revision ?? 0,
           label: typeof ver.label === 'string' ? ver.label : '',
@@ -2861,9 +2873,10 @@ export class WorkPackService {
     return this.atomic((files, dirs) => {
       const confirmation = input.confirmation
       const displayName = outputDisplayName.optional().parse(confirmation?.displayName)
+      const details = outputVersionDetails.optional().parse(confirmation?.details)
       if (confirmation) {
         if (displayName && version !== 1) throw new Error('只能为新增产出填写显示名称。')
-        if (!displayName && !confirmation.tasks.length && !confirmation.stages?.length) throw new Error('请至少选择一个阶段、一项待办或填写显示名称。')
+        if (!details && !displayName && !confirmation.tasks.length && !confirmation.stages?.length) throw new Error('请至少选择一个阶段、一项待办或填写版本信息。')
         if (new Set(confirmation.tasks.map(task => task.id)).size !== confirmation.tasks.length) throw new Error('待办不能重复。')
         if (version > 1) {
           const current = this.db.prepare(`SELECT v.id FROM active_outputs o JOIN output_versions v
@@ -2913,6 +2926,10 @@ export class WorkPackService {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?)`)
         .run(versionId, outputId, version, attachmentId, fileName, relativePath, sha256, now,
           prepared?.commit ?? null, prepared?.manifest.originalName ?? null, label)
+      if (details) {
+        this.db.prepare('INSERT INTO output_version_details (version_id, note, operator_name) VALUES (?, ?, ?)')
+          .run(versionId, details.note, details.operator)
+      }
       if (input.restoredFrom) {
         const source = this.get('output_versions', input.restoredFrom.id)
         if (source.output_id !== outputId || source.version !== input.restoredFrom.version ||

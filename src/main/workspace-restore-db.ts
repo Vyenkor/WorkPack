@@ -7,6 +7,7 @@ import { parseImportBatch } from './linear-import-history'
 import { parseIssueLink, verifyIssueProjects } from './linear-issue-links'
 import type { WorkPackService } from './service'
 import { portablePath } from './workspace-backup-paths'
+import { outputVersionDetails } from './output-version-details'
 
 type Column = { name: string; type: string }
 type Row = Record<string, string | number | null>
@@ -17,6 +18,12 @@ function normalizeRow(table: string, row: Row, projectFolders: Map<string, strin
   if (table === 'linear_project_links') parseProjectLink(row)
   if (table === 'linear_issue_links') parseIssueLink(row)
   if (table === 'linear_issue_imports') parseImportBatch(row)
+  if (table === 'output_version_details') {
+    const parsed = outputVersionDetails.safeParse({ note: row.note, operator: row.operator_name })
+    if (!parsed.success) throw new Error('备份中的产出版本说明或操作人无效。')
+    row.note = parsed.data.note
+    row.operator_name = parsed.data.operator
+  }
   if (table === 'projects') {
     const folder = projectFolders.get(String(row.id))
     if (!folder) throw new Error('项目与备份清单不一致。')
@@ -60,6 +67,7 @@ export function importWorkspaceRows(file: string, service: WorkPackService, proj
       .filter(name => schema >= 12 || name !== 'linear_issue_links')
       .filter(name => schema >= 13 || name !== 'linear_issue_imports')
       .filter(name => schema >= 14 || name !== 'output_restore_sources')
+      .filter(name => schema >= 15 || name !== 'output_version_details')
     const available = source.prepare<[], { name: string; type: string }>(
       "SELECT name, type FROM pragma_table_list WHERE schema='main' AND name NOT LIKE 'sqlite_%'"
     ).all()

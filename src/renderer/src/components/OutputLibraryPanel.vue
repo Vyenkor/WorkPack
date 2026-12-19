@@ -124,7 +124,8 @@ function restoreFocus(target: OutputListFocus | null) {
   if ('more' in target) { moreButton.value?.focus({ preventScroll: true }); return }
   const row = outputTable.value?.querySelector<HTMLElement>(`[data-flip-key="${CSS.escape(target.rowId)}"]`)
   const controls = row?.querySelectorAll<HTMLElement>('input, button:not(:disabled)')
-  ;(controls?.[target.control] ?? controls?.[0])?.focus({ preventScroll: true })
+  const control = controls?.[target.control] ?? controls?.[0]
+  control?.focus({ preventScroll: true })
 }
 defineExpose({ restoreFocus })
 async function showMore(event: MouseEvent) {
@@ -194,7 +195,11 @@ function clearFilters() {
     </div>
   </div>
   <div v-if="visibleRows.length" class="output-selection-tools" role="group" aria-label="产出批量选择">
-    <label><input type="checkbox" :checked="allSelected" :indeterminate="selectedRows.length > 0 && !allSelected" @change="selectAll(($event.target as HTMLInputElement).checked)">全选当前结果</label>
+    <label>
+      <input type="checkbox" :checked="allSelected" :indeterminate="selectedRows.length > 0 && !allSelected"
+        @change="selectAll(($event.target as HTMLInputElement).checked)">
+      全选当前结果{{ visibleRows.length > outputDisplayBatch ? '（共 ' + visibleRows.length + ' 份）' : '' }}
+    </label>
     <span aria-live="polite">已选 {{ selectedRows.length }} 份</span>
     <button type="button" class="button secondary small" :disabled="busy || !selectedRows.length" @click="emit('batchExport', selectedRows)">批量导出</button>
   </div>

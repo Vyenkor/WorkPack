@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
-import type { LinearIssueImport, LinearIssuesInput } from '../shared/linear-issues'
+import type { LinearIssueImport, LinearIssuePreview, LinearIssuesInput, LinearIssueUpdate } from '../shared/linear-issues'
+import { applyIssueUpdate, issueUpdateChoice, issueUpdatePreview } from './linear-issue-update'
 import { IssuePreview } from './linear-issue-preview'
 import type {
   LinearCustomer, LinearIdentity, LinearProject, LinearProjectPreview, LinearProjectSource, LinearProjectUpdate,
@@ -31,6 +32,7 @@ export class LinearConnection {
   private job?: AbortController
   private reading = false
   private issuePreview?: IssuePreview
+  private pendingIssue?: { service: WorkPackService; draft: LinearIssueUpdate }
   private preview = new Map<string, LinearProject>()
   private contacts = new Map<string, LinearCustomer>()
   private customerProject = ''
@@ -102,6 +104,7 @@ export class LinearConnection {
   }
 
   private clearPreview() {
+    this.pendingIssue = undefined
     this.pendingUpdate = undefined
     this.issuePreview = undefined
     this.preview.clear()
@@ -171,6 +174,35 @@ export class LinearConnection {
     const customer = input.customerId && this.customerProject === project.id ? this.contacts.get(input.customerId) : null
     if (input.customerId && !customer) throw new Error('请重新选择当前项目关联的客户。')
     return { workspaceId: identity.workspaceId, workspace: identity.workspace, project, customer: customer ?? null }
+  }
+
+  previewIssueUpdate(service: WorkPackService, eventId: string): Promise<LinearIssuePreview> {
+    return this.read(async (binding, signal) => {
+      this.pendingIssue = undefined
+      const previous = service.linearIssueSource(eventId)
+      const result = await this.reader.issueUpdate(binding, previous, signal)
+      if (signal.aborted) throw new Error('已取消 Linear 请求。')
+      if (result.state !== 'ready') return result
+      const draft = issueUpdatePreview(eventId, previous, result.next)
+      this.pendingIssue = { service, draft }
+      return draft
+    })
+  }
+
+  discardIssueUpdate(ticket: string) {
+    if (this.pendingIssue?.draft.ticket === ticket) this.pendingIssue = undefined
+  }
+
+  confirmIssueUpdate(service: WorkPackService, input: unknown) {
+    const choice = issueUpdateChoice.safeParse(input)
+    const pending = this.pendingIssue
+    if (!choice.success || !pending || this.job || pending.service !== service ||
+      pending.draft.ticket !== choice.data.ticket || this.active?.identity.workspaceId !== pending.draft.previous.workspaceId) {
+      throw new Error('事项预览已失效，请重新读取。')
+    }
+    const result = applyIssueUpdate(service, pending.draft, choice.data.follow)
+    this.pendingIssue = undefined
+    return result
   }
 
   previewProjectUpdate(service: WorkPackService, projectId: string): Promise<LinearProjectPreview> {

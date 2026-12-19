@@ -125,19 +125,4 @@ onMounted(() => form.value?.focus())
   </form>
 </template>
 
-<style scoped>
-.linear-compare { display: grid; gap: var(--spacing-sm); outline: none; margin-top: var(--spacing-xs); }
-.linear-compare table { border-collapse: collapse; width: 100%; table-layout: fixed; color: var(--color-ink); }
-.linear-compare th, .linear-compare td { padding: var(--spacing-xs); text-align: left; overflow-wrap: anywhere; border-bottom: 1px solid var(--color-hairline); }
-.linear-compare th { font-weight: 500; }
-.linear-compare th:first-child { width: 100px; }
-.linear-compare th:last-child, .linear-compare td:last-child { width: 112px; text-align: center; }
-.linear-compare thead, .linear-compare small { color: var(--color-ink-muted); }
-.linear-compare small { display: block; font-size: var(--font-caption); }
-.linear-compare select { display: block; width: 100%; height: var(--control-height); margin: var(--spacing-xxs) 0; }
-.linear-compare .link { display: block; margin-top: var(--spacing-xxs); }
-.linear-compare summary { cursor: pointer; }
-.linear-compare p { margin: 0; }
-.linear-compare .description { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.linear-compare [role="alert"] { color: var(--color-danger); }
-</style>
+<style scoped src="./linear-compare.css"></style>

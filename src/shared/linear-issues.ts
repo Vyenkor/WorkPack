@@ -43,6 +43,7 @@ export interface LinearIssueLink {
 
 export interface LinearIssueDetails {
   issue: LinearIssue
+  local: LinearIssueFields
   workspaceId: string
   workspace: string
   syncedAt: string
@@ -67,4 +68,35 @@ export type LinearIssueResult = { externalId: string; identifier: string } & (
 )
 export type LinearIssuePage = import('./linear').LinearPage<LinearIssue> & {
   previewId: string
+}
+
+export const issueFields = ['name', 'owner', 'deadline', 'urgency'] as const
+export type LinearIssueField = typeof issueFields[number]
+
+export interface LinearIssueUpdate {
+  state: 'ready'
+  eventId: string
+  ticket: string
+  previous: LinearIssueDetails
+  next: LinearIssue
+  blocked: Partial<Record<LinearIssueField, string>>
+}
+export type LinearIssuePreview = LinearIssueUpdate | import('./linear').LinearMissingSource |
+  { state: 'transferred'; project: string | null }
+export interface ApplyIssueUpdate { ticket: string; follow: LinearIssueField[] }
+
+export function suggestedIssueFields({ previous, next, blocked }: LinearIssueUpdate) {
+  const incoming = linearIssueFields(next)
+  return issueFields.filter(key => !blocked[key] && !previous.localFields.includes(key) &&
+    (Boolean(incoming[key]) || !previous.local[key]))
+}
+
+export function chosenIssueFields({ previous, next }: LinearIssueUpdate, follow: LinearIssueField[]) {
+  const incoming = linearIssueFields(next)
+  const result = { ...previous.local }
+  for (const key of follow) {
+    if (key === 'urgency') result.urgency = incoming.urgency
+    else result[key] = incoming[key]
+  }
+  return result
 }

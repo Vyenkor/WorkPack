@@ -16,6 +16,7 @@ describe('calendar dates', () => {
       const input = { name: '项目', customer: '客户', contact: '', owner: '负责人', note: '' }
       const id = service.saveProject({ ...input, plannedStart: '2028-02-29', targetDate: '2028-12-31' })
       expect(() => service.saveProject({ ...input, plannedStart: '2027-02-29' })).toThrow()
+      expect(() => service.createLibraryEvent({ projectId: id, name: '无效日期', deadline: '2100-02-29' })).toThrow()
       expect(() => service.saveProject({ ...input, plannedStart: '2028-03-01', targetDate: '2028-02-29' })).toThrow()
       expect(() => service.saveProject({ ...input, id, plannedStart: '2029-01-01' })).toThrow()
       const event = service.createLibraryEvent({ projectId: id, name: '事项', date: '2028-01-01', deadline: '2029-01-01' })
@@ -23,6 +24,10 @@ describe('calendar dates', () => {
       service = open()
       expect(service.snapshot().projects[0]).toMatchObject({ plannedStart: '2028-02-29', targetDate: '2028-12-31' })
       expect(service.snapshot().projects[0].events[0]).toMatchObject({ date: '2028-01-01', deadline: '2029-01-01' })
+      service.saveProject({ ...input, id, owner: '新负责人' })
+      service.updateEvent({ projectId: id, id: event, name: '改期', date: '2028-01-02', owner: '' })
+      expect(service.snapshot().projects[0]).toMatchObject({ plannedStart: '2028-02-29', targetDate: '2028-12-31' })
+      expect(service.snapshot().projects[0].events[0]).toMatchObject({ date: '2028-01-02', deadline: '2029-01-01' })
       service.saveProject({ ...input, id })
       service.updateEvent({ id: event, projectId: id, name: '事项', date: '2028-01-01', owner: '' })
       expect(service.snapshot().projects[0]).toMatchObject({ plannedStart: '2028-02-29', targetDate: '2028-12-31' })

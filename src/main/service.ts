@@ -307,9 +307,6 @@ export class WorkPackService {
       if (!ec.some(c => c.name === 'deadline')) this.db.exec("ALTER TABLE events ADD COLUMN deadline TEXT NOT NULL DEFAULT ''")
       this.db.pragma('user_version = 4')
     })()
-    if ((this.db.pragma('user_version', { simple: true }) as number) < currentSchemaVersion) {
-      this.db.pragma(`user_version = ${currentSchemaVersion}`)
-    }
   }
   private ensureEditSessionOutputColumn() {
     const columns = this.db.prepare('PRAGMA table_info(edit_sessions)').all() as Array<{ name: string }>

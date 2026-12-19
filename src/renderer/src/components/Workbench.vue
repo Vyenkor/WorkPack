@@ -19,7 +19,14 @@ const activity = computed(() => recentActivity(props.snapshot))
 const pending = computed(() => summarizePending(props.rows))
 const pendingFiles = computed(() => props.rows.filter(row => row.gaps.length).length)
 const now = ref(Date.now())
-function nextDeadline(project: Project) { return project.events.filter(event => event.deadline && event.items.some(item => gaps(item).length > 0)).sort((a,b) => compareDates(a.deadline,b.deadline))[0] }
+function nextDeadline(project: Project) {
+  let next: BusinessEvent | undefined
+  for (const event of project.events) {
+    if (!event.deadline || (next?.deadline && next.deadline <= event.deadline)) continue
+    if (event.items.some(item => gaps(item).length > 0)) next = event
+  }
+  return next
+}
 let timer: number
 const resize = new ResizeObserver(([entry]) => {
   const style = getComputedStyle(entry.target)
@@ -37,7 +44,7 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
   <section ref="root" class="page-section home-page" aria-label="工作台">
     <div class="page-heading">
       <div class="title-with-count"><h2>项目进度</h2><span v-if="projects.length" class="count-badge">{{ projects.length }}</span></div>
-      <label v-if="snapshot.projects.filter(p => p.targetDate).length > 1" class="date-sort"><select v-model="dateSort" aria-label="工作台排序"><option :value="false">默认排序</option><option :value="true">按目标日期排序</option></select></label>
+      <label v-if="snapshot.projects.length > 1 && snapshot.projects.some(p => p.targetDate)" class="date-sort"><select v-model="dateSort" aria-label="工作台排序"><option :value="false">默认排序</option><option :value="true">按目标日期排序</option></select></label>
       <button v-if="projects.length > columns * 2" class="link" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '查看全部' }}</button>
     </div>
     <div v-if="projects.length" class="home-projects">
@@ -54,7 +61,9 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
         </span>
         <strong class="home-project-name">{{ project.name }}</strong>
         <small v-if="project.targetDate || project.plannedStart" :class="{ overdue: projectOverdue(project, today) }">{{ project.targetDate ? '目标 ' + project.targetDate : '开始 ' + project.plannedStart }}{{ projectOverdue(project, today) ? ' · 已逾期' : '' }}</small>
-        <small v-if="deadline" :class="{ overdue: eventOverdue(deadline, today) }">{{ deadline.name }} · 截止 {{ deadline.deadline }}{{ eventOverdue(deadline, today) ? " · 已逾期" : "" }}</small>
+        <small v-if="deadline" class="home-deadline" :class="{ overdue: eventOverdue(deadline, today) }">
+          <span :title="deadline.name">{{ deadline.name }}</span>截止 {{ deadline.deadline }}{{ eventOverdue(deadline, today) ? ' · 已逾期' : '' }}
+        </small>
         <small>{{ summary.total ? `已完成 ${summary.done} 项，共 ${summary.total} 项` : '暂无待办' }}</small>
       </button>
     </div>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project, type Item, type DocumentTask } from '../../../shared/model'
-import { calendarKinds, calendarLabel, calendarSearchDetails, calendarWeek, calendarWeeks, filterCalendarIndex, indexCalendar, offsetDay, offsetMonth, weekdays,
+import { calendarFileRows, calendarKinds, calendarLabel, calendarSearchDetails, calendarWeek, calendarWeeks, filterCalendarIndex, indexCalendar, offsetDay, offsetMonth, weekdays,
   type CalendarEntry, type CalendarView } from '../calendar'
 import { vFadeOnChange, vSlideIndicator } from '../motion'
 import UiIcon from './UiIcon.vue'
@@ -39,6 +39,7 @@ const entries = computed(() => onDay(view.value.undated ? '' : selected.value))
 const previous = computed(() => index.value.dates.filter(date => date < selected.value).at(-1))
 const next = computed(() => index.value.dates.find(date => date > selected.value))
 const agendaKey = computed(() => [agendaTitle.value, projectId.value, onlyPending.value].join('|'))
+const fileRows = computed(()=> new Map(entries.value.map(entry => [entry.id, calendarFileRows(entry, view.value.query)])))
 const duplicateItemIds = computed(() => {
   const duplicates = new Set<string>()
   for (const entry of entries.value) {
@@ -261,19 +262,22 @@ function shortDate(day: string) {
               </span>
               <small v-for="detail in calendarSearchDetails(entry, view.query)" :key="detail" class="calendar-match-detail">{{ detail }}</small>
             </button>
-            <div v-for="(item, itemIndex) in entry.event?.items ?? []" :key="item.id" class="calendar-file-tasks" role="group" :aria-label="item.name">
-              <button type="button" class="calendar-file-name" :aria-label="`定位文件项 ${itemIndex + 1}：${item.name}`"
-                @click="entry.event && emit('locate', entry.project, entry.event, item.id)">
-                <UiIcon name="file" /><span>{{ item.name }}</span><small v-if="duplicateItemIds.has(item.id)">第 {{ itemIndex + 1 }} 项</small>
-              </button>
-              <label v-for="task in item.tasks" :key="task.id" class="document-task calendar-task-control" :title="task.position === 0 && !item.attachments.some(file => file.exists) ? '请先添加文件' : undefined">
-                <input type="checkbox" :aria-label="`${item.name} · ${task.name}`" :checked="taskChecked(item, task)"
-                  :disabled="taskUnavailable(item, task)" :aria-description="task.position === 0 && !item.attachments.some(file => file.exists) ? '请先添加文件' : undefined"
-                  @change="changeTask(task.id, $event)">
-                <span>{{ task.name }}</span>
-              </label>
-              <small v-if="item.attachments.some(file => !file.exists)" class="calendar-file-warning">附件失效</small>
-            </div>
+            <template v-for="row in fileRows.get(entry.id) ?? []" :key="row.item.id">
+              <p v-if="row.section" class="calendar-file-section">{{ row.section === 'matched' ? '匹配文件项' : '其他文件项' }}</p>
+              <div class="calendar-file-tasks" role="group" :aria-label="row.item.name">
+                <button type="button" class="calendar-file-name" :aria-label="`定位文件项 ${row.index + 1}：${row.item.name}`"
+                  @click="entry.event && emit('locate', entry.project, entry.event, row.item.id)">
+                  <UiIcon name="file" /><span>{{ row.item.name }}</span><small v-if="duplicateItemIds.has(row.item.id)">第 {{ row.index + 1 }} 项</small>
+                </button>
+                <label v-for="task in row.item.tasks" :key="task.id" class="document-task calendar-task-control" :title="task.position === 0 && !row.item.attachments.some(file => file.exists) ? '请先添加文件' : undefined">
+                  <input type="checkbox" :aria-label="`${row.item.name} · ${task.name}`" :checked="taskChecked(row.item, task)"
+                    :disabled="taskUnavailable(row.item, task)" :aria-description="task.position === 0 && !row.item.attachments.some(file => file.exists) ? '请先添加文件' : undefined"
+                    @change="changeTask(task.id, $event)">
+                  <span>{{ task.name }}</span>
+                </label>
+                <small v-if="row.item.attachments.some(file => !file.exists)" class="calendar-file-warning">附件失效</small>
+              </div>
+            </template>
             <small v-if="entry.event && !entry.event.items.length" class="calendar-no-files">尚未添加文件项</small>
           </div>
           <p v-if="!entries.length" class="calendar-empty">{{ searching ? '当前范围没有匹配的安排' : view.undated ? '暂无未排期事项' : '当天暂无安排' }}</p>

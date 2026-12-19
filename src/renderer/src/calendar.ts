@@ -147,3 +147,27 @@ export function calendarSearchDetails(entry: CalendarEntry, query: string) {
   }
   return [...details].slice(0, 3)
 }
+
+function searchableText(values: string[]) {
+  return values.join(' ').normalize('NFKC').toLowerCase()
+}
+
+// Keep original item positions when moving matching files to the front.
+export function calendarFileRows(entry: CalendarEntry, query: string) {
+  const items = entry.event?.items ?? []
+  const terms = searchTerms(query)
+  const { project, event } = entry
+  const context = searchableText([project.name, project.owner, project.customer, event?.name ?? '', event?.owner ?? ''])
+  const fileTerms = terms.filter(term => !context.includes(term))
+  if (!fileTerms.length) return items.map((item, index) => ({ item, index, matched: false, section: '' as '' | 'matched' | 'other' }))
+  const rows = items.map((item, index) => {
+    const text = searchableText([item.name, ...item.tasks.map(task => task.name), ...item.attachments.map(file => file.name)])
+    return { item, index, matched: fileTerms.some(term => text.includes(term)), section: '' as '' | 'matched' | 'other' }
+  })
+  if (!rows.some(row => row.matched)) return rows
+  const ordered = [...rows.filter(row => row.matched), ...rows.filter(row => !row.matched)]
+  ordered[0].section = 'matched'
+  const firstOther = ordered.find(row => !row.matched)
+  if (firstOther) firstOther.section = 'other'
+  return ordered
+}

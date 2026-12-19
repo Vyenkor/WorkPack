@@ -612,7 +612,7 @@ function handleModalKeydown(event: KeyboardEvent) {
 }
 type DrawerOrigin = { element: HTMLElement | null; list: HTMLElement | null; itemSelector: string; index: number }
 let drawerOrigin: DrawerOrigin | null = null
-let drawerDraftFocusId: string | null = null
+let drawerFocusSelector: string | null = null
 function captureDrawerOrigin(origin?: HTMLElement | null) {
   const active = origin ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
   if (!active || active === document.body || active === document.documentElement || active.closest('.event-drawer, .modal-backdrop')) return
@@ -662,9 +662,9 @@ function requestCloseDrawer() {
 function focusDrawer() {
   nextTick(() => {
     if (!drawerOpen.value) return
-    if (drawerDraftFocusId) {
-      const target = drawerCard.value?.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(drawerDraftFocusId)}"]`)
-      drawerDraftFocusId = null
+    if (drawerFocusSelector) {
+      const target = drawerCard.value?.querySelector<HTMLElement>(drawerFocusSelector)
+      drawerFocusSelector = null
       if (target) {
         target.focus({ preventScroll: true })
         target.scrollIntoView({ block: 'center', behavior: 'instant' })
@@ -803,7 +803,7 @@ function locateDraft(session: EditSession, origin: HTMLElement) {
   const project = snapshot.value.projects.find(p => p.id === session.projectId)
   const event = project?.events.find(e => e.id === session.eventId)
   if (!project || !event) return
-  drawerDraftFocusId = session.id
+  drawerFocusSelector = `[data-session-id="${CSS.escape(session.id)}"]`
   showEventDrawer(project, event, origin)
 }
 function openEvent(project: Project, event: BusinessEvent, options?: { projectPage?: boolean }) {
@@ -815,8 +815,10 @@ function openEvent(project: Project, event: BusinessEvent, options?: { projectPa
 }
 function selectGlobalSearch(result: GlobalSearchResult) {
   clearToast()
-  if (result.event) openEvent(result.project, result.event, { projectPage: true })
-  else {
+  if (result.event) {
+    if (result.kind !== 'event') drawerFocusSelector = `[data-search-key="${CSS.escape(result.key)}"]`
+    openEvent(result.project, result.event, { projectPage: true })
+  } else {
     openProject(result.project)
     nextTick(() => document.querySelector<HTMLElement>('main.view')?.focus({ preventScroll: true }))
   }
@@ -1407,7 +1409,7 @@ onBeforeUnmount(() => {
           <UiIcon v-if="showingOutputs" name="file" class="breadcrumb-icon" />
           <component :is="view === 'home' && !loading && !errorMessage ? 'h1' : 'span'" class="breadcrumb-current" :title="currentBreadcrumb">{{ currentBreadcrumb }}</component>
         </div>
-        <div class="topbar-actions"><GlobalSearch ref="globalSearch" :projects="snapshot.projects" :disabled="drawerOpen || Boolean(modal) || busy"
+        <div class="topbar-actions"><GlobalSearch ref="globalSearch" :key="storageLocations.workspace" :projects="snapshot.projects" :disabled="drawerOpen || Boolean(modal) || busy"
           @select="selectGlobalSearch" @empty="go('projects')" @missing="showToast('没有找到匹配的项目或文件', 'error')" /></div></header>
 
       <main class="view" :class="{ 'is-entering': pageEntering }" :inert="drawerOpen || Boolean(modal)" tabindex="-1">

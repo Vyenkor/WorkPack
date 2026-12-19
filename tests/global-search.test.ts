@@ -27,6 +27,14 @@ describe('全局搜索结果', () => {
     expect(globalSearchResults(projects, '  ')).toEqual([])
     expect(globalSearchResults(projects, '不存在')).toEqual([])
   })
+  it('经办人可检索，同名事项只返回一次，优先匹配标题', () => {
+    const p = project('3')
+    p.events[0].owner = '张三'
+    p.events.push({ ...p.events[0], name: '张三交接', id: 'second', items: [] })
+    const matches = globalSearchResults([p], '张三')
+    expect(matches.map(r => r.key)).toEqual(['event:second', 'event:e3'])
+    expect(matches[1]).toMatchObject({ matchedField: '经办人', matchedText: '张三' })
+  })
   it('同一项目内同名事项显示日期或标识', () => {
     const p = project('3')
     p.events[0].date = '2026-12-19'

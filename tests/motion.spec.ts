@@ -2,6 +2,7 @@ import { _electron, expect, test, type ElectronApplication, type Page } from '@p
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { isolateClipboard } from './clipboard'
 
 const electronExecutable = require('electron') as string
 let application: ElectronApplication
@@ -16,6 +17,7 @@ async function launch(motion: 'on' | 'default', flags: string[] = []) {
   if (motion === 'on') env.WORKPACK_TEST_MOTION = 'on'
   else delete env.WORKPACK_TEST_MOTION
   application = await _electron.launch({ executablePath: electronExecutable, args: [...flags, '.'], env })
+  await isolateClipboard(application)
   page = await application.firstWindow()
   await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
   await page.emulateMedia({ reducedMotion: 'no-preference' })

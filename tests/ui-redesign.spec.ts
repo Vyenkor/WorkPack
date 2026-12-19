@@ -2,6 +2,7 @@ import { _electron, expect, test, type ElectronApplication, type Page } from '@p
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { isolateClipboard } from './clipboard'
 
 let app: ElectronApplication
 let page: Page
@@ -11,6 +12,7 @@ const errors: string[] = []
 test.beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-redesign-'))
   app = await _electron.launch({ executablePath: require('electron'), args: ['.'], env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') } })
+  await isolateClipboard(app)
   page = await app.firstWindow()
   errors.length = 0
   page.on('pageerror', error => errors.push(error.message))

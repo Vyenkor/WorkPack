@@ -62,6 +62,8 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 
 `npm run test:e2e` 先构建，再用 Playwright 启动真实 Electron 窗口。`playwright.config.ts` 将界面测试限定为 `*.spec.ts`，服务测试使用 `*.test.ts`。
 
+本地运行复制路径和动效测试时，每个 Electron 进程使用独立的测试剪贴板，避免覆盖桌面内容或干扰同时运行的测试。GitHub 托管的 Windows 测试机仍会验证系统剪贴板。
+
 `WORKPACK_TEST_DATA=<目录>` 指定隔离数据目录。测试中的项目和原件也放入临时目录，结束后清理。`tests/installed-app.spec.ts` 在设置 `WORKPACK_INSTALLED_EXE` 时验证实际程序的建库、中文路径和重启数据保留。
 
 ## 复现 README 截图

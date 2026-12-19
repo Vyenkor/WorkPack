@@ -868,7 +868,7 @@ function locateCalendarItem(project: Project, event: BusinessEvent, itemId: stri
   showEventDrawer(project, event)
 }
 function openAgenda(day: string) {
-  calendarView.value = { ...initialCalendarView(), day: day === today.value ? '' : day, onlyPending: true }
+  calendarView.value = { ...initialCalendarView(), day, onlyPending: true }
   go('calendar')
 }
 function openProjectCalendar(project: Project) {
@@ -1022,7 +1022,7 @@ async function saveCalendarReschedule() {
   if ((event[field] ?? '') === day) { requestCloseModal(); return }
   const saved = await run(() => window.workpack.updateEvent(calendarRescheduleInput(event, field, day)), '已调整日期')
   if (!saved) return
-  calendarView.value = { ...calendarView.value, day: day === today.value ? '' : day, undated: false, selectedForScheduling: '' }
+  calendarView.value = { ...calendarView.value, day, undated: false, selectedForScheduling: '' }
   modal.value = null
   await nextTick()
   await nextTick()

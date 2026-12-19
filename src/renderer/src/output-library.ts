@@ -1,5 +1,5 @@
 import { isSupportedDocumentName, localDateInput } from '../../shared/model'
-import type { OutputVersion, Project, ProjectOutput } from '../../shared/model'
+import type { OutputStage, OutputVersion, Project, ProjectOutput } from '../../shared/model'
 
 export function canDeleteOutputVersion(output: ProjectOutput, version: OutputVersion | undefined) {
   if (output.finalVersionId && output.finalVersionId === version?.id) return false
@@ -32,6 +32,7 @@ export interface OutputLibraryRow {
   currentVersion: number
   currentVersionLabel?: string
   currentId?: string
+  stages?: readonly OutputStage[]
   canExportCurrent?: boolean
   final?: { id: string; version: number; canExport: boolean }
   files?: readonly OutputFileName[]
@@ -62,6 +63,7 @@ export interface OutputLibraryFilters {
   keyword?: string
   updatedFrom?: string
   updatedTo?: string
+  stage?: '' | 'pending' | OutputStage
   finalStatus?: '' | 'assigned' | 'unset'
   projectId: string
   customer: string
@@ -69,7 +71,7 @@ export interface OutputLibraryFilters {
 }
 
 export function defaultOutputLibraryFilters(): OutputLibraryFilters {
-  return { keyword: '', projectId: '', customer: '', eventId: '', updatedFrom: '', updatedTo: '', finalStatus: '' }
+  return { keyword: '', projectId: '', customer: '', eventId: '', updatedFrom: '', updatedTo: '', stage: '', finalStatus: '' }
 }
 
 type OutputScope = Pick<OutputLibraryFilters, 'projectId' | 'customer'>
@@ -110,6 +112,7 @@ export function filterOutputLibrary(rows: readonly OutputLibraryRow[], filters: 
   const keyword = filters.keyword?.trim().toLowerCase()
   const result: OutputLibraryRow[] = []
   for (const row of rows) {
+    if (filters.stage === 'pending' ? row.stages?.length !== 0 : filters.stage && !row.stages?.includes(filters.stage)) continue
     if (filters.finalStatus && (filters.finalStatus === 'assigned') !== Boolean(row.final)) continue
     if (filters.updatedFrom || filters.updatedTo) {
       const day = outputLocalDay(row.updatedAt)

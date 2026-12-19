@@ -208,6 +208,67 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(fs.readFileSync(source, 'utf8')).toBe('original')
     } finally { manager.close() }
   })
+  it('tracks independent version stages and corrections without changing labels, tasks or the selected final', async () => {
+    const { itemId, eventId } = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    let manager = new EditSessionManager(service, detector)
+    try {
+      const first = path.join(root, '合同.docx')
+      const signed = path.join(root, '签字盖章.pdf')
+      fs.writeFileSync(first, 'draft contract')
+      fs.writeFileSync(signed, 'signed and stamped')
+      await manager.history.importFile(itemId, null, first)
+      const output = service.listOutputs()[0]
+      const v1 = output.versions[0]
+      const current = () => service.listOutputs(eventId)[0]
+      const mark = (stages: string[], expectedRevision = 0) => service.setOutputStages({ versionId: v1.id, stages, expectedRevision })
+      await manager.history.setFinal({ outputId: output.id, versionId: v1.id, expectedFinalId: null })
+      service.updateOutputVersionLabel({ versionId: v1.id, label: '留档原稿' })
+      manager.close()
+      service.db.exec('DROP TABLE output_stage_changes; PRAGMA user_version=6;')
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      manager = new EditSessionManager(service, detector)
+      expect(current().versions[0]).toMatchObject({ stages: [], stageRevision: 0 })
+      expect(service.outputStageHistory(v1.id)).toEqual([])
+      expect(() => mark(['invented'])).toThrow()
+      expect(() => mark(['filled', 'filled'])).toThrow()
+      mark(['filled'])
+      const revision = current().versions[0].stageRevision!
+      expect(revision).toBeGreaterThan(0)
+      expect(() => mark(['signed'])).toThrow('阶段已变更')
+      mark(['filled'], revision)
+      expect(service.outputStageHistory(v1.id)).toHaveLength(1)
+      await manager.history.importFile(itemId, output.id, signed)
+      const v2 = current().versions[1]
+      expect(v2.stages).toEqual([])
+      service.setOutputStages({ versionId: v2.id, expectedRevision: 0, stages: ['stamped', 'signed'] })
+      expect(current().versions[1].stages).toEqual(['signed', 'stamped'])
+      expect(current().versions[0].stages).toEqual(['filled'])
+      const task = service.snapshot().projects[0].events[0].items[0].tasks[0]
+      expect(task.done).toBe(false)
+      service.setDocumentTaskDone({ id: task.id, done: true })
+      service.setDocumentTaskDone({ id: task.id, done: false })
+      expect(current().versions[1].stages).toEqual(['signed', 'stamped'])
+      mark(['filed', 'filled'], revision)
+      mark([], current().versions[0].stageRevision)
+      expect(service.outputStageHistory(v1.id).map(entry => entry.stages)).toEqual([[], ['filled', 'filed'], ['filled']])
+      expect(current().versions[0]).toMatchObject({ label: '留档原稿', stages: [], sha256: v1.sha256 })
+      await manager.history.restore(v2.id)
+      expect(current().versions[2].stages).toEqual([])
+      expect(current().finalVersionId).toBe(v1.id)
+      expect(fs.readFileSync(service.outputPath(output.id), 'utf8')).toBe('signed and stamped')
+      manager.close()
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      manager = new EditSessionManager(service, detector)
+      expect(service.snapshot().outputs[0].versions[1].stages).toEqual(['signed', 'stamped'])
+      expect(service.outputStageHistory(v1.id)).toHaveLength(3)
+      await manager.history.deleteVersion({ outputId: output.id, versionId: v2.id })
+      expect(() => service.setOutputStages({ versionId: v2.id, expectedRevision: 0, stages: ['filed'] })).toThrow('核对')
+    } finally { manager.close() }
+  }, 60_000)
+
   it('keeps a selected final version through upload, restore, restart and project rename', async () => {
     const { itemId, eventId, projectId } = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })

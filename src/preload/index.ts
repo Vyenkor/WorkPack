@@ -39,6 +39,8 @@ const api: WorkPackAPI = {
   exportOutputBatch: input => call('exportOutputBatch', input),
   exportOutputVersion: id => call('exportOutputVersion', id),
   setOutputFinal: input => call('setOutputFinal', input),
+  setOutputStages: input => call('setOutputStages', input),
+  outputStageHistory: id => call('outputStageHistory', id),
   exportOutputFinal: input => call('exportOutputFinal', input),
   importOutput: async (itemId, outputId, file) => {
     const source = file === undefined ? undefined : webUtils.getPathForFile(file)

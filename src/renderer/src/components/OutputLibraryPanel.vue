@@ -1,19 +1,22 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { flipRows, vSlideIndicator } from '../motion'
 import { formatOutputVersion, outputStages, outputStageLabels, outputStageText, type Project } from '../../../shared/model'
 import ActionMenu from './ActionMenu.vue'
 import UiIcon from './UiIcon.vue'
 import {
   defaultOutputLibraryFilters,
+  displayOutputGroups,
   filterOutputLibrary,
   formatOutputUpdatedAt,
   outputDateRangeError,
+  outputDisplayBatch,
   groupOutputLibrary,
   type OutputGroupBy,
   outputEventOptions,
   outputLibraryActionState,
   type OutputLibraryFilters,
+  type OutputListFocus,
   type OutputLibraryRow
 } from '../output-library'
 
@@ -30,15 +33,19 @@ const emit = defineEmits<{
   exportCurrent: [versionId: string]
   editStages: [versionId: string]
   exportFinal: [outputId: string, versionId: string]
+  focusTarget: [target: OutputListFocus]
 }>()
 const groupBy = defineModel<OutputGroupBy>('groupBy', { required: true })
+const displayLimit = defineModel<number>('displayLimit', { required: true })
+const selectedIds = defineModel<Set<string>>('selectedIds', { required: true })
 const groupOptions: { value: OutputGroupBy; label: string }[] = [{ value: 'none', label: '不分组' }, { value: 'project', label: '项目' }, { value: 'customer', label: '客户' }, { value: 'event', label: '事项' }]
 const filters = defineModel<OutputLibraryFilters>({ required: true })
 const customers = computed(() => [...new Set(props.projects.map(project => project.customer.trim()).filter(Boolean))])
 const events = computed(() => outputEventOptions(props.projects, filters.value))
 const visibleRows = computed(() => filterOutputLibrary(props.rows, filters.value))
 const groups = computed(() => groupOutputLibrary(visibleRows.value, groupBy.value))
-const selectedIds = ref(new Set<string>())
+const displayedGroups = computed(() => displayOutputGroups(groups.value, displayLimit.value))
+const displayedCount = computed(() => Math.min(displayLimit.value, visibleRows.value.length))
 const expandedId = ref('')
 const matchingVersions = computed(() => {
   const query = filters.value.keyword?.trim().toLowerCase()
@@ -51,7 +58,7 @@ watch(visibleRows, rows => {
   const visible = new Set(rows.map(row => row.id))
   if (!visible.has(expandedId.value)) expandedId.value = ''
   selectedIds.value = new Set([...selectedIds.value].filter(id => visible.has(id)))
-})
+}, { immediate: true })
 function selectRow(id: string, checked: boolean) {
   const next = new Set(selectedIds.value)
   if (checked) next.add(id)
@@ -90,7 +97,7 @@ const stageLabel = computed(() => {
 })
 const dateError = computed(() => outputDateRangeError(filters.value))
 const dateFilterActive = computed(() => Boolean(updatedFrom.value || updatedTo.value))
-const formattedTimes = computed(() => new Map(props.rows.map(row => [row.id, formatOutputUpdatedAt(row.updatedAt)])))
+const formattedTimes = computed(() => new Map(displayedGroups.value.flatMap(group => group.rows.map(row => [row.id, formatOutputUpdatedAt(row.updatedAt)] as const))))
 const advancedFilters = ref<HTMLDetailsElement | null>(null)
 watch([dateError, advancedFilters], ([error, details]) => {
   if (error && details) details.open = true
@@ -105,6 +112,31 @@ const selectedCustomer = filterControl('customer')
 const selectedEvent = filterControl('eventId')
 
 const outputTable = ref<HTMLElement | null>(null)
+const moreButton = ref<HTMLButtonElement | null>(null)
+function rememberRowFocus(event: FocusEvent, rowId: string) {
+  const row = event.currentTarget as HTMLElement
+  const controls = Array.from(row.querySelectorAll('input, button:not(:disabled)'))
+  const control = controls.indexOf(event.target as Element)
+  if (control >= 0) emit('focusTarget', { rowId, control })
+}
+function restoreFocus(target: OutputListFocus | null) {
+  if (!target) return
+  if ('more' in target) { moreButton.value?.focus({ preventScroll: true }); return }
+  const row = outputTable.value?.querySelector<HTMLElement>(`[data-flip-key="${CSS.escape(target.rowId)}"]`)
+  const controls = row?.querySelectorAll<HTMLElement>('input, button:not(:disabled)')
+  const control = controls?.[target.control] ?? controls?.[0]
+  control?.focus({ preventScroll: true })
+}
+defineExpose({ restoreFocus })
+async function showMore(event: MouseEvent) {
+  const first = displayedCount.value
+  const button = event.currentTarget as HTMLButtonElement
+  displayLimit.value += outputDisplayBatch
+  await nextTick()
+  if (event.detail === 0 || !button.isConnected) {
+    outputTable.value?.querySelectorAll<HTMLInputElement>('.output-row-check')[first]?.focus()
+  }
+}
 function setGroupBy(value: OutputGroupBy) {
   if (value !== groupBy.value) void flipRows(outputTable.value, () => { groupBy.value = value })
 }
@@ -163,21 +195,25 @@ function clearFilters() {
     </div>
   </div>
   <div v-if="visibleRows.length" class="output-selection-tools" role="group" aria-label="产出批量选择">
-    <label><input type="checkbox" :checked="allSelected" :indeterminate="selectedRows.length > 0 && !allSelected" @change="selectAll(($event.target as HTMLInputElement).checked)">全选当前结果</label>
+    <label>
+      <input type="checkbox" :checked="allSelected" :indeterminate="selectedRows.length > 0 && !allSelected"
+        @change="selectAll(($event.target as HTMLInputElement).checked)">
+      全选当前结果{{ visibleRows.length > outputDisplayBatch ? '（共 ' + visibleRows.length + ' 份）' : '' }}
+    </label>
     <span aria-live="polite">已选 {{ selectedRows.length }} 份</span>
     <button type="button" class="button secondary small" :disabled="busy || !selectedRows.length" @click="emit('batchExport', selectedRows)">批量导出</button>
   </div>
   <div v-if="visibleRows.length" ref="outputTable" class="table-wrap">
     <table class="library-table output-library-table" aria-label="产出文件列表">
       <thead><tr><th scope="col">产出名称</th><th scope="col">项目</th><th scope="col">客户</th><th scope="col">事项</th><th scope="col">当前版本</th><th scope="col">当前阶段</th><th scope="col">更新时间</th><th scope="col">操作</th></tr></thead>
-      <tbody v-for="group in groups" :key="group.key">
+      <tbody v-for="group in displayedGroups" :key="group.key">
         <tr v-if="groupBy !== 'none'">
           <th colspan="8" scope="rowgroup">
-            <div class="output-library-group"><span>{{ group.label }}</span><span class="pending-group-count">{{ group.rows.length }} 份</span></div>
+            <div class="output-library-group"><span>{{ group.label }}</span><span class="pending-group-count">{{ group.total }} 份</span></div>
           </th>
         </tr>
         <template v-for="row in group.rows" :key="row.id">
-        <tr :data-flip-key="row.id">
+        <tr :data-flip-key="row.id" @focusin="rememberRowFocus($event, row.id)">
           <td>
             <div class="library-name">
               <input type="checkbox" class="output-row-check" :aria-label="'选择 ' + row.projectName + ' · ' + row.eventName + ' · ' + row.name"
@@ -270,5 +306,8 @@ function clearFilters() {
   <div v-else class="empty">
     <UiIcon name="library" class="empty-icon" />
     <h3>{{ rows.length ? '没有符合条件的产出文件' : '暂无产出文件' }}</h3>
+  </div>
+  <div v-if="displayedCount < visibleRows.length" class="output-list-more">
+    <button ref="moreButton" type="button" class="button secondary small" @focus="emit('focusTarget', { more: true })" @click="showMore">显示更多（剩余 {{ visibleRows.length - displayedCount }} 份）</button>
   </div>
 </template>

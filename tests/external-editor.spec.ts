@@ -472,6 +472,11 @@ test('starts controlled template editing from File Library, enforces source form
   await expect(table).toContainText('蓝海现场验收表')
   await expect(table).toContainText('内容不一致')
   await expect(table.getByRole('button', { name: '只读打开' })).toBeDisabled()
+  await table.getByRole('button', { name: /操作$/ }).click()
+  await expect(table.locator('.action-menu-panel')).toBeVisible()
+  await expect(table.locator('.action-menu-panel').getByRole('button', { name: '删除附件' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  expect(fs.readFileSync(outputPath, 'utf8')).toBe('replaced')
   await page.getByRole('tab', { name: '模板文件' }).click()
   fs.writeFileSync(outputPath, original)
   await page.getByRole('tab', { name: '产出文件' }).click()
@@ -1269,6 +1274,7 @@ test('exposes and opens backup-recovered Version 1 directly by version even when
   await missingV1Row.getByRole('button', { name: /版本操作$/ }).click()
   await expect(missingV1Row.locator('.action-menu-panel').getByRole('button', { name: '重新定位', exact: true })).toBeVisible()
   await expect(missingV1Row.locator('.action-menu-panel').getByRole('button', { name: '基于 Version 1 编辑新版本', exact: true })).toHaveCount(0)
+  await expect(missingV1Row.locator('.action-menu-panel').getByRole('button', { name: '删除附件' })).toHaveCount(0)
   await page.keyboard.press('Escape')
 
   // Reopening the drawer checks its versions in the background and surfaces relocation.

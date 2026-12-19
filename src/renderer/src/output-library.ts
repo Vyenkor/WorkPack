@@ -3,13 +3,13 @@ import type { OutputStage, OutputVersion, Project, ProjectOutput } from '../../s
 
 export function canDeleteOutputVersion(output: ProjectOutput, version: OutputVersion | undefined) {
   if (output.finalVersionId && output.finalVersionId === version?.id) return false
-  if (version && version.status !== 'confirmed') return false
+  if (version && (version.status !== 'confirmed' || version.contentMismatch)) return false
   if (version && version.version !== output.currentVersion) return true
-  if (output.pendingVersions.length) return false
+  if (output.contentMismatch || output.pendingVersions.length) return false
   const previous = output.versions.filter(v =>
     v.version < output.currentVersion && v.status !== 'missing' && v.status !== 'deleted'
   ).at(-1)
-  return previous?.status !== 'unverified'
+  return previous?.status !== 'unverified' && !previous?.contentMismatch
 }
 
 export function canExportSavedVersion(version?: OutputVersion) {

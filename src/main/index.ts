@@ -82,7 +82,14 @@ function registerIPC() {
   handle('savePendingView', value => service.savePendingView(value))
   handle('saveProject', input => service.saveProject(input))
   handle('deleteProject', value => { stringId.parse(value); service.deleteProject(value); editSessions?.pruneWatchers() })
-  handle('relocateProject', async value => { stringId.parse(value); const folder = await selectFolder(); if (!folder) return false; service.relocateProject(value, folder); return true })
+  handle('relocateProject', async value => {
+    const projectId = stringId.parse(value)
+    const folder = await selectFolder()
+    if (!folder) return false
+    service.relocateProject(projectId, folder)
+    await editSessions.rebindProjectWatchers(projectId)
+    return true
+  })
   handle('openProject', value => openWithSystem(service.projectPath(stringId.parse(value))))
   handle('deleteLibraryFile', value => service.deleteLibraryFile(stringId.parse(value)))
   handle('importLibraryFile', async value => { stringId.parse(value); const files = await selectFiles(false); if (!files.length) return false; service.importLibraryFile(value, files); return true })

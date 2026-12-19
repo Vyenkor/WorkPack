@@ -1,4 +1,5 @@
 import { globalSearchResults } from './global-search'
+import type { LinearStatus } from './linear'
 
 export interface Asset { id: string; name: string; path: string; exists: boolean }
 export type WorkspaceBackupProgress = { phase: 'collect' | 'copy' | 'history' | 'check'; done: number; total: number }
@@ -103,6 +104,10 @@ export interface EventInput { urgency?: EventUrgency; deadline?: string; project
 export interface EventUpdateInput { urgency?: EventUrgency; deadline?: string; id: string; projectId: string; name: string; date: string; owner: string; addTemplateIds?: string[] }
 export interface ItemInput { id?: string; eventId: string; name: string; note: string }
 export interface WorkPackAPI {
+  linearStatus(): Promise<LinearStatus>
+  connectLinear(input: { key: string; remember: boolean }): Promise<LinearStatus>
+  checkLinear(): Promise<LinearStatus>
+  disconnectLinear(): Promise<LinearStatus>
   snapshot(): Promise<Snapshot>
   checkEventOutputContents(eventId: string | null): Promise<ProjectOutput[]>
   checkLibraryOutputContents(): Promise<ProjectOutput[]>

@@ -93,6 +93,12 @@ Windows 开发、构建和测试会通过 `scripts/mingit.cjs` 准备固定版�
 
 每个项目使用独立的裸仓库，版本以产出 ID 和版本号定位。保存时先校验新提交与上一版，登记待发布提交，再更新 Git 引用。SQLite 事务同时切换当前版、版本索引和已确认的提交。事务完成前中断时，启动或重试会核对待发布提交，回退本次未登记的引用，保留原稿供重试。仓库与数据库不配套时停止写入。
 
+## Linear 连接
+
+主进程的 `LinearReader` 只执行预定义的 [GraphQL 读取操作](https://linear.app/developers/graphql)。每次连接需要在原生对话框确认工作空间和账号。以下操作均不会发起请求，包括启动、打开设置、切换本地工作空间及断开连接。
+
+Windows 可选用 [Electron safeStorage](https://www.electronjs.org/docs/latest/api/safe-storage) 的异步接口，保护应用数据目录中的 `linear-connection.bin`。加密不可用时只支持本次使用。IPC 仅接受固定操作，业务数据库、项目版本库、日志和备份均不保存密钥。测试使用模拟响应和临时数据目录，Windows 桌面测试会重启应用核对加密保存、离线读取和清除。
+
 ## 工作空间备份
 
 `src/main/workspace-backup.ts` 只读收集活动和已移除项目的登记路径。工作空间副本由 SQLite 连接序列化，包含 WAL 中的提交。备份保留原有项目归属，库文件使用 `workspace.sqlite`，与正在使用的 `workpack-v3.sqlite` 区分。

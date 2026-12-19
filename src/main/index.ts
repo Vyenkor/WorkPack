@@ -1,8 +1,10 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, net, safeStorage, shell } from 'electron'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
 import { EditSessionManager } from './edit-session'
+import { LinearReader } from './linear-api'
+import { LinearConnection } from './linear-connection'
 import { ManagedGit } from './git-output-store'
 import { DraftSaveCancelled } from './output-history'
 import { EditorDetector } from './editor-detector'
@@ -12,6 +14,7 @@ import { readBackupIndex } from './workspace-restore'
 import type { WorkspaceBackupProgress, StorageLocations } from '../shared/model'
 import { StorageManager, WorkspaceMissingError, type StorageKind, type WorkspaceRecovery } from './storage'
 
+let linear: LinearConnection
 let service: WorkPackService
 let storage: StorageManager
 let editorDetector: EditorDetector
@@ -88,6 +91,10 @@ function registerIPC() {
     })
     return result.canceled ? null : result.filePaths[0]
   }
+  handle('linearStatus', () => linear.status())
+  handle('connectLinear', input => linear.connect(input))
+  handle('checkLinear', () => linear.check())
+  handle('disconnectLinear', () => linear.disconnect())
   handle('snapshot', () => service.snapshot())
   handle('checkEventOutputContents', value => service.checkEventOutputContents(stringId.nullable().parse(value)))
   handle('checkLibraryOutputContents', () => service.checkLibraryOutputContents())
@@ -403,6 +410,14 @@ if (!hasInstanceLock) {
     window.on('focus', () => {
       void editSessions.probeAll()
     })
+    linear = new LinearConnection(app.getPath('userData'), new LinearReader((url, init) => net.fetch(url, init)), async identity => {
+      const result = await dialog.showMessageBox(window, {
+        type: 'question', title: '连接 Linear', message: '连接这个 Linear 工作空间？',
+        detail: `工作空间　${identity.workspace}\n账号　${identity.account}\n\nWorkPack 仅读取你选择的数据。`,
+        buttons: ['取消', '连接'], defaultId: 0, cancelId: 0
+      })
+      return result.response === 1
+    }, process.platform === 'win32' ? safeStorage : undefined)
     registerIPC()
     editSessions.restoreWatchers()
     window.once('ready-to-show', () => window.show())
@@ -412,6 +427,7 @@ if (!hasInstanceLock) {
 }
 app.on('window-all-closed', () => app.quit())
 app.on('will-quit', () => {
+  linear?.close()
   editSessions?.close()
   service?.close()
 })

@@ -1,0 +1,107 @@
+<script setup lang="ts">
+import { nextTick, onMounted, ref } from 'vue'
+import type { LinearStatus } from '../../../shared/linear'
+
+const props = defineProps<{ busy: boolean; run: (action: () => Promise<void>) => Promise<void> }>()
+const status = ref<LinearStatus>()
+const error = ref('')
+const message = ref('')
+const remember = ref(false)
+const keyField = ref<HTMLInputElement>()
+const checkButton = ref<HTMLButtonElement>()
+const operation = ref<'connect' | 'check' | 'disconnect'>()
+
+async function load() {
+  error.value = ''
+  try { status.value = await window.workpack.linearStatus() }
+  catch { error.value = '无法读取本机连接，请重试。' }
+}
+
+async function perform(action: NonNullable<typeof operation.value>) {
+  if (props.busy || operation.value) return
+  error.value = ''
+  message.value = ''
+  operation.value = action
+  await props.run(async () => {
+    try {
+      if (action === 'connect') {
+        const input = keyField.value!
+        const pending = window.workpack.connectLinear({ key: input.value, remember: remember.value })
+        input.value = ''
+        status.value = await pending
+        if (status.value.state === 'connected') message.value = '已确认工作空间'
+      } else if (action === 'check') {
+        status.value = await window.workpack.checkLinear()
+        message.value = '连接正常'
+      } else {
+        status.value = await window.workpack.disconnectLinear()
+        remember.value = false
+        message.value = '已断开连接'
+      }
+    } catch (reason) {
+      error.value = reason instanceof Error ? reason.message : '操作失败，请重试。'
+    } finally { operation.value = undefined }
+  })
+  await nextTick()
+  if (action !== 'check') (keyField.value ?? checkButton.value)?.focus()
+}
+
+onMounted(load)
+</script>
+
+<template>
+  <section class="news-section" aria-label="Linear 连接">
+    <div class="news-section-head"><h3>只读连接</h3></div>
+    <div class="news-card linear-settings">
+      <template v-if="status?.state === 'connected'">
+        <dl>
+          <dt>工作空间</dt><dd>{{ status.identity.workspace }}</dd>
+          <dt>账号</dt><dd>{{ status.identity.account }}</dd>
+        </dl>
+        <p>{{ status.remembered ? '已在这台电脑上记住连接。' : '本次连接将在退出 WorkPack 时断开。' }}</p>
+        <div class="linear-actions">
+          <button ref="checkButton" type="button" class="button secondary" :disabled="busy" @click="perform('check')">
+            {{ operation === 'check' ? '正在检查…' : '检查连接' }}
+          </button>
+          <button type="button" class="button secondary" :disabled="busy" @click="perform('disconnect')">断开连接</button>
+        </div>
+      </template>
+      <template v-else-if="status?.state === 'idle'">
+        <p>在 Linear 的「Security &amp; Access」中创建个人 API 密钥，只勾选读取权限。</p>
+        <div class="linear-actions">
+          <input ref="keyField" type="password" aria-label="个人 API 密钥" placeholder="个人 API 密钥" autocomplete="off"
+            spellcheck="false" :disabled="busy" @keydown.enter.prevent="perform('connect')">
+          <button type="button" class="button primary" :disabled="busy" @click="perform('connect')">
+            {{ operation === 'connect' ? '正在连接…' : '连接 Linear' }}
+          </button>
+        </div>
+        <label v-if="status.canRemember"><input v-model="remember" type="checkbox" :disabled="busy">在此电脑上记住连接</label>
+        <p v-else>仅在本次使用，退出 WorkPack 后自动断开。</p>
+      </template>
+      <template v-else-if="status?.state === 'unreadable'">
+        <p>无法解密这台电脑上保存的连接。断开后可重新连接，本地资料会保留。</p>
+        <div class="linear-actions">
+          <button type="button" class="button secondary" :disabled="busy" @click="load">重试</button>
+          <button type="button" class="button secondary" :disabled="busy" @click="perform('disconnect')">断开连接</button>
+        </div>
+      </template>
+      <button v-else-if="error" type="button" class="button secondary" @click="load">重试</button>
+      <p v-else role="status">正在读取本机连接…</p>
+      <p v-if="message" role="status">{{ message }}</p>
+      <p v-if="error" role="alert">{{ error }}</p>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.linear-settings { display: grid; gap: var(--spacing-md); padding: 14px 16px; font-size: var(--font-body-sm); }
+.linear-actions, .linear-settings label { display: flex; align-items: center; gap: var(--spacing-sm); }
+.linear-actions input { flex: 1; }
+.linear-settings label { width: fit-content; cursor: pointer; }
+.linear-settings input[type="checkbox"] { margin: 0; }
+.linear-settings dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--spacing-xs) var(--spacing-xl); }
+.linear-settings dl, .linear-settings dd, .linear-settings p { margin: 0; overflow-wrap: anywhere; }
+.linear-settings dd { font-weight: 500; }
+.linear-settings dt, .linear-settings p { color: var(--color-ink-muted); }
+.linear-settings [role="alert"] { color: var(--color-danger); }
+</style>

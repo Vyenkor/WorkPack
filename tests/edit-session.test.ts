@@ -171,6 +171,24 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     expect(service.snapshot().projects[0].events[0].items[0].tasks.some(task => task.name === '并发保存')).toBe(true)
   })
 
+  it('completes preparation when a missing attachment makes the task pending again', async () => {
+    const { itemId, projectFolder } = makeFixture()
+    const source = path.join(root, '材料.docx')
+    fs.writeFileSync(source, '内容')
+    service.importAttachments(itemId, [source])
+    const read = () => service.snapshot().projects[0].events[0].items[0]
+    const { id, name } = read().tasks[0]
+    service.setDocumentTaskDone({ id, done: true })
+    expect(read().tasks[0].done).toBe(true)
+    fs.unlinkSync(path.join(projectFolder, read().attachments[0].path))
+    expect(read().tasks[0].done).toBe(false)
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      await manager.history.importFile(itemId, null, source, { tasks: [{ id, name }] })
+      expect(read().tasks[0].done).toBe(true)
+      expect(read().attachments.some(attachment => attachment.exists)).toBe(true)
+    } finally { manager.close() }
+  })
   it('completes only explicitly selected item tasks with the saved upload', async () => {
     const { itemId, eventId } = makeFixture()
     service.saveDocumentTask({ itemId, name: '核对签字' })
@@ -186,6 +204,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const selected = { id: task.id, name: task.name }
     const readTasks = () => service.snapshot().projects[0].events[0].items.find(item => item.id === itemId)!.tasks
     try {
+      await expect(manager.history.importFile(itemId, null, source, { tasks: [] })).rejects.toThrow('请至少选择')
       await expect(manager.history.importFile(itemId, null, source, { tasks: [{ id: other.id, name: other.name }] })).rejects.toThrow('待办')
       expect(service.listOutputs()).toHaveLength(0)
       expect(readTasks().every(t => !t.done)).toBe(true)

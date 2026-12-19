@@ -2604,7 +2604,8 @@ export class WorkPackService {
     this.checkOutputType(originalName)
     return this.atomic((files, dirs) => {
       const confirmation = input.confirmation
-      if (confirmation?.tasks.length) {
+      if (confirmation) {
+        if (!confirmation.tasks.length) throw new Error('请至少选择一项待办。')
         if (new Set(confirmation.tasks.map(task => task.id)).size !== confirmation.tasks.length) throw new Error('待办不能重复。')
         if (version > 1) {
           const current = this.db.prepare(`SELECT v.id FROM outputs o JOIN output_versions v
@@ -2615,7 +2616,9 @@ export class WorkPackService {
         }
         for (const selected of confirmation.tasks) {
           const task = this.get('document_tasks', selected.id)
-          if (!task || task.item_id !== item.id || task.name !== selected.name || task.done) {
+          // The snapshot presents preparation as incomplete while all on-disk files are missing.
+          if (!task || task.item_id !== item.id || task.name !== selected.name ||
+              (task.done && (task.position !== 0 || this.hasFile(item.id, root)))) {
             throw new Error('所选待办已变化，请重新选择。')
           }
         }
@@ -2661,7 +2664,7 @@ export class WorkPackService {
       }
       if (input.completePrepTask) this.db.prepare('UPDATE document_tasks SET done=1 WHERE item_id=? AND position=0').run(item.id)
       if (confirmation?.tasks.length) {
-        const complete = this.db.prepare('UPDATE document_tasks SET done=1 WHERE id=? AND item_id=? AND name=? AND done=0')
+        const complete = this.db.prepare('UPDATE document_tasks SET done=1 WHERE id=? AND item_id=? AND name=? AND (done=0 OR position=0)')
         for (const task of confirmation.tasks) {
           if (!complete.run(task.id, item.id, task.name).changes) throw new Error('所选待办已变化，请重新选择。')
         }

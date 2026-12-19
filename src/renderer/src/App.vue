@@ -574,6 +574,7 @@ const modalDirty = computed(() => Boolean(modal.value && modalBaseline.value && 
 
 function clone<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T }
 function currentModalData() {
+  if (modal.value === 'outputTasks') return [outputTaskForm.outputId, ...outputTaskForm.selected.slice().sort()]
   if (modal.value === 'outputStages') return [...stageForm.stages].sort()
   if (modal.value === 'project') return clone(projectForm)
   if (modal.value === 'event') return clone(eventForm)
@@ -1044,7 +1045,8 @@ function openOutputTasks(itemId: string, file?: File) {
     itemId, outputId: '', selected: [],
     tasks: item.tasks.filter(task => !task.done).map(({ id, name }) => ({ id, name })),
     outputs: snapshot.value.outputs.filter(output => output.itemId === itemId).map(output => ({
-      id: output.id, name: output.name, currentId: output.versions.find(version => version.version === output.currentVersion)?.id
+      id: output.id, name: `${output.name} · ${output.fileName} · V${output.currentVersion}`,
+      currentId: output.versions.find(version => version.version === output.currentVersion)?.id
     }))
   })
   clearToast()
@@ -1056,8 +1058,9 @@ async function submitOutputTasks() {
   const outputId = outputTaskForm.outputId || null
   const tasks = outputTaskForm.tasks.filter(task => outputTaskForm.selected.includes(task.id)).map(({ id, name }) => ({ id, name }))
   const currentId = outputTaskForm.outputs.find(output => output.id === outputId)?.currentId
+  if (!tasks.length) return
   const number = await run(() => window.workpack.importOutput(outputTaskForm.itemId, outputId, outputTaskFile.value,
-    tasks.length ? { tasks, expectedCurrentVersionId: currentId } : undefined))
+    { tasks, expectedCurrentVersionId: currentId }))
   if (typeof number !== 'number') return
   modal.value = null
   outputTaskFile.value = undefined
@@ -1608,7 +1611,7 @@ onBeforeUnmount(() => {
             <p v-if="outputTaskFile" class="full-width form-help">{{ outputTaskFile.name }}</p>
             <div class="modal-actions full-width">
               <button type="button" class="button secondary" @click="requestCloseModal">取消</button>
-              <button type="submit" class="button primary" :disabled="busy">{{ outputTaskFile ? '上传文件' : '选择文件并上传' }}</button>
+              <button type="submit" class="button primary" :disabled="busy || !outputTaskForm.selected.length">{{ outputTaskFile ? '上传文件' : '选择文件并上传' }}</button>
             </div>
           </fieldset>
         </form>

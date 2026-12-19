@@ -145,7 +145,7 @@ function registerIPC() {
     const { itemId, outputId, source, confirmation } = z.object({
       itemId: stringId, outputId: stringId.nullable(), source: z.string().refine(path.isAbsolute).optional(),
       confirmation: z.object({
-        tasks: z.array(z.object({ id: stringId, name: z.string().max(100) }).strict()).max(100),
+        tasks: z.array(z.object({ id: stringId, name: z.string().min(1).max(100) }).strict()).min(1, '请至少选择一项待办。'),
         expectedCurrentVersionId: stringId.optional()
       }).strict().refine(data => new Set(data.tasks.map(task => task.id)).size === data.tasks.length, '待办不能重复。').optional()
     }).parse(value)

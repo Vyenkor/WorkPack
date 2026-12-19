@@ -10,7 +10,7 @@ const installedExe = process.env.WORKPACK_INSTALLED_EXE
 test.skip(!installedExe, '未设置 WORKPACK_INSTALLED_EXE，跳过安装后的程序检查')
 
 // Windows CI can expose a short alias for the temporary directory.
-const tempFolder = fs.realpathSync(os.tmpdir())
+const tempFolder = fs.realpathSync.native(os.tmpdir())
 let testRoot: string
 const applications = new Set<ElectronApplication>()
 
@@ -174,7 +174,7 @@ test('打包程序在无系统 Git 时保存版本、重启并恢复完整工作
     await choose([backups])
     const backup = await page.evaluate(() => window.workpack.createWorkspaceBackup())
     expect(backup).toBeTruthy()
-    expect(path.dirname(backup!.folder)).toBe(backups)
+    expect(fs.realpathSync.native(path.dirname(backup!.folder))).toBe(backups)
     expect(fs.existsSync(path.join(backup!.folder, 'workpack-backup.json'))).toBe(true)
     await choose([backup!.folder, restores])
     await application.evaluate(({ dialog }) => {
@@ -184,7 +184,7 @@ test('打包程序在无系统 Git 时保存版本、重启并恢复完整工作
     const restored = await page.evaluate(() => window.workpack.snapshot())
     expect(restored.outputs[0]).toMatchObject({ id: outputId, currentVersion: 2 })
     expect(restored.outputs[0].versions.map(v => v.id)).toEqual(versions.map(v => v.id))
-    expect(restored.projects[0].folder.startsWith(restores + path.sep)).toBe(true)
+    expect(fs.realpathSync.native(restored.projects[0].folder).startsWith(restores + path.sep)).toBe(true)
     const locations = await page.evaluate(() => window.workpack.storageLocations())
     expect(fs.readFileSync(path.join(locations.template, restored.templates[0].assets[0].path))).toEqual(templateBytes)
     await exportAndCheck(page, firstId, '恢复第一版.docx', firstBytes)

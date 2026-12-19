@@ -740,7 +740,7 @@ test('日历按选中日期新建事项，保留手填经办人和未排期状�
   await modal.getByRole('button', { name: '创建', exact: true }).click()
   await expect(drawer.getByRole('heading', { name: '待定交付' })).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(agenda.getByRole('button', { name: /待定交付/ })).toBeFocused()
+  await expect(agenda.getByRole('button', { name: /待定交付 未排期/ })).toBeFocused()
   const saved = await page.evaluate(async () => (await window.workpack.snapshot()).projects.flatMap(p => p.events))
   expect(saved).toHaveLength(2)
   expect(saved.find(e => e.projectId === second)).toMatchObject({ name: '待定交付', date: '', owner: '李工', urgency: 'inherit' })

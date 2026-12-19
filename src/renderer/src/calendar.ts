@@ -7,6 +7,7 @@ export interface CalendarView {
   onlyPending: boolean
   undated: boolean
   query: string
+  selectedForScheduling?: string
 }
 
 export function initialCalendarView(): CalendarView {

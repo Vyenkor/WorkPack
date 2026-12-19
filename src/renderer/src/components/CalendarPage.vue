@@ -11,6 +11,7 @@ const emit = defineEmits<{
   project: [project: Project]
   event: [project: Project, event: BusinessEvent]
   locate: [project: Project, event: BusinessEvent, itemId: string]
+  schedule: [project: Project, event: BusinessEvent, day: string]
   createEvent: [date: string, projectId: string]
   createProject: []
 }>()
@@ -68,7 +69,7 @@ function clearSearch() {
 }
 function chooseDay(day: string, focus = false) {
   if (!day) return
-  update({ day, undated: false })
+  update({ day, undated: false, selectedForScheduling: day })
   if (focus) void nextTick(() => grid.value?.querySelector<HTMLButtonElement>('[tabindex="0"]')?.focus())
 }
 function chooseMonth(value: string) {
@@ -160,7 +161,7 @@ function shortDate(day: string) {
         </h1>
         <button type="button" class="icon-button" :aria-label="weekly ? '上一周' : '上个月'" :disabled="!previousPeriod" @click="chooseDay(previousPeriod)"><UiIcon name="back" /></button>
         <button type="button" class="icon-button" :aria-label="weekly ? '下一周' : '下个月'" :disabled="!nextPeriod" @click="chooseDay(nextPeriod)"><UiIcon name="forward" /></button>
-        <button type="button" class="button secondary calendar-today" @click="update({ day: '', undated: false })">今天</button>
+        <button type="button" class="button secondary calendar-today" @click="update({ day: '', undated: false, selectedForScheduling: today })">今天</button>
         <div class="segmented calendar-mode" v-slide-indicator role="group" aria-label="日历视图">
           <button type="button" aria-label="月视图" :aria-pressed="!weekly" :class="{ active: !weekly }" @click="update({ mode: 'month' })">月</button>
           <button type="button" aria-label="周视图" :aria-pressed="weekly" :class="{ active: weekly }" @click="update({ mode: 'week' })">周</button>
@@ -261,6 +262,10 @@ function shortDate(day: string) {
                 <span v-if="!entry.complete && priority(entry)" class="calendar-priority">{{ priority(entry) }}</span>
               </span>
               <small v-for="detail in calendarSearchDetails(entry, view.query)" :key="detail" class="calendar-match-detail">{{ detail }}</small>
+            </button>
+            <button v-if="view.undated && entry.event" type="button" class="button secondary small calendar-schedule"
+              :aria-label="`安排日期：${entry.name}`" @click="emit('schedule', entry.project, entry.event, view.selectedForScheduling === selected ? selected : '')">
+              <UiIcon name="event" />安排日期
             </button>
             <template v-for="row in fileRows.get(entry.id) ?? []" :key="row.item.id">
               <p v-if="row.section" class="calendar-file-section">{{ row.section === 'matched' ? '匹配文件项' : '其他文件项' }}</p>

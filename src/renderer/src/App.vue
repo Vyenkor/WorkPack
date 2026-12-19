@@ -605,6 +605,7 @@ function requestCloseModal() {
   if (modalDirty.value && !confirmDiscardUnsaved()) return
   clearToast()
   if (modal.value === 'outputTasks') outputTaskFile.value = undefined
+  if (modal.value === 'event') calendarScheduling = false
   modal.value = null
 }
 function focusableElements(root: HTMLElement | null) {
@@ -886,6 +887,7 @@ async function saveProject() {
 
 const creatingFromCalendar = computed(() => view.value === 'calendar' && modal.value === 'event' && !eventForm.id)
 let eventOwnerEdited = false
+let calendarScheduling = false
 function resetEventForm(project: Project | undefined, event?: BusinessEvent, date = localDateInput()) {
   eventOwnerEdited = false
   Object.assign(eventForm, event ? {
@@ -896,13 +898,22 @@ function resetEventForm(project: Project | undefined, event?: BusinessEvent, dat
   })
 }
 function openEventModal(project = activeProject.value, event?: BusinessEvent) {
+  calendarScheduling = false
   if (!project) return
   clearToast()
   resetEventForm(project, event)
   modal.value = 'event'
   markModalClean()
 }
+function scheduleCalendarEvent(project: Project, event: BusinessEvent, day: string) {
+  if (event.date || event.deadline) return
+  openEventModal(project, event)
+  calendarScheduling = true
+  eventForm.date = day || ''
+  markModalClean()
+}
 function newCalendarEvent(date: string, projectId: string) {
+  calendarScheduling = false
   const projects = snapshot.value.projects
   const project = projects.length === 1 ? projects[0] : projects.find(item => item.id === projectId)
   clearToast()
@@ -917,7 +928,12 @@ function chooseEventProject(id: string) {
 async function saveEvent() {
   if (!eventForm.projectId) { showToast('请选择所属项目', 'error'); return }
   if (!eventForm.name.trim()) { showToast('请填写事项名称', 'error'); return }
-  const fromCalendar = creatingFromCalendar.value
+  if (calendarScheduling && !eventForm.date && !eventForm.deadline) {
+    if (!modalDirty.value) { requestCloseModal(); return }
+    showToast('请填写事项日期或资料截止日期', 'error')
+    return
+  }
+  const fromCalendar = creatingFromCalendar.value || calendarScheduling
   const saved = eventForm.id
     ? await run(() => window.workpack.updateEvent({
         urgency: eventForm.urgency, deadline: eventForm.deadline, id: eventForm.id, projectId: eventForm.projectId, name: eventForm.name, date: eventForm.date, owner: eventForm.owner,
@@ -925,6 +941,7 @@ async function saveEvent() {
       }), '已保存')
     : await run(() => window.workpack.createLibraryEvent({ urgency: eventForm.urgency, deadline: eventForm.deadline, projectId: eventForm.projectId, templateIds: [...eventForm.templateIds], name: eventForm.name, date: eventForm.date, owner: eventForm.owner }), '已保存')
   if (!saved) return
+  calendarScheduling = false
   modal.value = null
   const project = snapshot.value.projects.find(item => item.id === eventForm.projectId)
   const event = project?.events.find(item => item.id === (typeof saved === 'string' ? saved : eventForm.id))
@@ -934,9 +951,13 @@ async function saveEvent() {
       const query = calendarView.value.query
       const matching = !query.trim() || filterCalendarIndex(indexCalendar([project], today.value, '', false), query)
         .days.get(day || '')?.some(entry => entry.event?.id === event.id)
+      const visibleWhenPending = indexCalendar([project], today.value, '', true)
+        .days.get(day || '')?.some(entry => entry.event?.id === event.id)
       calendarView.value = {
         ...calendarView.value,
+        selectedForScheduling: '',
         query: matching ? query : '',
+        onlyPending: calendarView.value.onlyPending && Boolean(visibleWhenPending),
         projectId: calendarView.value.projectId ? project.id : '',
         day: day || calendarView.value.day,
         undated: !day
@@ -1563,7 +1584,7 @@ onBeforeUnmount(() => {
           </section>
 
           <CalendarPage v-else-if="view === 'calendar'" key="calendar" v-model="calendarView" :projects="snapshot.projects"
-            :today="today" :busy="busy" :toggle-task="toggleTask" @project="openProject" @event="openEvent" @locate="locateCalendarItem" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
+            :today="today" :busy="busy" :toggle-task="toggleTask" @project="openProject" @event="openEvent" @locate="locateCalendarItem" @schedule="scheduleCalendarEvent" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
           <DraftInbox v-else-if="view === 'drafts'" :key="`drafts:${storageLocations.workspace}`" :projects="snapshot.projects" :sessions="snapshot.editSessions" :busy="busy" @locate="locateDraft" @action="draftInboxAction" />
           <RemovedRecords v-else-if="view === 'removed'" :key="`removed:${storageLocations.workspace}`" :entries="snapshot.removed ?? []" :busy="busy" @restore="restoreRecord" />
           <section v-else-if="view === 'templates'" key="templates" class="page-section library-page">

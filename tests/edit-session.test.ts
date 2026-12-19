@@ -132,6 +132,14 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     for (const folder of [projectFolder, service.templateRoot, dataDir]) {
       await expect(createWorkspaceBackup(service, git, folder)).rejects.toThrow('之外')
     }
+    const alias = path.join(root, '项目别名')
+    fs.symlinkSync(projectFolder, alias, 'junction')
+    const nested = path.join(projectFolder, '资料')
+    fs.mkdirSync(nested)
+    const folders = vi.spyOn(service, 'projectFolders').mockReturnValueOnce([alias])
+    try { await expect(createWorkspaceBackup(service, git, nested)).rejects.toThrow('之外') }
+    finally { folders.mockRestore() }
+    await expect(createWorkspaceBackup(service, git, path.join(alias, '资料'))).rejects.toThrow('之外')
     const destination = path.join(root, '备份')
     fs.mkdirSync(destination)
     fs.writeFileSync(path.join(destination, '不要覆盖'), 'keep')

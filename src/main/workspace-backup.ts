@@ -142,7 +142,11 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
   const destination = await files.realpath(parent)
   if (!(await files.stat(destination)).isDirectory()) throw new Error('请选择一个可写入的文件夹。')
   const forbidden = [service.dataDirectory, service.templateRoot, ...service.projectFolders()]
-  if (forbidden.some(folder => isSameOrInside(destination, folder))) throw new Error('请在工作空间、模板和项目文件夹之外选择备份位置。')
+  // The Windows temp folder can be an 8.3 alias. Use the same native real path for both sides.
+  for (const folder of forbidden) {
+    const resolved = await files.realpath(folder).catch(() => path.resolve(folder))
+    if (isSameOrInside(destination, resolved)) throw new Error('请在工作空间、模板和项目文件夹之外选择备份位置。')
+  }
   const starting = revision(service)
   const projects = service.db.prepare<[], ProjectRow>(`
     SELECT p.id, p.name, p.folder, h.project_id AS repository, h.head FROM projects p

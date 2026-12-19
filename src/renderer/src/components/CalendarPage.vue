@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project } from '../../../shared/model'
-import { calendarKinds, calendarLabel, calendarWeek, calendarWeeks, indexCalendar, offsetDay, offsetMonth, weekdays,
+import { calendarKinds, calendarLabel, calendarSearchDetails, calendarWeek, calendarWeeks, filterCalendarIndex, indexCalendar, offsetDay, offsetMonth, weekdays,
   type CalendarEntry, type CalendarView } from '../calendar'
 import { vFadeOnChange, vSlideIndicator } from '../motion'
 import UiIcon from './UiIcon.vue'
@@ -28,7 +28,10 @@ const previousPeriod = computed(() => shiftPeriod(selected.value, -1))
 const nextPeriod = computed(() => shiftPeriod(selected.value, 1))
 const projectId = computed(() => view.value.projectId)
 const onlyPending = computed(() => view.value.onlyPending)
-const index = computed(() => indexCalendar(props.projects, props.today, projectId.value, onlyPending.value))
+const baseIndex = computed(() => indexCalendar(props.projects, props.today, projectId.value, onlyPending.value))
+const searching = computed(() => Boolean(view.value.query.trim()))
+const index = computed(() => filterCalendarIndex(baseIndex.value, view.value.query))
+const matchCount = computed(() => index.value.dates.length + (index.value.days.get('')?.length ?? 0))
 const onDay = (date: string) => index.value.days.get(date) ?? []
 const agendaTitle = computed(() => view.value.undated ? '未排期事项' : calendarLabel(selected.value))
 const entries = computed(() => onDay(view.value.undated ? '' : selected.value))
@@ -42,6 +45,10 @@ watch(() => props.projects, projects => {
 }, { immediate: true })
 watch(agendaKey, () => { if (agenda.value) agenda.value.scrollTop = 0 }, { flush: 'post' })
 
+function clearSearch() {
+  update({ query: '' })
+  void nextTick(() => document.querySelector<HTMLInputElement>('.calendar-search input')?.focus())
+}
 function chooseDay(day: string, focus = false) {
   if (!day) return
   update({ day, undated: false })
@@ -115,6 +122,17 @@ function shortDate(day: string) {
         <button v-else type="button" class="button primary" @click="emit('createProject')"><UiIcon name="plus" />新建项目</button>
       </div>
     </div>
+    <div class="calendar-search-bar">
+      <label class="filter-search calendar-search">
+        <UiIcon name="search" />
+        <input type="search" aria-label="搜索日历" placeholder="搜索事项、资料、待办或经办人"
+          :value="view.query" @input="update({ query: ($event.target as HTMLInputElement).value })">
+      </label>
+      <button v-if="view.query" type="button" class="link calendar-search-clear" @click="clearSearch">清除搜索</button>
+      <span v-if="searching" class="calendar-search-count" role="status">
+        {{ matchCount ? `匹配 ${index.dates.length} 个日期 · 未排期 ${onDay('').length} 项` : '没有匹配的安排' }}
+      </span>
+    </div>
     <div class="calendar-body">
       <div class="calendar-month-panel">
         <div v-if="weekly" ref="grid" class="calendar-week-list" role="group" aria-label="本周安排" v-fade-on-change="week[0]">
@@ -185,14 +203,15 @@ function shortDate(day: string) {
               <span v-else-if="entry.complete" class="done">已完成</span>
               <span v-if="!entry.complete && priority(entry)" class="calendar-priority">{{ priority(entry) }}</span>
             </span>
+            <small v-for="detail in calendarSearchDetails(entry, view.query)" :key="detail" class="calendar-match-detail">{{ detail }}</small>
             <span v-for="file in entry.files" :key="file.id" class="calendar-task">
               <UiIcon name="file" /><span>{{ file.name }}<small>{{ file.gaps.join('、') }}</small></span>
             </span>
             <small v-if="entry.event && !entry.event.items.length">尚未添加文件项</small>
           </button>
-          <p v-if="!entries.length" class="calendar-empty">{{ view.undated ? '暂无未排期事项' : '当天暂无安排' }}</p>
+          <p v-if="!entries.length" class="calendar-empty">{{ searching ? '当前范围没有匹配的安排' : view.undated ? '暂无未排期事项' : '当天暂无安排' }}</p>
         </div>
-        <div v-if="!view.undated && (previous || next)" class="calendar-adjacent">
+        <div v-if="(!view.undated || searching) && (previous || next)" class="calendar-adjacent">
           <button v-if="previous" type="button" class="link" aria-label="上一日程" :title="dayTitle(previous)" @click="chooseDay(previous, previous === index.dates[0])"><UiIcon name="back" />{{ shortDate(previous) }}</button>
           <button v-if="next" type="button" class="link" aria-label="下一日程" :title="dayTitle(next)" @click="chooseDay(next, next === index.dates.at(-1))">{{ shortDate(next) }}<UiIcon name="forward" /></button>
         </div>

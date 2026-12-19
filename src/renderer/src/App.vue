@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import ActionMenu from './components/ActionMenu.vue'
 import CalendarPage from './components/CalendarPage.vue'
-import { initialCalendarView, type CalendarView } from './calendar'
+import { filterCalendarIndex, indexCalendar, initialCalendarView, type CalendarView } from './calendar'
 import RetainedCopies from './components/RetainedCopies.vue'
 import ItemChecklist from './components/ItemChecklist.vue'
 import DoneCheck from './components/DoneCheck.vue'
@@ -878,8 +878,12 @@ async function saveEvent() {
   if (project && event) {
     if (fromCalendar) {
       const day = event.date || event.deadline
+      const query = calendarView.value.query
+      const matching = !query.trim() || filterCalendarIndex(indexCalendar([project], today.value, '', false), query)
+        .days.get(day || '')?.some(entry => entry.event?.id === event.id)
       calendarView.value = {
         ...calendarView.value,
+        query: matching ? query : '',
         projectId: calendarView.value.projectId ? project.id : '',
         day: day || calendarView.value.day,
         undated: !day

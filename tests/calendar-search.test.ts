@@ -1,0 +1,37 @@
+import { describe, expect, it } from 'vitest'
+import type { BusinessEvent, Project } from '../src/shared/model'
+import { calendarSearchDetails, filterCalendarIndex, indexCalendar } from '../src/renderer/src/calendar'
+
+const event: BusinessEvent = {
+  id: 'e', projectId: 'p', templateId: '', templateIds: [], name: '验收', date: '2027-01-01',
+  deadline: '2027-01-03', owner: '王工',
+  items: [{ id: 'i', eventId: 'e', name: '签收单', note: '', templateId: null,
+    tasks: [{ id: 't', itemId: 'i', name: '客户签字', done: true, position: 1 }],
+    attachments: [{ id: 'a', itemId: 'i', name: 'Report.PDF', path: '', exists: true, createdAt: '' }] }]
+}
+const project: Project = { id: 'p', name: '陶瓷设备', customer: '实训中心', owner: '李工', contact: '',
+  note: '', folder: '', folderExists: true, events: [event, { ...event, id: 'u', date: '', deadline: '', name: '未排期事项', items: [] }] }
+
+describe('日历搜索', () => {
+  it('按事项、项目、经办人、文件、待办和附件匹配并保留对应日期', () => {
+    const index = indexCalendar([project], '2026-12-20', '', false)
+    for (const query of ['验收', '王工', '签收单', '客户签字', 'ＲＥＰＯＲＴ.pdf', '陶瓷设备 验收']) {
+      const result = filterCalendarIndex(index, query)
+      expect(result.dates).toEqual(['2027-01-01', '2027-01-03'])
+      expect(result.days.get('2027-01-01')?.map(row => row.id)).toEqual(['e'])
+    }
+    expect(calendarSearchDetails(index.days.get('2027-01-01')![0], '客户签字')).toEqual(['待办 · 客户签字'])
+    expect(calendarSearchDetails(index.days.get('2027-01-01')![0], '实训中心 李工')).toEqual(['客户 · 实训中心', '项目负责人 · 李工'])
+    const repeated = { ...event, items: [...event.items, { ...event.items[0], id: 'another' }] }
+    const duplicate = indexCalendar([{ ...project, events: [repeated] }], '2026-12-20', '', false)
+    expect(calendarSearchDetails(duplicate.days.get('2027-01-01')![0], '客户签字')).toEqual(['待办 · 客户签字'])
+    expect(filterCalendarIndex(index, '未排期').days.get('')?.map(row => row.id)).toEqual(['u'])
+  })
+  it('组合项目和未完成筛选，空查询恢复索引，零结果没有日期', () => {
+    const index = indexCalendar([project], '2026-12-20', 'p', true)
+    expect(filterCalendarIndex(index, '  ')).toBe(index)
+    expect(filterCalendarIndex(index, '客户签字').dates).toEqual([])
+    expect(filterCalendarIndex(index, '不存在').days.size).toBe(0)
+    expect(filterCalendarIndex(indexCalendar([project], '2026-12-20', 'other', false), '验收').days.size).toBe(0)
+  })
+})

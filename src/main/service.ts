@@ -130,8 +130,20 @@ function sameEntry(a: string, b: string) {
     return left.dev === right.dev && left.ino === right.ino
   } catch { return false }
 }
-/** Rows keep their table order within each group. */
-function groupBy(rows: Row[], key: string) {
+/** Keep the active output cursor open while reading one page of its history. */
+function* outputPages(rows: Iterable<Row>) {
+  let page: Row[] = []
+  for (const row of rows) {
+    page.push(row)
+    if (page.length === 128) {
+      yield page
+      page = []
+    }
+  }
+  if (page.length) yield page
+}
+/** Rows keep their query order within each group. */
+function groupBy(rows: Iterable<Row>, key: string) {
   const groups = new Map<string, Row[]>()
   for (const row of rows) {
     const list = groups.get(row[key])
@@ -1965,34 +1977,33 @@ export class WorkPackService {
     }
   }
   private outputsWithFinals(eventId?: string, outputId?: string) {
-    return this.db.prepare(`SELECT o.*,
+    return this.db.prepare<string[], Row>(`SELECT o.*,
       (SELECT version_id FROM output_final_changes WHERE output_id=o.id ORDER BY sequence DESC LIMIT 1) AS final_version_id
       FROM active_outputs o ${outputId ? 'WHERE o.id=?' : eventId ? 'WHERE o.event_id=?' : ''} ORDER BY o.rowid`)
-      .all(...(outputId ? [outputId] : eventId ? [eventId] : [])) as Row[]
+      .iterate(...(outputId ? [outputId] : eventId ? [eventId] : []))
   }
   listOutputs(eventId?: string): ProjectOutput[] {
     return this.loadOutputs(eventId)
   }
   // Keep file checks and project lookups within the requested output or event.
   private loadOutputs(eventId?: string, outputId?: string): ProjectOutput[] {
-    const outputs = this.outputsWithFinals(eventId, outputId)
-    if (!outputs.length) return []
-    const versionRows = this.db.prepare(`SELECT v.*, s.revision AS stage_revision, s.stages,
+    // The outer cursor already applies visibility. Only read versions of those IDs.
+    const readVersions = this.db.prepare<[string], Row>(`SELECT v.*, s.revision AS stage_revision, s.stages,
         (SELECT source_number FROM output_restore_sources WHERE version_id=v.id) AS restored_from
-      FROM active_output_versions v ${eventId ? 'JOIN outputs o ON o.id=v.output_id' : ''}
+      FROM output_versions v
       LEFT JOIN output_stage_changes s ON s.revision=(
         SELECT revision FROM output_stage_changes WHERE version_id=v.id AND sha256=v.sha256 ORDER BY revision DESC LIMIT 1
-      ) ${outputId ? 'WHERE v.output_id=?' : eventId ? 'WHERE o.event_id=?' : ''} ORDER BY v.version, v.rowid`)
-      .all(...(outputId ? [outputId] : eventId ? [eventId] : [])) as Row[]
-    const projectIds = new Set(outputs.map(output => output.project_id))
-    const projectFolders = new Map<string, string>()
-    const projectById = eventId || outputId ? this.db.prepare('SELECT * FROM projects WHERE id=?') : null
-    const projects = projectById
-      ? [...projectIds].map(id => projectById.get(id) as Row | undefined).filter((row): row is Row => Boolean(row))
-      : this.all('projects')
-    for (const project of projects) {
-      if (!projectIds.has(project.id)) continue
-      try { projectFolders.set(project.id, this.root(project)) } catch { /* Offline project folder. */ }
+      ) WHERE v.output_id IN (SELECT value FROM json_each(?)) ORDER BY v.output_id, v.version`)
+    const projectFolders = new Map<string, string | undefined>()
+    const projectById = this.db.prepare<[string], Row>('SELECT id, folder FROM projects WHERE id=?')
+    const projectFolder = (id: string) => {
+      if (!projectFolders.has(id)) {
+        const project = projectById.get(id)
+        let folder: string | undefined
+        try { if (project) folder = this.root(project) } catch { /* Offline project folder. */ }
+        projectFolders.set(id, folder)
+      }
+      return projectFolders.get(id)
     }
     const repositories = new Map<string, boolean>()
     const fileStates = new Map<string, { exists: boolean; sha256?: string }>()
@@ -2011,14 +2022,13 @@ export class WorkPackService {
       fileStates.set(location, state)
       return state
     }
-    const versionsByOutput = groupBy(versionRows, 'output_id')
-    return outputs.map(row => {
-      const folder = projectFolders.get(row.project_id)
+    const toOutput = (row: Row, versionsForOutput: Row[]): ProjectOutput => {
+      const folder = projectFolder(row.project_id)
       const currentVersion = Number(row.current_version) || 1
       const { exists, sha256: actualOutputSha } = fileState(folder, row.path)
       const expectedOutputSha = String(row.sha256 || '').trim()
       const contentMismatch = Boolean(actualOutputSha && expectedOutputSha && actualOutputSha !== expectedOutputSha)
-      const versions: OutputVersion[] = (versionsByOutput.get(row.id) ?? []).map(ver => {
+      const versions: OutputVersion[] = versionsForOutput.map(ver => {
         const status = this.mapVersionStatus(ver.source)
         const versionNum = Number(ver.version) || 1
         const storedInGit = Boolean(ver.git_commit && versionNum < currentVersion)
@@ -2070,7 +2080,14 @@ export class WorkPackService {
         createdAt: row.created_at,
         updatedAt: row.updated_at
       }
-    })
+    }
+    const outputs: ProjectOutput[] = []
+    for (const page of outputPages(this.outputsWithFinals(eventId, outputId))) {
+      const versionRows = readVersions.iterate(JSON.stringify(page.map(row => row.id)))
+      const versions = groupBy(versionRows, 'output_id')
+      for (const row of page) outputs.push(toOutput(row, versions.get(row.id) ?? []))
+    }
+    return outputs
   }
   itemHasPendingOutputHistory(itemId: string): boolean {
     const outputs = this.db.prepare('SELECT id, current_version FROM active_outputs WHERE item_id=?').all(itemId) as Array<{ id: string; current_version: number }>
@@ -2301,7 +2318,7 @@ export class WorkPackService {
       let mismatched = 0
       const protectedFinals = new Set<string>()
       this.db.transaction(() => {
-        const liveOutputs = this.outputsWithFinals()
+        const liveOutputs = Array.from(this.outputsWithFinals())
         const finals = new Set(liveOutputs.map(output => output.final_version_id).filter(Boolean))
         const attachments = this.all('active_attachments')
         const liveAttachments = new Map(attachments.map(att => [att.id, att]))

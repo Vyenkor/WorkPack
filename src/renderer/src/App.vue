@@ -59,7 +59,8 @@ import {
 
 type MainView = 'home' | 'projects' | 'pending' | 'templates' | 'project'
 type SettingsTab = 'storage' | 'editors' | 'interface'
-type PageLocation = { view: MainView; projectId: string | null }
+type PendingShortcut = { label: string; filter: PendingFilterQuery }
+type PageLocation = { view: MainView; projectId: string | null; pendingShortcut?: PendingShortcut | null }
 type ModalName = 'retainedCopies' | 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | 'license' | 'settings' | null
 
 const emptySnapshot = (): Snapshot => ({ projects: [], templates: [], categories: [], pendingView: { filter: defaultPendingFilter(), groupBy: 'project' }, editSessions: [], outputs: [] })
@@ -291,11 +292,11 @@ const sortedEvents = computed(() => {
 const projectFilter = reactive({ keyword: '', status: 'all' as CompletionFilter })
 const pendingFilter = reactive<PendingFilterQuery>(defaultPendingFilter())
 // A workbench shortcut has its own filters so it never overwrites the saved view.
-const shortcut = ref<{ label: string; filter: PendingFilterQuery } | null>(null)
+const shortcut = ref<PendingShortcut | null>(null)
 const visibleFilter = computed(() => shortcut.value?.filter ?? pendingFilter)
 function openPendingGroup(label: string) {
-  shortcut.value = { label, filter: defaultPendingFilter() }
   go('pending')
+  shortcut.value = { label, filter: defaultPendingFilter() }
 }
 watch(view, next => { if (next !== 'pending') shortcut.value = null })
 // Remember how the page was entered. A later click in the list must not replay the clock.
@@ -368,17 +369,40 @@ const templateEditEvents = computed(() => snapshot.value.projects.find(project =
 const activeProject = computed(() => snapshot.value.projects.find(project => project.id === activeProjectId.value) ?? null)
 const activeEvent = computed(() => activeProject.value?.events.find(event => event.id === activeEventId.value) ?? null)
 
+function restorePendingShortcut(saved: PendingShortcut | null | undefined): PendingShortcut | null {
+  if (!saved) return null
+  const filter = { ...saved.filter }
+  if (filter.projectId && !snapshot.value.projects.some(project => project.id === filter.projectId)) filter.projectId = ''
+  if (filter.eventId && !outputEventOptions(snapshot.value.projects, filter).some(event => event.id === filter.eventId)) filter.eventId = ''
+  return { label: saved.label, filter }
+}
+function copyPendingShortcut(value: PendingShortcut | null): PendingShortcut | null {
+  return value ? { label: value.label, filter: { ...value.filter } } : null
+}
 const pageLocations = ref<PageLocation[]>([{ view: 'home', projectId: null }])
 const pageLocationIndex = ref(0)
 let restoringPage = false
 watch([view, activeProjectId], () => {
   if (restoringPage || loading.value || (view.value === 'project' && !activeProject.value)) return
-  const location: PageLocation = { view: view.value, projectId: view.value === 'project' ? activeProjectId.value : null }
+  const location: PageLocation = {
+    view: view.value,
+    projectId: view.value === 'project' ? activeProjectId.value : null,
+    ...(view.value === 'pending' ? { pendingShortcut: copyPendingShortcut(shortcut.value) } : {})
+  }
   const current = pageLocations.value[pageLocationIndex.value]
   if (current.view === location.view && current.projectId === location.projectId) return
   pageLocations.value = [...pageLocations.value.slice(0, pageLocationIndex.value + 1), location]
   pageLocationIndex.value = pageLocations.value.length - 1
 }, { flush: 'post' })
+// Keep edits and an explicit exit in the current history entry.
+watch(shortcut, value => {
+  if (restoringPage || view.value !== 'pending') return
+  const current = pageLocations.value[pageLocationIndex.value]
+  if (current.view === 'pending') current.pendingShortcut = copyPendingShortcut(value)
+}, { deep: true, flush: 'sync' })
+watch(() => snapshot.value.projects, () => {
+  if (shortcut.value) shortcut.value = restorePendingShortcut(shortcut.value)
+})
 const pageEntering = ref(false)
 let pageFade: Animation | undefined
 let pageEnteringTimer: ReturnType<typeof setTimeout> | undefined
@@ -425,6 +449,7 @@ async function travelPage(direction: -1 | 1) {
     restoringPage = true
     pageLocationIndex.value = index
     const location = pageLocations.value[index]
+    shortcut.value = location.view === 'pending' ? restorePendingShortcut(location.pendingShortcut) : null
     view.value = location.view
     activeProjectId.value = location.projectId
   })
@@ -682,6 +707,7 @@ async function run<T>(action: () => Promise<T>, success?: string, options: { rea
   })
 }
 function go(next: MainView) {
+  if (next === 'pending') shortcut.value = null
   clearToast()
   workspaceMenu.value = false
   closeDrawer()

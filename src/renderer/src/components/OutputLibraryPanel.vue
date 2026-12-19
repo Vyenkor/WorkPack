@@ -38,13 +38,16 @@ const visibleRows = computed(() => filterOutputLibrary(props.rows, filters.value
 const groups = computed(() => groupOutputLibrary(visibleRows.value, groupBy.value))
 const selectedIds = ref(new Set<string>())
 const expandedId = ref('')
-watch(visibleRows, rows => {
-  if (!rows.some(row => row.id === expandedId.value)) expandedId.value = ''
+const matchingVersions = computed(() => {
+  const query = filters.value.keyword?.trim().toLowerCase()
+  const row = visibleRows.value.find(item => item.id === expandedId.value)
+  return new Set(query ? row?.files?.filter(file => file.name.toLowerCase().includes(query)).map(file => file.version) : [])
 })
 const selectedRows = computed(() => visibleRows.value.filter(row => selectedIds.value.has(row.id)))
 const allSelected = computed(() => visibleRows.value.length > 0 && selectedRows.value.length === visibleRows.value.length)
 watch(visibleRows, rows => {
   const visible = new Set(rows.map(row => row.id))
+  if (!visible.has(expandedId.value)) expandedId.value = ''
   selectedIds.value = new Set([...selectedIds.value].filter(id => visible.has(id)))
 })
 function selectRow(id: string, checked: boolean) {
@@ -230,26 +233,26 @@ function clearFilters() {
             <section :aria-label="`${row.name} 的版本历史`" class="output-history">
               <h3>版本历史</h3>
               <ol>
-                <li v-for="version in row.history" :key="version.id" :class="{ 'history-match': row.matchedFile?.version === version.version }">
+                <li v-for="version in row.history" :key="version.id" :class="{ 'history-match': matchingVersions.has(version.version) }">
                   <div class="history-info">
                     <div class="history-heading">
                       <strong>V{{ version.version }}</strong>
                       <span v-if="version.label && version.label !== `Version ${version.version}`">{{ version.label }}</span>
                       <span v-if="version.current" class="tag green">当前版</span>
                       <span v-if="version.final" class="tag">最终版</span>
-                      <span v-if="row.matchedFile?.version === version.version" class="tag">搜索匹配</span>
+                      <span v-if="matchingVersions.has(version.version)" class="tag">搜索匹配</span>
                     </div>
                     <div class="history-name">{{ version.name }}</div>
                     <div class="history-meta">
                       <time :datetime="version.createdAt">{{ formatOutputUpdatedAt(version.createdAt) }}</time>
-                      <span>{{ version.stages ? outputStageText(version.stages) : '版本待核对' }}</span>
-                      <span v-if="!version.available">文件暂不可用</span>
+                      <span v-if="version.stages">{{ outputStageText(version.stages) }}</span>
+                      <span v-if="version.warning" class="history-warning">{{ version.warning }}</span>
                     </div>
                   </div>
                   <div class="inline-actions">
-                    <button type="button" class="button secondary small" :disabled="busy || !version.available"
+                    <button type="button" class="button secondary small" :disabled="busy || !version.canOpen"
                       :aria-label="`只读打开 V${version.version} ${version.name}`" @click="emit('openVersion', version.id)">只读打开</button>
-                    <button type="button" class="button secondary small" :disabled="busy || !version.available"
+                    <button type="button" class="button secondary small" :disabled="busy || !version.canExport"
                       :aria-label="`导出 V${version.version} ${version.name}`" @click="emit('exportCurrent', version.id)">导出</button>
                   </div>
                 </li>

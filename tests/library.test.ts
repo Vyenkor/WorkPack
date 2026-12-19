@@ -21,9 +21,15 @@ describe('file library and event checklists', () => {
       versions: [version(1, { stages: ['signed'] }), version(2, { status: 'missing' }), version(3), version(4, { status: 'deleted' })] } as ProjectOutput
     const history = outputHistoryEntries(output)
     expect(history.map(v => v.version)).toEqual([3, 2, 1])
-    expect(history[0]).toMatchObject({ current: true, final: false, available: true, stages: [] })
-    expect(history[1]).toMatchObject({ available: false, stages: undefined })
+    expect(history[0]).toMatchObject({ current: true, final: false, canOpen: true, canExport: true, stages: [] })
+    expect(history[1]).toMatchObject({ canOpen: false, canExport: false, warning: '缺少原件', stages: undefined })
     expect(history[2]).toMatchObject({ name: 'original-1.docx', final: true, stages: ['signed'] })
+    const current = (overrides: Partial<OutputVersion>) => outputHistoryEntries({
+      ...output, versions: [version(3, { archived: true, ...overrides })]
+    })[0]
+    expect(current({ exists: false })).toMatchObject({ canOpen: false, canExport: true, warning: '文件失效' })
+    expect(current({ contentMismatch: true })).toMatchObject({ canOpen: false, canExport: true, warning: '本地内容不一致' })
+    expect(current({ archiveMissing: true })).toMatchObject({ canOpen: true, canExport: false, warning: '版本库不可用' })
   })
   it('counts distinct files per pending group and drops stale actions after undo or deletion', () => {
     expect(summarizePending([{ gaps: ['待审核', '待审核', '待签字'] }, { gaps: ['待签字'] }, { gaps: [] }]))

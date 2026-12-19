@@ -29,7 +29,9 @@ export interface OutputHistoryEntry {
   stages?: readonly OutputStage[]
   current: boolean
   final: boolean
-  available: boolean
+  canOpen: boolean
+  canExport: boolean
+  warning: string
 }
 
 export function outputHistoryEntries(output: ProjectOutput): OutputHistoryEntry[] {
@@ -40,7 +42,16 @@ export function outputHistoryEntries(output: ProjectOutput): OutputHistoryEntry[
       stages: version.status === 'confirmed' ? version.stages ?? [] : undefined,
       current: version.version === output.currentVersion,
       final: version.id === output.finalVersionId,
-      available: canExportSavedVersion(version)
+      // Opening the current version reads the live file. Export can still use the saved Git bytes.
+      canOpen: version.status === 'confirmed' && version.exists && !version.contentMismatch && isSupportedDocumentName(version.fileName),
+      canExport: canExportSavedVersion(version),
+      warning: version.status === 'missing' ? '缺少原件'
+        : version.status === 'unverified' ? '版本待核对'
+        : version.archiveMissing ? '版本库不可用'
+        : version.contentMismatch ? '本地内容不一致'
+        : !version.exists ? '文件失效'
+        : !isSupportedDocumentName(version.fileName) ? '暂不支持该格式'
+        : ''
     }))
     .sort((a, b) => b.version - a.version)
 }

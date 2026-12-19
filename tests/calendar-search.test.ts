@@ -56,3 +56,28 @@ it('匹配文件优先并保留原序号，元数据命中时保持完整原序'
   expect(filterCalendarIndex(indexCalendar([{ ...project, events: [expanded] }], '2026-12-20', '', false), '客户签字 验收报告').dates)
     .toEqual(['2027-01-01', '2027-01-03'])
 })
+
+it('搜索文本随索引快照复用，刷新后重新读取文件和待办', () => {
+  const base = indexCalendar([project], '2026-12-20', 'p', false)
+  expect(filterCalendarIndex(base, '  ')).toBe(base)
+  expect(base.searchText).toBeUndefined()
+  const first = filterCalendarIndex(base, 'ＲＥＰＯＲＴ.pdf 客户签字')
+  expect(first.dates).toEqual(['2027-01-01', '2027-01-03'])
+  expect(base.searchText?.size).toBe(2)
+  expect(base.searchText?.has(event)).toBe(true)
+  const cache = base.searchText
+  expect(filterCalendarIndex(base, '王工').dates).toEqual(first.dates)
+  expect(base.searchText).toBe(cache)
+  const updated = { ...event, items: [{ ...event.items[0],
+    tasks: [{ ...event.items[0].tasks[0], name: '复核完成', done: false }],
+    attachments: [{ ...event.items[0].attachments[0], name: '新报告.pdf' },
+      { ...event.items[0].attachments[0], id: 'a2', name: '新报告.pdf' }]
+  }] }
+  const refreshed = indexCalendar([{ ...project, events: [updated] }], '2026-12-20', 'p', true)
+  expect(filterCalendarIndex(refreshed, 'Report.pdf').dates).toEqual([])
+  expect(filterCalendarIndex(refreshed, '新报告.pdf 复核完成').dates).toEqual(first.dates)
+  expect(calendarSearchDetails(refreshed.days.get('2027-01-01')![0], '新报告.pdf')).toEqual(['附件 · 新报告.pdf'])
+  const done = { ...updated, items: [{ ...updated.items[0], tasks: [{ ...updated.items[0].tasks[0], done: true }] }] }
+  expect(indexCalendar([{ ...project, events: [done] }], '2026-12-20', 'p', true).dates).toEqual([])
+  expect(filterCalendarIndex(indexCalendar([project], '2026-12-20', 'other', false), '王工').dates).toEqual([])
+})

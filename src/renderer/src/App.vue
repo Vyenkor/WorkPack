@@ -381,6 +381,9 @@ const modalBaseline = ref('')
 
 const projectForm = reactive({ urgency: 'none' as Urgency, plannedStart: '', targetDate: '', id: '', name: '', customer: '', contact: '', owner: '', note: '', directoryPath: '' })
 const eventForm = reactive({ urgency: 'inherit' as EventUrgency, deadline: '', id: '', projectId: '', templateIds: [] as string[], name: '', date: localDateInput(), owner: '' })
+const removedEventTemplates = computed(() => new Set((snapshot.value.removed ?? [])
+  .filter(record => record.kind === 'item' && record.eventId === eventForm.id)
+  .map(record => record.templateId)))
 const linkedEventTemplates = computed(() => {
   const project = snapshot.value.projects.find(project => project.id === eventForm.projectId)
   return new Set(project?.events.find(event => event.id === eventForm.id)?.templateIds)
@@ -982,13 +985,10 @@ async function removeEntry(kind: RemovalKind, entry: Project | BusinessEvent | I
   return flipRows(target, () => run(operation, feedback))
 }
 async function restoreRecord(record: RemovedRecord) {
-  if (!window.confirm(`恢复${removalLabels[record.kind]}「${record.name}」？此前单独移除的下级记录会留在「已移除」中。`)) return
+  const context = record.kind === 'project' ? record.projectFolder : [record.projectName, record.kind === 'item' ? record.eventName : '', record.eventDate].filter(Boolean).join(' · ')
+  const note = record.kind === 'item' ? '' : '\n单独移除的下级记录会留在「已移除」中。'
+  if (!window.confirm(`恢复${removalLabels[record.kind]}「${record.name}」？\n${context}${note}`)) return
   await flipRows(document.querySelector<HTMLElement>('.removed-list'), () => run(() => window.workpack.restoreRecord(record.id), '已恢复'))
-}
-function hasOwnedDraft(key: 'itemId' | 'eventId' | 'projectId', id: string) {
-  if (!snapshot.value.editSessions.some(session => session[key] === id)) return false
-  showToast('还有未处理的草稿。请先保存到项目或放弃草稿，再删除。', 'error')
-  return true
 }
 async function removeItem(item: Item) {
   await removeEntry('item', item, () => window.workpack.deleteItem(item.id), `删除文件项「${item.name}」？附件关联会一并移除。`)
@@ -1573,7 +1573,7 @@ onBeforeUnmount(() => {
                 <label v-for="file in snapshot.templates" :key="file.id" class="template-check">
                   <input v-model="eventForm.templateIds" type="checkbox" :value="file.id" :disabled="linkedEventTemplates.has(file.id)">
                   <span class="template-icon"><UiIcon name="file" /></span>
-                  <span><strong>{{ file.name }}</strong><small v-if="file.purpose">{{ file.purpose }}</small></span>
+                  <span><strong>{{ file.name }}</strong><small v-if="removedEventTemplates.has(file.id)">文件项已移除，可在左侧「已移除」中恢复</small><small v-else-if="file.purpose">{{ file.purpose }}</small></span>
                 </label>
               </div>
             </fieldset>

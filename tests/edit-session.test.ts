@@ -116,7 +116,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   })
 
   it('restores independently removed outputs and parents without rewriting files or history', async () => {
-    const { projectId, eventId, itemId, projectFolder } = makeFixture()
+    const { projectId, eventId, itemId, templateId, projectFolder } = makeFixture()
     const editor = new EditorDetector({ openWithSystem: async () => {} })
     let manager = new EditSessionManager(service, editor)
     const project = { kind: 'project' as const, targetId: projectId }
@@ -150,6 +150,8 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       await manager.discard(session.id)
       await manager.history.removeRecord(item)
       const firstRemoval = removed(itemId)
+      expect(firstRemoval.templateId).toBe(templateId)
+      expect(() => service.resolveTemplateEditTarget({ eventId, templateId })).toThrow('文件项已移除')
       expect(service.snapshot().projects[0].events[0].items).toEqual([])
       expect(service.listOutputs(eventId)).toEqual([])
       expect(service.listOutputs()).toEqual([])
@@ -194,6 +196,93 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       service.restoreRecord(removed(itemId).id)
       expect(head()).toEqual(gitState)
     } finally { manager.close() }
+  })
+
+  it.each([false, true])('rolls back a new template item after parent removal unless someone edited it (%s)', async changed => {
+    const { itemId, eventId } = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = legacyManager(detector)
+    const source = path.join(root, '复核表.docx')
+    fs.writeFileSync(source, 'file')
+    await manager.history.importFile(itemId, null, source)
+    service.saveLibraryFile({ name: '复核表', purpose: '核对清单' })
+    const templateId = service.snapshot().templates.find(template => template.name === '复核表')!.id
+    service.importLibraryFile(templateId, [source])
+    const resolve = detector.resolve.bind(detector)
+    let release!: () => void, ready!: () => void, calls = 0
+    const gate = new Promise<void>(r => { release = r })
+    const preparing = new Promise<void>(r => { ready = r })
+    vi.spyOn(detector, 'resolve').mockImplementation(async (...args) => {
+      if (++calls === 2) { ready(); await gate }
+      return resolve(...args)
+    })
+    try {
+      const opening = manager.startTemplateEdit({ eventId, templateId })
+      await preparing
+      const created = service.snapshot().projects[0].events[0].items.find(item => item.templateId === templateId)!
+      if (changed) service.saveDocumentTask({ itemId: created.id, name: '补发回执' })
+      await manager.history.removeRecord({ kind: 'event', targetId: eventId })
+      release()
+      await expect(opening).rejects.toThrow('草稿所属')
+      service.restoreRecord(service.snapshot().removed![0].id)
+      const restored = service.snapshot().projects[0].events[0]
+      expect(restored.templateIds.includes(templateId)).toBe(changed)
+      expect(restored.items.some(item => item.id === created.id)).toBe(changed)
+      if (changed) expect(restored.items.find(item => item.id === created.id)?.tasks.at(-1)?.name).toBe('补发回执')
+      expect(service.listEditSessions()).toHaveLength(0)
+    } finally { release(); manager.close() }
+  })
+
+  it('leaves a hidden output intact when a legacy attachment is claimed by a visible backup', async () => {
+    const { itemId, eventId } = makeFixture()
+    const manager = legacyManager(new EditorDetector({ openWithSystem: async () => {} }))
+    const backup = path.join(root, 'before.sqlite')
+    const source = path.join(root, '交付单.docx')
+    try {
+      fs.writeFileSync(source, 'visible-v1')
+      await manager.history.importFile(itemId, null, source)
+      const visible = service.listOutputs()[0]
+      service.backupDatabase(backup)
+      fs.writeFileSync(source, 'visible-v2')
+      await manager.history.importFile(itemId, visible.id, source)
+      service.saveItem({ eventId, name: '原始归档', note: '' })
+      const other = service.snapshot().projects[0].events[0].items.find(item => item.id !== itemId)!
+      fs.writeFileSync(source, 'another-output')
+      await manager.history.importFile(other.id, null, source)
+      const hidden = service.listOutputs().find(output => output.itemId === other.id)!
+      const prior = hidden.versions[0]
+      fs.writeFileSync(source, 'updated')
+      await manager.history.importFile(other.id, hidden.id, source)
+      service.recordOutputFinal({ outputId: hidden.id, versionId: prior.id, expectedFinalId: null }, prior.sha256)
+      // Simulate a manually linked row in an older workspace with a cross-item attachment.
+      service.db.prepare('DELETE FROM output_versions WHERE id=?').run(visible.versions[0].id)
+      service.db.prepare("UPDATE output_versions SET source='user_confirmed', attachment_id=? WHERE id=?")
+        .run(visible.attachmentId, prior.id)
+      await manager.history.removeRecord({ kind: 'item', targetId: other.id })
+      const result = service.reconcileOutputHistoryFromBackup(backup)
+      expect(result.revoked).toBe(0)
+      service.restoreRecord(service.snapshot().removed![0].id)
+      const restored = service.listOutputs().find(output => output.id === hidden.id)!
+      expect(finalVersion(restored)?.id).toBe(prior.id)
+      expect(service.listOutputs().find(output => output.id === visible.id)?.pendingVersions).toContain(1)
+    } finally { manager.close() }
+  })
+
+  it('keeps the project while the first imported Git version is being published', async () => {
+    const { projectId, itemId } = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    const file = path.join(root, '首版.docx')
+    fs.writeFileSync(file, 'ready')
+    const publish = GitOutputStore.prototype.publish
+    const spy = vi.spyOn(GitOutputStore.prototype, 'publish').mockImplementationOnce(async function (this: GitOutputStore, prepared) {
+      expect(() => service.deleteProject(projectId)).toThrow('保存')
+      return publish.call(this, prepared)
+    })
+    try {
+      await manager.history.importFile(itemId, null, file)
+      expect(spy).toHaveBeenCalled()
+      expect(service.listOutputs()).toHaveLength(1)
+    } finally { spy.mockRestore(); manager.close() }
   })
 
   it('preserves archived item paths through rescheduling and restores offline projects by identity', async () => {
@@ -829,7 +918,11 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(service.listOutputs()[0].versions.map(v => v.id)).toEqual(output.versions.map(v => v.id))
       expect(fs.readFileSync(session.draftFullPath, 'utf8')).toBe('待保存版本')
       await manager.discard(session.id)
-      service.deleteItem(fixture.itemId)
+      expect(() => service.deleteItem(fixture.itemId)).toThrow('已有产出')
+      await manager.history.removeRecord({ kind: 'item', targetId: fixture.itemId })
+      expect(service.listOutputs()).toHaveLength(0)
+      service.restoreRecord(service.snapshot().removed![0].id)
+      expect(service.listOutputs()[0].versions).toEqual(output.versions)
     } finally { manager.close() }
   })
 

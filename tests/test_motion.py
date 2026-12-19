@@ -201,7 +201,10 @@ class PageAndDataMotionTest(unittest.TestCase):
         self.assertIn('class="editing-dot"', checklist)
         self.assertIn(':root:not([data-motion]) .editing-dot { animation: none; }', MOTION)
         self.assertIn(':root[data-motion="reduce"] .editing-dot { animation: none; }', MOTION)
-        self.assertIn("flipRows(document.querySelector<HTMLElement>('.document-list')", APP)
+        removal = APP.split("async function removeEntry(", 1)[1].split("async function keepFocus", 1)[0]
+        self.assertIn("kind === 'item' ? '.document-list' : 'main.view'", removal)
+        self.assertIn("flipRows(target, () => run(operation, feedback))", removal)
+        self.assertIn("flipRows(document.querySelector<HTMLElement>('.removed-list')", removal)
         self.assertIn("scrollableAncestors", self.module())
         self.assertEqual(APP.count(", modalOrigin)"), 2)
         self.assertIn('class="done-check"', check)

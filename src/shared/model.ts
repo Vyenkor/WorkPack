@@ -78,6 +78,7 @@ export const removalLabels: Record<RemovalKind, string> = { project: '项目', e
 export interface RemovalTarget { kind: RemovalKind; targetId: string }
 export interface RemovedRecord extends RemovalTarget {
   id: string; name: string; projectId: string; projectName: string; eventId: string | null; eventName: string | null
+  templateId: string | null; projectFolder: string; customer: string; eventDate: string | null
   removedAt: string; blockedBy: 'project' | 'event' | null
 }
 export interface Snapshot { removed?: RemovedRecord[]; projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState; editSessions: EditSession[]; outputs: ProjectOutput[] }

@@ -46,7 +46,8 @@ export function activeSource(table: string) {
 export function listRemovedRecords(db: Database.Database) {
   return db.prepare<[], RemovedRecord>(`
     SELECT r.id, r.kind, r.target_id AS targetId, coalesce(i.name, e.name, p.name) AS name,
-      p.id AS projectId, p.name AS projectName, e.id AS eventId, e.name AS eventName, r.removed_at AS removedAt,
+      p.id AS projectId, p.name AS projectName, p.folder AS projectFolder, p.customer AS customer,
+      e.id AS eventId, e.name AS eventName, e.date AS eventDate, i.template_id AS templateId, r.removed_at AS removedAt,
       CASE WHEN r.kind!='project' AND ap.id IS NULL THEN 'project'
            WHEN r.kind='item' AND ae.id IS NULL THEN 'event' END AS blockedBy
     FROM record_removals r JOIN projects p ON p.id=r.project_id

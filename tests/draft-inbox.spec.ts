@@ -15,7 +15,7 @@ test('草稿箱跨项目定位草稿，搜索、返回及保存后更新', async
     const page = await app.firstWindow()
     const nav = page.getByRole('navigation', { name: '主导航' })
     const drafts = nav.getByRole('button', { name: '草稿箱', exact: true })
-    await expect(nav.getByRole('button')).toHaveCount(6)
+    await expect(nav.getByRole('button')).toHaveCount(7)
     await drafts.click()
     await expect(page.getByText('暂无草稿')).toBeVisible()
     await app.evaluate(({ dialog, shell }, folder) => {

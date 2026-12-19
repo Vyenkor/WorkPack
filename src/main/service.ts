@@ -890,9 +890,7 @@ export class WorkPackService {
   removeRecord(value: unknown) {
     this.db.transaction(() => {
       const { kind, targetId, column, projectId, eventId } = this.removalContext(value)
-      if (this.db.prepare(`SELECT 1 FROM edit_sessions WHERE ${column}=? LIMIT 1`).get(targetId)) {
-        throw new Error('还有未处理的草稿。请先保存到项目或放弃草稿。')
-      }
+      this.assertNoOwnedDrafts(column, targetId)
       if (!this.hasOutputs(column, targetId)) throw new Error('产出已变化，请刷新后重试。')
       this.db.prepare(`INSERT INTO record_removals(id, kind, target_id, project_id, event_id, removed_at)
         VALUES(?, ?, ?, ?, ?, ?)`).run(randomUUID(), kind, targetId, projectId, eventId, new Date().toISOString())
@@ -901,7 +899,8 @@ export class WorkPackService {
   }
   restoreRecord(removalId: string) {
     this.db.transaction(() => {
-      const entry = listRemovedRecords(this.db).find(row => row.id === id.parse(removalId))
+      id.parse(removalId)
+      const entry = listRemovedRecords(this.db).find(row => row.id === removalId)
       if (!entry) throw new Error('移除记录已变化，请刷新后重试。')
       if (entry.blockedBy) throw new Error(entry.blockedBy === 'project' ? '请先恢复所属项目。' : '请先恢复所属事项。')
       this.db.prepare('UPDATE record_removals SET restored_at=? WHERE id=? AND restored_at IS NULL')
@@ -909,6 +908,7 @@ export class WorkPackService {
     })()
   }
   private assertDeletable(column: 'project_id' | 'event_id' | 'item_id', value: string) {
+    this.assertNoOwnedDrafts(column, value)
     this.assertNoFinals(column, value)
     if (this.hasOutputs(column, value)) throw new Error('已有产出，请刷新后使用移除功能保留历史。')
   }
@@ -923,12 +923,14 @@ export class WorkPackService {
     const draft = this.db.prepare(`SELECT 1 FROM edit_sessions s
       JOIN items i ON i.id=s.item_id JOIN events e ON e.id=i.event_id
       WHERE ${owner}=? OR s.${column}=? LIMIT 1`).get(id, id)
-    if (draft) throw new Error('还有未处理的草稿。请先保存到项目或放弃草稿，再删除。')
+    if (draft) throw new Error('还有未处理的草稿。请先保存到项目或放弃草稿。')
   }
   deleteProject(value: string) {
     this.assertDeletable('project_id', value)
     const project = this.get('projects', value)
-    this.assertNoOwnedDrafts('project_id', project.id)
+    if (this.db.prepare('SELECT 1 FROM output_git_heads WHERE project_id=? AND pending IS NOT NULL').get(project.id)) {
+      throw new Error('项目仍有版本正在保存或等待恢复，请稍后重试。')
+    }
     this.db.transaction(() => {
       const events = this.db.prepare('SELECT id FROM events WHERE project_id=?').all(project.id) as Array<{ id: string }>
       for (const event of events) {
@@ -1022,7 +1024,6 @@ export class WorkPackService {
   deleteEvent(value: string) {
     this.assertDeletable('event_id', value)
     const event = this.get('events', value), project = this.get('projects', event.project_id)
-    this.assertNoOwnedDrafts('event_id', event.id)
     let root: string | null = null
     try { root = this.root(project) } catch { /* Records can still be removed when the project folder is gone. */ }
     const draftDirs = root ? this.draftDirectoriesFor('event_id', event.id, root) : []
@@ -1094,11 +1095,11 @@ export class WorkPackService {
   }
   deleteItem(value: string) {
     this.assertDeletable('item_id', value)
-    const item = this.get('items', value)
-    this.assertNoOwnedDrafts('item_id', item.id)
-    // Removing a checklist item removes database records only; existing files and edit drafts on disk stay preserved.
+    this.deleteItemRecords(this.get('items', value))
+  }
+  private deleteItemRecords(item: Row) {
     this.db.transaction(() => {
-      this.db.prepare('DELETE FROM items WHERE id=?').run(value)
+      this.db.prepare('DELETE FROM items WHERE id=?').run(item.id)
       if (item.template_id) this.db.prepare(`DELETE FROM event_templates WHERE event_id=? AND template_id=?
         AND NOT EXISTS (SELECT 1 FROM items WHERE event_id=? AND template_id=?)`)
         .run(item.event_id, item.template_id, item.event_id, item.template_id)
@@ -2089,8 +2090,9 @@ export class WorkPackService {
       this.db.transaction(() => {
         const liveOutputs = this.outputsWithFinals()
         const finals = new Set(liveOutputs.map(output => output.final_version_id).filter(Boolean))
-        const liveAttachments = new Map((this.all('attachments') as Row[]).map(att => [att.id, att]))
-        const liveAttachmentsByItem = groupBy(this.all('attachments') as Row[], 'item_id')
+        const attachments = this.all('active_attachments')
+        const liveAttachments = new Map(attachments.map(att => [att.id, att]))
+        const liveAttachmentsByItem = groupBy(attachments, 'item_id')
 
         for (const liveOutput of liveOutputs) {
           const currentVersion = Number(liveOutput.current_version) || 1
@@ -2107,7 +2109,10 @@ export class WorkPackService {
 
               const expectedSha = String(fact.sha256 || '').trim()
               const liveAtt = fact.attachmentId ? liveAttachments.get(fact.attachmentId) : undefined
-              let candidateAttId = liveAtt && liveAtt.item_id === liveOutput.item_id ? liveAtt.id : null
+              // Do not reuse another item's copy or let an old backup cross a removal boundary.
+              if (liveAtt && liveAtt.item_id !== liveOutput.item_id) continue
+              if (!liveAtt && fact.attachmentId && this.db.prepare('SELECT 1 FROM attachments WHERE id=?').get(fact.attachmentId)) continue
+              let candidateAttId = liveAtt?.id ?? null
               let candidatePath = liveAtt ? String(liveAtt.path) : String(fact.path || '')
               let candidateFileName = liveAtt ? String(liveAtt.name) : String(fact.fileName || '')
               let diskSha = this.diskDigestForRelativePath(projectFolder, candidatePath)
@@ -2185,7 +2190,7 @@ export class WorkPackService {
               // Free `candidateAttId` if a wrong manual/unverified row on another version slot was holding it.
               if (candidateAttId) {
                 const conflicting = this.db.prepare(
-                  `SELECT id, source, version FROM output_versions WHERE attachment_id=? AND NOT (output_id=? AND version=?)`
+                  `SELECT id, source, version FROM active_output_versions WHERE attachment_id=? AND NOT (output_id=? AND version=?)`
                 ).all(candidateAttId, liveOutput.id, version) as Row[]
                 for (const conflict of conflicting) {
                   if (finals.has(conflict.id)) { protectedFinals.add(conflict.id); continue }
@@ -2361,7 +2366,7 @@ export class WorkPackService {
     templateId: string
     sourceFile: string
     originalFileName: string
-    createdItem: boolean
+    rollbackNewItem?: () => void
   } {
     const data = z.object({
       itemId: id.optional(),
@@ -2381,7 +2386,7 @@ export class WorkPackService {
       if (!templateId) throw new Error('此文件项暂无模板。请在文件库选择模板并新建草稿。')
       const template = this.get('templates', templateId)
       const { sourceFile, originalFileName } = this.resolveTemplateAsset(template, data.assetId)
-      return { projectId: project.id, eventId: event.id, itemId: item.id, templateId: template.id, sourceFile, originalFileName, createdItem: false }
+      return { projectId: project.id, eventId: event.id, itemId: item.id, templateId: template.id, sourceFile, originalFileName }
     }
 
     if (!data.eventId || !data.templateId) throw new Error('请选择事项和模板文件。')
@@ -2393,18 +2398,35 @@ export class WorkPackService {
 
     const existing = this.db.prepare('SELECT id FROM items WHERE event_id=? AND template_id=? ORDER BY rowid LIMIT 1').get(event.id, template.id) as { id: string } | undefined
     if (existing) {
-      return { projectId: project.id, eventId: event.id, itemId: existing.id, templateId: template.id, sourceFile, originalFileName, createdItem: false }
+      if (!this.db.prepare('SELECT 1 FROM active_items WHERE id=?').get(existing.id)) {
+        throw new Error('此模板对应的文件项已移除。请先在左侧「已移除」中恢复。')
+      }
+      return { projectId: project.id, eventId: event.id, itemId: existing.id, templateId: template.id, sourceFile, originalFileName }
     }
 
-    const itemId = randomUUID()
+    const itemId = randomUUID(), taskId = randomUUID()
     const purpose = (this.db.prepare('SELECT purpose FROM library_meta WHERE template_id=?').get(template.id) as { purpose: string } | undefined)?.purpose ?? ''
     this.db.transaction(() => {
       this.db.prepare('INSERT OR IGNORE INTO event_templates VALUES (?, ?)').run(event.id, template.id)
       this.db.prepare('INSERT INTO items (id, event_id, name, note, required, states, template_id) VALUES (?, ?, ?, ?, ?, ?, ?)').run(itemId, event.id, template.name, purpose, '[]', '{}', template.id)
-      this.db.prepare('INSERT INTO document_tasks VALUES (?, ?, ?, 0, 0)').run(randomUUID(), itemId, '准备文件')
+      this.db.prepare('INSERT INTO document_tasks VALUES (?, ?, ?, 0, 0)').run(taskId, itemId, '准备文件')
       if (!event.template_id) this.db.prepare('UPDATE events SET template_id=? WHERE id=?').run(template.id, event.id)
     })()
-    return { projectId: project.id, eventId: event.id, itemId, templateId: template.id, sourceFile, originalFileName, createdItem: true }
+    const rollbackNewItem = () => this.db.transaction(() => {
+      // An ancestor can be hidden while an editor is starting. Only roll back the exact
+      // empty item and default task we created, including when the parent is now hidden.
+      const untouched = this.db.prepare(`SELECT 1 FROM items i
+        WHERE i.id=? AND i.event_id=? AND i.template_id=? AND i.name=? AND i.note=?
+          AND NOT EXISTS (SELECT 1 FROM attachments WHERE item_id=i.id)
+          AND NOT EXISTS (SELECT 1 FROM edit_sessions WHERE item_id=i.id)
+          AND NOT EXISTS (SELECT 1 FROM outputs WHERE item_id=i.id)
+          AND (SELECT count(*) FROM document_tasks WHERE item_id=i.id)=1
+          AND EXISTS (SELECT 1 FROM document_tasks WHERE item_id=i.id AND id=? AND position=0 AND done=0 AND name='准备文件')
+      `).get(itemId, event.id, template.id, template.name, purpose, taskId)
+      if (!untouched) return
+      this.deleteItemRecords({ id: itemId, event_id: event.id, template_id: template.id })
+    })()
+    return { projectId: project.id, eventId: event.id, itemId, templateId: template.id, sourceFile, originalFileName, rollbackNewItem }
   }
   resolveAttachmentEditTarget(attachmentId: string): {
     projectId: string
@@ -2466,7 +2488,7 @@ export class WorkPackService {
     initialSha256: string
   }): EditSession {
     // The target may have been removed while the editor or draft copy was being prepared.
-    const owner = this.db.prepare(`SELECT 1 FROM items i JOIN events e ON e.id=i.event_id
+    const owner = this.db.prepare(`SELECT 1 FROM active_items i JOIN events e ON e.id=i.event_id
       WHERE i.id=? AND e.id=? AND e.project_id=?`).get(record.itemId, record.eventId, record.projectId)
     if (!owner) throw new Error('草稿所属项目、事项或文件项已变更，请刷新后重试。')
     const sourceExists = record.sourceKind === 'template'
@@ -2547,6 +2569,9 @@ export class WorkPackService {
     })()
     if (!unlinkUnchangedCopy(numbered, replacement.fingerprint)) return
     remove.run(previous.attachmentId, itemId, replacement.path)
+  }
+  assertOutputOwner(itemId: string, projectId: string) {
+    if (this.projectForItem(itemId).project.id !== projectId) throw new Error('产出所属项目已变化，请刷新后重试。')
   }
   outputImportTarget(itemId: string, outputId: string | null, source: string) {
     const { project } = this.projectForItem(itemId)

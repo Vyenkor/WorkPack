@@ -11,13 +11,12 @@ const kind = ref('')
 const visible = computed(() => {
   const keyword = query.value.trim().toLowerCase()
   return props.entries.filter(record => (!kind.value || record.kind === kind.value) &&
-    [record.name, record.projectName, record.eventName].some(text => text?.toLowerCase().includes(keyword)))
+    [record.name, record.projectName, record.eventName, record.customer].some(text => text?.toLowerCase().includes(keyword)))
 })
 
 function context(record: RemovedRecord) {
-  if (record.kind === 'project') return ''
-  if (record.kind === 'event') return record.projectName
-  return [record.projectName, record.eventName].join(' · ')
+  if (record.kind === 'project') return [record.customer, record.projectFolder].filter(Boolean).join(' · ')
+  return [record.projectName, record.kind === 'item' ? record.eventName : '', record.eventDate].filter(Boolean).join(' · ')
 }
 </script>
 
@@ -41,7 +40,7 @@ function context(record: RemovedRecord) {
         <div>
           <span class="tag neutral">{{ removalLabels[record.kind] }}</span>
           <strong>{{ record.name }}</strong>
-          <p v-if="context(record)">{{ context(record) }}</p>
+          <p>{{ context(record) }}</p>
           <time :datetime="record.removedAt">移除于 {{ formatOutputUpdatedAt(record.removedAt) }}</time>
         </div>
         <span v-if="record.blockedBy" class="blocked">请先恢复所属{{ removalLabels[record.blockedBy] }}</span>

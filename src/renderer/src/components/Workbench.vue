@@ -2,16 +2,18 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { compareDates, compareUrgency, urgencyText, eventUrgencyText, effectiveUrgency, type DateUrgencySort, eventOverdue, gaps, projectOverdue, progress, projectComplete, type Project, type BusinessEvent, type Snapshot } from '../../../shared/model'
 import { activityTime, recentActivity, summarizePending } from '../workbench'
-import { workbenchAgenda } from '../agenda'
+import { workbenchSchedule } from '../agenda'
 import { calendarKinds, calendarLabel } from '../calendar'
 import MotionNumber from './MotionNumber.vue'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ snapshot: Snapshot; rows: { gaps: string[] }[]; today: string }>()
-const emit = defineEmits<{ project: [project: Project]; event: [project: Project, event: BusinessEvent]; pending: [label: string]; agenda: [day: string] }>()
+const emit = defineEmits<{ project: [project: Project]; event: [project: Project, event: BusinessEvent]; pending: [label: string]; agenda: [day: string]; unplanned: [] }>()
 const dateSort = defineModel<DateUrgencySort>('sort', { required: true })
 const expanded = defineModel<boolean>('expanded', { required: true })
-const agenda = computed(() => workbenchAgenda(props.snapshot.projects, props.today))
+const schedule = computed(() => workbenchSchedule(props.snapshot.projects, props.today))
+const agenda = computed(() => schedule.value.agenda)
+const unplanned = computed(() => schedule.value.unplanned)
 const projects = computed(() => props.snapshot.projects.map(project => ({
   project, pendingEvent: nextPendingEvent(project), summary: progress(project.events.flatMap(event => event.items)), complete: projectComplete(project)
 })).sort((a, b) => dateSort.value === 'date' ? compareDates(a.project.targetDate, b.project.targetDate) : dateSort.value === 'urgency' ? compareUrgency(a.project.urgency, b.project.urgency) : Number(a.complete) - Number(b.complete)))
@@ -64,6 +66,15 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
           <small>{{ entry.event ? entry.project.name + ' · ' : '' }}{{ entry.kinds.map(kind => calendarKinds[kind]).join('、') }}</small>
         </button>
       </div>
+    </section>
+    <section v-if="unplanned" class="home-unplanned" aria-label="未排期安排">
+      <button type="button" class="home-unplanned-link" @click="emit('unplanned')">
+        <span class="home-agenda-heading"><UiIcon name="clock" /><strong>未排期</strong><span>{{ unplanned.count }} 项未完成</span></span>
+        <span v-for="entry in unplanned.entries" :key="entry.id" class="home-unplanned-preview" :title="entry.name + ' · ' + entry.project.name">
+          {{ entry.name }} <small>· {{ entry.project.name }}</small>
+        </span>
+        <UiIcon name="forward" class="home-unplanned-arrow" />
+      </button>
     </section>
     <div class="page-heading">
       <div class="title-with-count"><h2>项目进度</h2><span v-if="projects.length" class="count-badge">{{ projects.length }}</span></div>

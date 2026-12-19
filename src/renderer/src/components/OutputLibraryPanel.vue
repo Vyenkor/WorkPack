@@ -48,7 +48,16 @@ function filterControl(key: keyof OutputLibraryFilters) {
 const updatedFrom = filterControl('updatedFrom')
 const updatedTo = filterControl('updatedTo')
 const dateError = computed(() => outputDateRangeError(filters.value))
-const dateFilterCount = computed(() => Number(Boolean(updatedFrom.value)) + Number(Boolean(updatedTo.value)))
+const dateFilterActive = computed(() => Boolean(updatedFrom.value || updatedTo.value))
+const formattedTimes = computed(() => new Map(props.rows.map(row => [row.id, formatOutputUpdatedAt(row.updatedAt)])))
+const advancedFilters = ref<HTMLDetailsElement | null>(null)
+watch([dateError, advancedFilters], ([error, details]) => {
+  if (error && details) details.open = true
+}, { immediate: true, flush: 'post' })
+function keepDateErrorVisible(event: Event) {
+  const details = event.currentTarget as HTMLDetailsElement
+  if (dateError.value && !details.open) details.open = true
+}
 const keyword = filterControl('keyword')
 const selectedProject = filterControl('projectId')
 const selectedCustomer = filterControl('customer')
@@ -85,8 +94,8 @@ function clearFilters() {
     <button v-if="filtersActive" type="button" class="link" @click="clearFilters">清除筛选</button>
   </div>
 
-  <details class="output-advanced-filters">
-    <summary>更多筛选 <span v-if="dateFilterCount" class="tag">日期筛选</span></summary>
+  <details ref="advancedFilters" class="output-advanced-filters" @toggle="keepDateErrorVisible">
+    <summary @click="dateError && advancedFilters?.open && $event.preventDefault()">更多筛选 <span v-if="dateFilterActive" class="tag">日期筛选</span></summary>
     <div class="output-date-filters">
       <label>更新开始日期<input v-model="updatedFrom" type="date" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined"></label>
       <label>更新结束日期<input v-model="updatedTo" type="date" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined"></label>
@@ -124,7 +133,7 @@ function clearFilters() {
           <td>{{ row.customer || '—' }}</td>
           <td>{{ row.eventName }}</td>
           <td><span class="tag" :class="outputLibraryActionState(row).canEdit ? 'green' : 'orange'">{{ formatOutputVersion(row.currentVersion, row.currentVersionLabel) }}</span></td>
-          <td><time v-if="formatOutputUpdatedAt(row.updatedAt) !== '—'" :datetime="row.updatedAt">{{ formatOutputUpdatedAt(row.updatedAt) }}</time><span v-else>—</span></td>
+          <td><time v-if="formattedTimes.get(row.id) !== '—'" :datetime="row.updatedAt">{{ formattedTimes.get(row.id) }}</time><span v-else>—</span></td>
           <td>
             <div class="inline-actions">
               <button type="button" class="button secondary small" title="打开只读副本" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)">只读打开</button>

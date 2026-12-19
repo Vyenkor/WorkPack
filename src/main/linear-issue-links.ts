@@ -24,7 +24,7 @@ export const issueImportSchema = z.object({
     .refine(rows => new Set(rows.map(row => row.externalId)).size === rows.length)
 }).strict()
 
-const savedIssue = issueSchema.omit({ project: true, priority: true, archivedAt: true, trashed: true })
+export const savedIssue = issueSchema.omit({ project: true, priority: true, archivedAt: true, trashed: true })
   .extend({ projectId: linearId, urgency: z.enum(urgencyLevels) }).strict()
 const overrides = z.array(localFields.keyof()).max(4).refine(fields => new Set(fields).size === fields.length)
 type ImportedIssue = { issue: LinearIssue; values: LinearIssueFields }
@@ -102,6 +102,7 @@ export function linearIssueDetails(db: Database.Database, eventId: string): Line
   }
   return {
     issue, workspaceId: project.workspaceId, workspace: project.workspace, syncedAt: row.synced_at,
+    local: { name: row.name, owner: row.owner, deadline: row.deadline, urgency: row.urgency },
     localFields: [...new Set([...fields, ...customFields(issue, row)])]
   }
 }

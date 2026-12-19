@@ -1,0 +1,8 @@
+.source-panel { font-size: var(--font-body-sm); color: var(--color-ink-muted); }
+.linear-tools { display: flex; gap: var(--spacing-sm); align-items: center; flex-wrap: wrap; margin-top: var(--spacing-xs); }
+.source-panel summary { width: fit-content; max-width: 100%; overflow-wrap: anywhere; cursor: pointer; }
+.source-panel dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--spacing-xs) var(--spacing-lg); margin: var(--spacing-sm) 0 0; }
+.source-panel dd { white-space: pre-wrap; color: var(--color-ink); margin: 0; overflow-wrap: anywhere; user-select: text; }
+.source-panel [role="alert"] { color: var(--color-danger); }
+.issue-source { margin-bottom: var(--spacing-sm); }
+.linear-tools [role="status"] { overflow-wrap: anywhere; }

@@ -46,12 +46,17 @@ test('勾选跨页的 Linear 事项，核对日期和默认值，失败后重试
         workspaceId: 'work1', externalId: remote.id, updatedAt: remote.updatedAt, customerId: null, action: 'create',
         values: { name: remote.name, owner: '王工', customer: '实训中心', plannedStart: '', targetDate: '', urgency: 'high' }
       })
-      return (await api.snapshot()).projects[0]
+      const local = (await api.snapshot()).projects[0]
+      await api.createLibraryEvent({ projectId: local.id, name: '已有事项', date: '2025-06-01' })
+      return local
     })
     await page.reload()
     const nav = page.getByRole('navigation', { name: '主导航' })
     await nav.getByRole('button', { name: '项目', exact: true }).click()
     await page.locator('.project-card-main', { hasText: project.name }).click()
+    const searchMatters = page.getByRole('searchbox', { name: '搜索项目事项' })
+    await searchMatters.fill('已有事项')
+    await expect(page.locator('.event-card')).toHaveCount(1)
     const open = page.getByRole('button', { name: 'Linear 事项', exact: true })
     await open.click()
     const panel = page.getByRole('dialog', { name: 'Linear 事项' })
@@ -90,7 +95,7 @@ test('勾选跨页的 Linear 事项，核对日期和默认值，失败后重试
       expect(await panel.evaluate(el => [el, ...Array.from(el.querySelectorAll('fieldset, .review-list'))].every(node => node.scrollWidth <= node.clientWidth))).toBe(true)
       await page.screenshot({ path: info.outputPath('issue-confirm-' + width + '.png'), scale: 'css' })
     }
-    expect((await page.evaluate(() => window.workpack.snapshot())).projects[0].events).toEqual([])
+    expect((await page.evaluate(() => window.workpack.snapshot())).projects[0].events.map(event => event.name)).toEqual(['已有事项'])
     // Simulate a disconnected project directory, then retry in place.
     const offline = project.folder + '-offline'
     fs.renameSync(project.folder, offline)
@@ -101,7 +106,10 @@ test('勾选跨页的 Linear 事项，核对日期和默认值，失败后重试
     await expect(panel.getByRole('status')).toHaveText('新增 2 项，跳过 0 项，失败 0 项')
     await panel.getByRole('button', { name: '完成', exact: true }).click()
     await expect(open).toBeFocused()
-    await expect(page.locator('.event-card')).toHaveCount(2)
+    await expect(searchMatters).toHaveValue('')
+    await expect(page.locator('.event-card')).toHaveCount(3)
+    await searchMatters.fill('ｗｐ-21 现场经办')
+    await expect(page.locator('.event-card')).toHaveCount(1)
     await expect(page.locator('.event-card', { hasText: 'WP-21' })).toContainText('未完成')
     await open.click()
     await expect(first).toBeDisabled()

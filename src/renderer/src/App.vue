@@ -627,7 +627,7 @@ function captureDrawerOrigin(origin?: HTMLElement | null) {
   const list = item?.parentElement ?? null
   const itemSelector = item ? ':scope > :is(.event-card, .pending-row, .calendar-entry)' : ''
   const items = list && itemSelector ? Array.from(list.querySelectorAll<HTMLElement>(itemSelector)) : []
-  drawerOrigin = { element: item ?? active, list, itemSelector, index: item ? items.indexOf(item) : -1 }
+  drawerOrigin = { element: item?.matches('.calendar-entry') ? active : item ?? active, list, itemSelector, index: item ? items.indexOf(item) : -1 }
 }
 function drawerFocusFallback(): HTMLElement | null {
   if (view.value === 'pending') return document.querySelector<HTMLElement>('.pending-table')
@@ -640,7 +640,10 @@ function resolveDrawerFocus(origin: DrawerOrigin | null): HTMLElement | null {
   const list = origin?.list?.isConnected ? origin.list : null
   if (list && origin?.itemSelector) {
     const items = Array.from(list.querySelectorAll<HTMLElement>(origin.itemSelector))
-    if (items.length) return items[origin.index >= 0 ? Math.min(origin.index, items.length - 1) : 0] ?? null
+    if (items.length) {
+      const item = items[origin.index >= 0 ? Math.min(origin.index, items.length - 1) : 0]
+      return item?.querySelector<HTMLElement>('.calendar-entry-open') ?? item ?? null
+    }
   }
   return drawerFocusFallback()
 }
@@ -901,7 +904,7 @@ async function saveEvent() {
         undated: !day
       }
       await nextTick()
-      const entry = document.querySelector<HTMLElement>(`.calendar-entry[data-event-id="${CSS.escape(event.id)}"]`)
+      const entry = document.querySelector<HTMLElement>(`.calendar-entry[data-event-id="${CSS.escape(event.id)}"] .calendar-entry-open`)
       showEventDrawer(project, event, entry)
       return
     }
@@ -1466,7 +1469,7 @@ onBeforeUnmount(() => {
           </section>
 
           <CalendarPage v-else-if="view === 'calendar'" key="calendar" v-model="calendarView" :projects="snapshot.projects"
-            :today="today" @project="openProject" @event="openEvent" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
+            :today="today" :busy="busy" :toggle-task="toggleTask" @project="openProject" @event="openEvent" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
           <DraftInbox v-else-if="view === 'drafts'" :key="`drafts:${storageLocations.workspace}`" :projects="snapshot.projects" :sessions="snapshot.editSessions" @locate="locateDraft" />
           <RemovedRecords v-else-if="view === 'removed'" :key="`removed:${storageLocations.workspace}`" :entries="snapshot.removed ?? []" :busy="busy" @restore="restoreRecord" />
           <section v-else-if="view === 'templates'" key="templates" class="page-section library-page">

@@ -77,7 +77,7 @@ for (const reduced of [false, true]) test(reduced ? 'history restores scroll pos
     await back()
     await restored('.calendar-agenda-list', 650)
     await page.screenshot({ path: info.outputPath('calendar-scroll.png'), scale: 'css' })
-    const entry = page.locator('.calendar-entry').nth(12)
+    const entry = page.locator('.calendar-entry-open').nth(12)
     await entry.click()
     const agendaTop = await page.locator('.calendar-agenda-list').evaluate(node => node.scrollTop)
     await page.keyboard.press('Escape')

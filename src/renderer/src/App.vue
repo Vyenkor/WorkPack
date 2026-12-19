@@ -1662,7 +1662,7 @@ onBeforeUnmount(() => {
           </section>
 
           <CalendarPage v-else-if="view === 'calendar'" key="calendar" v-model="calendarView" :projects="snapshot.projects"
-            :today="today" :busy="busy" :toggle-task="toggleTask" @project="openProject" @event="openEvent" @locate="locateCalendarItem" @schedule="scheduleCalendarEvent" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
+            :today="today" :busy="busy" :toggle-task="toggleTask" @project="openProject" @event="openEvent" @locate="locateCalendarItem" @add-task="openTaskModal" @schedule="scheduleCalendarEvent" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
           <DraftInbox v-else-if="view === 'drafts'" :key="`drafts:${storageLocations.workspace}`" :projects="snapshot.projects" :sessions="snapshot.editSessions" :busy="busy" @locate="locateDraft" @action="draftInboxAction" />
           <RemovedRecords v-else-if="view === 'removed'" :key="`removed:${storageLocations.workspace}`" :entries="snapshot.removed ?? []" :busy="busy" @restore="restoreRecord" />
           <section v-else-if="view === 'templates'" key="templates" class="page-section library-page">

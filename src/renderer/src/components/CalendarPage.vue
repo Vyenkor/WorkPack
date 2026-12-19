@@ -12,6 +12,7 @@ const emit = defineEmits<{
   event: [project: Project, event: BusinessEvent]
   locate: [project: Project, event: BusinessEvent, itemId: string]
   schedule: [project: Project, event: BusinessEvent, day: string]
+  addTask: [item: Item]
   createEvent: [date: string, projectId: string]
   createProject: []
 }>()
@@ -375,10 +376,16 @@ function shortDate(day: string) {
             <template v-for="row in visibleFiles(entry)" :key="row.item.id">
               <p v-if="row.section" class="calendar-file-section">{{ row.section === 'matched' ? '匹配文件项' : '其他文件项' }}</p>
               <div class="calendar-file-tasks" role="group" :aria-label="row.item.name">
-                <button type="button" class="calendar-file-name" :aria-label="`定位文件项 ${row.index + 1}：${row.item.name}`"
-                  @click="entry.event && emit('locate', entry.project, entry.event, row.item.id)">
-                  <UiIcon name="file" /><span>{{ row.item.name }}</span><small v-if="duplicateItemIds.has(row.item.id)">第 {{ row.index + 1 }} 项</small>
-                </button>
+                <div class="calendar-file-heading">
+                  <button type="button" class="calendar-file-name" :aria-label="`定位文件项 ${row.index + 1}：${row.item.name}`"
+                    @click="entry.event && emit('locate', entry.project, entry.event, row.item.id)">
+                    <UiIcon name="file" /><span>{{ row.item.name }}</span><small v-if="duplicateItemIds.has(row.item.id)">第 {{ row.index + 1 }} 项</small>
+                  </button>
+                  <button type="button" class="calendar-add-task" :data-add-task-id="row.item.id" :disabled="busy"
+                    :aria-label="`添加待办：${row.item.name}（第 ${row.index + 1} 项）`" title="添加待办" @click="emit('addTask', row.item)">
+                    <UiIcon name="plus" />
+                  </button>
+                </div>
                 <label v-for="task in row.item.tasks" :key="task.id" class="document-task calendar-task-control" :title="task.position === 0 && !row.item.attachments.some(file => file.exists) ? '请先添加文件' : undefined">
                   <input type="checkbox" :aria-label="`${row.item.name} · ${task.name}`" :checked="taskChecked(row.item, task)"
                     :disabled="taskUnavailable(row.item, task)" :aria-description="task.position === 0 && !row.item.attachments.some(file => file.exists) ? '请先添加文件' : undefined"

@@ -25,6 +25,7 @@ const emit = defineEmits<{
   edit: [item: Item]
   remove: [item: Item]
   removeOutput: [outputId: string]
+  renameOutput: [output: ProjectOutput]
   addAttachments: [id: string, files?: File[]]
   importOutput: [itemId: string, outputId: string | null, file?: File]
   importWithTasks: [itemId: string, file?: File]
@@ -667,6 +668,7 @@ function toggle(id: string, event: Event) {
                   <button v-if="row.info?.version.reversible && !isFinal(row)" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: row.info.version.id })">撤回历史版本关联</button>
                   <button v-if="canRelocateRow(row, item.id)" @click="relocateRow(row)">重新定位</button>
                   <button v-if="row.info?.isCurrent" @click="emit('removeOutput', row.info.output.id)">移除产出</button>
+                  <button v-if="row.info?.isCurrent" @click="emit('renameOutput', row.info.output)"><UiIcon name="edit" />修改显示名称</button>
                   <button v-if="canDeleteRow(row, item.id)" class="danger" @click="deleteRow(row)">删除附件</button>
                 </ActionMenu>
               </div>

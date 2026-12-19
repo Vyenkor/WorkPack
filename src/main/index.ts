@@ -327,6 +327,7 @@ function registerIPC() {
     outputId: stringId,
     versionId: stringId.optional()
   }).parse(value)))
+  handle('renameOutput', value => service.renameOutput(value))
   handle('updateOutputVersionLabel', value => service.updateOutputVersionLabel(value))
   handle('setOutputStages', value => service.setOutputStages(value))
   handle('outputStageHistory', value => service.outputStageHistory(stringId.parse(value)))

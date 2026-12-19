@@ -1937,6 +1937,11 @@ export class WorkPackService {
       return null
     }
   }
+  renameOutput(input: unknown): void {
+    const data = z.object({ outputId: id, name: name.refine(value => !/[\r\n\0]/.test(value), '名称不能包含换行或无效字符') }).strict().parse(input)
+    if (this.get('outputs', data.outputId).name === data.name) return
+    this.db.prepare('UPDATE outputs SET name=?, updated_at=? WHERE id=?').run(data.name, new Date().toISOString(), data.outputId)
+  }
   updateOutputVersionLabel(input: unknown): void {
     const data = z.object({
       versionId: id,

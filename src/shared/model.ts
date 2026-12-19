@@ -189,6 +189,7 @@ export interface WorkPackAPI {
   discardEditSession(sessionId: string): Promise<void>
   resolveOutputVersion(input: ResolveOutputVersionInput): Promise<void>
   deleteOutputVersion(input: DeleteOutputVersionInput): Promise<void>
+  renameOutput(input: { outputId: string; name: string }): Promise<void>
   updateOutputVersionLabel(input: { versionId: string; label: string }): Promise<void>
   reconcileOutputHistoryFromBackup(): Promise<BackupReconcileResult | null>
   onEditSessionChanged(listener: (session: EditSession) => void): () => void

@@ -86,7 +86,7 @@ type PageLocation = {
   calendar?: CalendarView
   agendaScrollTop?: number
 }
-type ModalName = 'outputTasks' | 'outputStages' | 'batchExport' | 'retainedCopies' | 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | 'license' | 'settings' | null
+type ModalName = 'outputName' | 'outputTasks' | 'outputStages' | 'batchExport' | 'retainedCopies' | 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | 'license' | 'settings' | null
 
 const props = defineProps<{ workspaceNotice?: string }>()
 const emit = defineEmits<{ workspaceChanged: [message: string] }>()
@@ -401,6 +401,7 @@ const linkedEventTemplates = computed(() => {
 })
 const templateForm = reactive({ id: '', name: '', purpose: '', categoryId: '' })
 const categoryForm = reactive({ id: '', name: '' })
+const outputNameForm = reactive({ id: '', name: '', original: '', file: '', version: 0 })
 const taskForm = reactive({ itemId: '', name: '' })
 const itemForm = reactive({ id: '', eventId: '', name: '', note: '' })
 const templateEditForm = reactive({ templateId: '', assetId: '', templateName: '', projectId: '', eventId: '', editorId: 'system', fileName: '' })
@@ -586,6 +587,7 @@ const modalDirty = computed(() => Boolean(modal.value && modalBaseline.value && 
 
 function clone<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T }
 function currentModalData() {
+  if (modal.value === 'outputName') return clone(outputNameForm)
   if (modal.value === 'outputTasks') return [outputTaskForm.outputId, ...outputTaskForm.selected.slice().sort()]
   if (modal.value === 'outputStages') return [...stageForm.stages].sort()
   if (modal.value === 'project') return clone(projectForm)
@@ -999,6 +1001,20 @@ async function saveTemplate() {
 async function deleteTemplate(template: Template) {
   if (!window.confirm(`删除文件“${template.name}”？已创建事项和磁盘文件会保留。`)) return
   await flipRows(document.querySelector<HTMLElement>('main.view'), () => run(() => window.workpack.deleteLibraryFile(template.id), '已删除'))
+}
+function openOutputName({ id }: { id: string }) {
+  const output = snapshot.value.outputs.find(row => row.id === id)
+  if (!output) return
+  const current = output.versions.find(row => row.version === output.currentVersion)
+  Object.assign(outputNameForm, {
+    id, name: output.name, original: output.name, file: current?.originalName || output.fileName, version: output.currentVersion
+  })
+  modal.value = 'outputName'
+  markModalClean()
+}
+async function saveOutputName() {
+  const saved = await run(() => window.workpack.renameOutput({ outputId: outputNameForm.id, name: outputNameForm.name }), '已修改显示名称')
+  if (saved !== false) modal.value = null
 }
 function openCategoryModal(category?: {id:string;name:string}) { Object.assign(categoryForm, category ?? {id:'',name:''}); modal.value='category'; markModalClean() }
 async function saveCategory() { const result=await run(() => window.workpack.saveLibraryCategory({id:categoryForm.id || undefined,name:categoryForm.name}),'已保存'); if(result) modal.value=null }
@@ -1636,7 +1652,7 @@ onBeforeUnmount(() => {
             </template>
             </div>
             <div v-show="libraryTab === 'outputs'" id="library-panel-outputs" v-fade-on-change="libraryTab" role="tabpanel" aria-labelledby="library-tab-outputs">
-              <OutputLibraryPanel v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" v-model:group-by="outputGroupBy" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @open-version="openOutputVersion" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" @remove-output="removeOutput" @export-current="exportOutputVersion" @export-final="exportOutputFinal" @edit-stages="openOutputStages" @batch-export="openBatchExport" />
+              <OutputLibraryPanel v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" v-model:group-by="outputGroupBy" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @open-version="openOutputVersion" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" @remove-output="removeOutput" @rename-output="openOutputName" @export-current="exportOutputVersion" @export-final="exportOutputFinal" @edit-stages="openOutputStages" @batch-export="openBatchExport" />
             </div>
           </section>
 
@@ -1671,7 +1687,7 @@ onBeforeUnmount(() => {
 
     <Transition name="wp-drawer" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="drawerOpen && drawerProject && activeEvent" ref="drawerCard" class="event-drawer" role="dialog" aria-modal="true" aria-labelledby="event-drawer-title" :aria-hidden="modal ? 'true' : undefined" tabindex="-1" @keydown="handleDrawerKeydown">
       <div class="event-detail">
-        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(drawerProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">{{ retainedOwners.event.has(activeEvent.id) ? '移除事项' : '删除事项' }}</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p v-if="effectiveUrgency(activeEvent, drawerProject) !== 'none' || activeEvent.urgency === 'none'">{{ eventUrgencyText(activeEvent, drawerProject) }}</p><p v-if="activeEvent.date || activeEvent.deadline || activeEvent.owner">{{ [activeEvent.date && "业务 " + formatDate(activeEvent.date), activeEvent.deadline && "截止 " + formatDate(activeEvent.deadline) + (eventOverdue(activeEvent, today) ? " · 已逾期" : ""), activeEvent.owner].filter(Boolean).join(' · ') }}</p></div><div :key="activeEvent.id" class="event-progress-large"><strong><DoneCheck :done="eventProgress(activeEvent).percent === 100" /><MotionNumber :value="eventProgress(activeEvent).percent" />%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><ItemChecklist @add-item="openItemModal(activeEvent)" :saving-session-id="savingSessionId" :items="activeEvent.items" :retained-item-ids="retainedOwners.item" @remove-output="removeOutput" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @add-attachments="importAttachments" @import-output="importOutput" @import-with-tasks="openOutputTasks" @drop-error="message => showToast(message, 'error')" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @set-output-final="setOutputFinal" @edit-stages="openOutputStages" @export-output-final="exportOutputFinal" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
+        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(drawerProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">{{ retainedOwners.event.has(activeEvent.id) ? '移除事项' : '删除事项' }}</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p v-if="effectiveUrgency(activeEvent, drawerProject) !== 'none' || activeEvent.urgency === 'none'">{{ eventUrgencyText(activeEvent, drawerProject) }}</p><p v-if="activeEvent.date || activeEvent.deadline || activeEvent.owner">{{ [activeEvent.date && "业务 " + formatDate(activeEvent.date), activeEvent.deadline && "截止 " + formatDate(activeEvent.deadline) + (eventOverdue(activeEvent, today) ? " · 已逾期" : ""), activeEvent.owner].filter(Boolean).join(' · ') }}</p></div><div :key="activeEvent.id" class="event-progress-large"><strong><DoneCheck :done="eventProgress(activeEvent).percent === 100" /><MotionNumber :value="eventProgress(activeEvent).percent" />%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><ItemChecklist @add-item="openItemModal(activeEvent)" :saving-session-id="savingSessionId" :items="activeEvent.items" :retained-item-ids="retainedOwners.item" @remove-output="removeOutput" @rename-output="openOutputName" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @add-attachments="importAttachments" @import-output="importOutput" @import-with-tasks="openOutputTasks" @drop-error="message => showToast(message, 'error')" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @set-output-final="setOutputFinal" @edit-stages="openOutputStages" @export-output-final="exportOutputFinal" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
       </div>
     </div></Transition>
 
@@ -1760,6 +1776,22 @@ onBeforeUnmount(() => {
       </template>
 
       <template v-else-if="modal === 'template'"><div class="modal-heading"><div><h2 id="modal-title">{{ templateForm.id ? '编辑文件模板' : '添加文件模板' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveTemplate"><fieldset class="form-grid" :disabled="busy"><label class="full-width">文件名称<input v-model="templateForm.name" required maxlength="100"></label><label class="full-width">用途说明<textarea v-model="templateForm.purpose" rows="3" maxlength="4000"></textarea></label><label class="full-width">分类<select v-model="templateForm.categoryId"><option value="">未分类</option><option v-for="category in snapshot.categories ?? []" :key="category.id" :value="category.id">{{ category.name }}</option></select></label><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">保存</button></div></fieldset></form></template>
+      <template v-else-if="modal === 'outputName'">
+        <div class="modal-heading">
+          <h2 id="modal-title">修改产出显示名称</h2>
+          <button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button>
+        </div>
+        <form @submit.prevent="saveOutputName">
+          <fieldset class="form-grid" :disabled="busy">
+            <label class="full-width">显示名称<input v-model="outputNameForm.name" required maxlength="100" aria-describedby="output-original"></label>
+            <p id="output-original" class="full-width form-help">当前版 V{{ outputNameForm.version }} · {{ outputNameForm.file }}</p>
+            <div class="modal-actions full-width">
+              <button type="button" class="button secondary" @click="requestCloseModal">取消</button>
+              <button type="submit" class="button primary" :disabled="busy || !outputNameForm.name.trim() || outputNameForm.name.trim() === outputNameForm.original">保存</button>
+            </div>
+          </fieldset>
+        </form>
+      </template>
       <template v-else-if="modal === 'category'"><div class="modal-heading"><div><h2 id="modal-title">{{ categoryForm.id ? '编辑分类' : '新建分类' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveCategory"><fieldset class="form-grid" :disabled="busy"><label class="full-width">分类名称<input v-model="categoryForm.name" required maxlength="100"></label><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">保存</button></div></fieldset></form></template>
       <template v-else-if="modal === 'task'"><div class="modal-heading"><div><h2 id="modal-title">添加待办</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveTask"><fieldset class="form-grid" :disabled="busy"><label class="full-width">待办名称<input v-model="taskForm.name" required maxlength="100"></label><div class="modal-actions full-width"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="busy">添加</button></div></fieldset></form></template>
 

@@ -95,6 +95,7 @@ const api: WorkPackAPI = {
   discardEditSession: sessionId => call('discardEditSession', sessionId),
   resolveOutputVersion: input => call('resolveOutputVersion', input),
   deleteOutputVersion: input => call('deleteOutputVersion', input),
+  renameOutput: input => call('renameOutput', input),
   updateOutputVersionLabel: input => call('updateOutputVersionLabel', input),
   reconcileOutputHistoryFromBackup: () => call('reconcileOutputHistoryFromBackup'),
   onEditSessionChanged: listener => {

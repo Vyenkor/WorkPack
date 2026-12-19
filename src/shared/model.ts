@@ -73,7 +73,15 @@ export interface StartAttachmentEditInput { attachmentId: string; editorId?: str
 export interface StartOutputEditInput { outputId: string; versionId?: string; editorId?: string }
 export interface ReopenEditSessionInput { sessionId: string; editorId?: string }
 export interface CommitEditSessionInput { sessionId: string; selectedFile?: string; targetName?: string; completePrepTask?: boolean }
-export interface Snapshot { projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState; editSessions: EditSession[]; outputs: ProjectOutput[] }
+export type RemovalKind = 'project' | 'event' | 'item'
+export const removalLabels: Record<RemovalKind, string> = { project: '项目', event: '事项', item: '文件项' }
+export interface RemovalTarget { kind: RemovalKind; targetId: string }
+export interface RemovedRecord extends RemovalTarget {
+  id: string; name: string; projectId: string; projectName: string; eventId: string | null; eventName: string | null
+  templateId: string | null; projectFolder: string; customer: string; eventDate: string | null
+  removedAt: string; blockedBy: 'project' | 'event' | null
+}
+export interface Snapshot { removed?: RemovedRecord[]; projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState; editSessions: EditSession[]; outputs: ProjectOutput[] }
 export interface StorageLocations { project: string; template: string; workspace: string }
 export interface StorageChangeResult { locations: StorageLocations; unavailable: (keyof StorageLocations)[]; warning?: string }
 export interface ProjectInput { urgency?: Urgency; plannedStart?: string; targetDate?: string; id?: string; name: string; customer: string; contact: string; owner: string; note: string }
@@ -88,6 +96,8 @@ export interface WorkPackAPI {
   openExternalLink(kind: ExternalLinkKind): Promise<void>
   savePendingView(input: PendingViewState): Promise<PendingViewState>
   saveProject(input: ProjectInput): Promise<string>
+  removeRecord(input: RemovalTarget): Promise<void>
+  restoreRecord(removalId: string): Promise<void>
   deleteProject(id: string): Promise<void>
   relocateProject(id: string): Promise<boolean>
   listRetainedCopies(projectId: string): Promise<RetainedCopy[]>

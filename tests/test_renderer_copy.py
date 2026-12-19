@@ -91,7 +91,9 @@ class RendererCopyTest(unittest.TestCase):
         self.assertNotIn('每份文件都有独立的待办清单。', APP)
         self.assertNotIn('新文件默认包含“准备文件”待办。', APP)
         self.assertIn('编辑</button>', CHECKLIST)
-        self.assertIn('>删除文件项</button>', CHECKLIST)
+        self.assertIn("itemOutputs(item.id).length ? '移除文件项' : '删除文件项'", CHECKLIST)
+        self.assertIn("retainedOwners.event.has(activeEvent.id) ? '移除事项' : '删除事项'", APP)
+        self.assertIn("可在左侧「已移除」中恢复", APP)
 
     def test_output_deletion_discloses_retained_git_history(self):
         prompt = APP.split('async function deleteOutputVersion', 1)[1].split('async function deleteOutputFromLibrary', 1)[0]

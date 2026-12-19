@@ -320,7 +320,7 @@ export class EditSessionManager {
     sourceFile: string
     fileName: string
     editorId?: string
-    cleanupItemOnFailure?: boolean
+    rollbackNewItem?: () => void
     outputTarget?: OutputFileTarget
   }): Promise<EditSession> {
     const sessionId = randomUUID()
@@ -375,7 +375,7 @@ export class EditSessionManager {
       this.extraFilesState.delete(sessionId)
       if (insertedRecord) try { this.service.deleteEditSessionRecord(sessionId) } catch { /* ignore */ }
       if (createdDir && sessionDir) await fs.promises.rm(sessionDir, { recursive: true, force: true }).catch(() => {})
-      if (params.cleanupItemOnFailure) try { this.service.deleteItem(params.itemId) } catch { /* ignore */ }
+      try { params.rollbackNewItem?.() } catch { /* Keep the original editor error. */ }
       throw error
     }
   }
@@ -394,7 +394,7 @@ export class EditSessionManager {
       sourceFile: resolved.sourceFile,
       fileName: input.fileName ?? resolved.originalFileName,
       editorId: input.editorId,
-      cleanupItemOnFailure: resolved.createdItem
+      rollbackNewItem: resolved.rollbackNewItem
     })
   }
 

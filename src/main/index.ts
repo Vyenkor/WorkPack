@@ -83,6 +83,8 @@ function registerIPC() {
   })
   handle('savePendingView', value => service.savePendingView(value))
   handle('saveProject', input => service.saveProject(input))
+  handle('removeRecord', value => editSessions.history.removeRecord(value))
+  handle('restoreRecord', value => service.restoreRecord(stringId.parse(value)))
   handle('deleteProject', value => { stringId.parse(value); service.deleteProject(value); editSessions?.pruneWatchers() })
   handle('relocateProject', async value => {
     const projectId = stringId.parse(value)

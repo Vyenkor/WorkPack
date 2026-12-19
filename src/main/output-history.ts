@@ -122,6 +122,11 @@ export class OutputHistory {
     })
   }
 
+  async removeRecord(input: unknown) {
+    const { projectId } = this.service.removalContext(input)
+    return this.serial(projectId, async () => this.service.removeRecord(input))
+  }
+
   async setFinal(input: SetOutputFinalInput) {
     const { projectId } = this.service.outputFinalState(input.outputId)
     return this.serial(projectId, async () => {
@@ -234,6 +239,8 @@ export class OutputHistory {
   save(staged: string, input: Save) {
     return this.serial(input.projectId, async () => {
       const { projectId, itemId, sha256 } = input
+      // A parent can be removed while a selected file is being staged outside the queue.
+      this.service.assertOutputOwner(itemId, projectId)
       const db = this.service.db
       let confirmedCurrentId: string | undefined
       if (input.sessionId) {

@@ -27,7 +27,7 @@ async function clip(selector: string, name: string, info: { outputPath: (name: s
 test('empty messages, plain breadcrumbs and selection feedback stay consistent across pages', async ({}, info) => {
   const selectedFill = 'rgb(225, 225, 226)'
   const hoveringFill = 'rgb(233, 233, 237)'
-  for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库']) {
+  for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '已移除']) {
     const selected = nav(name)
     await selected.click()
     if (name !== '工作台') {
@@ -61,6 +61,7 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
   await expect(nav('工作台').locator('svg')).toHaveAttribute('data-icon', 'inbox')
   await expect(nav('项目').locator('svg')).toHaveAttribute('data-icon', 'cube')
   await expect(nav('文件库').locator('svg')).toHaveAttribute('data-icon', 'library')
+  await nav('文件库').click()
   await expect(page.locator('.library-page .empty-icon')).toHaveAttribute('data-icon', 'library')
   const navigationFile = await nav('文件库').locator('svg path:not(.nav-fill):not(.nav-library-line)').evaluateAll(paths => paths.map(path => path.getAttribute('d')))
   const emptyFile = await page.locator('.library-page .empty-icon path').evaluateAll(paths => paths.map(path => path.getAttribute('d')))

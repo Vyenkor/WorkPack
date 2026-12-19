@@ -121,7 +121,7 @@ class NavIconMotionTest(unittest.TestCase):
 
     def test_every_main_nav_entry_uses_a_two_state_icon(self):
         nav = APP.split('<nav class="nav" aria-label="主导航">', 1)[1].split("</nav>", 1)[0]
-        names = ("home", "projects", "pending", "calendar", "drafts", "library")
+        names = ("home", "projects", "pending", "calendar", "drafts", "library", "removed")
         self.assertEqual(nav.count("<NavIcon "), len(names))
         for name in names:
             with self.subTest(icon=name):

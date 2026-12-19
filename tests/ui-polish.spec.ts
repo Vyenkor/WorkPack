@@ -27,7 +27,7 @@ async function clip(selector: string, name: string, info: { outputPath: (name: s
 test('empty messages, plain breadcrumbs and selection feedback stay consistent across pages', async ({}, info) => {
   const selectedFill = 'rgb(225, 225, 226)'
   const hoveringFill = 'rgb(233, 233, 237)'
-  for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库']) {
+  for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '已移除']) {
     const selected = nav(name)
     await selected.click()
     if (name !== '工作台') {

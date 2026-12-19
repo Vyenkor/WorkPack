@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import ActionMenu from './components/ActionMenu.vue'
 import CalendarPage from './components/CalendarPage.vue'
 import { filterCalendarIndex, indexCalendar, initialCalendarView, type CalendarView } from './calendar'
+import RemovedRecords from './components/RemovedRecords.vue'
 import RetainedCopies from './components/RetainedCopies.vue'
 import ItemChecklist from './components/ItemChecklist.vue'
 import DoneCheck from './components/DoneCheck.vue'
@@ -56,6 +57,9 @@ import {
   type PendingViewState,
   type BusinessEvent,
   type Item,
+  removalLabels,
+  type RemovedRecord,
+  type RemovalKind,
   type Project,
   type OutputVersion,
   type OutputStage,
@@ -66,7 +70,7 @@ import {
   type Template
 } from '../../shared/model'
 
-type MainView = 'home' | 'projects' | 'pending' | 'calendar' | 'drafts' | 'templates' | 'project'
+type MainView = 'home' | 'projects' | 'pending' | 'calendar' | 'drafts' | 'templates' | 'removed' | 'project'
 type SettingsTab = 'storage' | 'editors' | 'interface'
 type PendingShortcut = { label: string; filter: PendingFilterQuery }
 type PageLocation = {
@@ -554,11 +558,11 @@ const filteredPending = computed(() => {
     : matchesPendingQuery(row, pendingFilter, today.value))
 })
 const pendingGroups = computed(() => groupPendingRows(filteredPending.value, pendingGroupBy.value))
-const breadcrumbIcons = { home: 'inbox', projects: 'cube', project: 'cube', pending: 'clock', calendar: 'event', drafts: 'edit', templates: 'library' } as const
+const breadcrumbIcons = { home: 'inbox', projects: 'cube', project: 'cube', pending: 'clock', calendar: 'event', drafts: 'edit', templates: 'library', removed: 'restore' } as const
 const showingOutputs = computed(() => view.value === 'templates' && libraryTab.value === 'outputs')
 const currentBreadcrumb = computed(() => {
   if (showingOutputs.value) return '产出文件'
-  if (view.value !== 'project') return ({ home: '工作台', projects: '项目', pending: '待处理', calendar: '日历', drafts: '草稿箱', templates: '文件库' } as const)[view.value]
+  if (view.value !== 'project') return ({ home: '工作台', projects: '项目', pending: '待处理', calendar: '日历', drafts: '草稿箱', templates: '文件库', removed: '已移除' } as const)[view.value]
   return activeProject.value?.name ?? '项目详情'
 })
 const modalDirty = computed(() => Boolean(modal.value && modalBaseline.value && JSON.stringify(currentModalData()) !== modalBaseline.value))
@@ -917,11 +921,8 @@ function openCategoryModal(category?: {id:string;name:string}) { Object.assign(c
 async function saveCategory() { const result=await run(() => window.workpack.saveLibraryCategory({id:categoryForm.id || undefined,name:categoryForm.name}),'已保存'); if(result) modal.value=null }
 async function deleteCategory(category:{id:string;name:string}) { if(window.confirm(`删除分类“${category.name}”？其中的文件会保留。`)) { const result = await run(() => window.workpack.deleteLibraryCategory(category.id),'已删除'); if (result) libraryCategory.value = null } }
 async function deleteProject(project: Project) {
-  if (hasProtectedFinal('projectId', project.id)) return
-  if (hasOwnedDraft('projectId', project.id)) return
-  const confirmed = window.confirm(`“${project.name}”的事项、清单及附件记录将被删除。项目文件夹和实际文件会保留。${historyRemovalNotice('projectId', project.id)}`)
-  if (!confirmed) return
-  const removed = await flipRows(document.querySelector<HTMLElement>('main.view'), () => run(() => window.workpack.deleteProject(project.id), '已删除，文件夹已保留'))
+  const removed = await removeEntry('project', project, () => window.workpack.deleteProject(project.id),
+    `“${project.name}”的事项、清单及附件记录将被删除。项目文件夹和实际文件会保留。`)
   if (removed) go('projects')
 }
 async function importTemplateAssets(template: Template) {
@@ -950,14 +951,39 @@ async function toggleTask(id:string,done:boolean,control:HTMLElement) {
   if (saved === false) await refresh(false)
 }
 async function removeTask(id:string) { await run(() => window.workpack.deleteDocumentTask(id),'已删除') }
-function hasProtectedFinal(key: 'itemId' | 'eventId' | 'projectId', id: string) {
-  const selected = snapshot.value.outputs.find(output => output[key] === id && output.finalVersionId)
-  if (!selected) return false
-  showToast(`“${selected.name}”已有最终版。请先在版本列表取消指定，再删除。`, 'error')
-  return true
+const retainedOwners = computed(() => {
+  const projects = new Set<string>(), events = new Set<string>(), items = new Set<string>()
+  for (const output of snapshot.value.outputs) {
+    projects.add(output.projectId)
+    events.add(output.eventId)
+    items.add(output.itemId)
+  }
+  for (const record of snapshot.value.removed ?? []) {
+    projects.add(record.projectId)
+    if (record.eventId) events.add(record.eventId)
+  }
+  return { project: projects, event: events, item: items }
+})
+
+async function removeEntry(kind: RemovalKind, entry: Project | BusinessEvent | Item, permanent: () => Promise<void>, warning: string) {
+  const key = { project: 'projectId', event: 'eventId', item: 'itemId' } as const
+  if (snapshot.value.editSessions.some(session => session[key[kind]] === entry.id)) {
+    showToast('还有未处理的草稿。请先保存到项目或放弃草稿。', 'error')
+    return false
+  }
+  const retain = retainedOwners.value[kind].has(entry.id)
+  const message = retain
+    ? `移除${removalLabels[kind]}「${entry.name}」？文件、待办、版本历史和最终版选择都会保留。可在左侧「已移除」中恢复。`
+    : warning
+  if (!window.confirm(message)) return false
+  const target = document.querySelector<HTMLElement>(kind === 'item' ? '.document-list' : 'main.view')
+  const operation = retain ? () => window.workpack.removeRecord({ kind, targetId: entry.id }) : permanent
+  const feedback = retain ? '已移除，可在「已移除」中恢复' : kind === 'project' ? '已删除，文件夹已保留' : '已删除'
+  return flipRows(target, () => run(operation, feedback))
 }
-function historyRemovalNotice(key: 'itemId' | 'eventId' | 'projectId', id: string) {
-  return snapshot.value.outputs.some(output => output[key] === id) ? '删除后将无法在应用中查看或恢复这些产出版本。' : ''
+async function restoreRecord(record: RemovedRecord) {
+  if (!window.confirm(`恢复${removalLabels[record.kind]}「${record.name}」？此前单独移除的下级记录会留在「已移除」中。`)) return
+  await flipRows(document.querySelector<HTMLElement>('.removed-list'), () => run(() => window.workpack.restoreRecord(record.id), '已恢复'))
 }
 function hasOwnedDraft(key: 'itemId' | 'eventId' | 'projectId', id: string) {
   if (!snapshot.value.editSessions.some(session => session[key] === id)) return false
@@ -965,18 +991,11 @@ function hasOwnedDraft(key: 'itemId' | 'eventId' | 'projectId', id: string) {
   return true
 }
 async function removeItem(item: Item) {
-  if (hasProtectedFinal('itemId', item.id)) return
-  if (hasOwnedDraft('itemId', item.id)) return
-  const message = `删除文件项「${item.name}」？附件关联会一并移除。`
-  if (!window.confirm(message + historyRemovalNotice('itemId', item.id))) return
-  await flipRows(document.querySelector<HTMLElement>('.document-list'), () => run(() => window.workpack.deleteItem(item.id), '已删除'))
+  await removeEntry('item', item, () => window.workpack.deleteItem(item.id), `删除文件项「${item.name}」？附件关联会一并移除。`)
 }
 async function removeEvent(event: BusinessEvent) {
-  if (hasProtectedFinal('eventId', event.id)) return
-  if (hasOwnedDraft('eventId', event.id)) return
-  const message = `删除事项「${event.name}」？此事项的清单、工作副本和附件将一并删除。`
-  if (!window.confirm(message + historyRemovalNotice('eventId', event.id))) return
-  const removed = await flipRows(document.querySelector<HTMLElement>('main.view'), () => run(() => window.workpack.deleteEvent(event.id), '已删除'))
+  const removed = await removeEntry('event', event, () => window.workpack.deleteEvent(event.id),
+    `删除事项「${event.name}」？此事项的清单、工作副本和附件将一并删除。`)
   if (removed) closeDrawer(true)
   else {
     await refresh(false)
@@ -1398,6 +1417,7 @@ onBeforeUnmount(() => {
         <button type="button" :aria-current="(view === 'calendar') ? 'page' : undefined" @click="go('calendar')"><NavIcon class="nav-icon" name="calendar" />日历</button>
         <button type="button" aria-label="草稿箱" :aria-current="view === 'drafts' ? 'page' : undefined" @click="go('drafts')"><NavIcon class="nav-icon" name="drafts" />草稿箱 <span v-if="navDrafts" class="nav-count"><MotionNumber :value="navDrafts" mode="roll" /></span></button>
         <button type="button" :aria-current="(view === 'templates') ? 'page' : undefined" @click="go('templates')"><NavIcon class="nav-icon" name="library" />文件库</button>
+        <button type="button" :aria-current="view === 'removed' ? 'page' : undefined" @click="go('removed')"><NavIcon class="nav-icon" name="removed" />已移除</button>
       </nav>
     </aside>
 
@@ -1430,7 +1450,7 @@ onBeforeUnmount(() => {
               </div>
               <article v-for="project in sortedProjects" :key="project.id" :data-flip-key="project.id" class="project-card">
                 <button class="project-card-main" @click="openProject(project)"><span class="project-title"><UiIcon name="cube" class="project-mark" /><span class="project-title-text"><strong>{{ project.name }}</strong><small v-if="project.targetDate || project.plannedStart" class="project-date-line" :class="{ overdue: projectOverdue(project, today) }">{{ project.targetDate ? '目标 ' + formatDate(project.targetDate) : '开始 ' + formatDate(project.plannedStart || '') }}{{ projectOverdue(project, today) ? ' · 已逾期' : '' }}</small><small v-if="project.urgency && project.urgency !== 'none'" class="urgency-label">紧急程度 {{ urgencyText(project.urgency) }}</small></span></span><span class="project-customer" :title="project.customer">{{ project.customer }}</span><span class="project-owner" :title="`负责人：${project.owner}`">{{ project.owner }}</span><span class="project-events" :title="`${project.events.length} 项事项`">{{ project.events.length }}</span><span class="project-progress"><span class="progress-track"><i :style="{ width: `${projectProgress(project).percent}%` }"></i></span><strong><MotionNumber :value="projectProgress(project).percent" />%</strong></span></button>
-                <div class="project-card-footer"><button class="icon-button" aria-label="打开文件夹" title="打开文件夹" :disabled="busy" @click="openProjectFolder(project)"><UiIcon name="project" /></button><ActionMenu :label="`${project.name}操作`" :disabled="busy"><button @click="openProjectModal(project)"><UiIcon name="edit" />编辑项目</button><button v-if="!project.folderExists" @click="relocateProject(project)"><UiIcon name="project" />重新定位</button><button class="danger" @click="deleteProject(project)">删除项目</button></ActionMenu></div>
+                <div class="project-card-footer"><button class="icon-button" aria-label="打开文件夹" title="打开文件夹" :disabled="busy" @click="openProjectFolder(project)"><UiIcon name="project" /></button><ActionMenu :label="`${project.name}操作`" :disabled="busy"><button @click="openProjectModal(project)"><UiIcon name="edit" />编辑项目</button><button v-if="!project.folderExists" @click="relocateProject(project)"><UiIcon name="project" />重新定位</button><button class="danger" @click="deleteProject(project)">{{ retainedOwners.project.has(project.id) ? '移除项目' : '删除项目' }}</button></ActionMenu></div>
                 <span v-if="!project.folderExists" class="project-folder-warning"><UiIcon name="warning" />目录不可用<button class="link" @click="relocateProject(project)">重新定位</button></span>
               </article>
               <div v-if="!filteredProjects.length" class="empty"><UiIcon name="cube" class="empty-icon" /><h3>{{ snapshot.projects.length ? '没有符合条件的项目' : '还没有项目' }}</h3><button v-if="snapshot.projects.length" class="button secondary" @click="projectFilter.keyword = ''; projectFilter.status = 'all'">清除筛选</button></div>
@@ -1448,6 +1468,7 @@ onBeforeUnmount(() => {
           <CalendarPage v-else-if="view === 'calendar'" key="calendar" v-model="calendarView" :projects="snapshot.projects"
             :today="today" @project="openProject" @event="openEvent" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
           <DraftInbox v-else-if="view === 'drafts'" :key="`drafts:${storageLocations.workspace}`" :projects="snapshot.projects" :sessions="snapshot.editSessions" @locate="locateDraft" />
+          <RemovedRecords v-else-if="view === 'removed'" :key="`removed:${storageLocations.workspace}`" :entries="snapshot.removed ?? []" :busy="busy" @restore="restoreRecord" />
           <section v-else-if="view === 'templates'" key="templates" class="page-section library-page">
             <div class="page-heading"><h1>文件库</h1><div v-if="libraryTab === 'templates'" class="heading-actions"><button class="button secondary" @click="openCategoryModal()">新建分类</button><button class="button primary" @click="openTemplateModal()"><UiIcon name="plus" />添加文件模板</button></div></div>
             <div v-slide-indicator class="status-tabs" role="tablist" aria-label="文件库视图" @keydown="navigateLibraryTabs">
@@ -1484,7 +1505,7 @@ onBeforeUnmount(() => {
                     <UiIcon name="project" />打开项目文件夹
                   </button>
                 </div>
-                <div class="heading-actions"><ActionMenu label="项目操作" :disabled="busy"><button @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button><button @click="showRetainedCopies"><UiIcon name="file" />查看保留稿件</button><button v-if="!activeProject.folderExists" @click="relocateProject(activeProject)">重新定位</button><button class="danger" @click="deleteProject(activeProject)">删除项目</button></ActionMenu><button class="button secondary" @click="openProjectModal(activeProject)"><UiIcon name="edit" />编辑项目</button></div>
+                <div class="heading-actions"><ActionMenu label="项目操作" :disabled="busy"><button @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button><button @click="showRetainedCopies"><UiIcon name="file" />查看保留稿件</button><button v-if="!activeProject.folderExists" @click="relocateProject(activeProject)">重新定位</button><button class="danger" @click="deleteProject(activeProject)">{{ retainedOwners.project.has(activeProject.id) ? '移除项目' : '删除项目' }}</button></ActionMenu><button class="button secondary" @click="openProjectModal(activeProject)"><UiIcon name="edit" />编辑项目</button></div>
               </div>
               <p v-if="activeProject.note" class="project-note">{{ activeProject.note }}</p>
             </div>
@@ -1500,7 +1521,7 @@ onBeforeUnmount(() => {
 
     <Transition name="wp-drawer" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="drawerOpen && activeProject && activeEvent" ref="drawerCard" class="event-drawer" role="dialog" aria-modal="true" aria-labelledby="event-drawer-title" :aria-hidden="modal ? 'true' : undefined" tabindex="-1" @keydown="handleDrawerKeydown">
       <div class="event-detail">
-        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">删除事项</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p v-if="effectiveUrgency(activeEvent, activeProject) !== 'none' || activeEvent.urgency === 'none'">{{ eventUrgencyText(activeEvent, activeProject) }}</p><p v-if="activeEvent.date || activeEvent.deadline || activeEvent.owner">{{ [activeEvent.date && "业务 " + formatDate(activeEvent.date), activeEvent.deadline && "截止 " + formatDate(activeEvent.deadline) + (eventOverdue(activeEvent, today) ? " · 已逾期" : ""), activeEvent.owner].filter(Boolean).join(' · ') }}</p></div><div :key="activeEvent.id" class="event-progress-large"><strong><DoneCheck :done="eventProgress(activeEvent).percent === 100" /><MotionNumber :value="eventProgress(activeEvent).percent" />%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><ItemChecklist @add-item="openItemModal(activeEvent)" :saving-session-id="savingSessionId" :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @add-attachments="importAttachments" @import-output="importOutput" @drop-error="message => showToast(message, 'error')" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @set-output-final="setOutputFinal" @edit-stages="openOutputStages" @export-output-final="exportOutputFinal" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
+        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(activeProject, activeEvent)"><UiIcon name="edit" />编辑</button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">{{ retainedOwners.event.has(activeEvent.id) ? '移除事项' : '删除事项' }}</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p v-if="effectiveUrgency(activeEvent, activeProject) !== 'none' || activeEvent.urgency === 'none'">{{ eventUrgencyText(activeEvent, activeProject) }}</p><p v-if="activeEvent.date || activeEvent.deadline || activeEvent.owner">{{ [activeEvent.date && "业务 " + formatDate(activeEvent.date), activeEvent.deadline && "截止 " + formatDate(activeEvent.deadline) + (eventOverdue(activeEvent, today) ? " · 已逾期" : ""), activeEvent.owner].filter(Boolean).join(' · ') }}</p></div><div :key="activeEvent.id" class="event-progress-large"><strong><DoneCheck :done="eventProgress(activeEvent).percent === 100" /><MotionNumber :value="eventProgress(activeEvent).percent" />%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div></div></div><ItemChecklist @add-item="openItemModal(activeEvent)" :saving-session-id="savingSessionId" :items="activeEvent.items" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @add-attachments="importAttachments" @import-output="importOutput" @drop-error="message => showToast(message, 'error')" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @set-output-final="setOutputFinal" @edit-stages="openOutputStages" @export-output-final="exportOutputFinal" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
       </div>
     </div></Transition>
 

@@ -131,7 +131,7 @@ test('Linear light empty pages, six dialogs and minimum desktop window', async (
   await page.keyboard.press('Escape')
   await expect(page.locator('.settings-modal')).toHaveCount(0)
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
-  for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库']) {
+  for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '已移除']) {
     await nav(name).click()
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)
     expect(overflow, name).toBe(false)
@@ -344,7 +344,7 @@ test('all pages and dialogs fit supported window sizes with real content', async
   async function shot(name: string) { await page.screenshot({ path: info.outputPath(name + '.png'), scale: 'css' }) }
   for (const [width, height] of [[1600, 1000], [1280, 800], [1050, 700]]) {
     await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size as [number, number]), [width, height])
-    for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库']) {
+    for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '已移除']) {
       await nav(name).click(); await fits('.view'); await shot(`${width}-${name}`)
     }
     await expect(page.getByRole('tabpanel', { name: '模板文件' }).locator('.table-wrap')).toHaveCSS('overflow-x', 'auto')

@@ -473,7 +473,7 @@ function toggle(id: string, event: Event) {
       :data-testid="`item-${item.id}`" :data-flip-key="item.id">
       <div class="document-card-heading">
         <div class="document-card-title">
-          <button type="button" class="icon-button document-fold"
+          <button type="button" class="icon-button document-fold" :data-search-key="'item:' + item.id"
             :aria-expanded="!collapsedItems.has(item.id)" :aria-controls="`item-body-${item.id}`"
             :aria-label="`${collapsedItems.has(item.id) ? '展开' : '收起'}文件项：${item.name}`"
             :title="collapsedItems.has(item.id) ? '展开文件项' : '收起文件项'" @click="toggleItem(item.id)">
@@ -484,7 +484,7 @@ function toggle(id: string, event: Event) {
         <div class="inline-actions"><button type="button" class="button secondary small" :disabled="busy" title="选择文件，或将文件拖到此卡片" @click="emit('addAttachments', item.id)"><UiIcon name="plus" />{{ dropTarget === item.id ? '松开添加' : '添加附件' }}</button><ActionMenu :label="`${item.name}操作`" :disabled="busy"><button @click="emit('edit', item)"><UiIcon name="edit" />编辑</button><template v-if="pendingOutputsForItem(item.id).length || hasReversibleHistoryForItem(item.id)"><hr><button @click="emit('reconcileOutputBackup')">用备份核对历史版本</button><button v-for="entry in reversibleMissingVersionsForItem(item.id)" :key="entry.version.id" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: entry.version.id })">撤回 {{ entry.output.name }} {{ formatOutputVersion(entry.version.version, entry.version.label) }} 的缺失标记</button></template><hr><button class="danger" @click="emit('remove', item)">{{ itemOutputs(item.id).length ? '移除文件项' : '删除文件项' }}</button></ActionMenu></div></div>
       <div :id="`item-body-${item.id}`" class="document-card-body" :inert="collapsedItems.has(item.id)">
         <p v-if="item.note" class="document-card-note">{{ item.note }}</p>
-        <div class="document-task-area"><div class="document-tasks"><div v-for="task in item.tasks" :key="task.id" class="document-task"><label><input type="checkbox" :checked="task.done && (task.position !== 0 || item.attachments.some(file => file.exists))" :disabled="busy || (task.position === 0 && !task.done && !item.attachments.some(file => file.exists))" @change="toggle(task.id, $event)"><span>{{ task.name }}</span></label><button v-if="task.position !== 0" class="task-remove" :disabled="busy" :aria-label="`删除${task.name}`" @click.prevent="emit('removeTask', task.id)">×</button></div><button class="link" :disabled="busy" @click="emit('addTask', item)"><UiIcon name="plus" />添加待办</button></div></div>
+        <div class="document-task-area"><div class="document-tasks"><div v-for="task in item.tasks" :key="task.id" class="document-task" :data-search-key="'task:' + task.id" tabindex="-1"><label><input type="checkbox" :checked="task.done && (task.position !== 0 || item.attachments.some(file => file.exists))" :disabled="busy || (task.position === 0 && !task.done && !item.attachments.some(file => file.exists))" @change="toggle(task.id, $event)"><span>{{ task.name }}</span></label><button v-if="task.position !== 0" class="task-remove" :disabled="busy" :aria-label="`删除${task.name}`" @click.prevent="emit('removeTask', task.id)">×</button></div><button class="link" :disabled="busy" @click="emit('addTask', item)"><UiIcon name="plus" />添加待办</button></div></div>
         <div v-if="itemSessions(item.id).length" class="edit-session-list">
           <div v-for="session in itemSessions(item.id)" :key="session.id" class="edit-session-banner" :data-session-id="session.id" tabindex="-1" :data-testid="`edit-session-${session.id}`">
             <div class="edit-session-info">
@@ -589,7 +589,7 @@ function toggle(id: string, event: Event) {
               </div>
             </div>
             <div class="document-attachments">
-              <div v-for="row in group.rows" :key="row.key" class="document-attachment">
+              <div v-for="row in group.rows" :key="row.key" class="document-attachment" :data-search-key="row.file ? 'attachment:' + row.file.id : undefined" tabindex="-1">
                 <UiIcon name="file" />
                 <div class="attachment-details">
                   <button class="attachment-name" :title="attachmentTitle(row)" :disabled="busy || !canOpenRow(row)" @click="openRow(row)">

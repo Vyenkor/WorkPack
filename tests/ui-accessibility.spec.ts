@@ -255,7 +255,7 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     await expect(workspace).toHaveAttribute('aria-expanded', 'false')
     await workspace.click()
     await expect(news).toBeVisible()
-    await page.getByRole('searchbox', { name: '搜索项目或任意内容' }).click()
+    await page.getByRole('combobox', { name: '搜索项目或任意内容' }).click()
     await expect(workspace).toHaveAttribute('aria-expanded', 'false')
     await workspace.click()
     await expect(news).toBeVisible()

@@ -256,7 +256,7 @@ test('integrated title bar keeps drag regions, clear control spacing, and zero o
   await expect(projectDialog).toBeVisible()
   await page.locator('.modal-backdrop').click({ position: { x: 8, y: 8 } })
   await expect(projectDialog).toHaveCount(0)
-  const searchInput = page.getByRole('searchbox', { name: '搜索项目或任意内容' })
+  const searchInput = page.getByRole('combobox', { name: '搜索项目或任意内容' })
   await searchInput.click()
   await searchInput.fill('测试搜索')
   await expect(searchInput).toHaveValue('测试搜索')

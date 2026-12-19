@@ -7,6 +7,8 @@ import RetainedCopies from './components/RetainedCopies.vue'
 import ItemChecklist from './components/ItemChecklist.vue'
 import DoneCheck from './components/DoneCheck.vue'
 import DraftInbox from './components/DraftInbox.vue'
+import GlobalSearch from './components/GlobalSearch.vue'
+import type { GlobalSearchResult } from '../../shared/global-search'
 import { draftRows } from './draft-inbox'
 import MotionNumber from './components/MotionNumber.vue'
 import NavIcon from './components/NavIcon.vue'
@@ -39,7 +41,6 @@ import {
   isSupportedDocumentName,
   defaultEditorPreference,
   defaultPendingFilter,
-  findSearchTarget,
   groupPendingRows,
   localDateInput,
   matchesCompletionFilter,
@@ -206,8 +207,7 @@ const drawerCard = ref<HTMLElement | null>(null)
 const loading = ref(true)
 const busy = ref(false)
 const errorMessage = ref('')
-const search = ref('')
-const globalSearchInput = ref<HTMLInputElement | null>(null)
+const globalSearch = ref<InstanceType<typeof GlobalSearch> | null>(null)
 const libraryTabs = [{ id: 'templates', label: '模板文件' }, { id: 'outputs', label: '产出文件' }] as const
 const libraryTab = ref<(typeof libraryTabs)[number]['id']>('templates')
 const librarySearch = ref('')
@@ -282,7 +282,7 @@ async function copyPath(value: string) {
 }
 function searchShortcut(event: KeyboardEvent) {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !modal.value && !drawerOpen.value) {
-    event.preventDefault(); globalSearchInput.value?.focus(); globalSearchInput.value?.select()
+    event.preventDefault(); globalSearch.value?.focus()
   }
   if (event.altKey && !event.ctrlKey && !event.metaKey && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
     event.preventDefault()
@@ -813,13 +813,13 @@ function openEvent(project: Project, event: BusinessEvent, options?: { projectPa
   if (!stay) view.value = 'project'
   showEventDrawer(project, event)
 }
-function runGlobalSearch() {
+function selectGlobalSearch(result: GlobalSearchResult) {
   clearToast()
-  if (!search.value.trim()) { go('projects'); return }
-  const target = findSearchTarget(snapshot.value.projects, search.value)
-  if (target?.event) { openEvent(target.project, target.event, { projectPage: true }); return }
-  if (target) { openProject(target.project); return }
-  showToast('没有找到匹配的项目或文件', 'error')
+  if (result.event) openEvent(result.project, result.event, { projectPage: true })
+  else {
+    openProject(result.project)
+    nextTick(() => document.querySelector<HTMLElement>('main.view')?.focus({ preventScroll: true }))
+  }
 }
 
 function resetProjectForm(project?: Project) {
@@ -1407,7 +1407,8 @@ onBeforeUnmount(() => {
           <UiIcon v-if="showingOutputs" name="file" class="breadcrumb-icon" />
           <component :is="view === 'home' && !loading && !errorMessage ? 'h1' : 'span'" class="breadcrumb-current" :title="currentBreadcrumb">{{ currentBreadcrumb }}</component>
         </div>
-        <div class="topbar-actions"><label class="global-search"><UiIcon name="search" class="search-icon" /><input ref="globalSearchInput" v-model="search" type="search" placeholder="搜索项目或任意内容" aria-label="搜索项目或任意内容" @keyup.enter="runGlobalSearch"><kbd>Ctrl K</kbd></label></div></header>
+        <div class="topbar-actions"><GlobalSearch ref="globalSearch" :projects="snapshot.projects" :disabled="drawerOpen || Boolean(modal) || busy"
+          @select="selectGlobalSearch" @empty="go('projects')" @missing="showToast('没有找到匹配的项目或文件', 'error')" /></div></header>
 
       <main class="view" :class="{ 'is-entering': pageEntering }" :inert="drawerOpen || Boolean(modal)" tabindex="-1">
         <div v-if="loading" class="loading-state"><span class="spinner"></span><p>加载中…</p></div>

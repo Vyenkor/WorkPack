@@ -33,7 +33,7 @@ it('reads each listed file once and refreshes changed, missing and linked paths'
       expect(lookedUp).toHaveLength(1)
     } finally { stat.mockRestore(); lstat.mockRestore(); exists.mockRestore() }
     fs.writeFileSync(target, 'external changes')
-    expect((await service.checkLibraryOutputContents())[0].contentMismatch).toBe(true)
+    expect((await service.checkLibraryOutputContents({ outputIds: [outputId], historyId: null }))[0].contentMismatch).toBe(true)
     expect(read().versions[0].contentMismatch).toBe(true)
     fs.unlinkSync(target)
     expect(read()).toMatchObject({ exists: false, contentMismatch: false })
@@ -55,6 +55,52 @@ it('reads each listed file once and refreshes changed, missing and linked paths'
     expect(read().exists).toBe(false)
     update.run(target, outputId)
     expect(read().exists).toBe(false)
+  } finally {
+    service.close()
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+  }
+})
+
+it('checks displayed current files and only the expanded local history, then cancels a superseded query', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-content-scope-'))
+  const projectRoot = path.join(root, 'projects')
+  fs.mkdirSync(projectRoot)
+  const service = new WorkPackService(path.join(root, 'data'), undefined, { projectRoot })
+  try {
+    const projectId = service.saveProject({ name: '项目', customer: '客户', owner: '经办人', contact: '', note: '' })
+    const eventId = service.createLibraryEvent({ projectId, name: '签收' })
+    service.saveItem({ eventId, name: '清单', note: '' })
+    const itemId = service.snapshot().projects[0].events[0].items[0].id
+    const save = (outputId: string, version: number) => {
+      const source = path.join(root, outputId + '-V' + version + '.pdf')
+      fs.writeFileSync(source, '原件')
+      const sha256 = createHash('sha256').update('原件').digest('hex')
+      const saved = service.recordOutput(source, { projectId, itemId, outputId, version, sha256, imported: true })
+      return path.join(service.projectPath(projectId), saved.path)
+    }
+    const a = randomUUID(), b = randomUUID()
+    const earlier = save(a, 1), current = save(a, 2), hidden = save(b, 1)
+    fs.writeFileSync(earlier, '外部修改')
+    fs.writeFileSync(hidden, '另一个外部修改')
+    const streams = vi.spyOn(fs, 'createReadStream')
+    try {
+      const scope = { outputIds: [a], historyId: null }
+      const listed = await service.checkLibraryOutputContents(scope)
+      expect(listed.map(row => row.id)).toEqual([a])
+      expect(streams.mock.calls.map(([file]) => file)).toEqual([current])
+      expect(listed[0].contentMismatch).toBe(false)
+      expect(listed[0].versions[0].contentMismatch).toBe(false)
+      const expanded = await service.checkLibraryOutputContents({ ...scope, historyId: a })
+      expect(expanded[0].versions[0].contentMismatch).toBe(true)
+      expect(streams.mock.calls.map(([file]) => file)).toEqual([current, earlier])
+      const cancelled = service.checkLibraryOutputContents({ outputIds: [b], historyId: null })
+      expect(await service.checkLibraryOutputContents({ outputIds: [], historyId: null })).toEqual([])
+      expect(await cancelled).toEqual([])
+      const next = await service.checkLibraryOutputContents({ outputIds: [b, b], historyId: null })
+      expect(next).toHaveLength(1)
+      expect(next[0]).toMatchObject({ id: b, contentMismatch: true })
+      expect((await service.checkEventOutputContents(eventId)).map(row => row.id)).toEqual([a, b])
+    } finally { streams.mockRestore() }
   } finally {
     service.close()
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 })

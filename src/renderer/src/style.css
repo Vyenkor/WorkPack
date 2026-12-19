@@ -574,3 +574,6 @@ option:disabled { color: var(--color-ink-muted); cursor: not-allowed; }
 .project-date-line.overdue { color: var(--color-status-pending); }
 .project-customer { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .overdue { color: var(--color-status-pending); }
+
+.urgency-label { color: var(--color-primary); font-size: var(--font-caption); }
+.home-project .urgency-label { color: var(--color-primary); }

@@ -1,16 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { compareDates, eventOverdue, gaps, projectOverdue, progress, projectComplete, type Project, type BusinessEvent, type Snapshot } from '../../../shared/model'
+import { compareDates, compareUrgency, urgencyText, eventUrgencyText, effectiveUrgency, type DateUrgencySort, eventOverdue, gaps, projectOverdue, progress, projectComplete, type Project, type BusinessEvent, type Snapshot } from '../../../shared/model'
 import { activityTime, recentActivity, summarizePending } from '../workbench'
 import MotionNumber from './MotionNumber.vue'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ snapshot: Snapshot; rows: { gaps: string[] }[]; today: string }>()
 const emit = defineEmits<{ project: [project: Project]; event: [project: Project, event: BusinessEvent]; pending: [label: string] }>()
-const dateSort = ref(false)
+const dateSort = ref<DateUrgencySort>('default')
 const projects = computed(() => props.snapshot.projects.map(project => ({
-  project, deadline: nextDeadline(project), summary: progress(project.events.flatMap(event => event.items)), complete: projectComplete(project)
-})).sort((a, b) => dateSort.value ? compareDates(a.project.targetDate, b.project.targetDate) : Number(a.complete) - Number(b.complete)))
+  project, pendingEvent: nextPendingEvent(project), summary: progress(project.events.flatMap(event => event.items)), complete: projectComplete(project)
+})).sort((a, b) => dateSort.value === 'date' ? compareDates(a.project.targetDate, b.project.targetDate) : dateSort.value === 'urgency' ? compareUrgency(a.project.urgency, b.project.urgency) : Number(a.complete) - Number(b.complete)))
 const expanded = ref(false)
 const root = ref<HTMLElement>()
 const columns = ref(4)
@@ -19,13 +19,16 @@ const activity = computed(() => recentActivity(props.snapshot))
 const pending = computed(() => summarizePending(props.rows))
 const pendingFiles = computed(() => props.rows.filter(row => row.gaps.length).length)
 const now = ref(Date.now())
-function nextDeadline(project: Project) {
+function nextPendingEvent(project: Project) {
   let next: BusinessEvent | undefined
+  let priority: BusinessEvent | undefined
   for (const event of project.events) {
-    if (!event.deadline || (next?.deadline && next.deadline <= event.deadline)) continue
-    if (event.items.some(item => gaps(item).length > 0)) next = event
+    if (!event.items.some(item => gaps(item).length > 0)) continue
+    if (event.deadline && (!next?.deadline || event.deadline < next.deadline)) next = event
+    if ((event.urgency === 'urgent' || event.urgency === 'high') &&
+        (!priority || compareUrgency(event.urgency, effectiveUrgency(priority, project)) < 0)) priority = event
   }
-  return next
+  return next ?? priority
 }
 let timer: number
 const resize = new ResizeObserver(([entry]) => {
@@ -44,11 +47,11 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
   <section ref="root" class="page-section home-page" aria-label="工作台">
     <div class="page-heading">
       <div class="title-with-count"><h2>项目进度</h2><span v-if="projects.length" class="count-badge">{{ projects.length }}</span></div>
-      <label v-if="snapshot.projects.length > 1 && snapshot.projects.some(p => p.targetDate)" class="date-sort"><select v-model="dateSort" aria-label="工作台排序"><option :value="false">默认排序</option><option :value="true">按目标日期排序</option></select></label>
+      <label v-if="snapshot.projects.length > 1 && snapshot.projects.some(p => p.targetDate || (p.urgency && p.urgency !== 'none'))" class="date-sort"><select v-model="dateSort" aria-label="工作台排序"><option value="default">默认排序</option><option value="date">按目标日期排序</option><option value="urgency">按紧急程度排序</option></select></label>
       <button v-if="projects.length > columns * 2" class="link" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '查看全部' }}</button>
     </div>
     <div v-if="projects.length" class="home-projects">
-      <button v-for="{ project, summary, complete, deadline } in visibleProjects" :key="project.id" type="button"
+      <button v-for="{ project, summary, complete, pendingEvent } in visibleProjects" :key="project.id" type="button"
         class="home-project" :title="project.name" @click="emit('project', project)">
         <span class="progress-ring" :class="{ complete }">
           <svg viewBox="0 0 100 100" aria-hidden="true" fill="none" stroke-width="8">
@@ -60,9 +63,12 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
           <strong><MotionNumber :value="summary.percent" />%</strong>
         </span>
         <strong class="home-project-name">{{ project.name }}</strong>
+        <small v-if="project.urgency && project.urgency !== 'none'" class="urgency-label">紧急程度 {{ urgencyText(project.urgency) }}</small>
         <small v-if="project.targetDate || project.plannedStart" :class="{ overdue: projectOverdue(project, today) }">{{ project.targetDate ? '目标 ' + project.targetDate : '开始 ' + project.plannedStart }}{{ projectOverdue(project, today) ? ' · 已逾期' : '' }}</small>
-        <small v-if="deadline" class="home-deadline" :class="{ overdue: eventOverdue(deadline, today) }">
-          <span :title="deadline.name">{{ deadline.name }}</span>截止 {{ deadline.deadline }}{{ eventOverdue(deadline, today) ? ' · 已逾期' : '' }}
+        <small v-if="pendingEvent" class="home-deadline" :class="{ overdue: eventOverdue(pendingEvent, today) }">
+          <span :title="pendingEvent.name">{{ pendingEvent.name }}</span>
+          <span v-if="effectiveUrgency(pendingEvent, project) !== 'none' || pendingEvent.urgency === 'none'">{{ eventUrgencyText(pendingEvent, project) }}</span>
+          <template v-if="pendingEvent.deadline">截止 {{ pendingEvent.deadline }}{{ eventOverdue(pendingEvent, today) ? ' · 已逾期' : '' }}</template>
         </small>
         <small>{{ summary.total ? `已完成 ${summary.done} 项，共 ${summary.total} 项` : '暂无待办' }}</small>
       </button>

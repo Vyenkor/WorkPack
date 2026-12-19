@@ -4,8 +4,8 @@ export interface LibraryCategory { id: string; name: string }
 export interface DocumentTask { completedAt?: string; id: string; itemId: string; name: string; done: boolean; position: number }
 export interface Attachment extends Asset { itemId: string; createdAt: string }
 export interface Item { id: string; eventId: string; name: string; note: string; attachments: Attachment[]; tasks: DocumentTask[]; templateId: string | null }
-export interface BusinessEvent { deadline?: string; createdAt?: string; id: string; projectId: string; templateId: string; templateIds: string[]; name: string; date: string; owner: string; items: Item[] }
-export interface Project { plannedStart?: string; targetDate?: string; createdAt?: string; id: string; name: string; customer: string; contact: string; owner: string; note: string; folder: string; folderExists: boolean; events: BusinessEvent[] }
+export interface BusinessEvent { urgency?: EventUrgency; deadline?: string; createdAt?: string; id: string; projectId: string; templateId: string; templateIds: string[]; name: string; date: string; owner: string; items: Item[] }
+export interface Project { urgency?: Urgency; plannedStart?: string; targetDate?: string; createdAt?: string; id: string; name: string; customer: string; contact: string; owner: string; note: string; folder: string; folderExists: boolean; events: BusinessEvent[] }
 export type EditorKind = 'system' | 'word' | 'wps' | 'onlyoffice' | 'libreoffice' | 'custom'
 export interface DetectedEditor { id: string; kind: EditorKind; name: string; executablePath: string | null; available: boolean; source: 'system' | 'registry' | 'path' | 'custom' }
 export interface EditorPreference { preferredEditorId: string; customEditorPath: string }
@@ -57,9 +57,9 @@ export interface CommitEditSessionInput { sessionId: string; selectedFile?: stri
 export interface Snapshot { projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState; editSessions: EditSession[]; outputs: ProjectOutput[] }
 export interface StorageLocations { project: string; template: string; workspace: string }
 export interface StorageChangeResult { locations: StorageLocations; unavailable: (keyof StorageLocations)[]; warning?: string }
-export interface ProjectInput { plannedStart?: string; targetDate?: string; id?: string; name: string; customer: string; contact: string; owner: string; note: string }
-export interface EventInput { deadline?: string; projectId: string; templateIds?: string[]; name: string; date?: string; owner?: string }
-export interface EventUpdateInput { deadline?: string; id: string; projectId: string; name: string; date: string; owner: string; addTemplateIds?: string[] }
+export interface ProjectInput { urgency?: Urgency; plannedStart?: string; targetDate?: string; id?: string; name: string; customer: string; contact: string; owner: string; note: string }
+export interface EventInput { urgency?: EventUrgency; deadline?: string; projectId: string; templateIds?: string[]; name: string; date?: string; owner?: string }
+export interface EventUpdateInput { urgency?: EventUrgency; deadline?: string; id: string; projectId: string; name: string; date: string; owner: string; addTemplateIds?: string[] }
 export interface ItemInput { id?: string; eventId: string; name: string; note: string }
 export interface WorkPackAPI {
   snapshot(): Promise<Snapshot>
@@ -255,3 +255,23 @@ export function compareDates(a?: string, b?: string) {
 export function projectOverdue(project: Project, today = localDateInput()) {
   return Boolean(project.targetDate && project.targetDate < today && project.events.some(event => event.items.some(item => gaps(item).length > 0)))
 }
+
+export const urgencyLevels = ['none', 'low', 'normal', 'high', 'urgent'] as const
+export type Urgency = typeof urgencyLevels[number]
+export type EventUrgency = Urgency | 'inherit'
+export const urgencyLabels: Record<EventUrgency, string> = { inherit: '继承项目', none: '未设置', low: '低', normal: '普通', high: '高', urgent: '紧急' }
+export function effectiveUrgency(event: BusinessEvent, project: Project): Urgency {
+  return !event.urgency || event.urgency === 'inherit' ? project.urgency ?? 'none' : event.urgency
+}
+export function compareUrgency(a?: Urgency, b?: Urgency) {
+  return urgencyLevels.indexOf(b ?? 'none') - urgencyLevels.indexOf(a ?? 'none')
+}
+export function urgencyText(value?: Urgency) {
+  return urgencyLabels[value ?? 'none']
+}
+
+export function eventUrgencyText(event: BusinessEvent, project: Project) {
+  const inherited = !event.urgency || event.urgency === 'inherit'
+  return urgencyText(effectiveUrgency(event, project)) + (inherited ? ' · 继承项目' : ' · 独立设置')
+}
+export type DateUrgencySort = 'default' | 'date' | 'urgency'

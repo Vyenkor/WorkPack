@@ -780,6 +780,11 @@ async function run<T>(action: () => Promise<T>, success?: string, options: { rea
     }
   })
 }
+function locateCalendarItem(project: Project, event: BusinessEvent, itemId: string) {
+  if (!event.items.some(item => item.id === itemId)) return
+  drawerFocusSelector = `[data-search-key="item:${CSS.escape(itemId)}"]`
+  showEventDrawer(project, event)
+}
 function openAgenda(day: string) {
   calendarView.value = { ...initialCalendarView(), day: day === today.value ? '' : day, onlyPending: true }
   go('calendar')
@@ -1475,7 +1480,7 @@ onBeforeUnmount(() => {
           </section>
 
           <CalendarPage v-else-if="view === 'calendar'" key="calendar" v-model="calendarView" :projects="snapshot.projects"
-            :today="today" :busy="busy" :toggle-task="toggleTask" @project="openProject" @event="openEvent" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
+            :today="today" :busy="busy" :toggle-task="toggleTask" @project="openProject" @event="openEvent" @locate="locateCalendarItem" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
           <DraftInbox v-else-if="view === 'drafts'" :key="`drafts:${storageLocations.workspace}`" :projects="snapshot.projects" :sessions="snapshot.editSessions" @locate="locateDraft" />
           <RemovedRecords v-else-if="view === 'removed'" :key="`removed:${storageLocations.workspace}`" :entries="snapshot.removed ?? []" :busy="busy" @restore="restoreRecord" />
           <section v-else-if="view === 'templates'" key="templates" class="page-section library-page">

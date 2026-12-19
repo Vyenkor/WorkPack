@@ -10,6 +10,7 @@ const props = defineProps<{ projects: readonly Project[]; today: string; busy: b
 const emit = defineEmits<{
   project: [project: Project]
   event: [project: Project, event: BusinessEvent]
+  locate: [project: Project, event: BusinessEvent, itemId: string]
   createEvent: [date: string, projectId: string]
   createProject: []
 }>()
@@ -38,6 +39,18 @@ const entries = computed(() => onDay(view.value.undated ? '' : selected.value))
 const previous = computed(() => index.value.dates.filter(date => date < selected.value).at(-1))
 const next = computed(() => index.value.dates.find(date => date > selected.value))
 const agendaKey = computed(() => [agendaTitle.value, projectId.value, onlyPending.value].join('|'))
+const duplicateItemIds = computed(() => {
+  const duplicates = new Set<string>()
+  for (const entry of entries.value) {
+    const seen = new Map<string, string>()
+    for (const item of entry.event?.items ?? []) {
+      const previous = seen.get(item.name)
+      if (previous) { duplicates.add(previous); duplicates.add(item.id) }
+      else seen.set(item.name, item.id)
+    }
+  }
+  return duplicates
+})
 
 function update(changes: Partial<CalendarView>) { view.value = { ...view.value, ...changes } }
 watch(() => props.projects, projects => {
@@ -248,8 +261,11 @@ function shortDate(day: string) {
               </span>
               <small v-for="detail in calendarSearchDetails(entry, view.query)" :key="detail" class="calendar-match-detail">{{ detail }}</small>
             </button>
-            <div v-for="item in entry.event?.items ?? []" :key="item.id" class="calendar-file-tasks" role="group" :aria-label="item.name">
-              <span class="calendar-file-name"><UiIcon name="file" />{{ item.name }}</span>
+            <div v-for="(item, itemIndex) in entry.event?.items ?? []" :key="item.id" class="calendar-file-tasks" role="group" :aria-label="item.name">
+              <button type="button" class="calendar-file-name" :aria-label="`定位文件项 ${itemIndex + 1}：${item.name}`"
+                @click="entry.event && emit('locate', entry.project, entry.event, item.id)">
+                <UiIcon name="file" /><span>{{ item.name }}</span><small v-if="duplicateItemIds.has(item.id)">第 {{ itemIndex + 1 }} 项</small>
+              </button>
               <label v-for="task in item.tasks" :key="task.id" class="document-task calendar-task-control" :title="task.position === 0 && !item.attachments.some(file => file.exists) ? '请先添加文件' : undefined">
                 <input type="checkbox" :aria-label="`${item.name} · ${task.name}`" :checked="taskChecked(item, task)"
                   :disabled="taskUnavailable(item, task)" :aria-description="task.position === 0 && !item.attachments.some(file => file.exists) ? '请先添加文件' : undefined"

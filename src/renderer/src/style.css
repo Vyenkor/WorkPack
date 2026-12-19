@@ -355,6 +355,7 @@ small { font-size: var(--font-body-sm); }
 
 .output-library-filters select { width: clamp(116px, 12vw, 160px); max-width: 100%; height: var(--control-height); text-overflow: ellipsis; }
 .output-library-filters .filter-search { min-width: min(100%, 248px); }
+.library-filters select { height: var(--control-height); max-width: 100%; }
 .output-filename-match { color: var(--color-ink-muted); font-size: var(--font-caption); overflow-wrap: anywhere; }
 .output-history-toggle { display: block; min-height: 28px; padding: 0; border: 0; background: transparent; color: var(--color-primary); cursor: pointer; font-size: var(--font-caption); text-align: left; }
 .output-history-toggle:hover { text-decoration: underline; }
@@ -376,6 +377,8 @@ small { font-size: var(--font-body-sm); }
 .library-name { display: flex; gap: var(--spacing-md); align-items: center; }
 .file-tile { display: inline-grid; place-items: center; width: 26px; height: 26px; flex-shrink: 0; background: var(--color-surface-subtle); border-radius: var(--radius-md); }
 .library-asset { display: flex; gap: var(--spacing-xs); align-items: center; color: var(--color-primary); font-size: var(--font-body-sm); overflow-wrap: anywhere; }
+.library-asset.asset-missing { color: var(--color-status-pending); }
+.library-asset small { font-size: var(--font-caption); }
 .availability { display: inline-flex; gap: var(--spacing-xs); align-items: center; font-size: var(--font-body-sm); white-space: nowrap; }
 .availability i { width: 8px; height: 8px; border-radius: 50%; background: var(--color-status-na); }
 .availability.ok i { background: var(--color-status-done); }

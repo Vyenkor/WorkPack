@@ -1932,21 +1932,32 @@ export class WorkPackService {
       if (this.outputCheck === controller) this.outputCheck = null
     }
   }
-  private outputsWithFinals(eventId?: string) {
+  private outputsWithFinals(eventId?: string, outputId?: string) {
     return this.db.prepare(`SELECT o.*,
       (SELECT version_id FROM output_final_changes WHERE output_id=o.id ORDER BY sequence DESC LIMIT 1) AS final_version_id
-      FROM active_outputs o ${eventId ? 'WHERE o.event_id=?' : ''} ORDER BY o.rowid`).all(...(eventId ? [eventId] : [])) as Row[]
+      FROM active_outputs o ${outputId ? 'WHERE o.id=?' : eventId ? 'WHERE o.event_id=?' : ''} ORDER BY o.rowid`)
+      .all(...(outputId ? [outputId] : eventId ? [eventId] : [])) as Row[]
   }
   listOutputs(eventId?: string): ProjectOutput[] {
-    const outputs = this.outputsWithFinals(eventId)
+    return this.loadOutputs(eventId)
+  }
+  // Keep file checks and project lookups within the requested output or event.
+  private loadOutputs(eventId?: string, outputId?: string): ProjectOutput[] {
+    const outputs = this.outputsWithFinals(eventId, outputId)
+    if (!outputs.length) return []
     const versionRows = this.db.prepare(`SELECT v.*, s.revision AS stage_revision, s.stages
       FROM active_output_versions v ${eventId ? 'JOIN outputs o ON o.id=v.output_id' : ''}
       LEFT JOIN output_stage_changes s ON s.revision=(
         SELECT revision FROM output_stage_changes WHERE version_id=v.id AND sha256=v.sha256 ORDER BY revision DESC LIMIT 1
-      ) ${eventId ? 'WHERE o.event_id=?' : ''} ORDER BY v.version, v.rowid`).all(...(eventId ? [eventId] : [])) as Row[]
+      ) ${outputId ? 'WHERE v.output_id=?' : eventId ? 'WHERE o.event_id=?' : ''} ORDER BY v.version, v.rowid`)
+      .all(...(outputId ? [outputId] : eventId ? [eventId] : [])) as Row[]
     const projectIds = new Set(outputs.map(output => output.project_id))
     const projectFolders = new Map<string, string>()
-    for (const project of this.all('projects')) {
+    const projectById = eventId || outputId ? this.db.prepare('SELECT * FROM projects WHERE id=?') : null
+    const projects = projectById
+      ? [...projectIds].map(id => projectById.get(id) as Row | undefined).filter((row): row is Row => Boolean(row))
+      : this.all('projects')
+    for (const project of projects) {
       if (!projectIds.has(project.id)) continue
       try { projectFolders.set(project.id, this.root(project)) } catch { /* Offline project folder. */ }
     }
@@ -2633,12 +2644,12 @@ export class WorkPackService {
   outputForAttachment(attachmentId: string): ProjectOutput | null {
     const row = this.db.prepare('SELECT id FROM active_outputs WHERE attachment_id=? ORDER BY rowid DESC LIMIT 1').get(attachmentId) as { id: string } | undefined
     if (!row) return null
-    return this.listOutputs().find(output => output.id === row.id) ?? null
+    return this.loadOutputs(undefined, row.id)[0] ?? null
   }
   outputVersionForAttachment(attachmentId: string): OutputVersion | null {
     const row = this.db.prepare(`SELECT id, output_id FROM active_output_versions WHERE attachment_id=? AND source != 'deleted' ORDER BY version DESC, rowid DESC LIMIT 1`).get(attachmentId) as { id: string; output_id: string } | undefined
     if (!row) return null
-    const output = this.listOutputs().find(entry => entry.id === row.output_id)
+    const output = this.loadOutputs(undefined, row.output_id)[0]
     return output?.versions.find(ver => ver.id === row.id) ?? null
   }
   createEditSession(record: {

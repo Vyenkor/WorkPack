@@ -1,4 +1,4 @@
-import { eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type EventUpdateInput, type Item, type Project, type ProjectOutput } from '../../shared/model'
+import { eventComplete, eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type EventUpdateInput, type Item, type Project, type ProjectOutput } from '../../shared/model'
 
 export interface CalendarTaskBatch { limit: number; recent?: string }
 
@@ -32,7 +32,7 @@ export function calendarRescheduleInput(event: BusinessEvent, field: CalendarEve
 /** Prefer an event date, then the nearest project milestone. */
 export function projectCalendarDestination(project: Project, today: string): { view: CalendarView; eventId?: string } {
   const candidates = project.events.flatMap(event => {
-    const complete = event.items.length > 0 && event.items.every(item => gaps(item).length === 0)
+    const complete = eventComplete(event)
     const dates = [...new Set([event.deadline, event.date].filter((day): day is string => Boolean(day)))]
     return (dates.length ? dates : ['']).map(day => ({ eventId: event.id, day, complete }))
   })

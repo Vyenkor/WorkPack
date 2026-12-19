@@ -232,11 +232,12 @@ export function unfinished(items: Item[]): number { return items.filter(item => 
 export type CompletionFilter = 'all' | 'open' | 'done'
 export type PendingDeadlineFilter = 'all' | 'overdue' | 'today' | 'next7' | 'unset'
 export interface PendingFilterQuery { deadline: PendingDeadlineFilter; keyword: string; projectId: string; eventId: string; customer: string; owner: string; status: CompletionFilter }
+export function eventComplete(event: BusinessEvent) {
+  return event.items.length > 0 && event.items.every(item => gaps(item).length === 0)
+}
 /** Uses the same gaps as the pending page; the rounded percentage is for display only. */
 export function projectComplete(project: Project) {
-  return project.events.length > 0 && project.events.every(event =>
-    event.items.length > 0 && event.items.every(item => gaps(item).length === 0)
-  )
+  return project.events.length > 0 && project.events.every(eventComplete)
 }
 export function matchesCompletionFilter(complete: boolean, status: CompletionFilter) {
   if (status === 'all') return true
@@ -388,14 +389,14 @@ export function isSupportedDocumentName(fileName: string) {
 }
 
 export function eventOverdue(event: BusinessEvent, today = localDateInput()) {
-  return Boolean(event.deadline && event.deadline < today && event.items.some(item => gaps(item).length > 0))
+  return Boolean(event.deadline && event.deadline < today && !eventComplete(event))
 }
 export function compareDates(a?: string, b?: string) {
   return a && b ? a.localeCompare(b) : a ? -1 : b ? 1 : 0
 }
 
 export function projectOverdue(project: Project, today = localDateInput()) {
-  return Boolean(project.targetDate && project.targetDate < today && project.events.some(event => event.items.some(item => gaps(item).length > 0)))
+  return Boolean(project.targetDate && project.targetDate < today && project.events.length > 0 && !projectComplete(project))
 }
 
 export const urgencyLevels = ['none', 'low', 'normal', 'high', 'urgent'] as const

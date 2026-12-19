@@ -62,14 +62,20 @@ const listFocusDay = computed(() => monthAgenda.value.find(group => group.day ==
 const agendaBatch = 20
 const fileBatch = 12
 const toggling = ref('')
-const expansionScope = computed(() => JSON.stringify([selected.value, view.value.undated, view.value.query, projectId.value, onlyPending.value, view.value.kind]))
+const expansionScope = computed(() => JSON.stringify([selected.value, view.value.undated, view.value.query, projectId.value, onlyPending.value, view.value.kind, Boolean(view.value.pendingFileIds)]))
 const expansion = computed<NonNullable<CalendarView['expansion']>>(() => view.value.expansion?.scope === expansionScope.value ? view.value.expansion :
   { scope: expansionScope.value, agendaLimit: agendaBatch, fileLimits: {} as Record<string, number> })
 const agendaLimit = computed(() => expansion.value.agendaLimit)
 const fileLimit = (id: string) => expansion.value.fileLimits[id] ?? fileBatch
 const summaryKind = (entry: CalendarEntry) => view.value.kind === 'all' ? entry.kinds[0] : view.value.kind
 const agendaTitle = computed(() => view.value.undated ? '未排期事项' : calendarLabel(selected.value))
-const entries = computed(() => onDay(view.value.undated ? '' : selected.value))
+// The grid still shows the whole period. Restrict just the agenda to the files in the clicked group.
+const pendingFiles = computed(() => view.value.pendingFileIds ? new Set(view.value.pendingFileIds) : null)
+const entries = computed(() => {
+  const all = onDay(view.value.undated ? '' : selected.value)
+  const ids = pendingFiles.value
+  return ids ? all.filter(entry => entry.event?.items.some(item => ids.has(item.id))) : all
+})
 function limitForEvent(id: string) {
   const index = id ? entries.value.findIndex(entry => entry.event?.id === id) : -1
   return index < agendaLimit.value ? agendaLimit.value : (Math.floor(index / agendaBatch) + 1) * agendaBatch
@@ -78,8 +84,12 @@ function limitForEvent(id: string) {
 const renderedEntries = computed(() => entries.value.slice(0, limitForEvent(toggling.value)))
 const previous = computed(() => index.value.dates.filter(date => date < selected.value).at(-1))
 const next = computed(() => index.value.dates.find(date => date > selected.value))
-const agendaKey = computed(() => [agendaTitle.value, projectId.value, onlyPending.value, view.value.kind].join('|'))
-const fileRows = computed(()=> new Map(renderedEntries.value.map(entry => [entry.id, calendarFileRows(entry, view.value.query)])))
+const agendaKey = computed(() => [agendaTitle.value, projectId.value, onlyPending.value, view.value.kind, Boolean(pendingFiles.value)].join('|'))
+const fileRows = computed(() => new Map(renderedEntries.value.map(entry => {
+  const rows = calendarFileRows(entry, view.value.query)
+  const ids = pendingFiles.value
+  return [entry.id, ids ? rows.filter(row => ids.has(row.item.id)) : rows] as const
+})))
 const duplicateItemIds = computed(() => {
   const duplicates = new Set<string>()
   for (const entry of renderedEntries.value) {
@@ -93,7 +103,14 @@ const duplicateItemIds = computed(() => {
   return duplicates
 })
 
-function update(changes: Partial<CalendarView>) { view.value = { ...view.value, ...changes } }
+function update(changes: Partial<CalendarView>) {
+  const keepGroup = 'expansion' in changes || 'mode' in changes
+  view.value = { ...view.value, pendingFileIds: keepGroup ? view.value.pendingFileIds : undefined, ...changes }
+}
+function showAllDeadlines() {
+  update({ pendingFileIds: undefined })
+  void nextTick(() => agenda.value?.focus({ preventScroll: true }))
+}
 watch(() => props.projects, projects => {
   if (projectId.value && !projects.some(project => project.id === projectId.value)) update({ projectId: '' })
 }, { immediate: true })
@@ -415,6 +432,10 @@ function shortDate(day: string) {
         </div>
         <div class="calendar-agenda-heading" aria-live="polite">
           <h2>{{ agendaTitle }}</h2><span>{{ entries.length }} 项</span>
+        </div>
+        <div v-if="pendingFiles" class="calendar-pending-scope">
+          <span>待处理分组</span>
+          <button type="button" class="link" @click="showAllDeadlines">查看同日截止</button>
         </div>
         <div ref="agenda" class="calendar-agenda-list" v-fade-on-change="agendaKey" tabindex="-1">
           <div v-for="entry in renderedEntries" :key="entry.id" class="calendar-entry" :data-event-id="entry.event?.id" :data-entry-id="entry.id">

@@ -11,6 +11,7 @@ export interface CalendarView {
   undated: boolean
   query: string
   selectedForScheduling?: string
+  pendingFileIds?: string[]
   kind: CalendarKindFilter
   expansion?: { scope: string; agendaLimit: number; fileLimits: Record<string, number>; taskBatches?: Record<string, CalendarTaskBatch> }
 }
@@ -31,11 +32,11 @@ export function calendarRescheduleInput(event: BusinessEvent, field: CalendarEve
 }
 
 /** Open the document deadline represented by a pending group. */
-export function pendingCalendarDestination(day: string, filter: PendingFilterQuery, projects: readonly Project[], today: string): CalendarView | null {
+export function pendingCalendarDestination(day: string, filter: PendingFilterQuery, projects: readonly Project[], pendingFileIds: string[]): CalendarView | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null
   const projectId = filter.projectId || (filter.eventId
     ? projects.find(project => project.events.some(event => event.id === filter.eventId))?.id ?? '' : '')
-  return { ...initialCalendarView(), day: day === today ? '' : day, projectId, kind: 'deadline', onlyPending: filter.status === 'open' }
+  return { ...initialCalendarView(), day, projectId, pendingFileIds, kind: 'deadline', onlyPending: filter.status === 'open' }
 }
 
 /** Prefer an event date, then the nearest project milestone. */

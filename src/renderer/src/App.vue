@@ -884,7 +884,9 @@ function openAgenda(day: string) {
   go('calendar')
 }
 function openPendingCalendar(day: string) {
-  const destination = pendingCalendarDestination(day, visibleFilter.value, snapshot.value.projects, today.value)
+  const group = pendingGroups.value.find(group => group.key === day)
+  if (!group) return
+  const destination = pendingCalendarDestination(day, visibleFilter.value, snapshot.value.projects, group.rows.map(row => row.item.id))
   if (!destination) return
   const location = pageLocations.value[pageLocationIndex.value]
   if (location.view === 'pending') location.pendingFocusDate = day
@@ -1046,7 +1048,7 @@ async function saveCalendarReschedule() {
   if ((event[field] ?? '') === day) { requestCloseModal(); return }
   const saved = await run(() => window.workpack.updateEvent(calendarRescheduleInput(event, field, day)), '已调整日期')
   if (!saved) return
-  calendarView.value = { ...calendarView.value, day, undated: false, selectedForScheduling: '' }
+  calendarView.value = { ...calendarView.value, day, undated: false, selectedForScheduling: '', pendingFileIds: undefined }
   modal.value = null
   await nextTick()
   await nextTick()
@@ -1102,6 +1104,7 @@ async function saveEvent() {
       calendarView.value = {
         ...calendarView.value,
         selectedForScheduling: '',
+        pendingFileIds: undefined,
         query: matching ? query : '',
         onlyPending: calendarView.value.onlyPending && Boolean(visibleWhenPending),
         kind: kindMatches ? kind : 'all',

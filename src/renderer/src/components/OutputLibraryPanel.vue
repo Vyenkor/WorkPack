@@ -247,6 +247,7 @@ function clearFilters() {
                     <div class="history-name">{{ version.name }}</div>
                     <div class="history-meta">
                       <time :datetime="version.createdAt">{{ formatOutputUpdatedAt(version.createdAt) }}</time>
+                      <span v-if="version.restoredFrom">从 V{{ version.restoredFrom }} 恢复</span>
                       <span v-if="version.stages">{{ outputStageText(version.stages) }}</span>
                       <span v-if="version.warning" class="history-warning">{{ version.warning }}</span>
                     </div>

@@ -606,7 +606,7 @@ test('handles secondary Save-As selection without deleting copies, keeps same-na
   await expect(outputTable.nth(2)).toContainText('Version 1')
 })
 
-test('preserves nested subfolder Save-As files on commit and discard, and protects historical V1 via read-only preview after V2', async () => {
+test('preserves nested subfolder Save-As files on commit and discard, and protects historical V1 via read-only preview after V2', async ({}, info) => {
   const projectsDir = path.join(root, 'projects')
   fs.mkdirSync(projectsDir, { recursive: true })
   const sourceDoc = path.join(root, '协议模板.docx')
@@ -832,7 +832,27 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   expect(restored.versions.map(row => row.version)).toEqual([1, 2, 3])
   expect(fs.readFileSync(path.join(projectFolder, restored.path), 'utf8')).toBe(v1PreviewText)
   expect(restored.versions[1].sha256).not.toBe(restored.sha256)
-
+  expect(restored.versions.map(row => row.restoredFrom)).toEqual([undefined, undefined, 1])
+  const restoredRow = drawer.locator('.document-attachment', { hasText: 'Version 3' })
+  await expect(restoredRow).toContainText('从 V1 恢复')
+  await restoredRow.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: info.outputPath('restore-source-event.png'), scale: 'css' })
+  await page.reload()
+  await nav.getByRole('button', { name: '文件库' }).click()
+  await page.getByRole('tab', { name: '产出文件' }).click()
+  const panel = page.getByRole('tabpanel', { name: '产出文件' })
+  await panel.getByRole('button', { name: /版本历史/ }).click()
+  const entries = panel.getByRole('region', { name: /的版本历史/ }).locator('li')
+  await expect(entries).toHaveCount(3)
+  await expect(entries.first()).toContainText('从 V1 恢复')
+  await expect(entries.filter({ hasText: '从 V1 恢复' })).toHaveCount(1)
+  for (const [width, height] of [[1050, 700], [1280, 800], [1600, 1000]]) {
+    await application.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [width, height])
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
+    await entries.first().scrollIntoViewIfNeeded()
+    expect(await panel.locator('.table-wrap').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    await page.screenshot({ path: info.outputPath('restore-source-' + width + '.png'), scale: 'css' })
+  }
 })
 
 test('keeps unknown legacy versions pending without guessing, protects attachments via isolated preview, and allows user confirmation', async () => {

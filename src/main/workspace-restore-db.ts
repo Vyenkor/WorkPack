@@ -59,6 +59,7 @@ export function importWorkspaceRows(file: string, service: WorkPackService, proj
       .filter(name => schema >= 11 || name !== 'linear_project_overrides')
       .filter(name => schema >= 12 || name !== 'linear_issue_links')
       .filter(name => schema >= 13 || name !== 'linear_issue_imports')
+      .filter(name => schema >= 14 || name !== 'output_restore_sources')
     const available = source.prepare<[], { name: string; type: string }>(
       "SELECT name, type FROM pragma_table_list WHERE schema='main' AND name NOT LIKE 'sqlite_%'"
     ).all()
@@ -93,6 +94,12 @@ export function importWorkspaceRows(file: string, service: WorkPackService, proj
         }
       }
       verifyIssueProjects(target)
+      if (target.prepare(`SELECT 1 FROM output_restore_sources r
+          JOIN output_versions v ON v.id=r.version_id
+          LEFT JOIN output_versions src ON src.id=r.source_id
+          WHERE r.source_number>=v.version OR (r.source_id IS NOT NULL AND
+            (src.output_id<>v.output_id OR src.version<>r.source_number OR src.sha256<>v.sha256))
+          LIMIT 1`).get()) throw new Error('备份中的产出恢复来源不一致。')
       if (target.prepare('PRAGMA foreign_key_check').get()) throw new Error('恢复后的记录关联不完整。')
     })()
   } finally { source.close() }

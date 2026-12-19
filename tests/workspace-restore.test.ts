@@ -47,6 +47,52 @@ function fixture() {
 }
 
 describe('isolated workspace recovery', { timeout: 60_000 }, () => {
+  it('verifies the selected source at save and keeps its number after removal and backup', async () => {
+    const { itemId, source } = fixture()
+    const original = manager(live)
+    try {
+      await original.history.importFile(itemId, null, source)
+      const output = live.listOutputs()[0]
+      const first = output.versions[0]
+      fs.writeFileSync(source, 'reviewed')
+      await original.history.importFile(itemId, output.id, source)
+      live.db.exec(`CREATE TEMP TRIGGER change_source BEFORE INSERT ON output_versions
+        BEGIN UPDATE output_versions SET source='unverified_legacy' WHERE version=1; END`)
+      await expect(original.history.restore(first.id)).rejects.toThrow('恢复来源已变化')
+      live.db.exec('DROP TRIGGER change_source')
+      expect(live.listOutputs()[0].currentVersion).toBe(2)
+      expect(live.db.prepare('SELECT * FROM output_restore_sources').all()).toEqual([])
+      expect(fs.readFileSync(live.outputPath(output.id), 'utf8')).toBe('reviewed')
+      await original.history.restore(first.id)
+      const restored = live.listOutputs()[0].versions[2]
+      expect(restored.restoredFrom).toBe(1)
+      const valid = await createWorkspaceBackup(live, git, root)
+      const locations = await restoreWorkspaceBackup(live, git, valid.folder, destination)
+      const openCopy = (paths: typeof locations) => new WorkPackService(paths.workspace, undefined, {
+        projectRoot: paths.project, templateRoot: paths.template, databaseMustExist: true
+      })
+      const copy = openCopy(locations)
+      try {
+        expect(copy.snapshot().outputs[0].versions[2]).toMatchObject({ id: restored.id, restoredFrom: 1 })
+        expect(copy.db.prepare('SELECT source_id FROM output_restore_sources').get()).toEqual({ source_id: first.id })
+      } finally { copy.close() }
+      // Tampered metadata fails validation even if every file has the expected checksum.
+      live.db.prepare('UPDATE output_restore_sources SET source_number=2').run()
+      const invalid = await createWorkspaceBackup(live, git, root)
+      await expect(restoreWorkspaceBackup(live, git, invalid.folder, destination)).rejects.toThrow('恢复来源不一致')
+      live.db.prepare('UPDATE output_restore_sources SET source_number=1').run()
+      await original.history.deleteVersion({ outputId: output.id, versionId: first.id })
+      expect(live.listOutputs()[0].versions.find(v => v.id === restored.id)?.restoredFrom).toBe(1)
+      live.db.prepare('DELETE FROM output_versions WHERE id=?').run(first.id)
+      expect(live.db.prepare('SELECT source_id FROM output_restore_sources').get()).toEqual({ source_id: null })
+      const removed = await createWorkspaceBackup(live, git, root)
+      const detached = openCopy(await restoreWorkspaceBackup(live, git, removed.folder, destination))
+      try {
+        expect(detached.listOutputs()[0].versions.find(v => v.id === restored.id)?.restoredFrom).toBe(1)
+      } finally { detached.close() }
+    } finally { original.close() }
+  })
+
   it('rejects changed current output in backup and in an older self-consistent manifest', async () => {
     const { itemId, source, project } = fixture()
     const original = manager(live)
@@ -193,7 +239,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     live.restoreRecord(first.id)
     live.removeRecord(target)
     const second = live.snapshot().removed![0]
-    live.db.exec('DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links')
+    live.db.exec('DROP TABLE output_restore_sources; DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links')
     const backup = await createWorkspaceBackup(live, git, root)
     const manifest = await readBackupIndex(backup.folder)
     expect(manifest.schema).toBe(8)
@@ -223,7 +269,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
 
   it('upgrades a v9 workspace and restores its original backup without a Linear link table', async () => {
     const { projectId } = fixture()
-    live.db.exec('DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links; PRAGMA user_version = 9')
+    live.db.exec('DROP TABLE output_restore_sources; DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links; PRAGMA user_version = 9')
     const backup = await createWorkspaceBackup(live, git, root)
     live.close()
     live = new WorkPackService(data, undefined, { projectRoot })

@@ -821,7 +821,9 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(service.outputStageHistory(v1.id).map(entry => entry.stages)).toEqual([[], ['filled', 'filed'], ['filled']])
       expect(current().versions[0]).toMatchObject({ label: '留档原稿', stages: [], sha256: v1.sha256 })
       await manager.history.restore(v2.id)
-      expect(current().versions[2].stages).toEqual([])
+      expect(current().versions[2]).toMatchObject({ stages: [], restoredFrom: 2 })
+      expect(current().versions[0].restoredFrom).toBeUndefined()
+      expect(current().versions[1].restoredFrom).toBeUndefined()
       expect(current().finalVersionId).toBe(v1.id)
       expect(fs.readFileSync(service.outputPath(output.id), 'utf8')).toBe('signed and stamped')
       manager.close()
@@ -829,6 +831,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       service = new WorkPackService(dataDir, undefined, { projectRoot })
       manager = new EditSessionManager(service, detector)
       expect(service.snapshot().outputs[0].versions[1].stages).toEqual(['signed', 'stamped'])
+      expect(service.snapshot().outputs[0].versions[2].restoredFrom).toBe(2)
       expect(service.outputStageHistory(v1.id)).toHaveLength(3)
       await manager.history.deleteVersion({ outputId: output.id, versionId: v2.id })
       expect(() => service.setOutputStages({ versionId: v2.id, expectedRevision: 0, stages: ['filed'] })).toThrow('核对')
@@ -1984,6 +1987,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       fs.unlinkSync(service.outputPath(first.id))
       expect(await manager.history.restore(versions[2].id)).toBe(4)
       expect(fs.readFileSync(service.outputPath(first.id))).toEqual(original)
+      expect(service.listOutputs()[0].versions.map(v => v.restoredFrom)).toEqual([undefined, undefined, 1, 3])
     } finally { manager.close() }
   })
 

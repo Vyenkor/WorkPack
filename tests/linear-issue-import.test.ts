@@ -194,13 +194,15 @@ it('rejects tampered source metadata and cross-project links before activating a
   expect(() => service.linearIssueSource(events()[0].id)).toThrow('不一致')
 })
 
-it.each([11, 12, 13])('restores version %i backups and reopens the original working copy independently', async version => {
+it.each([11, 12, 13, 14])('restores version %i backups and reopens the original working copy independently', async version => {
+  if (version < 14) service.db.exec('DROP TABLE output_restore_sources')
   if (version === 11) {
     service.createLibraryEvent({ projectId, name: '手动登记' })
     service.db.exec('DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; PRAGMA user_version=11')
   } else {
     save()
     if (version === 12) service.db.exec('DROP TABLE linear_issue_imports; PRAGMA user_version=12')
+    if (version === 13) service.db.exec('PRAGMA user_version=13')
   }
   const git = developmentGit()
   const backup = await createWorkspaceBackup(service, git, root)
@@ -214,7 +216,7 @@ it.each([11, 12, 13])('restores version %i backups and reopens the original work
   try {
     expect(copy.snapshot().projects[0].events).toEqual(events())
     expect(copy.linearImportHistory(projectId, null)).toEqual(service.linearImportHistory(projectId, null))
-    expect(copy.linearImportHistory(projectId, null).batches).toHaveLength(version === 13 ? 1 : 0)
+    expect(copy.linearImportHistory(projectId, null).batches).toHaveLength(version >= 13 ? 1 : 0)
     if (version >= 12) {
       for (const event of events()) expect(copy.linearIssueSource(event.id)).toEqual(service.linearIssueSource(event.id))
       expect(copy.importLinearIssues(projectId, { workspaceId, rows: issues.map(row) }).every(item => item.status === 'skipped')).toBe(true)

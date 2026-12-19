@@ -16,6 +16,7 @@ type Head = { head: string | null; pending: string | null }
 type Save = {
   confirmCurrent?: (version: number) => Promise<boolean>
   imported?: boolean
+  restoredFrom?: { id: string; version: number }
   projectId: string; itemId: string; outputId: string | null; sessionId?: string
   sha256: string; completePrepTask?: boolean; draft?: { file: string; fingerprint: string }
   confirmation?: OutputUploadConfirmation
@@ -117,7 +118,7 @@ export class OutputHistory {
   async restore(versionId: string) {
     const { target, projectId, itemId, outputId, name } = this.service.savedOutputVersion(versionId)
     return this.withVerifiedCopy(target, name, staged => this.save(staged, {
-      projectId, itemId, outputId, sha256: target.expectedSha256
+      projectId, itemId, outputId, sha256: target.expectedSha256, restoredFrom: { id: versionId, version: target.version }
     }), undefined, true)
   }
 

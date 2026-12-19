@@ -41,6 +41,7 @@ export function outputStageText(stages?: readonly OutputStage[]) {
 export interface OutputStageChange { revision: number; stages: OutputStage[]; changedAt: string }
 export interface SetOutputStagesInput { versionId: string; expectedRevision: number; stages: OutputStage[] }
 export interface OutputVersion {
+  restoredFrom?: number
   stages?: OutputStage[]
   stageRevision?: number
   archived?: boolean

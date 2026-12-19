@@ -1,5 +1,7 @@
 import { eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type Item, type Project, type ProjectOutput } from '../../shared/model'
 
+export interface CalendarTaskBatch { limit: number; recent?: string }
+
 export interface CalendarView {
   mode: 'month' | 'week' | 'list'
   day: string
@@ -9,7 +11,7 @@ export interface CalendarView {
   query: string
   selectedForScheduling?: string
   kind: CalendarKindFilter
-  expansion?: { scope: string; agendaLimit: number; fileLimits: Record<string, number> }
+  expansion?: { scope: string; agendaLimit: number; fileLimits: Record<string, number>; taskBatches?: Record<string, CalendarTaskBatch> }
 }
 
 export function initialCalendarView(): CalendarView {
@@ -183,7 +185,10 @@ export function calendarSearchDetails(entry: CalendarEntry, query: string) {
     for (const item of entry.event.items) {
       add('文件', item.name)
       for (const name of entry.outputNames?.get(item.id) ?? []) add('产出 · ' + item.name, name, outputDetails)
-      for (const task of item.tasks) add('待办', task.name)
+      for (const task of calendarTaskRows(item, query)) {
+        if (details.size >= 3) break
+        add('待办', task.name)
+      }
       for (const file of item.attachments) add('附件', file.name)
     }
   }

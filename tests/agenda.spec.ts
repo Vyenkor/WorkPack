@@ -45,7 +45,7 @@ test('工作台安排定位日历、打开事项并保留排序', async () => {
     for (const [width, height] of [[1600, 1000], [1280, 800], [1050, 700]]) {
       await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size[0], size[1]), [width, height])
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
-      expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.clientHeight <= 96)).toBe(true)
       await page.mouse.move(1, 1)
       const screenshots = path.resolve('.workpack-test/agenda-screenshots')
       fs.mkdirSync(screenshots, { recursive: true })

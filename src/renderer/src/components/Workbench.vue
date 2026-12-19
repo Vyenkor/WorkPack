@@ -49,14 +49,13 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
 <template>
   <section ref="root" class="page-section home-page" aria-label="工作台">
     <section v-if="agenda" class="home-agenda" aria-label="近期安排">
-      <div class="home-agenda-heading">
-        <UiIcon name="event" />
-        <h2>{{ agenda.day === today ? '今日安排' : '近期安排' }}</h2>
-        <button type="button" class="home-agenda-date" @click="emit('agenda', agenda.day)">
-          <time :datetime="agenda.day">{{ calendarLabel(agenda.day) }}</time>
-          <span>{{ agenda.count }} 项未完成</span><UiIcon name="forward" />
-        </button>
-      </div>
+      <button type="button" class="home-agenda-date" @click="emit('agenda', agenda.day)">
+        <span class="home-agenda-heading">
+          <UiIcon name="event" /><strong>{{ agenda.day === today ? '今日安排' : '近期安排' }}</strong>
+          <span>{{ agenda.count }} 项未完成</span>
+        </span>
+        <time :datetime="agenda.day">{{ calendarLabel(agenda.day) }}</time>
+      </button>
       <div class="home-agenda-entries">
         <button v-for="entry in agenda.entries" :key="entry.id" type="button" class="home-agenda-entry"
           :title="[entry.name, entry.event ? entry.project.name : '', entry.kinds.map(kind => calendarKinds[kind]).join('、')].filter(Boolean).join(' · ')"

@@ -10,7 +10,7 @@ import UiIcon from './components/UiIcon.vue'
 import Workbench from './components/Workbench.vue'
 import workpackLogo from './assets/workpack-logo.png'
 import polyformLogo from './assets/polyform-logo.png'
-import { canDeleteOutputVersion, defaultOutputLibraryFilters, outputEventOptions, outputLibraryActionState, type OutputLibraryRow } from './output-library'
+import { canDeleteOutputVersion, defaultOutputLibraryFilters, outputEventOptions, outputLibraryActionState, type OutputLibraryRow, type OutputGroupBy } from './output-library'
 import { LICENSE_INFO } from './license'
 import { flipRows, highlightAddedRows, inertOnLeave, motionEnabled, motionPreference, nudge, pointerMotion, reducedMotion, setMotionPreference, type MotionPreference, vFadeOnChange, vSlideIndicator, token } from './motion'
 import {
@@ -208,6 +208,7 @@ const outputLibraryRows = computed<OutputLibraryRow[]>(() => {
   })
 })
 const outputLibraryFilters = ref(defaultOutputLibraryFilters())
+const outputGroupBy = ref<OutputGroupBy>('none')
 
 function navigateLibraryTabs(event: KeyboardEvent) {
   const tablist = event.currentTarget as HTMLElement
@@ -1198,7 +1199,7 @@ onBeforeUnmount(() => {
             </template>
             </div>
             <div v-show="libraryTab === 'outputs'" id="library-panel-outputs" v-fade-on-change="libraryTab" role="tabpanel" aria-labelledby="library-tab-outputs">
-              <OutputLibraryPanel v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" />
+              <OutputLibraryPanel v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" v-model:group-by="outputGroupBy" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" />
             </div>
           </section>
 

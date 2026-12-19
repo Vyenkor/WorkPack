@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { WorkPackService } from '../src/main/service'
-import { defaultOutputLibraryFilters, filterOutputLibrary, outputEventOptions, outputLibraryActionState, type OutputLibraryRow } from '../src/renderer/src/output-library'
+import { defaultOutputLibraryFilters, filterOutputLibrary, groupOutputLibrary, outputEventOptions, outputLibraryActionState, type OutputLibraryRow } from '../src/renderer/src/output-library'
 import { recentActivity, summarizePending } from '../src/renderer/src/workbench'
 import { gaps, progress, type Project } from '../src/shared/model'
 
@@ -283,5 +283,34 @@ describe('legacy template reference cleanup', () => {
       service.deleteLibraryFile(file.id)
       expect(service.snapshot().templates).toEqual([])
     } finally { service.close(); fs.rmSync(root, { recursive: true, force: true }) }
+  })
+})
+
+const row = (id: string, projectId: string, customer: string, eventId: string): OutputLibraryRow => ({
+  id, name: id, projectId, projectName: '同名项目', customer, eventId, eventName: '同名事项',
+  currentVersion: 3, exists: true, contentMismatch: false, archiveMissing: false, supported: true
+})
+const rows = [row('甲', 'p1', ' 客户甲 ', 'e1'), row('乙', 'p2', '客户乙', 'e2'), row('丙', 'p1', '客户甲', 'e1'), row('丁', 'p3', '', 'e3')]
+
+describe('产出分组', () => {
+  it('按项目和事项标识区分同名记录并保留当前版本', () => {
+    for (const by of ['project', 'event'] as const) {
+      const groups = groupOutputLibrary(rows, by)
+      expect(groups.map(group => group.rows.map(row => row.id))).toEqual([['甲', '丙'], ['乙'], ['丁']])
+      expect(groups[0].rows[0].currentVersion).toBe(3)
+      expect(new Set(groups.map(group => group.label)).size).toBe(3)
+      expect(groups[1].label).toBe(by === 'event' ? '同名项目 · 同名事项（2）' : '同名项目（2）')
+    }
+    expect(groupOutputLibrary(rows, 'customer').map(group => group.label)).toEqual(['客户甲', '客户乙', '未填写客户'])
+    const same = [rows[3], { ...rows[1], customer: '未填写客户' }, { ...rows[2], customer: '未填写客户（2）' }]
+    expect(new Set(groupOutputLibrary(same, 'customer').map(group => group.label)).size).toBe(3)
+  })
+  it('筛选后分组且切换分组不修改原数据', () => {
+    const filters = { projectId: 'p1', customer: '客户甲', eventId: 'e1' }
+    const filtered = filterOutputLibrary(rows, filters)
+    expect(groupOutputLibrary(filtered, 'none')[0].rows).toEqual(filtered)
+    expect(groupOutputLibrary(filtered, 'event')[0].rows).toEqual(filtered)
+    expect(filters).toEqual({ projectId: 'p1', customer: '客户甲', eventId: 'e1' })
+    expect(rows).toHaveLength(4)
   })
 })

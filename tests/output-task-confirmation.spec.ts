@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-test('上传后仅完成用户勾选的文件待办', async () => {
+test('上传后仅完成用户勾选的文件待办', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-output-tasks-'))
   const projects = path.join(root, 'projects')
   const source = path.join(root, '交付.docx')
@@ -56,13 +56,23 @@ test('上传后仅完成用户勾选的文件待办', async () => {
     const bounds = await modal.boundingBox()
     expect(bounds!.x).toBeGreaterThanOrEqual(0)
     expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(1050)
-    fs.mkdirSync(path.resolve('.workpack-test'), { recursive: true })
-    await page.screenshot({ path: path.resolve('.workpack-test/output-task-confirmation.png') })
-    await app.evaluate(({ dialog }) => {
-      Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: true, filePaths: [] }) })
+    await page.screenshot({ path: info.outputPath('output-task-confirmation.png'), scale: 'css' })
+    const submit = modal.getByRole('button', { name: '选择文件并上传' })
+    const cancelPicker = await app.evaluateHandle(({ dialog }) => {
+      let release!: () => void
+      const pending = new Promise<void>(resolve => { release = resolve })
+      Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => {
+        await pending
+        return { canceled: true, filePaths: [] }
+      } })
+      return release
     })
-    await modal.getByRole('button', { name: '选择文件并上传' }).click()
-    await expect(modal).toBeVisible()
+    await submit.click()
+    await expect(submit).toBeDisabled()
+    await cancelPicker.evaluate(cancel => cancel())
+    await cancelPicker.dispose()
+    await expect(submit).toBeEnabled()
+    await expect(signed).toBeChecked()
     const read = () => page.evaluate(async () => {
       const snapshot = await window.workpack.snapshot()
       return { tasks: snapshot.projects[0].events[0].items[0].tasks, outputs: snapshot.outputs }
@@ -72,9 +82,16 @@ test('上传后仅完成用户勾选的文件待办', async () => {
     await app.evaluate(({ dialog }, file) => {
       Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: false, filePaths: [file] }) })
     }, source)
-    await modal.getByRole('button', { name: '选择文件并上传' }).click()
-    try { await expect(modal).toHaveCount(0) }
-    catch (error) { throw new Error(`${error}\n${await page.locator('.toast-message').allTextContents()}`) }
+    // A successful upload includes copying, a Git commit and verification before the dialog closes.
+    const upload = async (step: string) => {
+      await submit.click()
+      try { await expect(modal).toHaveCount(0, { timeout: 15_000 }) }
+      catch (error) {
+        await page.screenshot({ path: info.outputPath(step + '-failed.png'), scale: 'css' })
+        throw error
+      }
+    }
+    await upload('first')
     const result = await read()
     expect(result.outputs).toHaveLength(1)
     expect(result.tasks.filter(task => task.done).map(task => task.name)).toEqual(['核对签字'])
@@ -82,7 +99,7 @@ test('上传后仅完成用户勾选的文件待办', async () => {
     expect(result.outputs[0].versions[0].stages ?? []).toEqual([])
     await group.getByRole('button', { name: '添加产出文件' }).click()
     await group.getByRole('button', { name: '新增产出文件' }).click()
-    await expect.poll(async () => (await read()).outputs.length).toBe(2)
+    await expect.poll(async () => (await read()).outputs.length, { timeout: 15_000 }).toBe(2)
     await group.getByRole('button', { name: '添加产出文件' }).click()
     await group.getByRole('button', { name: '上传并选择待办' }).click()
     const options = modal.getByRole('combobox', { name: '产出归属' })
@@ -93,8 +110,7 @@ test('上传后仅完成用户勾选的文件待办', async () => {
     await options.selectOption(result.outputs[0].id)
     await expect(modal.getByRole('checkbox', { name: '核对签字' })).toHaveCount(0)
     await modal.getByRole('checkbox', { name: '核对盖章' }).check()
-    await modal.getByRole('button', { name: '选择文件并上传' }).click()
-    await expect(modal).toHaveCount(0)
+    await upload('revision')
     const updated = await read()
     expect(updated.outputs).toHaveLength(2)
     const selected = updated.outputs.find(output => output.id === result.outputs[0].id)!

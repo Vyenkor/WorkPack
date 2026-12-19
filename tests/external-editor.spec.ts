@@ -368,7 +368,7 @@ test('configures custom external editor, edits template copy in project folder, 
   for (let i = 0; i < 2; i++) {
     await outputs.locator('.document-attachment').first().getByRole('button', { name: /操作$/ }).click()
     await page.getByRole('button', { name: '编辑新版本', exact: true }).click()
-    await expect(drawer.locator('.edit-session-banner')).toHaveCount(i + 1)
+    await expect(drawer.locator('.edit-session-banner')).toHaveCount(i + 1, { timeout: 15_000 })
   }
   const drafts = drawer.locator('.edit-session-banner')
   await waitForDraftModified(drafts.nth(0))

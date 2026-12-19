@@ -178,7 +178,7 @@ function unlinkProjectFile(filePath: string) {
   }
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
-const currentSchemaVersion = 5
+const currentSchemaVersion = 6
 export type ArchiveLocator = { projectId: string; outputId: string; version: number; commit: string; sha256: string }
 export type OutputFileTarget = { archive?: ArchiveLocator; sourceFile: string; expectedSha256: string; version: number }
 export type OutputCopy = { attachmentId: string; path: string; fingerprint: string | null }
@@ -301,16 +301,7 @@ export class WorkPackService {
         UNIQUE(output_id, version)
       );
       CREATE INDEX IF NOT EXISTS output_versions_output ON output_versions(output_id);
-      CREATE INDEX IF NOT EXISTS output_versions_attachment ON output_versions(attachment_id);
-      CREATE TABLE IF NOT EXISTS output_final_changes (
-        sequence INTEGER PRIMARY KEY,
-        output_id TEXT NOT NULL REFERENCES outputs(id) ON DELETE CASCADE,
-        version_id TEXT,
-        version INTEGER,
-        sha256 TEXT,
-        changed_at TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS output_final_latest ON output_final_changes(output_id, sequence DESC);`)
+      CREATE INDEX IF NOT EXISTS output_versions_attachment ON output_versions(attachment_id);`)
     this.ensureItemTemplateLink()
     this.ensureEditSessionOutputColumns()
     this.ensureOutputVersions()
@@ -330,6 +321,18 @@ export class WorkPackService {
       this.db.exec("ALTER TABLE projects ADD COLUMN urgency TEXT NOT NULL DEFAULT 'none' CHECK (urgency IN ('none','low','normal','high','urgent'))")
       this.db.exec("ALTER TABLE events ADD COLUMN urgency TEXT NOT NULL DEFAULT 'inherit' CHECK (urgency IN ('inherit','none','low','normal','high','urgent'))")
       this.db.pragma('user_version = 5')
+    })()
+    if (version < 6) this.db.transaction(() => {
+      this.db.exec(`CREATE TABLE IF NOT EXISTS output_final_changes (
+        sequence INTEGER PRIMARY KEY,
+        output_id TEXT NOT NULL REFERENCES outputs(id) ON DELETE CASCADE,
+        version_id TEXT,
+        version INTEGER,
+        sha256 TEXT,
+        changed_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS output_final_latest ON output_final_changes(output_id, sequence DESC);`)
+      this.db.pragma('user_version = 6')
     })()
   }
   private ensureEditSessionOutputColumns() {

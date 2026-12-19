@@ -200,6 +200,16 @@ describe('output file library', () => {
     expect(outputLibraryActionState({ ...first, supported: false })).toMatchObject({ canOpen: false, canEdit: false })
   })
 
+  it('filters by final selection independently of the current version and file availability', () => {
+    const assigned = { ...first, final: { id: 'v1', version: 1, canExport: false } }
+    const rows = [assigned, ...outputs.slice(1)]
+    const filters = defaultOutputLibraryFilters()
+    expect(filterOutputLibrary(rows, { ...filters, finalStatus: 'assigned' })).toEqual([assigned])
+    expect(filterOutputLibrary(rows, { ...filters, finalStatus: 'unset', projectId: first.projectId })).toEqual([outputs[1]])
+    expect(filterOutputLibrary(rows, { ...filters, finalStatus: 'assigned', keyword: '客户丙' })).toEqual([])
+    expect(filterOutputLibrary(rows, filters)).toEqual(rows)
+  })
+
   it('combines the project, customer and matter filters', () => {
     const filters = defaultOutputLibraryFilters()
     expect(filterOutputLibrary(outputs, filters)).toEqual(outputs)

@@ -30,7 +30,7 @@ describe('urgency', () => {
       service.db.exec('ALTER TABLE projects DROP COLUMN urgency; ALTER TABLE events DROP COLUMN urgency; PRAGMA user_version=4;')
       service.close()
       service = open()
-      expect(service.db.pragma('user_version', { simple: true })).toBe(5)
+      expect(service.db.pragma('user_version', { simple: true })).toBe(6)
       expect(service.snapshot().projects[0].urgency).toBe('none')
       expect(service.snapshot().projects[0].events[0].urgency).toBe('inherit')
       service.saveProject({ ...input, id, urgency: 'urgent' })

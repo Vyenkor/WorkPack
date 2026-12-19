@@ -22,7 +22,7 @@ describe('current service and disk boundaries', () => {
       expect(f.service.snapshot().templates).toEqual([])
       expect(fs.readFileSync(old, 'utf8')).toBe('old workspace')
       expect(fs.existsSync(path.join(f.root, 'data', 'workpack-v3.sqlite'))).toBe(true)
-      expect(f.service.db.pragma('user_version', { simple: true })).toBe(5)
+      expect(f.service.db.pragma('user_version', { simple: true })).toBe(6)
     } finally { f.close() }
   })
   it('rejects reserved names and cannot mark preparation done without a file', () => {
@@ -143,12 +143,12 @@ describe('current service and disk boundaries', () => {
       initial.close()
       const database = new Database(databaseFile)
       database.pragma('journal_mode = DELETE')
-      database.pragma('user_version = 6')
+      database.pragma('user_version = 7')
       database.close()
       expect(() => new WorkPackService(data, undefined, { projectRoot: projects })).toThrow('数据来自更新版本')
       const untouched = new Database(databaseFile, { readonly: true })
       try {
-        expect(untouched.pragma('user_version', { simple: true })).toBe(6)
+        expect(untouched.pragma('user_version', { simple: true })).toBe(7)
         expect(untouched.pragma('journal_mode', { simple: true })).toBe('delete')
       } finally { untouched.close() }
     } finally { fs.rmSync(root, { recursive: true, force: true }) }

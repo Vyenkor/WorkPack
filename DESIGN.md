@@ -394,6 +394,8 @@ Level 0 为窗口和灰色侧栏，Level 1 为单一浅色工作面板，`rounde
 
 事项中的产出版本按版本号显示。打开版本时提供只读副本。已确认版本的更多菜单提供“导出此版本”，默认文件名包含版本号。导出副本保留原格式，当前版本和历史记录保持不变。历史版本的更多菜单提供“恢复为新版本”，确认后追加版本并保留原有历史。界面显示版本号和文件名，存储细节由应用管理。
 
+指定最终版后，文件名下方用绿色小字标明对应版本。若当前版和最终版不同，当前版旁同时列出两个版本号。文件库的更多筛选可按是否已指定最终版筛选。导出当前版和导出最终版是两个独立操作，均保留所选版本的原有格式。
+
 ## Motion
 
 动效用于说明空间关系、状态变化和操作结果，不做装饰。参考 [Fluent 2](https://fluent2.microsoft.design/motion)、[Material 3](https://m3.material.io/styles/motion/easing-and-duration/tokens-specs)、[Carbon](https://www.carbondesignsystem.com/building-blocks/foundations/motion/overview) 的令牌，以及 Linear 设计工程实践（[Emil Kowalski](https://emilkowal.ski/ui/you-dont-need-animations)）。核对日期为 2026年12月14日。令牌统一定义在 `src/renderer/src/motion.css`，组件只引用 `--motion-*` 变量。

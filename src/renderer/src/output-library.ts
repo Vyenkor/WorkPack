@@ -1,7 +1,8 @@
-import { localDateInput } from '../../shared/model'
+import { isSupportedDocumentName, localDateInput } from '../../shared/model'
 import type { OutputVersion, Project, ProjectOutput } from '../../shared/model'
 
 export function canDeleteOutputVersion(output: ProjectOutput, version: OutputVersion | undefined) {
+  if (output.finalVersionId && output.finalVersionId === version?.id) return false
   if (version && version.status !== 'confirmed') return false
   if (version && version.version !== output.currentVersion) return true
   if (output.pendingVersions.length) return false
@@ -9,6 +10,12 @@ export function canDeleteOutputVersion(output: ProjectOutput, version: OutputVer
     v.version < output.currentVersion && v.status !== 'missing' && v.status !== 'deleted'
   ).at(-1)
   return previous?.status !== 'unverified'
+}
+
+export function canExportSavedVersion(version?: OutputVersion) {
+  return Boolean(version && version.status === 'confirmed' && !version.archiveMissing &&
+    isSupportedDocumentName(version.originalName || version.fileName) &&
+    (version.archived || (version.exists && !version.contentMismatch)))
 }
 
 interface OutputFileName { version: number; name: string }
@@ -24,6 +31,9 @@ export interface OutputLibraryRow {
   updatedAt?: string
   currentVersion: number
   currentVersionLabel?: string
+  currentId?: string
+  canExportCurrent?: boolean
+  final?: { id: string; version: number; canExport: boolean }
   files?: readonly OutputFileName[]
   matchedFile?: OutputFileName
   canDelete?: boolean
@@ -52,13 +62,14 @@ export interface OutputLibraryFilters {
   keyword?: string
   updatedFrom?: string
   updatedTo?: string
+  finalStatus?: '' | 'assigned' | 'unset'
   projectId: string
   customer: string
   eventId: string
 }
 
 export function defaultOutputLibraryFilters(): OutputLibraryFilters {
-  return { keyword: '', projectId: '', customer: '', eventId: '', updatedFrom: '', updatedTo: '' }
+  return { keyword: '', projectId: '', customer: '', eventId: '', updatedFrom: '', updatedTo: '', finalStatus: '' }
 }
 
 type OutputScope = Pick<OutputLibraryFilters, 'projectId' | 'customer'>
@@ -99,6 +110,7 @@ export function filterOutputLibrary(rows: readonly OutputLibraryRow[], filters: 
   const keyword = filters.keyword?.trim().toLowerCase()
   const result: OutputLibraryRow[] = []
   for (const row of rows) {
+    if (filters.finalStatus && (filters.finalStatus === 'assigned') !== Boolean(row.final)) continue
     if (filters.updatedFrom || filters.updatedTo) {
       const day = outputLocalDay(row.updatedAt)
       if (!day || (filters.updatedFrom && day < filters.updatedFrom) || (filters.updatedTo && day > filters.updatedTo)) continue

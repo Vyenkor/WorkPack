@@ -261,6 +261,11 @@ function openPendingGroup(label: string) {
   go('pending')
 }
 watch(view, next => { if (next !== 'pending') shortcut.value = null })
+// Remember how the page was entered. A later click in the list must not replay the clock.
+const sweepPendingClock = ref(false)
+watch([view, motionEnabled, reducedMotion], ([next, enabled, reduced], [previous]) => {
+  sweepPendingClock.value = next === 'pending' && next !== previous && enabled && !reduced && pointerMotion()
+})
 const pendingGroupBy = ref<PendingGroupBy>('project')
 const pendingTable = ref<HTMLElement | null>(null)
 const pendingListKey = computed(() => [visibleFilter.value.status, visibleFilter.value.projectId, visibleFilter.value.eventId, visibleFilter.value.customer, visibleFilter.value.owner].join('\n'))
@@ -1128,7 +1133,7 @@ onBeforeUnmount(() => {
       <nav class="nav" aria-label="主导航">
         <button type="button" :aria-current="(view === 'home') ? 'page' : undefined" @click="go('home')"><NavIcon class="nav-icon" name="home" />工作台</button>
         <button type="button" :aria-current="(view === 'projects' || view === 'project') ? 'page' : undefined" @click="go('projects')"><NavIcon class="nav-icon" name="projects" />项目</button>
-        <button type="button" aria-label="待处理" :aria-current="(view === 'pending') ? 'page' : undefined" @click="go('pending')"><NavIcon class="nav-icon" name="pending" />待处理 <span v-if="navPending" class="nav-count"><MotionNumber :value="navPending" mode="roll" /></span></button>
+        <button type="button" aria-label="待处理" :aria-current="(view === 'pending') ? 'page' : undefined" :class="{ 'sweep-clock': sweepPendingClock }" @click="go('pending')"><NavIcon class="nav-icon" name="pending" />待处理 <span v-if="navPending" class="nav-count"><MotionNumber :value="navPending" mode="roll" /></span></button>
         <button type="button" :aria-current="(view === 'templates') ? 'page' : undefined" @click="go('templates')"><NavIcon class="nav-icon" name="library" />文件库</button>
       </nav>
     </aside>

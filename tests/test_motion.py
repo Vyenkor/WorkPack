@@ -143,6 +143,8 @@ class NavIconMotionTest(unittest.TestCase):
         self.assertRegex(MOTION, r'\.nav button\[aria-current="page"\] \.nav-icon :is\([^)]*\) \{\s*transition-duration: var\(--motion-duration-moderate-2\);\s*transition-timing-function: var\(--motion-ease-enter\);')
         idle = MOTION.split(".nav-icon :is(", 1)[1].split(")", 1)[0]
         self.assertNotIn("nav-clock-minute", idle)
+        self.assertIn("animation: wp-clock-sweep var(--motion-duration-slow) var(--motion-ease-standard)", MOTION)
+        self.assertRegex(MOTION, r"@keyframes wp-clock-sweep\s*\{\s*from\s*\{\s*transform: rotate\(0deg\);\s*\}\s*to\s*\{\s*transform: rotate\(360deg\);")
 
     def test_reduced_motion_keeps_only_color_and_fill_fades(self):
         self.assertIn(':root[data-motion="reduce"] .nav-icon * { transition-property: opacity, color !important; }', MOTION)

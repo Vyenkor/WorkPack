@@ -50,6 +50,8 @@ test('end-to-end runs settle motion immediately by default', async () => {
   await expect(page.locator('html')).toHaveAttribute('data-motion', 'off')
   const duration = await page.evaluate(() => getComputedStyle(document.querySelector('.button, .workspace-switch')!).transitionDuration)
   expect(duration.split(',').every(value => Number.parseFloat(value) === 0)).toBe(true)
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '待处理' }).click()
+  await expect(page.locator('.nav-clock-minute')).toHaveCSS('animation-name', 'none')
 })
 
 test('menus, modals, drawer and toast animate in and out with motion on', async () => {
@@ -178,6 +180,53 @@ test('sidebar icons open on the current page and close when left', async () => {
   expect(ranOn(runs, 'nav-cube-flap-left', 'd')).toBe(true)
   expect(ranOn(runs, 'nav-inbox-letter', 'transform')).toBe(true)
   await expect(nav.getByRole('button', { name: '项目', exact: true }).locator('.nav-cube-flap-left')).toHaveCSS('d', 'path("M 3.75 7.35 L 1.15 6.35 L 9.4 1.75 L 12 2.75")')
+})
+
+test('the pending hand sweeps clockwise once on pointer entry and resets without rewinding', async () => {
+  await launch('on')
+  const nav = page.getByRole('navigation', { name: '主导航' })
+  const pending = nav.getByRole('button', { name: '待处理' })
+  const projects = nav.getByRole('button', { name: '项目', exact: true })
+  const hand = pending.locator('.nav-clock-minute')
+  // Hold the animation so even a slow machine samples the same points on the dial.
+  await page.addStyleTag({ content: '.nav-clock-minute { animation-play-state: paused !important; }' })
+  await pending.click()
+  const sweep = await hand.evaluate(element => {
+    const animation = element.getAnimations()[0]
+    if (!animation?.effect) return null
+    const timing = animation.effect.getComputedTiming()
+    const sample = (ms: number) => {
+      animation.currentTime = ms
+      return new DOMMatrix(getComputedStyle(element).transform)
+    }
+    const start = sample(20).b
+    const middle = sample(Number(timing.duration) / 2).b
+    return { duration: timing.duration, iterations: timing.iterations, start, middle }
+  })
+  expect(sweep).toMatchObject({ duration: 280, iterations: 1 })
+  expect(sweep!.start).toBeGreaterThan(0)
+  expect(sweep!.middle).toBeLessThan(0)
+  await projects.click()
+  const idle = () => hand.evaluate(element => [getComputedStyle(element).transform, element.getAnimations().length])
+  expect(await idle()).toEqual(['none', 0])
+  await pending.press('Enter')
+  await expect(pending).toHaveAttribute('aria-current', 'page')
+  expect(await idle()).toEqual(['none', 0])
+  await pending.click()
+  expect(await idle()).toEqual(['none', 0])
+  await projects.click()
+  await pending.click()
+  expect(await hand.evaluate(element => element.getAnimations().length)).toBe(1)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  expect(await idle()).toEqual(['none', 0])
+  await projects.click()
+  await pending.click()
+  expect(await idle()).toEqual(['none', 0])
+  await page.evaluate(() => { document.documentElement.dataset.motion = 'reduce' })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await projects.click()
+  await pending.click()
+  expect(await idle()).toEqual(['none', 0])
 })
 
 test('reduced motion keeps fades but removes movement', async () => {

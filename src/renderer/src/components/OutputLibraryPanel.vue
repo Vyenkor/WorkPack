@@ -25,6 +25,7 @@ const emit = defineEmits<{
   locate: [row: OutputLibraryRow]
   delete: [row: OutputLibraryRow]
   removeOutput: [outputId: string]
+  renameOutput: [row: OutputLibraryRow]
   batchExport: [rows: OutputLibraryRow[]]
   exportCurrent: [versionId: string]
   editStages: [versionId: string]
@@ -217,6 +218,7 @@ function clearFilters() {
             <div class="inline-actions">
               <button type="button" class="button secondary small" title="打开只读副本" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)">只读打开</button>
               <ActionMenu :label="`${row.name}操作`" :disabled="busy">
+                <button @click="emit('renameOutput', row)"><UiIcon name="edit" />修改显示名称</button>
                 <button :disabled="busy || !outputLibraryActionState(row).canEdit" :title="outputLibraryActionState(row).warning || '基于当前版本编辑新版本'" @click="emit('editNewVersion', row)"><UiIcon name="edit" />编辑新版本</button>
                 <button v-if="row.currentId" :disabled="busy || !row.canExportCurrent" @click="emit('exportCurrent', row.currentId)">导出当前版</button>
                 <button v-if="row.final" :disabled="busy || !row.final.canExport" :title="row.final.canExport ? '导出 V' + row.final.version : '请在事项中核对原件或恢复版本库'" @click="emit('exportFinal', row.id, row.final.id)">导出最终版</button>

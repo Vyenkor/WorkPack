@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 
-test('重启后按项目查看保留稿件并定位和反馈错误', async () => {
+test('重启后按项目查看保留稿件并定位和反馈错误', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-retained-e2e-'))
   const projects = path.join(root, 'projects')
   fs.mkdirSync(projects)
@@ -49,11 +49,17 @@ test('重启后按项目查看保留稿件并定位和反馈错误', async () =>
     await page.getByRole('button', { name: '查看保留稿件' }).click()
     const dialog = page.getByRole('dialog', { name: '保留稿件' })
     await expect(dialog.getByText('另存.docx')).toBeVisible()
+    await expect(dialog).toContainText('6 字节 · 深层')
+    await expect(dialog).not.toContainText(id)
     await expect(dialog.getByText('乙文件.docx')).toHaveCount(0)
     await expect(dialog.getByText('~$锁.docx')).toHaveCount(0)
-    await app.evaluate(({ shell }) => {
-      Object.defineProperty(shell, 'openPath', { configurable: true, value: async () => '测试定位失败' })
-    })
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(1050)
+    await page.screenshot({ path: info.outputPath('copies-1050.png'), scale: 'css' })
+    await app.evaluate(({ shell }, expected) => {
+      Object.defineProperty(shell, 'openPath', { configurable: true, value: async (folder: string) =>
+        folder === expected ? '测试定位失败' : '定位到了错误目录' })
+    }, deep)
     await dialog.getByRole('button', { name: '打开所在文件夹' }).click()
     await expect(dialog.getByRole('alert')).toContainText('测试定位失败')
     fs.rmSync(path.join(deep, '另存.docx'))
@@ -62,6 +68,12 @@ test('重启后按项目查看保留稿件并定位和反馈错误', async () =>
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
     await expect(page.getByRole('button', { name: '项目操作' })).toBeFocused()
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).click()
+    await page.getByRole('button', { name: /乙项目/ }).first().click()
+    await page.getByRole('button', { name: '项目操作' }).click()
+    await page.getByRole('button', { name: '查看保留稿件' }).click()
+    await expect(dialog.getByText('乙文件.docx')).toBeVisible()
+    await expect(dialog.getByRole('alert')).toHaveCount(0)
   } finally {
     await app.close().catch(() => {})
     fs.rmSync(root, { recursive: true, force: true })

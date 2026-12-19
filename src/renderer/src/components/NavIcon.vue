@@ -33,9 +33,9 @@ const icons = { home: 'inbox', projects: 'cube', pending: 'clock', calendar: 'ev
       <path class="nav-calendar-check" pathLength="1" d="m9 15 2 2 4-4" />
     </template>
     <template v-else-if="name === 'drafts'">
-      <path class="nav-fill" d="M5 4h12v15H5Z" />
-      <path d="M14 20H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v4M8 8h5M8 12h3" />
-      <path d="m13 16 6-6 2 2-6 6-3 1 1-3Z" />
+      <path class="nav-fill" d="M4 7h12v14H4Z" />
+      <path d="M12 21H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h7m-5 0V5a2 2 0 0 1 2-2h7" />
+      <g class="nav-library-pen"><path d="m11 14 8-8 2 2-8 8-3 1 1-3Zm6-6 2 2" /></g>
     </template>
     <template v-else>
       <path class="nav-fill" d="M6 3.75h10a2 2 0 0 1 2 2v3.5L12.5 15l-1.6 5.25H6a2 2 0 0 1-2-2V5.75a2 2 0 0 1 2-2Z" />

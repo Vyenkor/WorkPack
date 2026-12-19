@@ -3,11 +3,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import ActionMenu from './components/ActionMenu.vue'
 import CalendarPage from './components/CalendarPage.vue'
 import { initialCalendarView, type CalendarView } from './calendar'
-import DraftInbox from './components/DraftInbox.vue'
-import { draftRows } from './draft-inbox'
 import RetainedCopies from './components/RetainedCopies.vue'
 import ItemChecklist from './components/ItemChecklist.vue'
 import DoneCheck from './components/DoneCheck.vue'
+import DraftInbox from './components/DraftInbox.vue'
+import { draftRows } from './draft-inbox'
 import MotionNumber from './components/MotionNumber.vue'
 import NavIcon from './components/NavIcon.vue'
 import OutputLibraryPanel from './components/OutputLibraryPanel.vue'
@@ -658,10 +658,9 @@ function focusDrawer() {
   nextTick(() => {
     if (!drawerOpen.value) return
     if (drawerDraftFocusId) {
-      const target = drawerCard.value?.querySelector<HTMLElement>(`[data-testid="edit-session-${CSS.escape(drawerDraftFocusId)}"]`)
+      const target = drawerCard.value?.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(drawerDraftFocusId)}"]`)
       drawerDraftFocusId = null
       if (target) {
-        target.tabIndex = -1
         target.focus({ preventScroll: true })
         target.scrollIntoView({ block: 'center', behavior: 'instant' })
         return

@@ -27,32 +27,33 @@ function time(value: string) {
     <div v-if="!rows.length" class="empty">
       <UiIcon name="edit" class="empty-icon" />
       <h3>{{ search.trim() ? '没有符合条件的草稿' : '暂无草稿' }}</h3>
-      <button v-if="search.trim()" class="button secondary" @click="search = ''">清除搜索</button>
     </div>
     <div v-else class="draft-list">
       <article v-for="row in rows" :key="row.session.id" class="draft-row">
         <div class="draft-main">
-          <div class="draft-title"><UiIcon name="file" /><strong>{{ row.session.fileName }}</strong><span class="tag" :class="row.badge.tone">{{ row.badge.label }}</span></div>
-          <div class="draft-context"><span>项目 {{ row.project.name }}</span><span>事项 {{ row.event.name }}</span><span>文件项 {{ row.item.name }}</span></div>
+          <div class="draft-title"><UiIcon name="file" /><strong>{{ row.session.fileName }}</strong><span class="tag" :class="row.badge.tone"><i v-if="row.badge.live" class="editing-dot" aria-hidden="true"></i>{{ row.badge.label }}</span></div>
+          <div class="draft-context"><span>{{ row.project.name }}</span><span>{{ row.event.name }}</span><span>{{ row.item.name }}</span></div>
           <time :datetime="row.session.updatedAt">更新于 {{ time(row.session.updatedAt) }}</time>
         </div>
-        <button type="button" class="button secondary small" :aria-label="`定位事项中的草稿：${row.session.fileName}`" @click="locate(row.session, $event)">定位事项<UiIcon name="arrow" /></button>
+        <button type="button" class="button secondary small" :aria-label="`定位事项中的草稿：${row.session.fileName}`" @click="locate(row.session, $event)">定位事项</button>
       </article>
     </div>
   </section>
 </template>
 
 <style scoped>
-.draft-list { display: grid; gap: 10px; }
-.draft-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; border: 1px solid var(--border, #dbe1e8); border-radius: 12px; padding: 16px; background: var(--surface, transparent); }
+.draft-list { display: grid; }
+.draft-row { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-md); padding: var(--spacing-sm) 0; border-bottom: 1px solid var(--color-hairline); }
 .draft-main { min-width: 0; }
-.draft-title, .draft-context { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.draft-title, .draft-context { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-xs); font-size: var(--font-body-sm); }
 .draft-title strong, .draft-context span { overflow-wrap: anywhere; }
-.draft-title svg { width: 19px; height: 19px; flex: none; }
-.draft-context { margin: 8px 0 4px; font-size: 13px; }
-time { font-size: 12px; opacity: .75; }
+.draft-title strong { font-weight: 500; }
+.draft-title svg { width: 16px; height: 16px; flex: none; }
+.draft-context { margin: var(--spacing-xs) 0 var(--spacing-xxs); color: var(--color-ink-secondary); }
+.draft-context span + span::before { content: '·'; margin-right: var(--spacing-xs); color: var(--color-ink-muted); }
+time { font-size: var(--font-caption); color: var(--color-ink-muted); font-variant-numeric: tabular-nums; }
 .draft-row > button { flex: none; }
 @media (max-width: 1100px) {
-  .draft-row { align-items: flex-start; flex-direction: column; }
+  .draft-row { align-items: flex-start; flex-direction: column; gap: var(--spacing-xs); }
 }
 </style>

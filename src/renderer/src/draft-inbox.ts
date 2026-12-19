@@ -1,12 +1,16 @@
 import { isSupportedDocumentName, type EditSession, type Project } from '../../shared/model'
 
+export function hasSupportedDraft(session: EditSession) {
+  return (session.fileExists && isSupportedDocumentName(session.fileName)) || session.extraFiles.some(isSupportedDocumentName)
+}
+
 export function draftBadge(session: EditSession) {
   if (!session.fileExists && !session.extraFiles.length) return { label: '找不到草稿', tone: 'danger' }
-  if (!(session.fileExists && isSupportedDocumentName(session.fileName)) && !session.extraFiles.some(isSupportedDocumentName)) return { label: '不支持此格式', tone: 'orange' }
-  if (session.locked) return { label: '文档占用中', tone: 'orange' }
+  if (!hasSupportedDraft(session)) return { label: '不支持此格式', tone: 'orange' }
+  if (session.locked) return { label: '文档占用中', tone: 'orange', live: true }
   if (session.extraFiles.length) return { label: '有另存件', tone: 'orange' }
   if (session.modified) return { label: '草稿已修改', tone: 'green' }
-  return { label: '编辑中', tone: 'neutral' }
+  return { label: '编辑中', tone: 'neutral', live: true }
 }
 
 export function draftRows(projects: Project[], sessions: EditSession[], keyword: string) {

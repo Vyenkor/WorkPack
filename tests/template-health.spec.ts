@@ -85,6 +85,7 @@ test('模板文件状态组合筛选并保留页签选择', async ({}, info) => 
     await page.getByRole('tab', { name: '产出文件' }).click()
     await page.getByRole('tab', { name: '模板文件' }).click()
     await expect(page.getByText('没有符合条件的模板')).toBeVisible()
+    await expect(page.getByRole('button', { name: '清除筛选' })).toHaveCount(1)
     await health.selectOption('unavailable')
     await expect(rows).toHaveCount(3)
     fs.renameSync(completePath + '.moved', completePath)

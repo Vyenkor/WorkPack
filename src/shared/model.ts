@@ -21,7 +21,17 @@ export interface EditSession {
   createdAt: string; updatedAt: string
 }
 export type OutputVersionStatus = 'confirmed' | 'unverified' | 'missing' | 'deleted'
+export const outputStages = ['filled', 'signed', 'stamped', 'filed'] as const
+export type OutputStage = typeof outputStages[number]
+export const outputStageLabels: Record<OutputStage, string> = { filled: '已填写', signed: '已签字', stamped: '已盖章', filed: '已归档' }
+export function outputStageText(stages?: readonly OutputStage[]) {
+  return stages?.length ? stages.map(stage => outputStageLabels[stage]).join('、') : '待处理'
+}
+export interface OutputStageChange { revision: number; stages: OutputStage[]; changedAt: string }
+export interface SetOutputStagesInput { versionId: string; expectedRevision: number; stages: OutputStage[] }
 export interface OutputVersion {
+  stages?: OutputStage[]
+  stageRevision?: number
   archived?: boolean
   archiveMissing?: boolean
   originalName?: string
@@ -99,6 +109,8 @@ export interface WorkPackAPI {
   exportOutputBatch(input: OutputBatchInput): Promise<OutputBatchResult[] | null>
   exportOutputVersion(id: string): Promise<boolean>
   setOutputFinal(input: SetOutputFinalInput): Promise<void>
+  setOutputStages(input: SetOutputStagesInput): Promise<void>
+  outputStageHistory(versionId: string): Promise<OutputStageChange[]>
   exportOutputFinal(input: { outputId: string; versionId: string }): Promise<boolean>
   restoreOutputVersion(id: string): Promise<number>
   relocateAttachment(id: string): Promise<boolean>

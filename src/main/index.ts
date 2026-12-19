@@ -228,6 +228,8 @@ function registerIPC() {
     versionId: stringId.optional()
   }).parse(value)))
   handle('updateOutputVersionLabel', value => service.updateOutputVersionLabel(value))
+  handle('setOutputStages', value => service.setOutputStages(value))
+  handle('outputStageHistory', value => service.outputStageHistory(stringId.parse(value)))
   handle('reconcileOutputHistoryFromBackup', async () => {
     const backup = await selectBackupDatabase()
     return backup ? service.reconcileOutputHistoryFromBackup(backup) : null

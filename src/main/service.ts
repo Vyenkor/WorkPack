@@ -205,11 +205,23 @@ export class WorkPackService {
     this.projectRoot = locations.projectRoot
     if (!locations.templateRoot) fs.mkdirSync(this.templateRoot, { recursive: true })
     this.db = new Database(path.join(dataDirectory, libraryDatabaseFile), { fileMustExist: Boolean(locations.databaseMustExist) })
-    const version = this.db.pragma('user_version', { simple: true }) as number
-    if (version > currentSchemaVersion) { this.db.close(); throw new Error('数据来自更新版本，请使用新版 WorkPack 打开') }
-    this.db.pragma('foreign_keys = ON')
-    // WAL keeps recent commits in workpack-v3.sqlite-wal. Copying only the main file while this connection is open can miss them.
-    this.db.pragma('journal_mode = WAL')
+    try {
+      const version = this.db.pragma('user_version', { simple: true }) as number
+      if (version > currentSchemaVersion) throw new Error('数据来自更新版本，请使用新版 WorkPack 打开')
+      this.db.pragma('foreign_keys = ON')
+      // WAL keeps recent commits in workpack-v3.sqlite-wal. Copying only the main file while this connection is open can miss them.
+      this.db.pragma('journal_mode = WAL')
+      // Existing migration transactions become savepoints inside one schema transaction.
+      this.db.transaction(() => this.initializeSchema(version))()
+      // Recovery can move files, so run it only after the schema has committed.
+      this.recoverOperations()
+      installVisibilityViews(this.db)
+    } catch (error) {
+      this.db.close()
+      throw error
+    }
+  }
+  private initializeSchema(version: number) {
     if (version < 1) this.db.transaction(() => {
       // Keep the v3 schema compatible with databases created by earlier builds.
       // The former workflow/status columns are inert placeholders for existing rows.
@@ -316,7 +328,6 @@ export class WorkPackService {
     this.db.transaction(() => {
       for (const event of this.all('events')) this.reconcileEventTemplates(event.id)
     })()
-    this.recoverOperations()
     if ((this.db.pragma('user_version', { simple: true }) as number) < 4) this.db.transaction(() => {
       const pc = this.db.prepare('PRAGMA table_info(projects)').all() as Array<{ name: string }>
       const ec = this.db.prepare('PRAGMA table_info(events)').all() as Array<{ name: string }>
@@ -363,7 +374,6 @@ export class WorkPackService {
       installLinearProjectLinks(this.db)
       this.db.pragma('user_version = 10')
     })()
-    installVisibilityViews(this.db)
   }
   private ensureEditSessionOutputColumns() {
     const columns = this.db.prepare('PRAGMA table_info(edit_sessions)').all() as Array<{ name: string }>

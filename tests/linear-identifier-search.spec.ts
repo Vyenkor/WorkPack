@@ -72,6 +72,7 @@ test('离线按 Linear 编号组合搜索并定位同名文件和待办', async 
     await calendar.fill('wp-21 客户签字')
     await page.getByRole('button', { name: '下一日程' }).click()
     await expect(page.locator('.calendar-match-detail').filter({ hasText: 'WP-21' }).first()).toBeVisible()
+    await page.screenshot({ path: info.outputPath('calendar-identifier.png'), scale: 'css' })
     await nav.getByRole('button', { name: /待处理/ }).click()
     const pending = page.getByRole('searchbox', { name: '搜索待处理' })
     await pending.fill('wp-21 客户签字')

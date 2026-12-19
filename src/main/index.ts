@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
 import { EditSessionManager } from './edit-session'
 import { LinearReader } from './linear-api'
+import { issuesInput } from './linear-issues'
 import { LinearConnection } from './linear-connection'
 import { projectImportSchema } from './linear-project-links'
 import { ManagedGit } from './git-output-store'
@@ -93,6 +94,12 @@ function registerIPC() {
     return result.canceled ? null : result.filePaths[0]
   }
   handle('linearStatus', () => linear.status())
+  handle('linearIssues', input => {
+    const parsed = issuesInput.safeParse(input)
+    if (!parsed.success) throw new Error('请核对本地项目及搜索内容。')
+    const source = service.linearProjectSource(parsed.data.projectId)
+    return linear.issues({ workspaceId: source.workspaceId, externalId: source.project.id }, parsed.data)
+  })
   handle('linearProjects', input => linear.projects(input))
   handle('linearCustomers', input => linear.customers(input))
   handle('cancelLinearRead', () => linear.cancel())

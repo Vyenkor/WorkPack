@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
+import type { LinearIssuesInput } from '../shared/linear-issues'
 import type { LinearCustomer, LinearIdentity, LinearProject, LinearProjectSource, LinearStatus, ProjectSelection } from '../shared/linear'
 import { customersInput, projectsInput } from './linear-projects'
 import { identitySchema, LinearReader } from './linear-api'
@@ -93,6 +94,10 @@ export class LinearConnection {
     this.preview.clear()
     this.contacts.clear()
     this.customerProject = ''
+  }
+
+  issues(link: { workspaceId: string; externalId: string }, request: LinearIssuesInput) {
+    return this.read((binding, signal) => this.reader.issues(binding, link, request, signal))
   }
 
   projects(input: unknown) {

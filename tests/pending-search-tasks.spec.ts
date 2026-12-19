@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-test('待处理搜索定位本文件的待办和附件并保留筛选', async () => {
+test('待处理搜索定位本文件的待办和附件并保留筛选', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-pending-search-'))
   const projects = path.join(root, 'projects')
   fs.mkdirSync(projects)
@@ -50,7 +50,7 @@ test('待处理搜索定位本文件的待办和附件并保留筛选', async ()
     await page.getByLabel('资料截止').selectOption('overdue')
     await search.fill('项目甲 交付 签字')
     await expect(page.locator('.pending-file')).toHaveText(['第一文件项'])
-    await page.screenshot({ path: path.resolve('..', 'pending-search-agent-ui.png'), scale: 'css' })
+    await page.screenshot({ path: info.outputPath('pending-search-1050.png'), scale: 'css' })
     await page.locator('.pending-row').focus()
     await page.keyboard.press('Enter')
     await expect(page.locator('.event-drawer [data-search-key^="task:"] input:focus')).toBeVisible()
@@ -59,6 +59,10 @@ test('待处理搜索定位本文件的待办和附件并保留筛选', async ()
     await expect(page.locator('.pending-row')).toBeFocused()
     await expect(search).toHaveValue('项目甲 交付 签字')
     await expect(page.getByLabel('资料截止')).toHaveValue('overdue')
+    await search.fill('项目甲 签字 客户报告')
+    await expect(page.locator('.pending-file')).toHaveText(['第一文件项'])
+    await search.fill('项目甲 签字 合同附件')
+    await expect(page.locator('.pending-row')).toHaveCount(0)
     await search.fill('合同附件')
     await expect(page.locator('.pending-file')).toHaveText(['第二文件项'])
     await page.locator('.pending-row').click()

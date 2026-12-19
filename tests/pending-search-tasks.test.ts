@@ -31,6 +31,8 @@ describe('pending task and attachment search', () => {
   it('respects completion and deadlines and includes missing attachment names', () => {
     rows[1].item.attachments[0].exists = false
     try {
+      expect(matchesPendingQuery(rows[1], query('交付 附件失效'))).toBe(true)
+      expect(pendingKeywordTarget(rows[1], '附件失效')).toEqual({ kind: 'attachment', id: 'file2' })
       expect(matchesPendingQuery(rows[1], { ...query('合同'), status: 'open', deadline: 'overdue' }, '2026-12-20')).toBe(true)
       expect(matchesPendingQuery(rows[1], { ...query('合同'), status: 'done' })).toBe(false)
     } finally { rows[1].item.attachments[0].exists = true }

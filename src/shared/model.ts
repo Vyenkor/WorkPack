@@ -266,7 +266,8 @@ export function pendingKeywordTarget(row: PendingSearchRow, keyword: string): { 
   if (!remaining.length) return
   const task = row.item.tasks.find(task => remaining.some(term => pendingTaskNames(row.item, task).some(text => containsTerm(text, term))))
   if (task) return { kind: 'task', id: task.id }
-  const file = row.item.attachments.find(file => remaining.some(term => containsTerm(file.name, term)))
+  const file = row.item.attachments.find(file => remaining.some(term => containsTerm(file.name, term))) ??
+    row.item.attachments.find(file => !file.exists && remaining.some(term => '附件失效'.includes(term)))
   if (file) return { kind: 'attachment', id: file.id }
 }
 
@@ -283,7 +284,8 @@ export function matchesPendingQuery(row: { project: Project; event: BusinessEven
   const fields = [
     ...pendingContext(row),
     ...row.item.tasks.flatMap(task => pendingTaskNames(row.item, task)),
-    ...row.item.attachments.map(file => file.name)
+    ...row.item.attachments.map(file => file.name),
+    ...(row.item.attachments.some(file => !file.exists) ? ['附件失效'] : [])
   ]
   return terms.every(term => fields.some(text => containsTerm(text, term)))
 }

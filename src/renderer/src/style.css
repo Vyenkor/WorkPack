@@ -547,7 +547,10 @@ option:disabled { color: var(--color-ink-muted); cursor: not-allowed; }
   .event-drawer { max-width: calc(100vw - 192px); }
 }
 
-.date-sort { display: inline-flex; align-items: center; gap: 6px; color: var(--color-ink-secondary); font-size: 12px; cursor: pointer; }
-.date-sort input { width: auto; margin: 0; accent-color: var(--color-primary); }
-.project-customer small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
+.date-sort { display: inline-flex; align-items: center; }
+.date-sort select { height: 34px; min-height: 34px; border-radius: var(--radius-md); font-size: var(--font-caption); width: auto; }
+.project-title-text { min-width: 0; display: flex; flex-direction: column; }
+.project-date-line { font-size: var(--font-caption); color: var(--color-ink-muted); }
+.project-date-line.overdue { color: var(--color-status-pending); }
+.project-customer { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .overdue { color: var(--color-status-pending); }

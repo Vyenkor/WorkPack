@@ -231,7 +231,8 @@ export function progress(items: Item[]) {
 export function unfinished(items: Item[]): number { return items.filter(item => gaps(item).length > 0).length }
 export type CompletionFilter = 'all' | 'open' | 'done'
 export type PendingDeadlineFilter = 'all' | 'overdue' | 'today' | 'next7' | 'unset'
-export interface PendingFilterQuery { deadline: PendingDeadlineFilter; keyword: string; projectId: string; eventId: string; customer: string; owner: string; status: CompletionFilter }
+export type PendingUrgencyFilter = 'all' | Urgency | 'inherit' | 'custom'
+export interface PendingFilterQuery { deadline: PendingDeadlineFilter; urgency: PendingUrgencyFilter; keyword: string; projectId: string; eventId: string; customer: string; owner: string; status: CompletionFilter }
 /** Uses the same gaps as the pending page; the rounded percentage is for display only. */
 export function projectComplete(project: Project) {
   return project.events.length > 0 && project.events.every(event =>
@@ -299,6 +300,9 @@ export function matchesPendingQuery(row: { project: Project; event: BusinessEven
   if (query.eventId && row.event.id !== query.eventId) return false
   if (query.customer.trim() && row.project.customer.trim() !== query.customer.trim()) return false
   if (query.owner.trim() && row.event.owner.trim() !== query.owner.trim()) return false
+  const inherited = !row.event.urgency || row.event.urgency === 'inherit'
+  if (query.urgency === 'inherit' ? !inherited : query.urgency === 'custom' ? inherited
+    : query.urgency && query.urgency !== 'all' && effectiveUrgency(row.event, row.project) !== query.urgency) return false
   const unfinished = query.status !== 'all' || query.deadline === 'overdue' ? gaps(row.item).length > 0 : false
   if (!matchesPendingDeadline(row.event.deadline, unfinished, query.deadline, today)) return false
   if (query.status !== 'all' && (query.status === 'done' ? unfinished : !unfinished)) return false
@@ -323,7 +327,7 @@ export type PendingGroupBy = 'project' | 'event' | 'owner' | 'deadline' | 'none'
 export interface PendingGroup<T> { key: string; label: string; rows: T[] }
 export interface PendingViewState { filter: PendingFilterQuery; groupBy: PendingGroupBy }
 export const PENDING_VIEW_PREFERENCE_KEY = 'pending.view'
-export function defaultPendingFilter(): PendingFilterQuery { return { deadline: 'all', keyword: '', projectId: '', eventId: '', customer: '', owner: '', status: 'open' } }
+export function defaultPendingFilter(): PendingFilterQuery { return { deadline: 'all', urgency: 'all', keyword: '', projectId: '', eventId: '', customer: '', owner: '', status: 'open' } }
 export function defaultPendingViewState(): PendingViewState { return { filter: defaultPendingFilter(), groupBy: 'project' } }
 function storedString(value: unknown) { return typeof value === 'string' ? value : '' }
 export function parsePendingViewState(raw: unknown): PendingViewState {
@@ -337,6 +341,7 @@ export function parsePendingViewState(raw: unknown): PendingViewState {
     filter: {
       keyword: storedString(filter.keyword), projectId: storedString(filter.projectId), eventId: storedString(filter.eventId), customer: storedString(filter.customer), owner: storedString(filter.owner),
       deadline: filter.deadline === 'overdue' || filter.deadline === 'today' || filter.deadline === 'next7' || filter.deadline === 'unset' ? filter.deadline : 'all',
+      urgency: filter.urgency === 'inherit' || filter.urgency === 'custom' || urgencyLevels.some(level => level === filter.urgency) ? filter.urgency as PendingUrgencyFilter : 'all',
       status: filter.status === 'all' || filter.status === 'open' || filter.status === 'done' ? filter.status : fallback.filter.status
     },
     groupBy: record.groupBy === 'event' || record.groupBy === 'owner' || record.groupBy === 'deadline' || record.groupBy === 'none' ? record.groupBy : 'project'

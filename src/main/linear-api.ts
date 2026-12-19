@@ -30,24 +30,78 @@ const accessError = 'Linear 拒绝了请求，请检查密钥及读取权限。'
 const rateLimit = 'Linear 请求次数已达上限，请稍后重试。'
 const invalidResponse = 'Linear 返回的信息不完整，请重试。'
 
+// Twenty projects may each contain a 100,000-character description. Count decoded
+// response bytes as well as the advertised length, since transfer encoding can differ.
+const maxResponseBytes = 16 * 1024 * 1024
+class InvalidLinearBody extends Error {}
+
+async function readJson(response: Response, signal: AbortSignal): Promise<unknown> {
+  const length = response.headers.get('content-length')
+  const reader = response.body?.getReader()
+  if (!reader) throw new InvalidLinearBody()
+  const cancel = () => { void reader.cancel().catch(() => {}) }
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    if (signal.aborted || (length && /^\d+$/.test(length) && Number(length) > maxResponseBytes)) {
+      cancel()
+      throw new InvalidLinearBody()
+    }
+    const chunks: Buffer[] = []
+    let block = Buffer.alloc(0)
+    let used = 0
+    let bytes = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (signal.aborted) throw new InvalidLinearBody()
+      if (done) break
+      bytes += value.byteLength
+      if (bytes > maxResponseBytes) {
+        cancel()
+        throw new InvalidLinearBody()
+      }
+      let offset = 0
+      while (offset < value.byteLength) {
+        if (used === block.length) {
+          block = Buffer.allocUnsafe(64 * 1024)
+          chunks.push(block)
+          used = 0
+        }
+        const size = Math.min(block.length - used, value.byteLength - offset)
+        block.set(value.subarray(offset, offset + size), used)
+        used += size
+        offset += size
+      }
+    }
+    try {
+      return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, bytes))) as unknown
+    } catch { throw new InvalidLinearBody() }
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    reader.releaseLock()
+  }
+}
+
 /** Every operation is defined here. Neither the URL nor the GraphQL document comes from IPC. */
 export class LinearReader {
   constructor(private readonly request: (url: string, init: RequestInit) => Promise<Response>) {}
 
   private async query(key: string, query: string, signal: AbortSignal, variables?: Record<string, unknown>) {
     const timed = AbortSignal.timeout(15_000)
+    const requestSignal = AbortSignal.any([signal, timed])
     let response: Response
     let body: unknown
     try {
       response = await this.request('https://api.linear.app/graphql', {
         method: 'POST', redirect: 'error', cache: 'no-store', credentials: 'omit',
         headers: { Authorization: key, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query, variables }), signal: AbortSignal.any([signal, timed])
+        body: JSON.stringify({ query, variables }), signal: requestSignal
       })
-      if (response.ok || response.status === 400) body = await response.json()
-    } catch {
+      if (response.ok || response.status === 400) body = await readJson(response, requestSignal)
+      else void response.body?.cancel().catch(() => {})
+    } catch (error) {
       if (signal.aborted) throw new Error('已取消 Linear 请求。')
       if (timed.aborted) throw new Error('连接 Linear 超时，请检查网络后重试。')
+      if (error instanceof InvalidLinearBody) throw new Error(invalidResponse)
       throw new Error('暂时无法读取 Linear，请检查网络后重试。')
     }
     if (response.status === 401 || response.status === 403) throw new Error(accessError)

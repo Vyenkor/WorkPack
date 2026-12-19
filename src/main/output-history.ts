@@ -122,6 +122,11 @@ export class OutputHistory {
     })
   }
 
+  async removeRecord(input: unknown) {
+    const { projectId } = this.service.removalContext(input)
+    return this.serial(projectId, async () => this.service.removeRecord(input))
+  }
+
   async setFinal(input: SetOutputFinalInput) {
     const { projectId } = this.service.outputFinalState(input.outputId)
     return this.serial(projectId, async () => {

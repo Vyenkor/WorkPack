@@ -1,3 +1,4 @@
+import { activeSource, installRemovalJournal, installVisibilityViews, listRemovedRecords } from './removals'
 import type { PreparedOutput } from './git-output-store'
 import Database from 'better-sqlite3'
 import fs from 'node:fs'
@@ -180,7 +181,7 @@ function unlinkProjectFile(filePath: string) {
   }
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
-const currentSchemaVersion = 7
+const currentSchemaVersion = 8
 const stageSelection = z.array(z.enum(outputStages)).max(outputStages.length).refine(
   values => new Set(values).size === values.length, '请勿重复选择同一阶段。'
 )
@@ -352,6 +353,11 @@ export class WorkPackService {
       CREATE INDEX IF NOT EXISTS output_stage_latest ON output_stage_changes(version_id, revision DESC);`)
       this.db.pragma('user_version = 7')
     })()
+    if (version < 8) this.db.transaction(() => {
+      installRemovalJournal(this.db)
+      this.db.pragma('user_version = 8')
+    })()
+    installVisibilityViews(this.db)
   }
   private ensureEditSessionOutputColumns() {
     const columns = this.db.prepare('PRAGMA table_info(edit_sessions)').all() as Array<{ name: string }>
@@ -365,7 +371,7 @@ export class WorkPackService {
     return { outputId: row.output_id as string | null, currentVersionId: row.base_current_version_id as string | null }
   }
   currentOutputVersion(outputId: string): { id: string; version: number } {
-    const row = this.db.prepare(`SELECT v.id, v.version FROM outputs o JOIN output_versions v
+    const row = this.db.prepare(`SELECT v.id, v.version FROM active_outputs o JOIN output_versions v
       ON v.output_id=o.id AND v.version=o.current_version WHERE o.id=?`).get(outputId) as { id: string; version: number } | undefined
     if (!row) throw new Error('找不到当前产出版本，请刷新后重试。')
     return row
@@ -619,7 +625,7 @@ export class WorkPackService {
   }
   private get(table: string, value: string): Row {
     id.parse(value)
-    const result = this.db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(value) as Row | undefined
+    const result = this.db.prepare(`SELECT * FROM ${activeSource(table)} WHERE id = ?`).get(value) as Row | undefined
     if (!result) throw new Error('记录不存在，请刷新后重试')
     return result
   }
@@ -726,14 +732,14 @@ export class WorkPackService {
       try { exists = present(inside(this.templateRoot, a.path)) } catch { /* Keep unavailable assets visible. */ }
       return { id: a.id, name: a.name, path: a.path, exists }
     }) })) as Template[]
-    const allEvents = groupBy(this.all('events'), 'project_id'), allItems = groupBy(this.all('items'), 'event_id'), attachments = groupBy(this.all('attachments'), 'item_id')
-    const tasks = groupBy(this.all('document_tasks'), 'item_id')
+    const allEvents = groupBy(this.all('active_events'), 'project_id'), allItems = groupBy(this.all('active_items'), 'event_id'), attachments = groupBy(this.all('active_attachments'), 'item_id')
+    const tasks = groupBy(this.all('active_document_tasks'), 'item_id')
     // Older workspaces have no reliable creation dates. Only expose recorded actions.
     const activity = new Map(this.db.prepare<[], { id: string; recorded_at: string }>(`
       SELECT coalesce(project_id, event_id, task_id) AS id, recorded_at FROM activity_times ORDER BY rowid DESC LIMIT 50
     `).all().map(row => [row.id, row.recorded_at] as const))
     const eventTemplates = groupBy(this.all('event_templates'), 'event_id')
-    const projects = this.all('projects').map(p => {
+    const projects = this.all('active_projects').map(p => {
       let folderExists = false
       try { this.root(p); folderExists = true } catch { /* A replaced directory is not the original project. */ }
       return {
@@ -753,7 +759,7 @@ export class WorkPackService {
     for (const project of projects) for (const event of project.events) for (const item of event.items) {
       if (!item.attachments.some(a => a.exists)) for (const task of item.tasks ?? []) if (task.position === 0) task.done = false
     }
-    return { projects, templates: templates.map(template => ({ id: template.id, name: template.name, purpose: template.purpose, categoryId: template.categoryId, assets: template.assets })), categories: this.all('library_categories') as {id:string;name:string}[], pendingView: this.reconcilePendingView(), editSessions: this.listEditSessions(), outputs: this.listOutputs() }
+    return { projects, removed: listRemovedRecords(this.db), templates: templates.map(template => ({ id: template.id, name: template.name, purpose: template.purpose, categoryId: template.categoryId, assets: template.assets })), categories: this.all('library_categories') as {id:string;name:string}[], pendingView: this.reconcilePendingView(), editSessions: this.listEditSessions(), outputs: this.listOutputs() }
   }
   savePendingView(input: unknown): PendingViewState {
     const normalized = this.normalizePendingView(input)
@@ -786,9 +792,9 @@ export class WorkPackService {
   }
   private normalizePendingView(raw: unknown) {
     const state = parsePendingViewState(raw)
-    const projectIds = (this.db.prepare('SELECT id FROM projects').all() as Array<{ id: string }>).map(row => row.id)
+    const projectIds = (this.db.prepare('SELECT id FROM active_projects').all() as Array<{ id: string }>).map(row => row.id)
     const event = state.filter.eventId
-      ? this.db.prepare('SELECT project_id FROM events WHERE id=?').get(state.filter.eventId) as { project_id: string } | undefined
+      ? this.db.prepare('SELECT project_id FROM active_events WHERE id=?').get(state.filter.eventId) as { project_id: string } | undefined
       : undefined
     return normalizePendingViewState(state, { projectIds, eventProjectId: event?.project_id })
   }
@@ -870,6 +876,42 @@ export class WorkPackService {
       return data.id
     }
   }
+  removalContext(value: unknown) {
+    const { kind, targetId } = z.object({ kind: z.enum(['project', 'event', 'item']), targetId: id }).strict().parse(value)
+    const column = { project: 'project_id', event: 'event_id', item: 'item_id' } as const
+    const eventId = kind === 'project' ? null : kind === 'event' ? targetId : this.get('items', targetId).event_id as string
+    const projectId: string = eventId ? this.get('events', eventId).project_id : this.get('projects', targetId).id
+    return { kind, targetId, column: column[kind], projectId, eventId }
+  }
+  private hasOutputs(column: 'project_id' | 'event_id' | 'item_id', value: string) {
+    // Include independently removed descendants so an ancestor cannot be deleted underneath them.
+    return Boolean(this.db.prepare(`SELECT 1 FROM outputs WHERE ${column}=? LIMIT 1`).get(value))
+  }
+  removeRecord(value: unknown) {
+    this.db.transaction(() => {
+      const { kind, targetId, column, projectId, eventId } = this.removalContext(value)
+      if (this.db.prepare(`SELECT 1 FROM edit_sessions WHERE ${column}=? LIMIT 1`).get(targetId)) {
+        throw new Error('还有未处理的草稿。请先保存到项目或放弃草稿。')
+      }
+      if (!this.hasOutputs(column, targetId)) throw new Error('产出已变化，请刷新后重试。')
+      this.db.prepare(`INSERT INTO record_removals(id, kind, target_id, project_id, event_id, removed_at)
+        VALUES(?, ?, ?, ?, ?, ?)`).run(randomUUID(), kind, targetId, projectId, eventId, new Date().toISOString())
+      this.reconcilePendingView()
+    })()
+  }
+  restoreRecord(removalId: string) {
+    this.db.transaction(() => {
+      const entry = listRemovedRecords(this.db).find(row => row.id === id.parse(removalId))
+      if (!entry) throw new Error('移除记录已变化，请刷新后重试。')
+      if (entry.blockedBy) throw new Error(entry.blockedBy === 'project' ? '请先恢复所属项目。' : '请先恢复所属事项。')
+      this.db.prepare('UPDATE record_removals SET restored_at=? WHERE id=? AND restored_at IS NULL')
+        .run(new Date().toISOString(), removalId)
+    })()
+  }
+  private assertDeletable(column: 'project_id' | 'event_id' | 'item_id', value: string) {
+    this.assertNoFinals(column, value)
+    if (this.hasOutputs(column, value)) throw new Error('已有产出，请刷新后使用移除功能保留历史。')
+  }
   private assertNoFinals(column: 'project_id' | 'event_id' | 'item_id', id: string) {
     const selected = this.db.prepare(`SELECT o.name FROM outputs o WHERE o.${column}=? AND
       (SELECT version_id FROM output_final_changes WHERE output_id=o.id ORDER BY sequence DESC LIMIT 1) IS NOT NULL LIMIT 1`)
@@ -884,7 +926,7 @@ export class WorkPackService {
     if (draft) throw new Error('还有未处理的草稿。请先保存到项目或放弃草稿，再删除。')
   }
   deleteProject(value: string) {
-    this.assertNoFinals('project_id', value)
+    this.assertDeletable('project_id', value)
     const project = this.get('projects', value)
     this.assertNoOwnedDrafts('project_id', project.id)
     this.db.transaction(() => {
@@ -978,7 +1020,7 @@ export class WorkPackService {
     }
   }
   deleteEvent(value: string) {
-    this.assertNoFinals('event_id', value)
+    this.assertDeletable('event_id', value)
     const event = this.get('events', value), project = this.get('projects', event.project_id)
     this.assertNoOwnedDrafts('event_id', event.id)
     let root: string | null = null
@@ -1051,7 +1093,7 @@ export class WorkPackService {
       WHERE id=? AND NOT EXISTS (SELECT 1 FROM event_templates WHERE event_id=events.id AND template_id=events.template_id)`).run(eventId)
   }
   deleteItem(value: string) {
-    this.assertNoFinals('item_id', value)
+    this.assertDeletable('item_id', value)
     const item = this.get('items', value)
     this.assertNoOwnedDrafts('item_id', item.id)
     // Removing a checklist item removes database records only; existing files and edit drafts on disk stay preserved.
@@ -1693,11 +1735,11 @@ export class WorkPackService {
     this.outputCheck?.abort()
     // The library only displays current files. Historical copies are checked in the event drawer.
     const records = (eventId ? this.db.prepare(`
-      SELECT project_id, path FROM outputs WHERE event_id=? AND sha256 != ''
+      SELECT project_id, path FROM active_outputs WHERE event_id=? AND sha256 != ''
       UNION
-      SELECT o.project_id, v.path FROM output_versions v JOIN outputs o ON o.id=v.output_id
+      SELECT o.project_id, v.path FROM output_versions v JOIN active_outputs o ON o.id=v.output_id
         WHERE o.event_id=? AND v.path != '' AND v.sha256 != '' AND v.source NOT IN ('unverified_legacy', 'missing_confirmed', 'deleted')
-    `).all(eventId, eventId) : this.db.prepare("SELECT project_id, path FROM outputs WHERE sha256 != ''").all()) as { project_id: string; path: string }[]
+    `).all(eventId, eventId) : this.db.prepare("SELECT project_id, path FROM active_outputs WHERE sha256 != ''").all()) as { project_id: string; path: string }[]
     const folders = new Map<string, string | null>()
     const controller = new AbortController()
     this.outputCheck = controller
@@ -1729,12 +1771,12 @@ export class WorkPackService {
   private outputsWithFinals(eventId?: string) {
     return this.db.prepare(`SELECT o.*,
       (SELECT version_id FROM output_final_changes WHERE output_id=o.id ORDER BY sequence DESC LIMIT 1) AS final_version_id
-      FROM outputs o ${eventId ? 'WHERE o.event_id=?' : ''} ORDER BY o.rowid`).all(...(eventId ? [eventId] : [])) as Row[]
+      FROM active_outputs o ${eventId ? 'WHERE o.event_id=?' : ''} ORDER BY o.rowid`).all(...(eventId ? [eventId] : [])) as Row[]
   }
   listOutputs(eventId?: string): ProjectOutput[] {
     const outputs = this.outputsWithFinals(eventId)
     const versionRows = this.db.prepare(`SELECT v.*, s.revision AS stage_revision, s.stages
-      FROM output_versions v ${eventId ? 'JOIN outputs o ON o.id=v.output_id' : ''}
+      FROM active_output_versions v ${eventId ? 'JOIN outputs o ON o.id=v.output_id' : ''}
       LEFT JOIN output_stage_changes s ON s.revision=(
         SELECT revision FROM output_stage_changes WHERE version_id=v.id AND sha256=v.sha256 ORDER BY revision DESC LIMIT 1
       ) ${eventId ? 'WHERE o.event_id=?' : ''} ORDER BY v.version, v.rowid`).all(...(eventId ? [eventId] : [])) as Row[]

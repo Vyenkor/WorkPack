@@ -115,6 +115,116 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally { manager.close() }
   })
 
+  it('restores independently removed outputs and parents without rewriting files or history', async () => {
+    const { projectId, eventId, itemId, projectFolder } = makeFixture()
+    const editor = new EditorDetector({ openWithSystem: async () => {} })
+    let manager = new EditSessionManager(service, editor)
+    const project = { kind: 'project' as const, targetId: projectId }
+    const event = { kind: 'event' as const, targetId: eventId }
+    const item = { kind: 'item' as const, targetId: itemId }
+    const removed = (targetId: string) => service.snapshot().removed!.find(r => r.targetId === targetId)!
+    const head = () => service.db.prepare('SELECT head, pending FROM output_git_heads WHERE project_id=?').get(projectId)
+    try {
+      const doc = path.join(root, '签收单.docx'), pdf = path.join(root, '盖章.pdf'), file = path.join(root, '参考.docx')
+      fs.writeFileSync(doc, 'first')
+      fs.writeFileSync(pdf, 'second')
+      fs.writeFileSync(file, 'attachment')
+      service.importAttachments(itemId, [file])
+      service.saveDocumentTask({ itemId, name: '寄出原件' })
+      await manager.history.importFile(itemId, null, doc)
+      const original = service.listOutputs()[0]
+      const v1 = original.versions[0]
+      await manager.history.importFile(itemId, original.id, pdf)
+      await manager.history.setFinal({ outputId: original.id, versionId: v1.id, expectedFinalId: null })
+      const current = service.listOutputs()[0]
+      const currentPath = path.join(projectFolder, current.path)
+      const extra = path.join(path.dirname(currentPath), '手工复核记录.txt')
+      fs.writeFileSync(extra, 'unmanaged')
+      const before = service.snapshot()
+      const checklist = before.projects[0].events[0].items[0]
+      const task = checklist.tasks.find(t => t.name === '寄出原件')!
+      const attachment = checklist.attachments.find(a => a.name === '参考.docx')!
+      const gitState = head()
+      const session = await manager.startOutputEdit({ outputId: current.id })
+      for (const target of [item, event, project]) await expect(manager.history.removeRecord(target)).rejects.toThrow('草稿')
+      await manager.discard(session.id)
+      await manager.history.removeRecord(item)
+      const firstRemoval = removed(itemId)
+      expect(service.snapshot().projects[0].events[0].items).toEqual([])
+      expect(service.listOutputs(eventId)).toEqual([])
+      expect(service.listOutputs()).toEqual([])
+      expect(() => service.setDocumentTaskDone({ id: task.id, done: true })).toThrow('记录不存在')
+      expect(() => service.removeAttachment(attachment.id)).toThrow('记录不存在')
+      expect(() => service.updateOutputVersionLabel({ versionId: v1.id, label: '误改' })).toThrow('记录不存在')
+      await expect(manager.history.importFile(itemId, current.id, doc)).rejects.toThrow('记录不存在')
+      await expect(manager.history.removeRecord(item)).rejects.toThrow('记录不存在')
+      expect(() => service.deleteEvent(eventId)).toThrow()
+      expect(() => service.deleteProject(projectId)).toThrow()
+      await manager.history.removeRecord(event)
+      expect(removed(itemId).blockedBy).toBe('event')
+      expect(service.snapshot().projects[0].events).toEqual([])
+      await manager.history.removeRecord(project)
+      expect(service.snapshot().projects).toEqual([])
+      expect(service.snapshot().removed).toHaveLength(3)
+      expect(removed(eventId).blockedBy).toBe('project')
+      expect(() => service.restoreRecord(firstRemoval.id)).toThrow('先恢复所属项目')
+      expect(head()).toEqual(gitState)
+      expect(fs.readFileSync(currentPath, 'utf8')).toBe('second')
+      expect(fs.readFileSync(path.join(projectFolder, attachment.path), 'utf8')).toBe('attachment')
+      expect(fs.readFileSync(extra, 'utf8')).toBe('unmanaged')
+      manager.close()
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      manager = new EditSessionManager(service, editor)
+      expect(service.snapshot().projects).toEqual([])
+      service.restoreRecord(removed(projectId).id)
+      expect(service.snapshot().projects[0].events).toEqual([])
+      expect(() => service.restoreRecord(firstRemoval.id)).toThrow('先恢复所属事项')
+      service.restoreRecord(removed(eventId).id)
+      expect(service.snapshot().projects[0].events[0].items).toEqual([])
+      service.restoreRecord(firstRemoval.id)
+      expect(service.snapshot().removed).toEqual([])
+      expect(service.snapshot().projects[0].events[0].items[0]).toEqual(checklist)
+      expect(service.listOutputs()[0].versions).toEqual(current.versions)
+      expect(finalVersion(service.listOutputs()[0])?.id).toBe(v1.id)
+      await manager.history.exportVersion(v1.id, async () => path.join(root, '原件.docx'))
+      expect(fs.readFileSync(path.join(root, '原件.docx'), 'utf8')).toBe('first')
+      await manager.history.removeRecord(item)
+      expect(() => service.restoreRecord(firstRemoval.id)).toThrow('移除记录已变化')
+      service.restoreRecord(removed(itemId).id)
+      expect(head()).toEqual(gitState)
+    } finally { manager.close() }
+  })
+
+  it('preserves archived item paths through rescheduling and restores offline projects by identity', async () => {
+    const { projectId, eventId, itemId, projectFolder } = makeFixture()
+    const manager = legacyManager(new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const file = path.join(root, '交接.docx')
+      fs.writeFileSync(file, 'original')
+      await manager.history.importFile(itemId, null, file)
+      const output = service.listOutputs()[0]
+      for (const remove of [() => service.deleteItem(itemId), () => service.deleteEvent(eventId), () => service.deleteProject(projectId)]) {
+        expect(remove).toThrow('已有产出')
+      }
+      await manager.history.removeRecord({ kind: 'item', targetId: itemId })
+      service.updateEvent({ id: eventId, projectId, name: '改期', date: '2027-01-18', owner: '' })
+      service.restoreRecord(service.snapshot().removed![0].id)
+      const moved = service.listOutputs()[0]
+      expect(moved.id).toBe(output.id)
+      expect(moved.path).toContain('2027-01-18')
+      expect(fs.readFileSync(path.join(projectFolder, moved.path), 'utf8')).toBe('original')
+      await manager.history.removeRecord({ kind: 'project', targetId: projectId })
+      const newLocation = path.join(projectRoot, '已移动')
+      fs.renameSync(projectFolder, newLocation)
+      service.restoreRecord(service.snapshot().removed![0].id)
+      expect(service.snapshot().projects[0].folderExists).toBe(false)
+      expect(fs.existsSync(projectFolder)).toBe(false)
+      service.relocateProject(projectId, newLocation)
+      expect(service.listOutputs()[0].exists).toBe(true)
+    } finally { manager.close() }
+  })
+
   it('confirms stale drafts inside the project queue and preserves them on cancellation', async () => {
     const { itemId } = makeFixture()
     const confirm = vi.fn(async (_version: number) => false)

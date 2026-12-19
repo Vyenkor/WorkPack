@@ -278,7 +278,7 @@ small { font-size: var(--font-body-sm); }
 .output-group-tools .segmented button:focus-visible { outline-offset: -3px; }
 .output-library-table th[scope="rowgroup"] { padding: var(--spacing-xxs) 0; color: var(--color-ink); border: 0; }
 .output-library-group .pending-group-count { flex-shrink: 0; }
-.output-library-table .library-name { min-width: 0; }
+.output-library-table .library-name, .output-library-table .library-name > div { min-width: 0; }
 .output-library-table .title-button { overflow-wrap: anywhere; min-width: 0; text-align: left; }
 
 .output-library-filters select { width: clamp(116px, 12vw, 160px); max-width: 100%; height: var(--control-height); text-overflow: ellipsis; }

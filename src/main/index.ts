@@ -339,7 +339,11 @@ function registerIPC() {
 
 /** Ask before replacing a configured workspace whose database is missing. Returns null when the user quits. */
 function openStorage(): StorageManager | null {
-  const system = app.getPath('userData'), projects = path.join(app.getPath('documents'), 'WorkPack', '项目')
+  const system = app.getPath('userData')
+  // StorageManager may create the default project directory on first launch.
+  const projects = process.env.WORKPACK_TEST_DATA
+    ? path.join(system, 'projects')
+    : path.join(app.getPath('documents'), 'WorkPack', '项目')
   let recovery: WorkspaceRecovery | undefined
   for (;;) {
     try { return new StorageManager(system, projects, recovery) }

@@ -65,7 +65,7 @@ type PathExclusions = {
 }
 
 /** Windows limits one path component to 255 UTF-16 code units. */
-const maxFileName = 255
+export const maxFileName = 255
 function windowsSafe(result: string) {
   if (/[<>:"/\\|?*\x00-\x1f]/.test(result) || /[. ]$/.test(result) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(result) || result === '.' || result === '..') throw new Error('名称不能包含 Windows 保留名称、特殊字符或末尾句点')
   return result

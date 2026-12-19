@@ -71,6 +71,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     expect(long.length).toBeLessThanOrEqual(247)
     expect(long).toMatch(/_V123\.docx$/)
     expect(long).not.toContain('\ufffd')
+    expect(long).not.toMatch(/[\uD800-\uDFFF]/u)
     expect(numberedFileName(long, 9999).length).toBeLessThanOrEqual(255)
   })
   it('backs up relocated and removed workspace records, templates, drafts and verified Git history', async () => {
@@ -715,7 +716,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       await expect(manager.history.exportFinal(outputId, first.id, async () => destination)).rejects.toThrow('最终版已变更')
       await expect(manager.history.exportFinal(outputId, second.id, async () => undefined)).resolves.toBe(false)
       await manager.history.exportFinal(outputId, second.id, async suggested => {
-        expect(suggested).toBe('签字_V2.pdf')
+        expect(suggested).toBe('WP_调整后项目_设备交付_签字_V2.pdf')
         return destination
       })
       expect(fs.readFileSync(destination, 'utf8')).toBe('signed')

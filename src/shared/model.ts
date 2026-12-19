@@ -141,6 +141,7 @@ export interface WorkPackAPI {
   checkLinear(): Promise<LinearStatus>
   disconnectLinear(): Promise<LinearStatus>
   snapshot(): Promise<Snapshot>
+  listTemplates(): Promise<Template[]>
   checkEventOutputContents(eventId: string | null): Promise<ProjectOutput[]>
   checkLibraryOutputContents(): Promise<ProjectOutput[]>
   copyPath(value: string): Promise<void>

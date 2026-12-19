@@ -29,6 +29,7 @@ const api: WorkPackAPI = {
   checkLinear: () => call('checkLinear'),
   disconnectLinear: () => call('disconnectLinear'),
   snapshot: () => call('snapshot'),
+  listTemplates: () => call('listTemplates'),
   checkEventOutputContents: eventId => call('checkEventOutputContents', eventId),
   checkLibraryOutputContents: () => call('checkLibraryOutputContents'),
   copyPath: value => call('copyPath', value),

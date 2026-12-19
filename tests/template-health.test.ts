@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import { WorkPackService } from '../src/main/service'
 import { matchesTemplateHealth, templateFileHealth } from '../src/renderer/src/template-health'
 
 const template = (...exists: boolean[]) => ({ assets: exists.map((present, index) => ({
@@ -19,4 +23,27 @@ describe('模板文件状态', () => {
     expect(rows.filter(row => matchesTemplateHealth(row, 'available'))).toEqual([rows[1]])
     expect(rows.filter(row => matchesTemplateHealth(row, 'all'))).toEqual(rows)
   })
+})
+
+it('只读模板文件状态，不扫描各项目的产出历史', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-template-check-'))
+  const service = new WorkPackService(root, undefined, { projectRoot: path.join(root, 'projects') })
+  try {
+    service.saveLibraryFile({ name: '发货清单', purpose: '交付' })
+    const file = path.join(root, '清单.docx')
+    fs.writeFileSync(file, '交付用')
+    const template = service.snapshot().templates[0]
+    service.importLibraryFile(template.id, [file])
+    const expected = service.snapshot().templates
+    const listOutputs = vi.spyOn(service, 'listOutputs')
+    expect(service.listTemplates()).toEqual(expected)
+    expect(service.listTemplates()[0].assets[0].exists).toBe(true)
+    fs.unlinkSync(path.join(root, 'templates', expected[0].assets[0].path))
+    expect(service.listTemplates()[0].assets[0].exists).toBe(false)
+    expect(listOutputs).not.toHaveBeenCalled()
+    expect(fs.readFileSync(file, 'utf8')).toBe('交付用')
+  } finally {
+    service.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

@@ -243,11 +243,19 @@ const librarySearch = ref('')
 const librarySearchField = ref<HTMLInputElement | null>(null)
 const libraryCategory = ref<string | null>(null)
 const libraryHealth = ref<TemplateHealthFilter>('all')
-watch([view, libraryTab], ([page, tab]) => {
-  if (page === 'templates' && tab === 'templates') void refresh(false)
-})
+const showingTemplateFiles = computed(() => view.value === 'templates' && libraryTab.value === 'templates')
+async function refreshTemplateHealth() {
+  const current = snapshot.value
+  try {
+    const templates = await window.workpack.listTemplates()
+    if (current === snapshot.value && showingTemplateFiles.value) current.templates = templates
+  } catch (error) {
+    if (current === snapshot.value && showingTemplateFiles.value) showToast(error instanceof Error ? error.message : '无法读取模板文件', 'error')
+  }
+}
+watch(showingTemplateFiles, visible => { if (visible) void refreshTemplateHealth() })
 function refreshTemplateHealthOnFocus() {
-  if (view.value === 'templates' && libraryTab.value === 'templates' && !busy.value && !modal.value) void refresh(false)
+  if (showingTemplateFiles.value && !busy.value && !modal.value) void refreshTemplateHealth()
 }
 onMounted(() => window.addEventListener('focus', refreshTemplateHealthOnFocus))
 onBeforeUnmount(() => window.removeEventListener('focus', refreshTemplateHealthOnFocus))

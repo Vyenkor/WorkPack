@@ -1,0 +1,111 @@
+import { _electron, expect, test } from '@playwright/test'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+test('上传后仅完成用户勾选的文件待办', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-output-tasks-'))
+  const projects = path.join(root, 'projects')
+  const source = path.join(root, '交付.docx')
+  fs.mkdirSync(projects)
+  fs.writeFileSync(source, '交付内容')
+  const app = await _electron.launch({ executablePath: require('electron') as string, args: ['.'],
+    env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') } })
+  try {
+    const page = await app.firstWindow()
+    await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
+    await app.evaluate(({ dialog }, folder) => {
+      Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: false, filePaths: [folder] }) })
+    }, projects)
+    await page.getByRole('button', { name: '我的工作空间' }).click()
+    await page.getByRole('button', { name: '设置', exact: true }).click()
+    await page.locator('.storage-row').first().getByRole('button', { name: '更改位置' }).click()
+    await expect(page.locator('.storage-row').first()).toContainText(projects)
+    await page.keyboard.press('Escape')
+    await page.evaluate(async () => {
+      const api = window.workpack
+      const projectId = await api.saveProject({ name: '交付项目', customer: '客户', contact: '', owner: '负责人', note: '' })
+      const eventId = await api.createLibraryEvent({ projectId, name: '验收事项', templateIds: [], date: '', owner: '' })
+      await api.saveItem({ eventId, name: '验收文件', note: '' })
+      const item = (await api.snapshot()).projects[0].events[0].items[0]
+      await api.saveDocumentTask({ itemId: item.id, name: '核对签字' })
+      await api.saveDocumentTask({ itemId: item.id, name: '核对盖章' })
+    })
+    await page.reload()
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).click()
+    await page.locator('.project-card-main').filter({ hasText: '交付项目' }).click()
+    await page.locator('.event-card').filter({ hasText: '验收事项' }).click()
+    const drawer = page.locator('.event-drawer')
+    const group = drawer.getByRole('region', { name: '产出文件' })
+    await group.getByRole('button', { name: '添加产出文件' }).click()
+    await group.getByRole('button', { name: '上传并选择待办' }).click()
+    const modal = page.getByRole('dialog', { name: '上传并选择待办' })
+    const signed = modal.getByRole('checkbox', { name: '核对签字' })
+    const stamped = modal.getByRole('checkbox', { name: '核对盖章' })
+    await expect(modal.getByRole('button', { name: '选择文件并上传' })).toBeDisabled()
+    await expect(signed).not.toBeChecked()
+    await expect(stamped).not.toBeChecked()
+    await signed.focus()
+    await page.keyboard.press('Space')
+    await expect(signed).toBeChecked()
+    page.once('dialog', dialog => void dialog.dismiss())
+    await page.keyboard.press('Escape')
+    await expect(signed).toBeChecked()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(1050)
+    const bounds = await modal.boundingBox()
+    expect(bounds!.x).toBeGreaterThanOrEqual(0)
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(1050)
+    fs.mkdirSync(path.resolve('.workpack-test'), { recursive: true })
+    await page.screenshot({ path: path.resolve('.workpack-test/output-task-confirmation.png') })
+    await app.evaluate(({ dialog }) => {
+      Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: true, filePaths: [] }) })
+    })
+    await modal.getByRole('button', { name: '选择文件并上传' }).click()
+    await expect(modal).toBeVisible()
+    const read = () => page.evaluate(async () => {
+      const snapshot = await window.workpack.snapshot()
+      return { tasks: snapshot.projects[0].events[0].items[0].tasks, outputs: snapshot.outputs }
+    })
+    expect((await read()).outputs).toHaveLength(0)
+    expect((await read()).tasks.every(task => !task.done)).toBe(true)
+    await app.evaluate(({ dialog }, file) => {
+      Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: false, filePaths: [file] }) })
+    }, source)
+    await modal.getByRole('button', { name: '选择文件并上传' }).click()
+    try { await expect(modal).toHaveCount(0) }
+    catch (error) { throw new Error(`${error}\n${await page.locator('.toast-message').allTextContents()}`) }
+    const result = await read()
+    expect(result.outputs).toHaveLength(1)
+    expect(result.tasks.filter(task => task.done).map(task => task.name)).toEqual(['核对签字'])
+    expect(result.outputs[0].finalVersionId).toBeFalsy()
+    expect(result.outputs[0].versions[0].stages ?? []).toEqual([])
+    await group.getByRole('button', { name: '添加产出文件' }).click()
+    await group.getByRole('button', { name: '新增产出文件' }).click()
+    await expect.poll(async () => (await read()).outputs.length).toBe(2)
+    await group.getByRole('button', { name: '添加产出文件' }).click()
+    await group.getByRole('button', { name: '上传并选择待办' }).click()
+    const options = modal.getByRole('combobox', { name: '产出归属' })
+    const labels = await options.locator('option').allTextContents()
+    expect(labels).toHaveLength(3)
+    expect(new Set(labels).size).toBe(3)
+    expect(labels.slice(1).every(label => label.endsWith(' · V1'))).toBe(true)
+    await options.selectOption(result.outputs[0].id)
+    await expect(modal.getByRole('checkbox', { name: '核对签字' })).toHaveCount(0)
+    await modal.getByRole('checkbox', { name: '核对盖章' }).check()
+    await modal.getByRole('button', { name: '选择文件并上传' }).click()
+    await expect(modal).toHaveCount(0)
+    const updated = await read()
+    expect(updated.outputs).toHaveLength(2)
+    const selected = updated.outputs.find(output => output.id === result.outputs[0].id)!
+    expect(selected.currentVersion).toBe(2)
+    expect(updated.outputs.find(output => output.id !== selected.id)!.currentVersion).toBe(1)
+    expect(updated.tasks.filter(task => task.done).map(task => task.name)).toEqual(['核对签字', '核对盖章'])
+    expect(updated.tasks.find(task => task.name === '准备文件')!.done).toBe(false)
+    expect(selected.finalVersionId).toBeFalsy()
+    expect(selected.versions.every(version => !version.stages?.length)).toBe(true)
+  } finally {
+    await app.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

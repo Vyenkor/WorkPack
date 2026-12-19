@@ -25,6 +25,7 @@ const emit = defineEmits<{
   remove: [item: Item]
   addAttachments: [id: string, files?: File[]]
   importOutput: [itemId: string, outputId: string | null, file?: File]
+  importWithTasks: [itemId: string, file?: File]
   dropError: [message: string]
   open: [id: string]
   openOutput: [id: string]
@@ -551,6 +552,10 @@ function toggle(id: string, event: Event) {
                     @click="emit('importOutput', item.id, output.id, droppedOutput(item.id))">
                     <span>{{ output.name }}<br><small class="muted">{{ output.fileName }} · V{{ output.currentVersion }}</small></span>
                   </button>
+                </template>
+                <template v-if="item.tasks.some(task => !task.done)">
+                  <hr>
+                  <button type="button" @click="emit('importWithTasks', item.id, droppedOutput(item.id))">上传并选择待办</button>
                 </template>
                 <template v-if="droppedOutput(item.id)">
                   <hr>

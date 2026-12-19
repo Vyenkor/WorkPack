@@ -83,6 +83,10 @@ export interface StartAttachmentEditInput { attachmentId: string; editorId?: str
 export interface StartOutputEditInput { outputId: string; versionId?: string; editorId?: string }
 export interface ReopenEditSessionInput { sessionId: string; editorId?: string }
 export interface CommitEditSessionInput { sessionId: string; selectedFile?: string; targetName?: string; completePrepTask?: boolean }
+export interface OutputTaskConfirmation {
+  tasks: { id: string; name: string }[]
+  expectedCurrentVersionId?: string
+}
 export type RemovalKind = 'project' | 'event' | 'item'
 export const removalLabels: Record<RemovalKind, string> = { project: '项目', event: '事项', item: '文件项' }
 export interface RemovalTarget { kind: RemovalKind; targetId: string }
@@ -122,7 +126,7 @@ export interface WorkPackAPI {
   saveItem(input: ItemInput): Promise<void>
   deleteItem(id: string): Promise<void>
   importAttachments(id: string, files?: File[]): Promise<boolean>
-  importOutput(itemId: string, outputId: string | null, file?: File): Promise<number | false>
+  importOutput(itemId: string, outputId: string | null, file?: File, confirmation?: OutputTaskConfirmation): Promise<number | false>
   openAttachment(id: string): Promise<void>
   openOutput(id: string): Promise<void>
   openOutputVersion(id: string): Promise<void>

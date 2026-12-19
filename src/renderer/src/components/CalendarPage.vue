@@ -57,15 +57,23 @@ const matchCount = computed(() => index.value.dates.length + (index.value.days.g
 const onDay = (date: string) => index.value.days.get(date) ?? []
 const monthAgenda = computed(() => calendarMonthAgenda(index.value, month.value))
 const listFocusDay = computed(() => monthAgenda.value.find(group => group.day === selected.value)?.day ?? monthAgenda.value[0]?.day)
+const agendaBatch = 20
+const fileBatch = 12
+const toggling = ref('')
 const expansionScope = computed(() => JSON.stringify([selected.value, view.value.undated, view.value.query, projectId.value, onlyPending.value, view.value.kind]))
 const expansion = computed(() => view.value.expansion?.scope === expansionScope.value ? view.value.expansion :
-  { scope: expansionScope.value, agendaLimit: 20, fileLimits: {} as Record<string, number> })
+  { scope: expansionScope.value, agendaLimit: agendaBatch, fileLimits: {} as Record<string, number> })
 const agendaLimit = computed(() => expansion.value.agendaLimit)
-const fileLimit = (id: string) => expansion.value.fileLimits[id] ?? 12
+const fileLimit = (id: string) => expansion.value.fileLimits[id] ?? fileBatch
 const summaryKind = (entry: CalendarEntry) => view.value.kind === 'all' ? entry.kinds[0] : view.value.kind
 const agendaTitle = computed(() => view.value.undated ? '未排期事项' : calendarLabel(selected.value))
 const entries = computed(() => onDay(view.value.undated ? '' : selected.value))
-const renderedEntries = computed(() => listMode.value ? entries.value.slice(0, agendaLimit.value) : entries.value)
+function limitForEvent(id: string) {
+  const index = id ? entries.value.findIndex(entry => entry.event?.id === id) : -1
+  return index < agendaLimit.value ? agendaLimit.value : (Math.floor(index / agendaBatch) + 1) * agendaBatch
+}
+// Keep the same checkbox mounted when completion sorts it into a later batch.
+const renderedEntries = computed(() => entries.value.slice(0, limitForEvent(toggling.value)))
 const previous = computed(() => index.value.dates.filter(date => date < selected.value).at(-1))
 const next = computed(() => index.value.dates.find(date => date > selected.value))
 const agendaKey = computed(() => [agendaTitle.value, projectId.value, onlyPending.value, view.value.kind].join('|'))
@@ -127,18 +135,18 @@ function navigateList(event: KeyboardEvent, day: string) {
 }
 function visibleFiles(entry: CalendarEntry) {
   const rows = fileRows.value.get(entry.id) ?? []
-  return listMode.value ? rows.slice(0, fileLimit(entry.id)) : rows
+  return rows.slice(0, fileLimit(entry.id))
 }
 async function moreFiles(entry: CalendarEntry) {
   const previous = fileLimit(entry.id)
-  update({ expansion: { ...expansion.value, fileLimits: { ...expansion.value.fileLimits, [entry.id]: previous + 12 } } })
+  update({ expansion: { ...expansion.value, fileLimits: { ...expansion.value.fileLimits, [entry.id]: previous + fileBatch } } })
   await nextTick()
   const row = agenda.value?.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(entry.id)}"]`)
   row?.querySelectorAll<HTMLElement>('.calendar-file-name')[previous]?.focus()
 }
 async function moreAgenda() {
   const first = agendaLimit.value
-  update({ expansion: { ...expansion.value, agendaLimit: first + 20 } })
+  update({ expansion: { ...expansion.value, agendaLimit: first + agendaBatch } })
   await nextTick()
   agenda.value?.querySelectorAll<HTMLElement>('.calendar-entry-open')[first]?.focus()
 }
@@ -183,13 +191,20 @@ async function changeTask(id: string, event: Event) {
   const list = agenda.value
   const controlTop = control.getBoundingClientRect().top
   const entry = control.closest<HTMLElement>('.calendar-entry')
-  const neighbor = (entry?.nextElementSibling ?? entry?.previousElementSibling) as HTMLElement | null
-  const anchor = neighbor?.querySelector<HTMLButtonElement>('.calendar-entry-open')
+  const anchor = entry?.nextElementSibling?.querySelector<HTMLButtonElement>('.calendar-entry-open') ??
+    entry?.previousElementSibling?.querySelector<HTMLButtonElement>('.calendar-entry-open')
   const anchorTop = anchor?.getBoundingClientRect().top
   const focused = document.activeElement === control
-  await props.toggleTask(id, done, control)
+  toggling.value = entry?.dataset.eventId ?? ''
+  try {
+    await props.toggleTask(id, done, control)
+    if (!list?.isConnected) return
+    await revealEntry(toggling.value)
+  } finally {
+    toggling.value = ''
+  }
   await nextTick()
-  if (!list?.isConnected) return
+  if (!list.isConnected) return
   if (control.isConnected && !control.disabled && document.activeElement === control) {
     // Finishing the last task can move its entry below all pending entries, and undoing it moves it back.
     const box = control.getBoundingClientRect()
@@ -209,9 +224,19 @@ async function changeTask(id: string, event: Event) {
     }
   }
 }
+async function revealEntry(eventId: string) {
+  const limit = limitForEvent(eventId)
+  if (limit > agendaLimit.value) {
+    update({ expansion: { ...expansion.value, agendaLimit: limit } })
+    await nextTick()
+  }
+  return agenda.value?.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(eventId)}"]`)
+}
+async function entryButton(eventId: string) {
+  return (await revealEntry(eventId))?.querySelector<HTMLElement>('.calendar-entry-open')
+}
 async function focusCreatedItem(eventId: string, itemId?: string) {
-  await nextTick()
-  const entry = agenda.value?.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(eventId)}"]`)
+  const entry = await revealEntry(eventId)
   const target = (itemId && entry?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(itemId)}"]`)) ||
     entry?.querySelector<HTMLElement>('.calendar-entry-open')
   if (!target || !agenda.value) return
@@ -220,7 +245,7 @@ async function focusCreatedItem(eventId: string, itemId?: string) {
   if (box.top < bounds.top) agenda.value.scrollTop += box.top - bounds.top
   else if (box.bottom > bounds.bottom) agenda.value.scrollTop += box.bottom - bounds.bottom
 }
-defineExpose({ focusCreatedItem })
+defineExpose({ focusCreatedItem, entryButton })
 
 function open(entry: CalendarEntry) {
   if (entry.event) emit('event', entry.project, entry.event)
@@ -424,7 +449,7 @@ function shortDate(day: string) {
                 <small v-if="row.item.attachments.some(file => !file.exists)" class="calendar-file-warning">附件失效</small>
               </div>
             </template>
-            <button v-if="listMode && (fileRows.get(entry.id)?.length ?? 0) > fileLimit(entry.id)" type="button"
+            <button v-if="(fileRows.get(entry.id)?.length ?? 0) > fileLimit(entry.id)" type="button"
               class="button secondary small calendar-more" @click="moreFiles(entry)">显示更多文件项</button>
             <div v-if="entry.event && !entry.event.items.length" class="calendar-no-files">
               <span>尚未添加文件项</span>

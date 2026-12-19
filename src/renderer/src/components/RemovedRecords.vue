@@ -11,6 +11,7 @@ const kind = ref('')
 const trail = ref<{ id: string; scrollTop: number; query: string; kind: string; parentId: string }[]>([])
 const heading = ref<HTMLElement | null>(null)
 const focused = computed(() => props.entries.find(record => record.id === trail.value.at(-1)?.parentId))
+const child = computed(() => props.entries.find(record => record.id === trail.value.at(-1)?.id))
 const byTarget = computed(() => new Map(props.entries.map(record => [record.kind + ':' + record.targetId, record])))
 function parents(record: RemovedRecord) {
   const result: RemovedRecord[] = []
@@ -38,7 +39,8 @@ function viewport() { return document.querySelector<HTMLElement>('main.view') }
 async function locate(record: RemovedRecord, parent: RemovedRecord) {
   trail.value.push({ id: record.id, parentId: parent.id, query: query.value, kind: kind.value, scrollTop: viewport()?.scrollTop ?? 0 })
   await nextTick()
-  if (viewport()) viewport()!.scrollTop = 0
+  const main = viewport()
+  if (main) main.scrollTop = 0
   heading.value?.focus({ preventScroll: true })
 }
 async function back() {
@@ -51,7 +53,8 @@ async function back() {
   if (main) main.scrollTop = previous.scrollTop
   const row = document.querySelector<HTMLElement>(`[data-removed-id="${CSS.escape(previous.id)}"]`)
   const link = row?.querySelector<HTMLElement>(`[data-parent-id="${CSS.escape(previous.parentId)}"]`)
-  ;(link ?? row ?? heading.value)?.focus({ preventScroll: true })
+  const target = link ?? row ?? heading.value
+  target?.focus({ preventScroll: true })
 }
 // Restoring a located parent returns to the record that led to it.
 watch(() => focused.value, record => {
@@ -81,7 +84,7 @@ watch(() => focused.value, record => {
           <span class="tag neutral">{{ removalLabels[record.kind] }}</span>
           <strong>{{ record.name }}</strong>
           <p>{{ context(record) }}</p>
-          <p v-if="focused" class="removed-id">记录编号：{{ record.targetId }}</p>
+          <p v-if="child" class="removed-child">来自{{ removalLabels[child.kind] }}「{{ child.name }}」</p>
           <time :datetime="record.removedAt">移除于 {{ formatOutputUpdatedAt(record.removedAt) }}</time>
         </div>
         <div v-if="record.blockedBy" class="removed-actions">
@@ -102,7 +105,7 @@ watch(() => focused.value, record => {
 .removed-list li > div { min-width: 0; overflow-wrap: anywhere; }
 .removed-list strong { font-weight: 500; margin-left: var(--spacing-xs); }
 .removed-list p { color: var(--color-ink-secondary); margin-top: var(--spacing-xxs); }
-.removed-id { font-size: var(--font-caption); color: var(--color-ink-muted); }
+.removed-child { font-size: var(--font-caption); color: var(--color-ink-muted); }
 .removed-list time { display: block; margin-top: var(--spacing-xxs); color: var(--color-ink-muted); font-size: var(--font-caption); font-variant-numeric: tabular-nums; }
 .removed-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--spacing-xs); }
 .blocked { color: var(--color-ink-secondary); }

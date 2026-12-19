@@ -81,3 +81,22 @@ it('搜索文本随索引快照复用，刷新后重新读取文件和待办', (
   expect(indexCalendar([{ ...project, events: [done] }], '2026-12-20', 'p', true).dates).toEqual([])
   expect(filterCalendarIndex(indexCalendar([project], '2026-12-20', 'other', false), '王工').dates).toEqual([])
 })
+
+it('按有效产出显示名称搜索并优先列出所属文件项，改名和移除后更新', () => {
+  const first = event.items[0]
+  const other = { ...first, id: 'other', name: '附件文件', tasks: [], attachments: [] }
+  const third = { ...other, id: 'third', name: '复核文件' }
+  const p = { ...project, events: [{ ...event, items: [first, other, third] }] }
+  const outputs = [{ itemId: other.id, name: '客户终版' }, { itemId: third.id, name: '客户终版' }]
+  const index = indexCalendar([p], '2026-12-20', '', false, outputs)
+  expect(filterCalendarIndex(index, '客户终版').dates).toEqual(['2027-01-01', '2027-01-03'])
+  const entry = index.days.get('2027-01-01')![0]
+  expect(calendarSearchDetails(entry, '客户终版')).toEqual(['产出 · 附件文件 · 客户终版', '产出 · 复核文件 · 客户终版'])
+  expect(calendarSearchDetails(entry, '客户').slice(0, 2)).toEqual(['产出 · 附件文件 · 客户终版', '产出 · 复核文件 · 客户终版'])
+  expect(calendarFileRows(entry, '客户终版').map(row => [row.item.id, row.index, row.section]))
+    .toEqual([['other', 1, 'matched'], ['third', 2, ''], ['i', 0, 'other']])
+  const renamed = indexCalendar([p], '2026-12-20', '', false, [{ itemId: other.id, name: '新名称' }])
+  expect(filterCalendarIndex(renamed, '新名称').dates).toEqual(['2027-01-01', '2027-01-03'])
+  expect(filterCalendarIndex(renamed, '客户终版').dates).toEqual([])
+  expect(filterCalendarIndex(indexCalendar([p], '2026-12-20', '', false), '新名称').dates).toEqual([])
+})

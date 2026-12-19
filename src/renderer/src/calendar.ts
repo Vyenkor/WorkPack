@@ -1,4 +1,4 @@
-import { eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type Item, type Project } from '../../shared/model'
+import { eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type Item, type Project, type ProjectOutput } from '../../shared/model'
 
 export interface CalendarView {
   mode: 'month' | 'week' | 'list'
@@ -51,6 +51,7 @@ export interface CalendarEntry {
   overdue: boolean
   complete: boolean
   files: { id: string; name: string; gaps: string[] }[]
+  outputNames?: ReadonlyMap<string, string[]>
 }
 
 // Use local noon for date arithmetic, including the days when daylight saving time changes.
@@ -97,8 +98,15 @@ export interface CalendarIndex {
   searchText?: Map<BusinessEvent | Project, string>
 }
 
-export function indexCalendar(projects: readonly Project[], today: string, projectId: string, onlyPending: boolean): CalendarIndex {
+export function indexCalendar(projects: readonly Project[], today: string, projectId: string, onlyPending: boolean,
+  outputs: readonly Pick<ProjectOutput, 'itemId' | 'name'>[] = []): CalendarIndex {
   const days = new Map<string, CalendarEntry[]>()
+  const outputNames = new Map<string, string[]>()
+  for (const output of outputs) {
+    const names = outputNames.get(output.itemId)
+    if (names) names.push(output.name)
+    else outputNames.set(output.itemId, [output.name])
+  }
   function add(day: string, entry: CalendarEntry) {
     if (onlyPending && entry.complete) return
     const entries = days.get(day)
@@ -117,7 +125,7 @@ export function indexCalendar(projects: readonly Project[], today: string, proje
     }
     for (const event of project.events) {
       const files = event.items.map(item => ({ id: item.id, name: item.name, gaps: gaps(item) })).filter(file => file.gaps.length)
-      const data = { id: event.id, name: event.name, event, project, files, complete: event.items.length > 0 && files.length === 0 }
+      const data = { id: event.id, name: event.name, event, project, files, outputNames, complete: event.items.length > 0 && files.length === 0 }
       if (event.deadline) add(event.deadline, { ...data, overdue: eventOverdue(event, today),
         kinds: event.date === event.deadline ? ['deadline', 'business'] : ['deadline'] })
       if (event.date && event.date !== event.deadline) add(event.date, { ...data, overdue: false, kinds: ['business'] })
@@ -145,7 +153,7 @@ export function filterCalendarIndex(index: ReturnType<typeof indexCalendar>, que
     let text = texts.get(key)
     if (text === undefined) {
       const fields = calendarFields(entry)
-      for (const item of entry.event?.items ?? []) appendItemFields(fields, item)
+      for (const item of entry.event?.items ?? []) appendItemFields(fields, item, entry.outputNames)
       text = searchableText(fields)
       texts.set(key, text)
     }
@@ -163,9 +171,10 @@ export function calendarSearchDetails(entry: CalendarEntry, query: string) {
   const terms = searchTerms(query)
   if (!terms.length) return []
   const details = new Set<string>()
-  function add(label: string, value: string) {
+  const outputDetails = new Set<string>()
+  function add(label: string, value: string, target = details) {
     const text = value.normalize('NFKC').toLowerCase()
-    if (terms.some(term => text.includes(term))) details.add(`${label} · ${value}`)
+    if (terms.some(term => text.includes(term))) target.add(`${label} · ${value}`)
   }
   add('客户', entry.project.customer)
   if (entry.project.owner !== entry.event?.owner) add('项目负责人', entry.project.owner)
@@ -173,11 +182,12 @@ export function calendarSearchDetails(entry: CalendarEntry, query: string) {
     add('Linear 编号', entry.event.linear?.identifier ?? '')
     for (const item of entry.event.items) {
       add('文件', item.name)
+      for (const name of entry.outputNames?.get(item.id) ?? []) add('产出 · ' + item.name, name, outputDetails)
       for (const task of item.tasks) add('待办', task.name)
       for (const file of item.attachments) add('附件', file.name)
     }
   }
-  return [...details].slice(0, 3)
+  return [...outputDetails, ...details].slice(0, 3)
 }
 
 function searchableText(values: string[]) {
@@ -188,8 +198,9 @@ function calendarFields({ project, event }: CalendarEntry) {
   return [project.name, project.owner, project.customer, event?.name ?? '', event?.owner ?? '', event?.linear?.identifier ?? '']
 }
 
-function appendItemFields(fields: string[], item: Item) {
+function appendItemFields(fields: string[], item: Item, outputNames?: ReadonlyMap<string, string[]>) {
   fields.push(item.name)
+  for (const name of outputNames?.get(item.id) ?? []) fields.push(name)
   for (const task of item.tasks) fields.push(task.name)
   for (const file of item.attachments) fields.push(file.name)
 }
@@ -204,7 +215,7 @@ export function calendarFileRows(entry: CalendarEntry, query: string) {
   const matched: CalendarFileRow[] = [], others: CalendarFileRow[] = []
   items.forEach((item, index) => {
     const fields: string[] = []
-    if (fileTerms.length) appendItemFields(fields, item)
+    if (fileTerms.length) appendItemFields(fields, item, entry.outputNames)
     const text = fields.length ? searchableText(fields) : ''
     const section = fileTerms.some(term => text.includes(term)) ? matched : others
     section.push({ item, index, section: '' })

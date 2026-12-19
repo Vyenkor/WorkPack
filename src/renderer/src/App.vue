@@ -8,7 +8,7 @@ import LinearIssues from './components/LinearIssues.vue'
 import LinearIssueSource from './components/LinearIssueSource.vue'
 import LinearProjectSource from './components/LinearProjectSource.vue'
 import CalendarPage from './components/CalendarPage.vue'
-import { calendarRescheduleInput, filterCalendarIndex, indexCalendar, initialCalendarView, projectCalendarDestination, type CalendarEventDateField, type CalendarView } from './calendar'
+import { calendarRescheduleInput, filterCalendarIndex, indexCalendar, initialCalendarView, pendingCalendarDestination, projectCalendarDestination, type CalendarEventDateField, type CalendarView } from './calendar'
 import RemovedRecords from './components/RemovedRecords.vue'
 import RetainedCopies from './components/RetainedCopies.vue'
 import ItemChecklist from './components/ItemChecklist.vue'
@@ -91,6 +91,8 @@ type PageLocation = {
   view: MainView
   projectId: string | null
   pendingShortcut?: PendingShortcut | null
+  pendingView?: PendingViewState
+  pendingFocusDate?: string
   scrollTop?: number
   calendar?: CalendarView
   agendaScrollTop?: number
@@ -478,6 +480,7 @@ let restoringPage = false
 function capturePageScroll(location: PageLocation) {
   const main = document.querySelector<HTMLElement>('main.view')
   location.scrollTop = main?.scrollTop ?? 0
+  if (location.view === 'pending') location.pendingView = currentPendingView()
   if (location.view === 'calendar') {
     location.calendar = { ...calendarView.value }
     location.agendaScrollTop = document.querySelector<HTMLElement>('.calendar-agenda-list')?.scrollTop ?? 0
@@ -487,6 +490,9 @@ function capturePageScroll(location: PageLocation) {
 function restorePageScroll(location: PageLocation) {
   const main = document.querySelector<HTMLElement>('main.view')
   if (main) main.scrollTop = location.scrollTop ?? 0
+  if (location.view === 'pending' && location.pendingFocusDate) {
+    document.querySelector<HTMLElement>(`[data-pending-date="${CSS.escape(location.pendingFocusDate)}"]`)?.focus({ preventScroll: true })
+  }
   if (location.view === 'calendar') {
     const agenda = document.querySelector<HTMLElement>('.calendar-agenda-list')
     if (agenda) agenda.scrollTop = location.agendaScrollTop ?? 0
@@ -568,6 +574,12 @@ async function travelPage(direction: -1 | 1) {
     restoringPage = true
     pageLocationIndex.value = index
     const location = pageLocations.value[index]
+    if (location.view === 'pending' && location.pendingView) {
+      applyingPendingView = true
+      Object.assign(pendingFilter, location.pendingView.filter)
+      pendingGroupBy.value = location.pendingView.groupBy
+      applyingPendingView = false
+    }
     shortcut.value = location.view === 'pending' ? restorePendingShortcut(location.pendingShortcut) : null
     if (location.calendar) calendarView.value = { ...location.calendar }
     view.value = location.view
@@ -870,6 +882,18 @@ function locateCalendarItem(project: Project, event: BusinessEvent, itemId: stri
 function openAgenda(day: string) {
   calendarView.value = { ...initialCalendarView(), day, onlyPending: true }
   go('calendar')
+}
+function openPendingCalendar(day: string) {
+  const destination = pendingCalendarDestination(day, visibleFilter.value, snapshot.value.projects, today.value)
+  if (!destination) return
+  const location = pageLocations.value[pageLocationIndex.value]
+  if (location.view === 'pending') location.pendingFocusDate = day
+  calendarView.value = destination
+  go('calendar')
+  void nextTick(async () => {
+    await nextTick()
+    document.querySelector<HTMLElement>('.calendar-day.selected')?.focus({ preventScroll: true })
+  })
 }
 function openProjectCalendar(project: Project) {
   const destination = projectCalendarDestination(project, today.value)
@@ -1772,7 +1796,7 @@ onBeforeUnmount(() => {
             <div v-if="!shortcut" v-slide-indicator class="status-tabs" role="group" aria-label="完成状态"><button v-for="option in statusOptions" :key="option.value" :aria-pressed="visibleFilter.status === option.value" :class="{ active: visibleFilter.status === option.value }" @click="visibleFilter.status = option.value">{{ option.label }}</button></div>
             <div class="filter-bar pending-filters"><label class="filter-search"><UiIcon name="search" /><input v-model="visibleFilter.keyword" type="search" aria-label="搜索待处理" placeholder="搜索项目、事项、文件、待办或附件"></label><select v-model="visibleFilter.projectId" aria-label="项目"><option value="">全部项目</option><option v-for="option in pendingProjectOptions" :key="option.id" :value="option.id">{{ option.name }}</option></select><select v-model="visibleFilter.eventId" aria-label="事项"><option value="">全部事项</option><option v-for="option in pendingEventOptions" :key="option.id" :value="option.id">{{ option.name }}</option></select><select v-model="visibleFilter.customer" aria-label="客户"><option value="">全部客户</option><option v-for="customer in pendingCustomerOptions" :key="customer" :value="customer">{{ customer }}</option></select><select v-model="visibleFilter.deadline" aria-label="资料截止" :disabled="shortcut?.kind === 'overdue'" :title="shortcut?.kind === 'overdue' ? '取消「已逾期」后可选择其他截止日期' : '逾期指仍有缺口且截止日早于今天，未来7天为明日至第7天'"><option value="all">全部截止日期</option><option value="overdue">已逾期</option><option value="today">今天到期</option><option value="next7">未来7天到期</option><option value="unset">未设截止</option></select><select v-model="visibleFilter.owner" aria-label="经办人" title="事项经办人"><option value="">全部经办人</option><option v-for="owner in pendingOwnerOptions" :key="owner" :value="owner">{{ owner }}</option></select><select v-model="visibleFilter.urgency" aria-label="紧急程度"><option value="all">全部紧急程度</option><optgroup label="有效等级"><option v-for="level in urgencyLevels" :key="level" :value="level">{{ urgencyLabels[level] }}</option></optgroup><optgroup label="设置来源"><option value="inherit">继承项目</option><option value="custom">独立设置</option></optgroup></select></div>
             <div class="list-tools"><button v-if="shortcut" class="shortcut-filter" :aria-label="'取消筛选 ' + shortcut.label" @click="shortcut = null">{{ shortcut.label }}<UiIcon name="close" /></button><span>共 {{ filteredPending.length }} 项</span><button v-if="pendingFiltersActive && !shortcut" class="link" @click="clearPendingFilters">清除</button><div class="group-control"><span>分组方式</span><div v-slide-indicator class="pending-group-by segmented" role="group" aria-label="分组"><button :aria-pressed="pendingGroupBy === 'project'" :class="{ active: pendingGroupBy === 'project' }" @click="setPendingGroupBy('project')">项目</button><button :aria-pressed="pendingGroupBy === 'event'" :class="{ active: pendingGroupBy === 'event' }" @click="setPendingGroupBy('event')">事项</button><button :aria-pressed="pendingGroupBy === 'owner'" :class="{ active: pendingGroupBy === 'owner' }" @click="setPendingGroupBy('owner')">经办人</button><button :aria-pressed="pendingGroupBy === 'deadline'" :class="{ active: pendingGroupBy === 'deadline' }" @click="setPendingGroupBy('deadline')">截止日</button><button :aria-pressed="pendingGroupBy === 'none'" :class="{ active: pendingGroupBy === 'none' }" @click="setPendingGroupBy('none')">不分组</button></div></div></div>
-            <div ref="pendingTable" v-fade-on-change="pendingListKey" class="pending-table" tabindex="-1"><div v-if="!filteredPending.length" class="empty"><UiIcon name="clock" class="empty-icon" /><h3>{{ pendingFiltersActive ? '没有符合条件的待处理事项' : '暂无待处理事项' }}</h3><button v-if="itemRows.length && pendingFiltersActive" class="button secondary" @click="clearPendingFilters">清除筛选</button><button v-else class="button secondary accent" @click="go('projects')">查看项目<UiIcon name="arrow" /></button></div><template v-else><div class="pending-table-head"><span>文件</span><span>事项</span><span>项目</span><span>待办状态</span><span title="事项经办人">经办人</span><span>资料截止</span></div><section v-for="group in pendingGroups" :key="`${pendingGroupBy}:${group.key}`" class="pending-group"><h2 v-if="pendingGroupBy !== 'none'" class="pending-group-head"><span>{{ group.label }}</span><span v-if="group.deadlineStatus" class="tag" :class="group.deadlineStatus === '已逾期' ? 'orange' : 'neutral'">{{ group.deadlineStatus }}</span><span class="pending-group-count">{{ group.rows.length }} 项</span></h2><button v-for="row in group.rows" :key="row.item.id" :data-flip-key="row.item.id" class="pending-row" :title="row.event.name" @click="openPendingFile(row.project, row.event, row.item)"><span class="pending-file"><UiIcon name="file" /><strong>{{ row.item.name }}</strong></span><span class="pending-event"><UiIcon name="event" /><span>{{ row.event.name }}<small v-if="linearIdentifierMatched(row.event.linear?.identifier, visibleFilter.keyword)">Linear · {{ row.event.linear?.identifier }}</small></span></span><span class="project-title"><UiIcon name="cube" class="project-mark" /><strong>{{ row.project.name }}</strong></span><span class="pending-gaps"><span v-for="gap in row.gaps" :key="gap" class="tag orange">{{ gap }}</span><span v-if="!row.gaps.length" class="tag green">已完成</span></span><span>{{ row.event.owner || '未填写经办人' }}</span><span class="pending-deadline" :class="{ overdue: row.event.deadline && row.event.deadline < today && row.gaps.length }">{{ row.event.deadline || '未设截止' }}<small v-if="row.event.deadline && row.event.deadline < today && row.gaps.length">已逾期</small></span></button></section></template></div>
+            <div ref="pendingTable" v-fade-on-change="pendingListKey" class="pending-table" tabindex="-1"><div v-if="!filteredPending.length" class="empty"><UiIcon name="clock" class="empty-icon" /><h3>{{ pendingFiltersActive ? '没有符合条件的待处理事项' : '暂无待处理事项' }}</h3><button v-if="itemRows.length && pendingFiltersActive" class="button secondary" @click="clearPendingFilters">清除筛选</button><button v-else class="button secondary accent" @click="go('projects')">查看项目<UiIcon name="arrow" /></button></div><template v-else><div class="pending-table-head"><span>文件</span><span>事项</span><span>项目</span><span>待办状态</span><span title="事项经办人">经办人</span><span>资料截止</span></div><section v-for="group in pendingGroups" :key="`${pendingGroupBy}:${group.key}`" class="pending-group"><h2 v-if="pendingGroupBy !== 'none'" class="pending-group-head"><button v-if="pendingGroupBy === 'deadline' && group.key" type="button" class="pending-date-link" :data-pending-date="group.key" :aria-label="`在日历查看资料截止：${group.key}`" @click="openPendingCalendar(group.key)">{{ group.label }}</button><span v-else>{{ group.label }}</span><span v-if="group.deadlineStatus" class="tag" :class="group.deadlineStatus === '已逾期' ? 'orange' : 'neutral'">{{ group.deadlineStatus }}</span><span class="pending-group-count">{{ group.rows.length }} 项</span></h2><button v-for="row in group.rows" :key="row.item.id" :data-flip-key="row.item.id" class="pending-row" :title="row.event.name" @click="openPendingFile(row.project, row.event, row.item)"><span class="pending-file"><UiIcon name="file" /><strong>{{ row.item.name }}</strong></span><span class="pending-event"><UiIcon name="event" /><span>{{ row.event.name }}<small v-if="linearIdentifierMatched(row.event.linear?.identifier, visibleFilter.keyword)">Linear · {{ row.event.linear?.identifier }}</small></span></span><span class="project-title"><UiIcon name="cube" class="project-mark" /><strong>{{ row.project.name }}</strong></span><span class="pending-gaps"><span v-for="gap in row.gaps" :key="gap" class="tag orange">{{ gap }}</span><span v-if="!row.gaps.length" class="tag green">已完成</span></span><span>{{ row.event.owner || '未填写经办人' }}</span><span class="pending-deadline" :class="{ overdue: row.event.deadline && row.event.deadline < today && row.gaps.length }">{{ row.event.deadline || '未设截止' }}<small v-if="row.event.deadline && row.event.deadline < today && row.gaps.length">已逾期</small></span></button></section></template></div>
           </section>
 
           <CalendarPage v-else-if="view === 'calendar'" ref="calendarPage" key="calendar" v-model="calendarView" :projects="snapshot.projects" :outputs="snapshot.outputs"

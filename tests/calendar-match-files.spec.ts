@@ -48,6 +48,8 @@ test('日历搜索优先展示匹配文件并保留原序号和定位', async ({
     await expect(page.locator('.calendar-day.selected')).toHaveAttribute('data-date', data.today)
     await expect(files.first()).toHaveAccessibleName('定位文件项 25：同名文件')
     await expect(files.first()).toContainText('第 25 项')
+    await expect(files.first()).toBeInViewport()
+    expect(await files.count()).toBe(25)
     await expect(entry.locator('.calendar-file-section')).toHaveText(['匹配文件项', '其他文件项'])
     await expect(entry.getByRole('checkbox', { name: '同名文件 · 专用核对' })).toBeVisible()
     expect(await page.locator('.calendar-page').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)

@@ -2759,6 +2759,10 @@ export class WorkPackService {
       if (entry && this.recoverRetiredCopy(JSON.parse(entry.payload))) this.endOperation(operation)
     }
   }
+  outputWriteDirectory(itemId: string) {
+    const { item, event, project } = this.projectForItem(itemId)
+    return inside(this.root(project), path.join('事项', `${event.date}_${event.id}`, item.id))
+  }
   assertOutputOwner(itemId: string, projectId: string) {
     if (this.projectForItem(itemId).project.id !== projectId) throw new Error('产出所属项目已变化，请刷新后重试。')
   }

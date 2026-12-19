@@ -13,6 +13,7 @@ import {
   type StartTemplateEditInput
 } from '../shared/model'
 import { OutputHistory, developmentGit } from './output-history'
+import { reportOutputCleanupFailure, withOutputSpace } from './output-space'
 import type { ManagedGit } from './git-output-store'
 import { EditorDetector } from './editor-detector'
 import { fileDigest } from './file-digest'
@@ -587,9 +588,12 @@ export class EditSessionManager {
     if (!fingerprint) throw new Error('稿件已移动，请重新选择。')
     const targetName = normalizeDraftFileName(input.targetName, chosenBaseName)
     const stagedFile = path.join(stagingDir, targetName)
-    await fs.promises.mkdir(stagingDir, { recursive: true })
+    const size = BigInt((await fs.promises.stat(chosenFile)).size)
     try {
-      const stagedSha256 = await stageReadableCopy(chosenFile, stagedFile)
+      const stagedSha256 = await withOutputSpace(stagingDir, size, async () => {
+        await fs.promises.mkdir(stagingDir, { recursive: true })
+        return stageReadableCopy(chosenFile, stagedFile)
+      })
       if (submittingTrackedDraft && stagedSha256 === latest.initialSha256) {
         throw new Error(`草稿内容未变（${resolved.draftFile}）。请保存修改后重试。`)
       }
@@ -601,7 +605,7 @@ export class EditSessionManager {
         sha256: stagedSha256
       })
     } finally {
-      await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {})
+      await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(error => reportOutputCleanupFailure(stagingDir, error))
     }
 
     this.stopWatcher(latest.id)
@@ -609,7 +613,9 @@ export class EditSessionManager {
     this.extraFilesState.delete(latest.id)
 
     if (fileFingerprint(chosenFile) === fingerprint) {
+      // The version is committed. Keep the draft if cleanup cannot be recorded.
       await this.removeHandledFileAndPruneEmpty(chosenFile, resolved.sessionDir, resolved.projectRoot)
+        .catch(error => reportOutputCleanupFailure(chosenFile, error))
     }
   }
 

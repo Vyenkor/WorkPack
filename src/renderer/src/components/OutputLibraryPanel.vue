@@ -84,7 +84,11 @@ function clearFilters() {
     <table class="library-table output-library-table" aria-label="产出文件列表">
       <thead><tr><th scope="col">产出名称</th><th scope="col">项目</th><th scope="col">客户</th><th scope="col">事项</th><th scope="col">当前版本</th><th scope="col">操作</th></tr></thead>
       <tbody v-for="group in groups" :key="group.key">
-        <tr v-if="groupBy !== 'none'" class="output-group-heading"><th colspan="6" scope="rowgroup"><span :title="group.label">{{ group.label }}</span> <span class="count-badge">{{ group.rows.length }}</span></th></tr>
+        <tr v-if="groupBy !== 'none'">
+          <th colspan="6" scope="rowgroup">
+            <div class="output-library-group"><span>{{ group.label }}</span><span class="pending-group-count">{{ group.rows.length }} 份</span></div>
+          </th>
+        </tr>
         <tr v-for="row in group.rows" :key="row.id" :data-flip-key="row.id">
           <td><div class="library-name"><span class="file-tile"><UiIcon name="file" /></span><button type="button" class="title-button" title="打开只读副本" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)">{{ row.name }}</button></div><span v-if="outputLibraryActionState(row).warning" class="file-warning">{{ outputLibraryActionState(row).warning }}</span></td>
           <td><span class="project-title"><UiIcon name="cube" class="project-mark" />{{ row.projectName }}</span></td>

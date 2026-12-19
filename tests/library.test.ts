@@ -299,8 +299,11 @@ describe('产出分组', () => {
       expect(groups.map(group => group.rows.map(row => row.id))).toEqual([['甲', '丙'], ['乙'], ['丁']])
       expect(groups[0].rows[0].currentVersion).toBe(3)
       expect(new Set(groups.map(group => group.label)).size).toBe(3)
+      expect(groups[1].label).toBe(by === 'event' ? '同名项目 · 同名事项（2）' : '同名项目（2）')
     }
     expect(groupOutputLibrary(rows, 'customer').map(group => group.label)).toEqual(['客户甲', '客户乙', '未填写客户'])
+    const same = [rows[3], { ...rows[1], customer: '未填写客户' }, { ...rows[2], customer: '未填写客户（2）' }]
+    expect(new Set(groupOutputLibrary(same, 'customer').map(group => group.label)).size).toBe(3)
   })
   it('筛选后分组且切换分组不修改原数据', () => {
     const filters = { projectId: 'p1', customer: '客户甲', eventId: 'e1' }

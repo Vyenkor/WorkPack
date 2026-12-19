@@ -5,11 +5,26 @@ import { describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { listRetainedCopies, retainedCopyFolder } from '../src/main/retained-copies'
 import { WorkPackService } from '../src/main/service'
-import { defaultOutputLibraryFilters, filterOutputLibrary, groupOutputLibrary, formatOutputUpdatedAt, outputLocalDay, outputDateRangeError, outputEventOptions, outputLibraryActionState, type OutputLibraryRow } from '../src/renderer/src/output-library'
+import { defaultOutputLibraryFilters, filterOutputLibrary, groupOutputLibrary, formatOutputUpdatedAt, outputLocalDay, outputDateRangeError, outputEventOptions, outputHistoryEntries, outputLibraryActionState, type OutputLibraryRow } from '../src/renderer/src/output-library'
 import { recentActivity, summarizePending } from '../src/renderer/src/workbench'
-import { gaps, progress, type Project } from '../src/shared/model'
+import { gaps, progress, type Project, type ProjectOutput, type OutputVersion } from '../src/shared/model'
 
 describe('file library and event checklists', () => {
+  it('lists versions by number and identifies current, final, stages and available files', () => {
+    const version = (number: number, extra: Partial<OutputVersion> = {}): OutputVersion => ({
+      id: `v${number}`, outputId: 'output', version: number, attachmentId: null,
+      fileName: `stored-${number}.docx`, originalName: `original-${number}.docx`,
+      path: '', sha256: '', exists: true, contentMismatch: false, status: 'confirmed',
+      reversible: false, createdAt: '2026-12-01T00:00:00Z', ...extra
+    })
+    const output = { currentVersion: 3, finalVersionId: 'v1',
+      versions: [version(1, { stages: ['signed'] }), version(2, { status: 'missing' }), version(3), version(4, { status: 'deleted' })] } as ProjectOutput
+    const history = outputHistoryEntries(output)
+    expect(history.map(v => v.version)).toEqual([3, 2, 1])
+    expect(history[0]).toMatchObject({ current: true, final: false, available: true, stages: [] })
+    expect(history[1]).toMatchObject({ available: false, stages: undefined })
+    expect(history[2]).toMatchObject({ name: 'original-1.docx', final: true, stages: ['signed'] })
+  })
   it('counts distinct files per pending group and drops stale actions after undo or deletion', () => {
     expect(summarizePending([{ gaps: ['待审核', '待审核', '待签字'] }, { gaps: ['待签字'] }, { gaps: [] }]))
       .toEqual([{ label: '待签字', count: 2 }, { label: '待审核', count: 1 }])
@@ -240,6 +255,7 @@ describe('output file library', () => {
     const rows = [{ ...first, files }, ...outputs.slice(1)]
     const search = (keyword: string) => filterOutputLibrary(rows, { ...defaultOutputLibraryFilters(), keyword })
     expect(search('  DRAFT-a.  ')).toEqual([{ ...rows[0], matchedFile: files[1] }])
+    expect(filterOutputLibrary([{ ...rows[0], projectName: 'Draft 项目' }], { ...defaultOutputLibraryFilters(), keyword: 'Draft' })[0].matchedFile).toEqual(files[1])
     expect(search('.pdf')).toEqual([{ ...rows[0], matchedFile: files[0] }])
     expect(search('签收单')).toEqual(rows)
     expect(search('归档')).toEqual([rows[1]])

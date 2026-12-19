@@ -20,6 +20,7 @@ import {
 const props = defineProps<{ rows: readonly OutputLibraryRow[]; projects: readonly Project[]; busy?: boolean }>()
 const emit = defineEmits<{
   open: [id: string]
+  openVersion: [id: string]
   editNewVersion: [row: OutputLibraryRow]
   locate: [row: OutputLibraryRow]
   delete: [row: OutputLibraryRow]
@@ -36,6 +37,10 @@ const events = computed(() => outputEventOptions(props.projects, filters.value))
 const visibleRows = computed(() => filterOutputLibrary(props.rows, filters.value))
 const groups = computed(() => groupOutputLibrary(visibleRows.value, groupBy.value))
 const selectedIds = ref(new Set<string>())
+const expandedId = ref('')
+watch(visibleRows, rows => {
+  if (!rows.some(row => row.id === expandedId.value)) expandedId.value = ''
+})
 const selectedRows = computed(() => visibleRows.value.filter(row => selectedIds.value.has(row.id)))
 const allSelected = computed(() => visibleRows.value.length > 0 && selectedRows.value.length === visibleRows.value.length)
 watch(visibleRows, rows => {
@@ -166,7 +171,8 @@ function clearFilters() {
             <div class="output-library-group"><span>{{ group.label }}</span><span class="pending-group-count">{{ group.rows.length }} 份</span></div>
           </th>
         </tr>
-        <tr v-for="row in group.rows" :key="row.id" :data-flip-key="row.id">
+        <template v-for="row in group.rows" :key="row.id">
+        <tr :data-flip-key="row.id">
           <td>
             <div class="library-name">
               <input type="checkbox" class="output-row-check" :aria-label="'选择 ' + row.projectName + ' · ' + row.eventName + ' · ' + row.name"
@@ -175,6 +181,12 @@ function clearFilters() {
               <div>
                 <button type="button" class="title-button" title="打开只读副本" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)">{{ row.name }}</button>
                 <div v-if="row.matchedFile" class="output-filename-match">匹配 V{{ row.matchedFile.version }} · {{ row.matchedFile.name }}</div>
+                <button v-if="row.history?.length" type="button" class="output-history-toggle"
+                  :aria-expanded="expandedId === row.id" :aria-controls="expandedId === row.id ? 'output-history-' + row.id : undefined"
+                  :aria-label="`${row.name} 版本历史`"
+                  @click="expandedId = expandedId === row.id ? '' : row.id">
+                  {{ expandedId === row.id ? '收起历史' : '版本历史' }} · {{ row.history.length }}
+                </button>
               </div>
             </div>
             <span v-if="outputLibraryActionState(row).warning" class="file-warning">{{ outputLibraryActionState(row).warning }}</span>
@@ -213,6 +225,39 @@ function clearFilters() {
             </div>
           </td>
         </tr>
+        <tr v-if="expandedId === row.id" :id="'output-history-' + row.id" class="output-library-history-row">
+          <td colspan="8">
+            <section :aria-label="`${row.name} 的版本历史`" class="output-history">
+              <h3>版本历史</h3>
+              <ol>
+                <li v-for="version in row.history" :key="version.id" :class="{ 'history-match': row.matchedFile?.version === version.version }">
+                  <div class="history-info">
+                    <div class="history-heading">
+                      <strong>V{{ version.version }}</strong>
+                      <span v-if="version.label && version.label !== `Version ${version.version}`">{{ version.label }}</span>
+                      <span v-if="version.current" class="tag green">当前版</span>
+                      <span v-if="version.final" class="tag">最终版</span>
+                      <span v-if="row.matchedFile?.version === version.version" class="tag">搜索匹配</span>
+                    </div>
+                    <div class="history-name">{{ version.name }}</div>
+                    <div class="history-meta">
+                      <time :datetime="version.createdAt">{{ formatOutputUpdatedAt(version.createdAt) }}</time>
+                      <span>{{ version.stages ? outputStageText(version.stages) : '版本待核对' }}</span>
+                      <span v-if="!version.available">文件暂不可用</span>
+                    </div>
+                  </div>
+                  <div class="inline-actions">
+                    <button type="button" class="button secondary small" :disabled="busy || !version.available"
+                      :aria-label="`只读打开 V${version.version} ${version.name}`" @click="emit('openVersion', version.id)">只读打开</button>
+                    <button type="button" class="button secondary small" :disabled="busy || !version.available"
+                      :aria-label="`导出 V${version.version} ${version.name}`" @click="emit('exportCurrent', version.id)">导出</button>
+                  </div>
+                </li>
+              </ol>
+            </section>
+          </td>
+        </tr>
+        </template>
       </tbody>
     </table>
   </div>

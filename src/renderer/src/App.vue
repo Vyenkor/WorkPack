@@ -16,7 +16,7 @@ import UiIcon from './components/UiIcon.vue'
 import Workbench from './components/Workbench.vue'
 import workpackLogo from './assets/workpack-logo.png'
 import polyformLogo from './assets/polyform-logo.png'
-import { canDeleteOutputVersion, canExportSavedVersion, defaultOutputLibraryFilters, outputEventOptions, outputLibraryActionState, type OutputLibraryRow, type OutputGroupBy } from './output-library'
+import { canDeleteOutputVersion, canExportSavedVersion, defaultOutputLibraryFilters, outputEventOptions, outputHistoryEntries, outputLibraryActionState, type OutputLibraryRow, type OutputGroupBy } from './output-library'
 import { LICENSE_INFO } from './license'
 import { flipRows, highlightAddedRows, inertOnLeave, motionEnabled, motionPreference, nudge, pointerMotion, reducedMotion, setMotionPreference, type MotionPreference, vFadeOnChange, vSlideIndicator, token } from './motion'
 import {
@@ -234,6 +234,7 @@ const outputLibraryRows = computed<OutputLibraryRow[]>(() => {
       currentId: current?.id,
       stages: current?.status === 'confirmed' ? current.stages ?? [] : undefined,
       canExportCurrent: canExportSavedVersion(current),
+      history: outputHistoryEntries(output),
       final: selected && { id: selected.id, version: selected.version, canExport: canExportSavedVersion(selected) },
       files: output.versions.filter(version => version.status === 'confirmed').reverse().map(version => ({
         version: version.version, name: version.originalName || version.fileName
@@ -1461,7 +1462,7 @@ onBeforeUnmount(() => {
             </template>
             </div>
             <div v-show="libraryTab === 'outputs'" id="library-panel-outputs" v-fade-on-change="libraryTab" role="tabpanel" aria-labelledby="library-tab-outputs">
-              <OutputLibraryPanel v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" v-model:group-by="outputGroupBy" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" @export-current="exportOutputVersion" @export-final="exportOutputFinal" @edit-stages="openOutputStages" @batch-export="openBatchExport" />
+              <OutputLibraryPanel v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" v-model:group-by="outputGroupBy" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @open-version="openOutputVersion" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" @export-current="exportOutputVersion" @export-final="exportOutputFinal" @edit-stages="openOutputStages" @batch-export="openBatchExport" />
             </div>
           </section>
 

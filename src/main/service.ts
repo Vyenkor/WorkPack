@@ -734,9 +734,14 @@ export class WorkPackService {
     }) })) as Template[]
     const allEvents = groupBy(this.all('active_events'), 'project_id'), allItems = groupBy(this.all('active_items'), 'event_id'), attachments = groupBy(this.all('active_attachments'), 'item_id')
     const tasks = groupBy(this.all('active_document_tasks'), 'item_id')
+    // Keep recorded times for visible records, including those restored from the removal journal.
     // Older workspaces have no reliable creation dates. Only expose recorded actions.
     const activity = new Map(this.db.prepare<[], { id: string; recorded_at: string }>(`
-      SELECT coalesce(project_id, event_id, task_id) AS id, recorded_at FROM activity_times ORDER BY rowid DESC LIMIT 50
+      SELECT p.id, a.recorded_at FROM active_projects p JOIN activity_times a ON a.project_id=p.id
+      UNION ALL
+      SELECT e.id, a.recorded_at FROM active_events e JOIN activity_times a ON a.event_id=e.id
+      UNION ALL
+      SELECT t.id, a.recorded_at FROM active_document_tasks t JOIN activity_times a ON a.task_id=t.id
     `).all().map(row => [row.id, row.recorded_at] as const))
     const eventTemplates = groupBy(this.all('event_templates'), 'event_id')
     const projects = this.all('active_projects').map(p => {

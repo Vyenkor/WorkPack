@@ -72,7 +72,7 @@ type PageLocation = {
   calendar?: CalendarView
   agendaScrollTop?: number
 }
-type ModalName = 'retainedCopies' | 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | 'license' | 'settings' | null
+type ModalName = 'batchExport' | 'retainedCopies' | 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | 'license' | 'settings' | null
 
 const emptySnapshot = (): Snapshot => ({ projects: [], templates: [], categories: [], pendingView: { filter: defaultPendingFilter(), groupBy: 'project' }, editSessions: [], outputs: [] })
 const snapshot = ref<Snapshot>(emptySnapshot())
@@ -968,6 +968,26 @@ async function importOutput(itemId: string, outputId: string | null, file?: File
   const number = await run(() => window.workpack.importOutput(itemId, outputId, file))
   if (typeof number === 'number') showToast(outputId ? `已添加为第 ${number} 版` : '已新增产出文件')
 }
+const batchRows = ref<OutputLibraryRow[]>([])
+const batchMode = ref<'' | 'current' | 'final'>('')
+const batchResults = ref<import('../../shared/model').OutputBatchResult[] | null>(null)
+function openBatchExport(rows: OutputLibraryRow[]) {
+  batchRows.value = [...rows]
+  batchMode.value = ''
+  batchResults.value = null
+  modal.value = 'batchExport'
+  markModalClean()
+}
+async function submitBatchExport() {
+  const mode = batchMode.value
+  if (!mode || busy.value) return
+  const items = batchRows.value.map(row => ({
+    outputId: row.id, versionId: mode === 'current' ? row.currentId ?? null : row.final?.id ?? null
+  }))
+  const result = await run(() => window.workpack.exportOutputBatch({ mode, items }), undefined, { readOnly: true })
+  if (Array.isArray(result)) batchResults.value = result
+}
+
 async function exportOutputVersion(id: string) {
   await run(() => window.workpack.exportOutputVersion(id), '已导出此版本', { readOnly: true })
 }
@@ -1388,7 +1408,7 @@ onBeforeUnmount(() => {
             </template>
             </div>
             <div v-show="libraryTab === 'outputs'" id="library-panel-outputs" v-fade-on-change="libraryTab" role="tabpanel" aria-labelledby="library-tab-outputs">
-              <OutputLibraryPanel v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" v-model:group-by="outputGroupBy" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" @export-current="exportOutputVersion" @export-final="exportOutputFinal" />
+              <OutputLibraryPanel v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" v-model:group-by="outputGroupBy" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" @export-current="exportOutputVersion" @export-final="exportOutputFinal" @batch-export="openBatchExport" />
             </div>
           </section>
 
@@ -1428,7 +1448,29 @@ onBeforeUnmount(() => {
     </div></Transition>
 
     <Transition name="wp-modal" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="modal" class="modal-backdrop" :class="{ 'news-backdrop': modal === 'news' || modal === 'license' || modal === 'settings' }" @click.self="requestCloseModal"><section aria-labelledby="modal-title" ref="modalCard" class="modal-card" :class="{ 'modal-wide': modal === 'event' || modal === 'item', 'news-modal': modal === 'news' || modal === 'license' || modal === 'settings', 'license-modal': modal === 'license', 'settings-modal': modal === 'settings' }" role="dialog" aria-modal="true" tabindex="-1" @keydown="handleModalKeydown">
-      <RetainedCopies v-if="modal === 'retainedCopies' && activeProject" :key="activeProject.id" :project-id="activeProject.id" @close="requestCloseModal" />
+      <template v-if="modal === 'batchExport'">
+        <div class="modal-heading"><h2 id="modal-title">批量导出产出</h2><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div>
+        <template v-if="!batchResults">
+          <label class="batch-mode-label">导出版本
+            <select v-model="batchMode"><option value="" disabled>请选择版本</option><option value="current">当前版</option><option value="final">已指定最终版</option></select>
+          </label>
+          <p>已选择 {{ batchRows.length }} 份产出</p>
+          <ul class="batch-result-list"><li v-for="row in batchRows" :key="row.id">
+            <strong>{{ row.name }}</strong><small>{{ row.projectName }} · {{ row.eventName }}</small>
+            <span v-if="batchMode === 'current'">当前 V{{ row.currentVersion }}</span>
+            <span v-else-if="batchMode === 'final'">{{ row.final ? '最终版 V' + row.final.version : '未指定最终版' }}</span>
+          </li></ul>
+          <div class="modal-actions"><button class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :disabled="!batchMode || busy" @click="submitBatchExport">选择文件夹并导出</button></div>
+        </template>
+        <template v-else>
+          <p>成功 {{ batchResults.filter(item => !item.error).length }} 份，失败 {{ batchResults.filter(item => item.error).length }} 份</p>
+          <ul class="batch-result-list" aria-live="polite"><li v-for="item in batchResults" :key="item.outputId">
+            <strong>{{ item.name }}</strong><span :class="{ 'file-warning': item.error }">{{ item.error || item.fileName }}</span>
+          </li></ul>
+          <div class="modal-actions"><button class="button secondary" @click="requestCloseModal">关闭</button></div>
+        </template>
+      </template>
+      <RetainedCopies v-else-if="modal === 'retainedCopies' && activeProject" :key="activeProject.id" :project-id="activeProject.id" @close="requestCloseModal" />
       <template v-else-if="modal === 'project'"><div class="modal-heading"><div><h2 id="modal-title">{{ projectForm.id ? '编辑项目' : '新建项目' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveProject"><fieldset class="form-grid" :disabled="busy"><label>项目名称<input v-model="projectForm.name" required maxlength="100"></label><label>客户名称<input v-model="projectForm.customer" required maxlength="100"></label><label>负责人<input v-model="projectForm.owner" required maxlength="100"></label><label>联系方式<input v-model="projectForm.contact" maxlength="4000"></label><label>紧急程度<select v-model="projectForm.urgency"><option v-for="level in urgencyLevels" :key="level" :value="level">{{ urgencyLabels[level] }}</option></select></label><label>计划开始日期<input v-model="projectForm.plannedStart" type="date" max="9999-12-31"></label><label>目标完成日期<input v-model="projectForm.targetDate" type="date" max="9999-12-31"></label><label class="full-width">项目备注<textarea v-model="projectForm.note" rows="3" maxlength="4000"></textarea></label><div class="full-width folder-picker"><div><span class="form-label">项目存储位置</span><span class="selected-path" :title="storageLocations.project">{{ projectForm.id ? projectForm.directoryPath : storageLocations.project }}</span></div></div><div class="modal-actions"><button type="button" class="button secondary" @click="requestCloseModal">取消</button><button type="submit" class="button primary" :class="{ 'is-busy': busy }" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '保存中…' : '保存' }}</span></button></div></fieldset></form></template>
 
       <template v-else-if="modal === 'event'">

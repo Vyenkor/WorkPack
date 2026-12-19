@@ -35,6 +35,10 @@ export interface ProjectOutput {
   versions: OutputVersion[]; pendingVersions: number[]
   createdAt: string; updatedAt: string
 }
+export type OutputBatchMode = 'current' | 'final'
+export interface OutputBatchItem { outputId: string; versionId: string | null }
+export interface OutputBatchInput { mode: OutputBatchMode; items: OutputBatchItem[] }
+export interface OutputBatchResult { outputId: string; name: string; fileName?: string; error?: string }
 export interface SetOutputFinalInput { outputId: string; versionId: string | null; expectedFinalId: string | null }
 export function finalVersion(output: ProjectOutput) {
   return output.finalVersionId ? output.versions.find(v => v.id === output.finalVersionId) : undefined
@@ -92,6 +96,7 @@ export interface WorkPackAPI {
   openAttachment(id: string): Promise<void>
   openOutput(id: string): Promise<void>
   openOutputVersion(id: string): Promise<void>
+  exportOutputBatch(input: OutputBatchInput): Promise<OutputBatchResult[] | null>
   exportOutputVersion(id: string): Promise<boolean>
   setOutputFinal(input: SetOutputFinalInput): Promise<void>
   exportOutputFinal(input: { outputId: string; versionId: string }): Promise<boolean>

@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { SetOutputFinalInput } from '../shared/model'
+import type { OutputBatchInput, OutputBatchResult, SetOutputFinalInput } from '../shared/model'
 import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
-import { fileFingerprint, inside, safeFileName, suffixedFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
+import { fileFingerprint, inside, numberedFileName, safeFileName, suffixedFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
 
 export class DraftSaveCancelled extends Error {}
 
@@ -132,6 +132,62 @@ export class OutputHistory {
         this.service.recordOutputFinal(input, saved.target.expectedSha256)
       })
     })
+  }
+
+  async exportBatch(input: OutputBatchInput, folder: string): Promise<OutputBatchResult[]> {
+    const parent = await fs.promises.realpath(folder)
+    if (!(await fs.promises.stat(parent)).isDirectory() || parent.split(path.sep).some(part => part.toLowerCase() === '.workpack')) {
+      throw new Error('请选择项目内部数据目录以外的文件夹。')
+    }
+    const results: OutputBatchResult[] = []
+    for (const item of input.items) {
+      let name = `产出 ${item.outputId}`
+      try {
+        const context = this.service.outputExportContext(item.outputId)
+        name = context.name
+        const result = await this.serial(context.projectId, async () => {
+          const checkVersion = () => {
+            const expected = input.mode === 'current'
+              ? this.service.currentOutputVersion(item.outputId).id
+              : this.service.outputFinalState(item.outputId).versionId
+            if (!expected) throw new Error('未指定最终版。')
+            if (!item.versionId || expected !== item.versionId) throw new Error('所选版本已变更，请刷新后重新选择。')
+          }
+          checkVersion()
+          const saved = this.service.savedOutputVersion(item.versionId!)
+          if (saved.outputId !== item.outputId) throw new Error('所选版本不属于该产出文件。')
+          const clean = (value: string) => {
+            const chars = Array.from(value.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().replace(/[. ]+$/, '') || '_').slice(0, 40)
+            while (chars.join('').length > 55) chars.pop()
+            return chars.join('') || '_'
+          }
+          const ext = path.extname(saved.name)
+          const base = safeFileName(`WP_${clean(context.projectName)}_${clean(context.eventName)}_${clean(name)}_V${saved.target.version}${ext}`)
+          return this.withVerifiedCopy(saved.target, saved.name, async staged => {
+            checkVersion()
+            for (let n = 1; n <= 10000; n++) {
+              const fileName = n === 1 ? base : numberedFileName(base, n)
+              const destination = path.join(parent, fileName)
+              if (await this.service.exportPathIsReserved(destination)) throw new Error('目标路径已登记为项目文件。')
+              try {
+                await fs.promises.copyFile(staged, destination, fs.constants.COPYFILE_EXCL)
+                return fileName
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
+                throw error
+              }
+            }
+            throw new Error('同名文件过多，请选择其他文件夹。')
+          })
+        })
+        results.push({ outputId: item.outputId, name, fileName: result })
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        const message = code ? '文件无法读取或写入，请检查文件和目标文件夹。' : error instanceof Error ? error.message : '导出失败。'
+        results.push({ outputId: item.outputId, name, error: message })
+      }
+    }
+    return results
   }
 
   async exportFinal(outputId: string, versionId: string, choose: (suggested: string) => Promise<string | undefined>) {

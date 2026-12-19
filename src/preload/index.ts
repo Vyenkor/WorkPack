@@ -36,6 +36,7 @@ const api: WorkPackAPI = {
   openAttachment: id => call('openAttachment', id),
   openOutput: id => call('openOutput', id),
   openOutputVersion: id => call('openOutputVersion', id),
+  exportOutputBatch: input => call('exportOutputBatch', input),
   exportOutputVersion: id => call('exportOutputVersion', id),
   setOutputFinal: input => call('setOutputFinal', input),
   exportOutputFinal: input => call('exportOutputFinal', input),

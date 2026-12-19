@@ -23,6 +23,7 @@ const emit = defineEmits<{
   editNewVersion: [row: OutputLibraryRow]
   locate: [row: OutputLibraryRow]
   delete: [row: OutputLibraryRow]
+  batchExport: [rows: OutputLibraryRow[]]
   exportCurrent: [versionId: string]
   exportFinal: [outputId: string, versionId: string]
 }>()
@@ -33,6 +34,22 @@ const customers = computed(() => [...new Set(props.projects.map(project => proje
 const events = computed(() => outputEventOptions(props.projects, filters.value))
 const visibleRows = computed(() => filterOutputLibrary(props.rows, filters.value))
 const groups = computed(() => groupOutputLibrary(visibleRows.value, groupBy.value))
+const selectedIds = ref(new Set<string>())
+const selectedRows = computed(() => visibleRows.value.filter(row => selectedIds.value.has(row.id)))
+const allSelected = computed(() => visibleRows.value.length > 0 && selectedRows.value.length === visibleRows.value.length)
+watch(visibleRows, rows => {
+  const visible = new Set(rows.map(row => row.id))
+  selectedIds.value = new Set([...selectedIds.value].filter(id => visible.has(id)))
+})
+function selectRow(id: string, checked: boolean) {
+  const next = new Set(selectedIds.value)
+  if (checked) next.add(id)
+  else next.delete(id)
+  selectedIds.value = next
+}
+function selectAll(checked: boolean) {
+  selectedIds.value = new Set(checked ? visibleRows.value.map(row => row.id) : [])
+}
 const filtersActive = computed(() => Object.values(filters.value).some(Boolean))
 
 watch([() => props.projects, filters], ([projects, current]) => {
@@ -123,6 +140,11 @@ function clearFilters() {
       <button v-for="option in groupOptions" :key="option.value" type="button" :aria-pressed="groupBy === option.value" :class="{ active: groupBy === option.value }" @click="setGroupBy(option.value)">{{ option.label }}</button>
     </div>
   </div>
+  <div v-if="visibleRows.length" class="output-selection-tools" role="group" aria-label="产出批量选择">
+    <label><input type="checkbox" :checked="allSelected" :indeterminate="selectedRows.length > 0 && !allSelected" @change="selectAll(($event.target as HTMLInputElement).checked)">全选当前结果</label>
+    <span aria-live="polite">已选 {{ selectedRows.length }} 份</span>
+    <button type="button" class="button secondary small" :disabled="busy || !selectedRows.length" @click="emit('batchExport', selectedRows)">批量导出</button>
+  </div>
   <div v-if="visibleRows.length" ref="outputTable" class="table-wrap">
     <table class="library-table output-library-table" aria-label="产出文件列表">
       <thead><tr><th scope="col">产出名称</th><th scope="col">项目</th><th scope="col">客户</th><th scope="col">事项</th><th scope="col">当前版本</th><th scope="col">更新时间</th><th scope="col">操作</th></tr></thead>
@@ -135,6 +157,8 @@ function clearFilters() {
         <tr v-for="row in group.rows" :key="row.id" :data-flip-key="row.id">
           <td>
             <div class="library-name">
+              <input type="checkbox" class="output-row-check" :aria-label="'选择 ' + row.projectName + ' · ' + row.eventName + ' · ' + row.name"
+                :checked="selectedIds.has(row.id)" @change="selectRow(row.id, ($event.target as HTMLInputElement).checked)">
               <span class="file-tile"><UiIcon name="file" /></span>
               <div>
                 <button type="button" class="title-button" title="打开只读副本" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)">{{ row.name }}</button>

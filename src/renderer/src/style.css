@@ -305,6 +305,14 @@ small { font-size: var(--font-body-sm); }
 .output-library-table th:nth-child(6) { width: 128px; }
 .output-library-table td time { font-variant-numeric: tabular-nums; }
 .output-library-table th:last-child { width: 144px; }
+.batch-mode-label { display: grid; gap: var(--spacing-xs); margin-bottom: var(--spacing-md); }
+.batch-result-list { list-style: none; padding: 0; margin: 0 0 var(--spacing-md); max-height: 36vh; overflow-y: auto; }
+.batch-result-list li { display: grid; gap: var(--spacing-xxs); padding: var(--spacing-xs) 0; border-bottom: 1px solid var(--color-hairline); overflow-wrap: anywhere; }
+.batch-result-list small { color: var(--color-ink-muted); }
+.output-selection-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-sm); margin-bottom: var(--spacing-sm); color: var(--color-ink-muted); font-size: var(--font-body-sm); }
+.output-selection-tools label { display: inline-flex; align-items: center; gap: var(--spacing-xs); min-height: 28px; cursor: pointer; }
+.output-selection-tools input, .output-row-check { width: 16px; height: 16px; margin: 0; accent-color: var(--color-primary); flex-shrink: 0; cursor: pointer; }
+.output-library-table .library-name { gap: var(--spacing-xs); }
 .output-advanced-filters { margin-bottom: var(--spacing-md); color: var(--color-ink-muted); font-size: var(--font-body-sm); }
 .output-advanced-filters summary { cursor: pointer; width: fit-content; min-height: 28px; align-content: center; border-radius: var(--radius-sm); }
 .output-advanced-filters summary:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }

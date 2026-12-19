@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project, type Item, type DocumentTask } from '../../../shared/model'
+import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project, type ProjectOutput, type Item, type DocumentTask } from '../../../shared/model'
 import { calendarFileRows, calendarMonthAgenda, calendarKinds, calendarLabel, calendarSearchDetails, calendarWeek, calendarWeeks, filterCalendarIndex, filterCalendarKinds, indexCalendar, offsetDay, offsetMonth, weekdays,
   type CalendarEntry, type CalendarKindFilter, type CalendarView } from '../calendar'
 import { vFadeOnChange, vSlideIndicator } from '../motion'
 import UiIcon from './UiIcon.vue'
 
-const props = defineProps<{ projects: readonly Project[]; today: string; busy: boolean; toggleTask: (id: string, done: boolean, control: HTMLElement) => Promise<void> }>()
+const props = defineProps<{ projects: readonly Project[]; outputs: readonly ProjectOutput[]; today: string; busy: boolean; toggleTask: (id: string, done: boolean, control: HTMLElement) => Promise<void> }>()
 const emit = defineEmits<{
   project: [project: Project]
   event: [project: Project, event: BusinessEvent]
@@ -48,7 +48,7 @@ const projectOptions = computed(() => {
 })
 const projectId = computed(() => view.value.projectId)
 const onlyPending = computed(() => view.value.onlyPending)
-const baseIndex = computed(() => indexCalendar(props.projects, props.today, projectId.value, onlyPending.value))
+const baseIndex = computed(() => indexCalendar(props.projects, props.today, projectId.value, onlyPending.value, props.outputs))
 const searching = computed(() => Boolean(view.value.query.trim()))
 const searchedIndex = computed(() => filterCalendarIndex(baseIndex.value, view.value.query))
 const index = computed(() => filterCalendarKinds(searchedIndex.value, view.value.kind))

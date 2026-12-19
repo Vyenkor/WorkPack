@@ -92,6 +92,9 @@ function registerIPC() {
     return result.canceled ? null : result.filePaths[0]
   }
   handle('linearStatus', () => linear.status())
+  handle('linearProjects', input => linear.projects(input))
+  handle('linearCustomers', input => linear.customers(input))
+  handle('cancelLinearRead', () => linear.cancel())
   handle('connectLinear', input => linear.connect(input))
   handle('checkLinear', () => linear.check())
   handle('disconnectLinear', () => linear.disconnect())

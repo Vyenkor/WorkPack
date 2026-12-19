@@ -1,0 +1,85 @@
+import { z } from 'zod'
+import type { LinearCustomer, LinearPage, LinearProject } from '../shared/linear'
+
+export const linearId = z.string().min(1).max(128).regex(/^[\w-]+$/)
+export const linearLabel = z.string().trim().min(1).max(512).regex(/^[^\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/)
+const cursor = z.string().min(1).max(4096).nullable()
+const resolution = z.enum(['month', 'quarter', 'halfYear', 'year']).nullable()
+const pageInfo = z.object({ hasNextPage: z.boolean(), endCursor: cursor })
+const priorities = ['none', 'urgent', 'high', 'normal', 'low'] as const
+
+const project = z.object({
+  id: linearId, name: linearLabel, description: z.string().max(100_000),
+  url: z.string().max(4096).refine(value => {
+    try {
+      const url = new URL(value)
+      return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+        (url.hostname === 'linear.app' || url.hostname.endsWith('.linear.app'))
+    } catch { return false }
+  }),
+  lead: z.object({ id: linearId, displayName: linearLabel }).nullable(),
+  priority: z.number().int().min(0).max(4),
+  status: z.object({ id: linearId, name: linearLabel, type: linearLabel }),
+  startDate: z.iso.date().nullable(), startDateResolution: resolution,
+  targetDate: z.iso.date().nullable(), targetDateResolution: resolution,
+  updatedAt: z.iso.datetime({ offset: true })
+})
+const customerNeed = z.object({
+  project: z.object({ id: linearId }).nullable(),
+  customer: z.object({ id: linearId, name: linearLabel, archivedAt: z.string().nullable() }).nullable()
+})
+
+export const projectsInput = z.object({ search: z.string().trim().max(200), after: cursor }).strict()
+export const customersInput = z.object({ projectId: linearId, after: cursor }).strict()
+
+export const projectsQuery = `query WorkPackProjects($after: String, $filter: ProjectFilter) {
+  viewer { id }
+  organization { id }
+  projects(first: 20, after: $after, filter: $filter, includeArchived: false, orderBy: updatedAt) {
+    nodes {
+      id name url description priority updatedAt
+      status { id name type }
+      lead { id displayName }
+      startDate startDateResolution targetDate targetDateResolution
+    }
+    pageInfo { hasNextPage endCursor }
+  }
+}`
+
+export const customersQuery = `query WorkPackProjectCustomers($projectId: ID!, $after: String) {
+  viewer { id }
+  organization { id }
+  customerNeeds(first: 50, after: $after, filter: { project: { id: { eq: $projectId } } }, includeArchived: false) {
+    nodes { project { id } customer { id name archivedAt } }
+    pageInfo { hasNextPage endCursor }
+  }
+}`
+
+function nextPage(page: z.infer<typeof pageInfo>, after: string | null) {
+  if (!page.hasNextPage) return null
+  if (!page.endCursor || page.endCursor === after) throw new Error('Linear 未返回下一页的位置，请重新读取。')
+  return page.endCursor
+}
+
+const projectsResponse = z.object({ projects: z.object({ nodes: z.array(project).max(20), pageInfo }) })
+const needsResponse = z.object({ customerNeeds: z.object({ nodes: z.array(customerNeed).max(50), pageInfo }) })
+
+export function projectPage(payload: unknown, after: string | null): LinearPage<LinearProject> {
+  const parsed = projectsResponse.safeParse(payload)
+  if (!parsed.success) throw new Error('Linear 项目信息不完整，请重试。')
+  const { nodes, pageInfo } = parsed.data.projects
+  const items = nodes.map(({ priority, ...row }) => ({ ...row, urgency: priorities[priority] }))
+  return { items, next: nextPage(pageInfo, after) }
+}
+
+export function customerPage(payload: unknown, input: z.infer<typeof customersInput>): LinearPage<LinearCustomer> {
+  const parsed = needsResponse.safeParse(payload)
+  if (!parsed.success) throw new Error('Linear 客户信息不完整，请重试。')
+  const { nodes, pageInfo } = parsed.data.customerNeeds
+  const customers = new Map<string, LinearCustomer>()
+  for (const { project, customer } of nodes) {
+    if (project?.id !== input.projectId || !customer || customer.archivedAt) continue
+    customers.set(customer.id, { id: customer.id, name: customer.name })
+  }
+  return { items: [...customers.values()], next: nextPage(pageInfo, input.after) }
+}

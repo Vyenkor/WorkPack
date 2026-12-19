@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref } from 'vue'
 import type { LinearStatus } from '../../../shared/linear'
+import LinearProjects from './LinearProjects.vue'
 
 const props = defineProps<{ busy: boolean; run: (action: () => Promise<void>) => Promise<void> }>()
 const status = ref<LinearStatus>()
@@ -9,6 +10,14 @@ const message = ref('')
 const remember = ref(false)
 const keyField = ref<HTMLInputElement>()
 const checkButton = ref<HTMLButtonElement>()
+const browseButton = ref<HTMLButtonElement>()
+const browsing = ref(false)
+
+async function backToConnection() {
+  browsing.value = false
+  await nextTick()
+  browseButton.value?.focus()
+}
 const operation = ref<'connect' | 'check' | 'disconnect'>()
 
 async function load() {
@@ -50,7 +59,9 @@ onMounted(load)
 </script>
 
 <template>
-  <section class="news-section" aria-label="Linear 连接">
+  <LinearProjects v-if="browsing && status?.state === 'connected'" :workspace="status.identity.workspace"
+    :busy="busy" :run="run" @back="backToConnection" />
+  <section v-else class="news-section" aria-label="Linear 连接">
     <div class="news-section-head"><h3>只读连接</h3></div>
     <div class="news-card linear-settings">
       <template v-if="status?.state === 'connected'">
@@ -60,6 +71,7 @@ onMounted(load)
         </dl>
         <p>{{ status.remembered ? '已在这台电脑上记住连接。' : '本次连接将在退出 WorkPack 时断开。' }}</p>
         <div class="linear-actions">
+          <button ref="browseButton" type="button" class="button primary" :disabled="busy" @click="browsing = true">查看项目</button>
           <button ref="checkButton" type="button" class="button secondary" :disabled="busy" @click="perform('check')">
             {{ operation === 'check' ? '正在检查…' : '检查连接' }}
           </button>

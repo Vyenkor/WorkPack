@@ -40,7 +40,7 @@ it('preserves nullable fields and distinguishes same-titled issues by ID and ass
   const items = read([0, 1, 2, 3, 4].map((priority, index) => ({
     ...issue, id: 'i' + index, priority, dueDate: null, assignee: null, description: null
   })))
-  expect(items.map(item => item.urgency)).toEqual(['inherit', 'urgent', 'high', 'normal', 'low'])
+  expect(items.map(item => item.urgency)).toEqual(['none', 'urgent', 'high', 'normal', 'low'])
   expect(items[0]).toMatchObject({ id: 'i0', dueDate: null, assignee: null, description: null })
   expect(read([{ ...issue, dueDate: '2028-02-29' }])[0].dueDate).toBe('2028-02-29')
 })

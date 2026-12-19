@@ -1,4 +1,4 @@
-import type { EventUrgency } from './model'
+import type { Urgency } from './model'
 
 export interface LinearIssue {
   id: string
@@ -10,7 +10,7 @@ export interface LinearIssue {
   assignee: { id: string; displayName: string } | null
   state: { id: string; name: string; type: string }
   dueDate: string | null
-  urgency: EventUrgency
+  urgency: Urgency
   updatedAt: string
 }
 

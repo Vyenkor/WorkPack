@@ -4,7 +4,7 @@ import type { LinearIssue } from '../shared/linear-issues'
 import { linearId, linearLabel, linearProjectSchema, projectsInput } from './linear-projects'
 
 export const issuesInput = projectsInput.extend({ projectId: z.uuid() }).strict()
-const priority = ['inherit', 'urgent', 'high', 'normal', 'low'] as const
+const priority = ['none', 'urgent', 'high', 'normal', 'low'] as const
 const common = linearProjectSchema.shape
 const issueSchema = z.object({
   id: linearId, identifier: linearLabel, title: linearLabel, url: common.url,

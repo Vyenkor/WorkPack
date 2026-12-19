@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref } from 'vue'
-import { finalVersion, formatOutputVersion, isSupportedDocumentName, type DetectedEditor, type EditSession, type Item, type OutputVersion, type ProjectOutput, type ResolveOutputVersionInput, type Template } from '../../../shared/model'
+import { finalVersion, formatOutputVersion, outputStageText, isSupportedDocumentName, type DetectedEditor, type EditSession, type Item, type OutputVersion, type ProjectOutput, type ResolveOutputVersionInput, type Template } from '../../../shared/model'
 import { canDeleteOutputVersion, canExportSavedVersion } from '../output-library'
 import UiIcon from './UiIcon.vue'
 import ActionMenu from './ActionMenu.vue'
@@ -29,6 +29,7 @@ const emit = defineEmits<{
   openOutput: [id: string]
   openOutputVersion: [versionId: string]
   exportOutputVersion: [versionId: string]
+  editStages: [versionId: string]
   setOutputFinal: [output: ProjectOutput, version: OutputVersion | null]
   exportOutputFinal: [outputId: string, versionId: string]
   restoreOutputVersion: [version: OutputVersion]
@@ -602,10 +603,17 @@ function toggle(id: string, event: Event) {
             <div class="document-attachments">
               <div v-for="row in group.rows" :key="row.key" class="document-attachment">
                 <UiIcon name="file" />
-                <button class="attachment-name" :title="attachmentTitle(row)" :disabled="busy || !canOpenRow(row)" @click="openRow(row)">
-                  {{ row.name }}
-                  <span v-if="finalLabel(row)" class="output-final-label" :class="{ designated: isFinal(row) }">{{ finalLabel(row) }}</span>
-                </button>
+                <div class="attachment-details">
+                  <button class="attachment-name" :title="attachmentTitle(row)" :disabled="busy || !canOpenRow(row)" @click="openRow(row)">
+                    {{ row.name }}
+                    <span v-if="finalLabel(row)" class="output-final-label" :class="{ designated: isFinal(row) }">{{ finalLabel(row) }}</span>
+                  </button>
+                  <button v-if="row.info?.hasVersionRecord && row.info.version.status === 'confirmed'" type="button"
+                    class="version-stages" :disabled="busy" :aria-label="`设置 V${row.info.version.version} 阶段，${outputStageText(row.info.version.stages)}`"
+                    @click="emit('editStages', row.info.version.id)">
+                    {{ outputStageText(row.info.version.stages) }}<UiIcon name="edit" />
+                  </button>
+                </div>
                 <input
                   v-if="row.info?.hasVersionRecord && editingVersionId === row.info.version.id"
                   ref="versionInputRef"

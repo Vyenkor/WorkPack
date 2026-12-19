@@ -200,6 +200,19 @@ describe('output file library', () => {
     expect(outputLibraryActionState({ ...first, supported: false })).toMatchObject({ canOpen: false, canEdit: false })
   })
 
+  it('filters confirmed current stages independently of earlier versions and final assignments', () => {
+    const signed: OutputLibraryRow = { ...first, stages: ['signed', 'stamped'], final: { id: 'v1', version: 1, canExport: true } }
+    const pending = { ...outputs[1], stages: [] }
+    const rows = [signed, pending, outputs[2]]
+    const filters = defaultOutputLibraryFilters()
+    expect(filterOutputLibrary(rows, filters)).toEqual(rows)
+    expect(filterOutputLibrary(rows, { ...filters, stage: 'pending' })).toEqual([pending])
+    expect(filterOutputLibrary(rows, { ...filters, stage: 'signed' })).toEqual([signed])
+    expect(filterOutputLibrary(rows, { ...filters, stage: 'stamped', finalStatus: 'assigned', keyword: '客户甲' })).toEqual([signed])
+    expect(filterOutputLibrary(rows, { ...filters, stage: 'signed', finalStatus: 'unset' })).toEqual([])
+    expect(filterOutputLibrary(rows, { ...filters, stage: 'filed' })).toEqual([])
+  })
+
   it('filters by final selection independently of the current version and file availability', () => {
     const assigned = { ...first, final: { id: 'v1', version: 1, canExport: false } }
     const rows = [assigned, ...outputs.slice(1)]

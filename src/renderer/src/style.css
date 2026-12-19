@@ -296,13 +296,14 @@ small { font-size: var(--font-body-sm); }
 .library-table:not(.output-library-table) th:nth-child(4) { width: 12%; }
 .library-table:not(.output-library-table) th:nth-child(5) { width: 140px; }
 .library-table td { padding: var(--spacing-xs); height: 46px; vertical-align: middle; overflow-wrap: anywhere; }
-.output-library-table { min-width: 790px; }
+.output-library-table { min-width: 910px; }
 .output-library-table th:first-child { width: 17%; }
 .output-library-table th:nth-child(2) { width: 116px; }
 .output-library-table th:nth-child(3) { width: 80px; }
 .output-library-table th:nth-child(4) { width: 90px; }
 .output-library-table th:nth-child(5) { width: 98px; }
-.output-library-table th:nth-child(6) { width: 128px; }
+.output-library-table th:nth-child(6) { width: 126px; }
+.output-library-table th:nth-child(7) { width: 128px; }
 .output-library-table td time { font-variant-numeric: tabular-nums; }
 .output-library-table th:last-child { width: 144px; }
 .batch-mode-label { display: grid; gap: var(--spacing-xs); margin-bottom: var(--spacing-md); }
@@ -444,6 +445,10 @@ small { font-size: var(--font-body-sm); }
 .output-import-caption { padding: var(--spacing-xs) var(--spacing-sm); font-size: var(--font-body-sm); color: var(--color-ink-muted); overflow-wrap: anywhere; }
 .document-attachments { display: grid; gap: var(--spacing-xs); }
 .document-attachment, .document-template-file { display: flex; align-items: center; gap: var(--spacing-sm); background: var(--color-surface-subtle); padding: var(--spacing-xs) var(--spacing-sm); border-radius: var(--radius-md); min-width: 0; }
+.attachment-details { display: grid; justify-items: start; min-width: 0; flex: 1; }
+.version-stages { display: inline-flex; align-items: center; gap: var(--spacing-xxs); color: var(--color-ink-secondary); text-align: left; font-size: var(--font-caption); min-height: 28px; }
+.version-stages svg { flex-shrink: 0; width: 13px; height: 13px; }
+.version-stages:hover:not(:disabled), .version-stages:focus-visible { color: var(--color-primary); }
 .document-file-group .attachment-name { flex: 1; text-align: left; min-width: 0; overflow-wrap: anywhere; }
 .document-template-file { min-height: 36px; }
 .document-template-file > button { flex-shrink: 0; }

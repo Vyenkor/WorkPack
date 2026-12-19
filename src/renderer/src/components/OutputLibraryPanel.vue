@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { flipRows, vSlideIndicator } from '../motion'
-import { formatOutputVersion, type Project } from '../../../shared/model'
+import { formatOutputVersion, outputStages, outputStageLabels, outputStageText, type Project } from '../../../shared/model'
 import ActionMenu from './ActionMenu.vue'
 import UiIcon from './UiIcon.vue'
 import {
@@ -25,6 +25,7 @@ const emit = defineEmits<{
   delete: [row: OutputLibraryRow]
   batchExport: [rows: OutputLibraryRow[]]
   exportCurrent: [versionId: string]
+  editStages: [versionId: string]
   exportFinal: [outputId: string, versionId: string]
 }>()
 const groupBy = defineModel<OutputGroupBy>('groupBy', { required: true })
@@ -72,6 +73,11 @@ function filterControl(key: keyof OutputLibraryFilters) {
 const updatedFrom = filterControl('updatedFrom')
 const updatedTo = filterControl('updatedTo')
 const finalStatus = filterControl('finalStatus')
+const selectedStage = filterControl('stage')
+const stageLabel = computed(() => {
+  const stage = filters.value.stage
+  return stage === 'pending' ? '待处理' : stage && outputStageLabels[stage]
+})
 const dateError = computed(() => outputDateRangeError(filters.value))
 const dateFilterActive = computed(() => Boolean(updatedFrom.value || updatedTo.value))
 const formattedTimes = computed(() => new Map(props.rows.map(row => [row.id, formatOutputUpdatedAt(row.updatedAt)])))
@@ -122,6 +128,7 @@ function clearFilters() {
   <details ref="advancedFilters" class="output-advanced-filters" @toggle="keepDateErrorVisible">
     <summary @click="dateError && advancedFilters?.open && $event.preventDefault()">更多筛选
       <span v-if="dateFilterActive" class="tag">日期筛选</span>
+      <span v-if="stageLabel" class="tag">{{ stageLabel }}</span>
       <span v-if="finalStatus" class="tag">{{ finalStatus === 'assigned' ? '已指定最终版' : '未指定最终版' }}</span>
     </summary>
     <div class="output-date-filters">
@@ -129,6 +136,11 @@ function clearFilters() {
       <label>更新结束日期<input v-model="updatedTo" type="date" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined"></label>
       <label>最终版<select v-model="finalStatus" aria-label="最终版">
         <option value="">全部</option><option value="assigned">已指定最终版</option><option value="unset">未指定最终版</option>
+      </select></label>
+      <label>当前阶段<select v-model="selectedStage" aria-label="当前阶段">
+        <option value="">全部阶段</option>
+        <option value="pending">待处理</option>
+        <option v-for="stage in outputStages" :key="stage" :value="stage">{{ outputStageLabels[stage] }}</option>
       </select></label>
       <p v-if="dateError" id="output-date-error" role="alert" class="file-warning">{{ dateError }}</p>
     </div>
@@ -147,10 +159,10 @@ function clearFilters() {
   </div>
   <div v-if="visibleRows.length" ref="outputTable" class="table-wrap">
     <table class="library-table output-library-table" aria-label="产出文件列表">
-      <thead><tr><th scope="col">产出名称</th><th scope="col">项目</th><th scope="col">客户</th><th scope="col">事项</th><th scope="col">当前版本</th><th scope="col">更新时间</th><th scope="col">操作</th></tr></thead>
+      <thead><tr><th scope="col">产出名称</th><th scope="col">项目</th><th scope="col">客户</th><th scope="col">事项</th><th scope="col">当前版本</th><th scope="col">当前阶段</th><th scope="col">更新时间</th><th scope="col">操作</th></tr></thead>
       <tbody v-for="group in groups" :key="group.key">
         <tr v-if="groupBy !== 'none'">
-          <th colspan="7" scope="rowgroup">
+          <th colspan="8" scope="rowgroup">
             <div class="output-library-group"><span>{{ group.label }}</span><span class="pending-group-count">{{ group.rows.length }} 份</span></div>
           </th>
         </tr>
@@ -175,6 +187,14 @@ function clearFilters() {
             <span v-if="row.final" class="output-final-label" :class="{ designated: row.final.version === row.currentVersion }">
               <template v-if="row.final.version !== row.currentVersion">当前 V{{ row.currentVersion }}<br></template>最终版 V{{ row.final.version }}
             </span>
+          </td>
+          <td>
+            <button v-if="row.currentId && row.stages" type="button" class="version-stages" :disabled="busy"
+              :aria-label="`设置 ${row.name} V${row.currentVersion} 阶段，${outputStageText(row.stages)}`"
+              @click="emit('editStages', row.currentId)">
+              {{ outputStageText(row.stages) }}<UiIcon name="edit" />
+            </button>
+            <span v-else>—</span>
           </td>
           <td><time v-if="formattedTimes.get(row.id) !== '—'" :datetime="row.updatedAt">{{ formattedTimes.get(row.id) }}</time><span v-else>—</span></td>
           <td>

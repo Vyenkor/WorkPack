@@ -46,6 +46,7 @@ import {
   groupPendingRows,
   localDateInput,
   matchesCompletionFilter,
+  matchesProjectTargetDate,
   matchesPendingQuery,
   progress,
   projectComplete,
@@ -55,6 +56,7 @@ import {
   type EditorPreference,
   type ExternalLinkKind,
   type PendingFilterQuery,
+  type PendingDeadlineFilter,
   type PendingGroupBy,
   type PendingViewState,
   type BusinessEvent,
@@ -321,7 +323,11 @@ const sortedEvents = computed(() => {
   const project = activeProject.value
   return eventDateSort.value === 'default' || !project ? events : [...events].sort((a, b) => eventDateSort.value === 'date' ? compareDates(a.deadline, b.deadline) : compareUrgency(effectiveUrgency(a, project), effectiveUrgency(b, project)))
 })
-const projectFilter = reactive({ keyword: '', status: 'all' as CompletionFilter })
+const projectFilter = reactive({ keyword: '', status: 'all' as CompletionFilter, targetDate: 'all' as PendingDeadlineFilter })
+const projectFiltersActive = computed(() => Boolean(projectFilter.keyword.trim() || projectFilter.status !== 'all' || projectFilter.targetDate !== 'all'))
+function clearProjectFilters() {
+  Object.assign(projectFilter, { keyword: '', status: 'all', targetDate: 'all' })
+}
 const pendingFilter = reactive<PendingFilterQuery>(defaultPendingFilter())
 // A workbench shortcut has its own filters so it never overwrites the saved view.
 const shortcut = ref<PendingShortcut | null>(null)
@@ -532,6 +538,7 @@ const filteredProjects = computed(() => {
   return snapshot.value.projects.filter(project => {
     const matchesKeyword = !keyword || [project.name, project.customer, project.owner].some(value => value.toLowerCase().includes(keyword))
     return matchesKeyword && matchesCompletionFilter(projectComplete(project), projectFilter.status)
+      && matchesProjectTargetDate(project, projectFilter.targetDate, today.value)
   })
 })
 function sortedUnique(values: string[]) {
@@ -1561,8 +1568,11 @@ onBeforeUnmount(() => {
             @project="openProject" @event="openEvent" @pending="openPendingGroup" @agenda="openAgenda" />
           <section v-else-if="view === 'projects'" key="projects" class="page-section projects-page">
             <div class="page-heading"><h1>项目</h1><button class="button primary" @click="openProjectModal()"><UiIcon name="plus" />新建项目</button></div>
-            <div class="filter-bar project-filters"><label class="filter-search"><UiIcon name="search" /><input v-model="projectFilter.keyword" type="search" aria-label="搜索项目" placeholder="搜索项目、客户或负责人"></label><div v-slide-indicator class="segmented" role="group" aria-label="项目完成状态"><button v-for="option in statusOptions" :key="option.value" :aria-pressed="projectFilter.status === option.value" :class="{ active: projectFilter.status === option.value }" @click="projectFilter.status = option.value">{{ option.value === 'open' ? '进行中' : option.label }}</button></div><label v-if="snapshot.projects.length > 1 && snapshot.projects.some(p => p.targetDate || (p.urgency && p.urgency !== 'none'))" class="date-sort"><select v-model="dateSort" aria-label="项目排序"><option value="default">默认排序</option><option value="date">按目标日期排序</option><option value="urgency">按紧急程度排序</option></select></label></div>
-            <div v-fade-on-change="projectFilter.status" class="project-list">
+            <div class="filter-bar project-filters"><label class="filter-search"><UiIcon name="search" /><input v-model="projectFilter.keyword" type="search" aria-label="搜索项目" placeholder="搜索项目、客户或负责人"></label><div v-slide-indicator class="segmented" role="group" aria-label="项目完成状态"><button v-for="option in statusOptions" :key="option.value" :aria-pressed="projectFilter.status === option.value" :class="{ active: projectFilter.status === option.value }" @click="projectFilter.status = option.value">{{ option.value === 'open' ? '进行中' : option.label }}</button></div><label v-if="snapshot.projects.length > 1 && snapshot.projects.some(p => p.targetDate || (p.urgency && p.urgency !== 'none'))" class="date-sort"><select v-model="dateSort" aria-label="项目排序"><option value="default">默认排序</option><option value="date">按目标日期排序</option><option value="urgency">按紧急程度排序</option></select></label>
+              <select v-model="projectFilter.targetDate" aria-label="目标日期" title="已逾期指目标日期已过且仍有资料缺口。未来7天为明日至第7天。"><option value="all">目标日期：全部</option><option value="overdue">目标日期：已逾期</option><option value="today">目标日期：今天</option><option value="next7">目标日期：未来7天</option><option value="unset">目标日期：未设置</option></select>
+              <button v-if="projectFiltersActive" class="link" @click="clearProjectFilters">清除筛选</button>
+            </div>
+            <div v-fade-on-change="projectFilter.status + ':' + projectFilter.targetDate" class="project-list">
               <div v-if="filteredProjects.length" class="project-columns" aria-hidden="true">
                 <span>名称</span><span>客户</span><span>负责人</span><span>事项</span><span>进度</span><span>操作</span>
               </div>
@@ -1571,7 +1581,7 @@ onBeforeUnmount(() => {
                 <div class="project-card-footer"><button class="icon-button" aria-label="打开文件夹" title="打开文件夹" :disabled="busy" @click="openProjectFolder(project)"><UiIcon name="project" /></button><ActionMenu :label="`${project.name}操作`" :disabled="busy"><button @click="openProjectModal(project)"><UiIcon name="edit" />编辑项目</button><button v-if="!project.folderExists" @click="relocateProject(project)"><UiIcon name="project" />重新定位</button><button class="danger" @click="deleteProject(project)">{{ retainedOwners.project.has(project.id) ? '移除项目' : '删除项目' }}</button></ActionMenu></div>
                 <span v-if="!project.folderExists" class="project-folder-warning"><UiIcon name="warning" />目录不可用<button class="link" @click="relocateProject(project)">重新定位</button></span>
               </article>
-              <div v-if="!filteredProjects.length" class="empty"><UiIcon name="cube" class="empty-icon" /><h3>{{ snapshot.projects.length ? '没有符合条件的项目' : '还没有项目' }}</h3><button v-if="snapshot.projects.length" class="button secondary" @click="projectFilter.keyword = ''; projectFilter.status = 'all'">清除筛选</button></div>
+              <div v-if="!filteredProjects.length" class="empty"><UiIcon name="cube" class="empty-icon" /><h3>{{ snapshot.projects.length ? '没有符合条件的项目' : '还没有项目' }}</h3></div>
             </div><div class="list-footer">共 {{ filteredProjects.length }} 个项目</div>
           </section>
 

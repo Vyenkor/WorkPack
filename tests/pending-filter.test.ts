@@ -1,10 +1,23 @@
 import { describe, expect, it } from 'vitest'
-import { defaultPendingFilter, gaps, groupPendingRows, matchesCompletionFilter, matchesPendingDeadline, matchesPendingQuery, normalizePendingViewState, parsePendingViewState, progress, projectComplete, type Item, type Project } from '../src/shared/model'
+import { defaultPendingFilter, gaps, groupPendingRows, matchesCompletionFilter, matchesPendingDeadline, matchesPendingQuery, matchesProjectTargetDate, normalizePendingViewState, parsePendingViewState, progress, projectComplete, type Item, type Project } from '../src/shared/model'
 
 const item = (done = false, exists = false): Item => ({ id: 'item', eventId: 'event', name: '发货清单', note: '', templateId: null, attachments: exists ? [{ id: 'attachment', itemId: 'item', name: '清单.docx', path: 'a', exists, createdAt: '' }] : [], tasks: [{ id: 'task', itemId: 'item', name: '准备文件', done, position: 0 }] })
 const project = (): Project => ({ id: 'project', name: '项目甲', customer: '客户甲', contact: '', owner: '负责人', note: '', folder: '/tmp/project', folderExists: true, events: [{ id: 'event', projectId: 'project', templateId: '', templateIds: [], name: '第一批', date: '2026-11-04', owner: '经办甲', items: [item()] }] })
 
 describe('current pending view', () => {
+  it('filters project targets by local day and uses actual gaps for overdue', () => {
+    const today = '2028-12-31'
+    const p = { ...project(), targetDate: '2028-12-30' }
+    expect(matchesProjectTargetDate(p, 'overdue', today)).toBe(true)
+    p.events[0].items = [item(true, true)]
+    expect(matchesProjectTargetDate(p, 'overdue', today)).toBe(false)
+    expect(matchesProjectTargetDate({ ...p, targetDate: today }, 'today', today)).toBe(true)
+    expect(matchesProjectTargetDate({ ...p, targetDate: today }, 'next7', today)).toBe(false)
+    expect(matchesProjectTargetDate({ ...p, targetDate: '2029-01-07' }, 'next7', today)).toBe(true)
+    expect(matchesProjectTargetDate({ ...p, targetDate: '2029-01-08' }, 'next7', today)).toBe(false)
+    expect(matchesProjectTargetDate({ ...p, targetDate: '', plannedStart: today }, 'unset', today)).toBe(true)
+    expect(matchesProjectTargetDate({ ...p, targetDate: '' }, 'all', today)).toBe(true)
+  })
   it('defaults to unfinished files and preserves explicitly saved status choices', () => {
     const p = project(), event = p.events[0]
     const rows = [item(), item(true, true)].map(item => ({ project: p, event, item }))

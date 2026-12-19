@@ -219,6 +219,12 @@ export function matchesPendingDeadline(deadline: string | undefined, unfinished:
   return deadline > today && deadline <= localDateInput(end)
 }
 
+/** Project targets use the same local-day windows as pending deadlines. */
+export function matchesProjectTargetDate(project: Project, filter: PendingDeadlineFilter, today = localDateInput()) {
+  if (filter === 'overdue') return projectOverdue(project, today)
+  return matchesPendingDeadline(project.targetDate, false, filter, today)
+}
+
 export function matchesPendingQuery(row: { project: Project; event: BusinessEvent; item: Item }, query: PendingFilterQuery, today = localDateInput()) {
   if (query.projectId && row.project.id !== query.projectId) return false
   if (query.eventId && row.event.id !== query.eventId) return false

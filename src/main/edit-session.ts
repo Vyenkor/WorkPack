@@ -490,7 +490,8 @@ export class EditSessionManager {
   }
 
   async probe(sessionId: string): Promise<EditSession> {
-    const previous = this.service.getEditSession(sessionId)
+    const service = this.service
+    const previous = service.getEditSession(sessionId)
     const previousLocked = this.lockedState.get(sessionId) ?? false
     const previousExtras = this.extraFilesState.get(sessionId) ?? previous.extraFiles
     const resolved = this.resolveDraftFile(previous)
@@ -511,6 +512,8 @@ export class EditSessionManager {
       if (digest.sha256) nextSha = digest.sha256
       busy = digest.busy
     }
+    // After a workspace switch the recovered draft may have the same id and different contents.
+    if (service !== this.service) throw new Error('工作空间已切换。')
     const locked = hasLock || writeLocked || busy
     this.lockedState.set(sessionId, locked)
     this.extraFilesState.set(sessionId, extraFiles)
@@ -533,9 +536,11 @@ export class EditSessionManager {
   }
 
   async probeAll(): Promise<EditSession[]> {
-    const sessions = this.service.listEditSessions()
+    const service = this.service
+    const sessions = service.listEditSessions()
     const results: EditSession[] = []
     for (const session of sessions) {
+      if (this.service !== service) break
       try {
         this.ensureWatcher(session)
         results.push(await this.probe(session.id))

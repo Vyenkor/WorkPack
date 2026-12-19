@@ -72,7 +72,7 @@ function syncLabel(directory: string): string | null {
 }
 function isNetworkPath(directory: string) { return directory.startsWith('\\\\') || directory.startsWith('//') }
 /** Drive roots and system folders are rejected. Sync folders reject the live database and warn for ordinary files. */
-function rejectUnsuitable(kind: StorageKind, directory: string): string | undefined {
+export function rejectUnsuitable(kind: StorageKind, directory: string): string | undefined {
   if (isDriveRoot(directory)) throw new Error('不能选择磁盘根目录，请指定一个专用文件夹')
   if (isSystemPath(directory)) throw new Error('不能选择系统目录，请指定一个普通的数据文件夹')
   if (sameRealPath(directory, os.homedir())) throw new Error('不能直接使用用户主目录，请在其中新建一个专用文件夹')
@@ -106,6 +106,7 @@ export class StorageManager {
   locations: StorageLocations
   service: WorkPackService
   private changing = false
+  private previous?: StorageLocations
   constructor(systemDirectory: string, defaultProjectDirectory: string, recovery?: WorkspaceRecovery) {
     fs.mkdirSync(systemDirectory, { recursive: true })
     this.configPath = path.join(systemDirectory, 'storage.json')
@@ -113,7 +114,9 @@ export class StorageManager {
     const initializedPath = path.join(systemDirectory, 'workspace.initialized')
     this.defaults = { project: defaultProjectDirectory, template: path.join(systemDirectory, 'templates'), workspace: systemDirectory }
     const configured = fs.existsSync(this.configPath), initialized = fs.existsSync(initializedPath)
-    const stored = configured ? locationsSchema.parse(JSON.parse(fs.readFileSync(this.configPath, 'utf8'))) : { ...this.defaults }
+    const config = configured ? JSON.parse(fs.readFileSync(this.configPath, 'utf8')) : this.defaults
+    const stored = locationsSchema.parse(config)
+    if (!recovery && config.previous) this.previous = locationsSchema.parse(config.previous)
     if (recovery && 'locate' in recovery) stored.workspace = recovery.locate
     const mustExist = (configured || initialized) && !(recovery && 'create' in recovery)
     this.locations = this.canonicalize(stored, mustExist)
@@ -148,11 +151,34 @@ export class StorageManager {
   private open(locations: StorageLocations, databaseMustExist = false) {
     return new WorkPackService(locations.workspace, undefined, { templateRoot: locations.template, projectRoot: locations.project, databaseMustExist })
   }
-  private write(locations: StorageLocations) {
+  private write(locations: StorageLocations, previous = this.previous) {
     const temp = `${this.configPath}.${randomUUID()}.tmp`
-    fs.writeFileSync(temp, JSON.stringify(locations, null, 2), { flag: 'wx' })
+    fs.writeFileSync(temp, JSON.stringify({ ...locations, previous }, null, 2), { flag: 'wx' })
     try { fs.renameSync(temp, this.configPath) }
     catch (error) { fs.rmSync(temp, { force: true }); throw error }
+  }
+  previousWorkspace() { return this.previous?.workspace ?? null }
+
+  /** The only candidates come from restoreWorkspaceBackup or the previous pointer stored locally. */
+  activateWorkspace(restored?: StorageLocations) {
+    if (this.changing) throw new Error('存储位置正在更改，请稍后再试。')
+    const target = restored ?? this.previous
+    if (!target) throw new Error('没有可切换的工作空间。')
+    const next = this.canonicalize(target, true)
+    if (this.sameFile(this.databasePath(next.workspace), this.service.db.name)) throw new Error('该工作空间已经打开。')
+    const previousService = this.service
+    const opened = this.open(next, true)
+    try {
+      opened.snapshot()
+      previousService.close()
+      this.write(next, this.locations)
+    } catch (error) {
+      try { opened.close() } finally { this.restoreClosedService(previousService) }
+      throw error
+    }
+    this.previous = this.locations
+    this.locations = next
+    this.service = opened
   }
   private result(warning?: string): StorageChangeResult {
     const locations = { ...this.locations }, unavailable = this.unavailable()

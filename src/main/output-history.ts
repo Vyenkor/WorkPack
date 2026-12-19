@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createWorkspaceBackup } from './workspace-backup'
+import { readBackupIndex, restoreWorkspaceBackup } from './workspace-restore'
 import type { WorkspaceBackupProgress, OutputBatchInput, OutputBatchResult, SetOutputFinalInput } from '../shared/model'
 import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
 import { fileFingerprint, inside, numberedFileName, safeFileName, suffixedFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
@@ -35,6 +36,12 @@ export class OutputHistory {
   async backupWorkspace(parent: string, report: (value: WorkspaceBackupProgress) => void) {
     if (this.queues.size) throw new Error('正在处理项目文件，请稍后再备份。')
     return createWorkspaceBackup(this.service, this.git, parent, report)
+  }
+
+  async restoreWorkspace(folder: string, parent: string, report: (progress: WorkspaceBackupProgress) => void,
+    index: Awaited<ReturnType<typeof readBackupIndex>>) {
+    if (this.queues.size) throw new Error('正在处理项目文件，请稍后再恢复。')
+    return restoreWorkspaceBackup(this.service, this.git, folder, parent, report, index)
   }
 
   private async serial<T>(projectId: string, task: () => Promise<T>): Promise<T> {

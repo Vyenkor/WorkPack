@@ -181,7 +181,7 @@ function unlinkProjectFile(filePath: string) {
   }
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
-const currentSchemaVersion = 8
+export const currentSchemaVersion = 8
 const stageSelection = z.array(z.enum(outputStages)).max(outputStages.length).refine(
   values => new Set(values).size === values.length, '请勿重复选择同一阶段。'
 )

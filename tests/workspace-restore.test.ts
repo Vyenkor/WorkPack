@@ -1,0 +1,224 @@
+import Database from 'better-sqlite3'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EditSessionManager } from '../src/main/edit-session'
+import { EditorDetector } from '../src/main/editor-detector'
+import { developmentGit } from '../src/main/output-history'
+import { sha256File } from '../src/main/git-output-store'
+import { WorkPackService } from '../src/main/service'
+import { StorageManager } from '../src/main/storage'
+import { backupDatabaseName, backupIndexName, createWorkspaceBackup } from '../src/main/workspace-backup'
+import { readBackupIndex, restoreWorkspaceBackup } from '../src/main/workspace-restore'
+
+let root: string, data: string, projectRoot: string, destination: string
+let live: WorkPackService
+const git = developmentGit()
+function manager(service: WorkPackService) {
+  return new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+}
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-restore-'))
+  data = path.join(root, 'data')
+  projectRoot = path.join(root, '源项目')
+  destination = path.join(root, '恢复位置')
+  fs.mkdirSync(projectRoot)
+  fs.mkdirSync(destination)
+  live = new WorkPackService(data, undefined, { projectRoot })
+})
+afterEach(async () => {
+  if (live.db.open) live.close()
+  await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3 })
+})
+
+function fixture() {
+  const source = path.join(root, '交付.docx')
+  fs.writeFileSync(source, 'template')
+  live.saveLibraryFile({ name: '交付合同', purpose: '合同' })
+  const templateId = live.snapshot().templates[0].id
+  live.importLibraryFile(templateId, [source])
+  const projectId = live.saveProject({ name: '本地项目', owner: '经办人', customer: '培训中心', contact: '', note: '' })
+  live.createLibraryEvent({ projectId, name: '验收事项', templateIds: [templateId], date: '2026-12-19', deadline: '2026-12-21' })
+  const project = live.snapshot().projects[0]
+  const item = project.events[0].items[0]
+  return { projectId, project, itemId: item.id, source, templateId }
+}
+
+describe('isolated workspace recovery', { timeout: 60_000 }, () => {
+  it('rejects a reserved path during backup before publishing an unusable directory', async () => {
+    const { itemId } = fixture()
+    const reserved = path.join(root, '.git')
+    fs.writeFileSync(reserved, 'ordinary data')
+    live.importAttachments(itemId, [reserved])
+    await expect(createWorkspaceBackup(live, git, destination)).rejects.toThrow('不安全的文件路径')
+    expect(fs.readdirSync(destination)).toHaveLength(0)
+    expect(fs.readFileSync(reserved, 'utf8')).toBe('ordinary data')
+  })
+
+  it('rejects unsafe or changed backups and never replaces an existing workspace or file', async () => {
+    const { project, templateId } = fixture()
+    const backup = await createWorkspaceBackup(live, git, root)
+    const manifest = path.join(backup.folder, backupIndexName)
+    const index = await readBackupIndex(backup.folder)
+    const save = (files: typeof index.files) => fs.writeFileSync(manifest, JSON.stringify({ ...index, files }))
+    const restore = () => restoreWorkspaceBackup(live, git, backup.folder, destination)
+    const unchanged = path.join(destination, '用户文件')
+    fs.writeFileSync(unchanged, 'original')
+    for (const folder of [data, project.folder, live.templateRoot, backup.folder]) {
+      await expect(restoreWorkspaceBackup(live, git, backup.folder, folder)).rejects.toThrow('之外')
+    }
+    for (const file of ['../逃逸', 'templates/C:drive', 'templates/NUL', 'templates/../../外部', 'templates/key\\other', '/absolute']) {
+      save([...index.files, { ...index.files[0], path: file }])
+      await expect(restore()).rejects.toThrow()
+    }
+    save([...index.files, { ...index.files[0], path: index.files[0].path.toUpperCase() }])
+    await expect(restore()).rejects.toThrow('重名')
+    save(index.files.filter(file => !file.path.startsWith('templates/')))
+    await expect(restore()).rejects.toThrow('登记文件')
+    save(index.files.map(file => file.path.includes('templates/') ? { ...file, sha256: '0'.repeat(64) } : file))
+    await expect(restore()).rejects.toThrow('校验失败')
+    save(index.files)
+    await expect(restoreWorkspaceBackup(live, git, backup.folder, destination, p => {
+      if (p.phase === 'check') throw new Error('用户取消')
+    })).rejects.toThrow('用户取消')
+    const folder = path.join(backup.folder, 'templates', templateId)
+    const moved = path.join(root, '重定向模板')
+    fs.renameSync(folder, moved)
+    fs.symlinkSync(moved, folder, 'junction')
+    await expect(restore()).rejects.toThrow('符号链接')
+    expect(fs.readFileSync(path.join(moved, '交付.docx'), 'utf8')).toBe('template')
+    expect(fs.readFileSync(unchanged, 'utf8')).toBe('original')
+    expect(fs.readdirSync(destination)).toEqual(['用户文件'])
+    expect(live.snapshot().projects[0].folder).toBe(project.folder)
+  })
+
+  it('discards imported triggers and checks database paths and pending operations even if file hashes match', async () => {
+    fixture()
+    const backup = await createWorkspaceBackup(live, git, root)
+    const index = await readBackupIndex(backup.folder)
+    const source = path.join(backup.folder, backupDatabaseName)
+    const change = async (sql: string) => {
+      const db = new Database(source)
+      try { db.exec(sql) } finally { db.close() }
+      const record = index.files.find(row => row.path === backupDatabaseName)!
+      record.bytes = fs.statSync(source).size
+      record.sha256 = await sha256File(source)
+      fs.writeFileSync(path.join(backup.folder, backupIndexName), JSON.stringify(index))
+    }
+    const restore = () => restoreWorkspaceBackup(live, git, backup.folder, destination)
+    await change("INSERT INTO pending_operations VALUES ('05aa7e85-3371-4dae-8dbe-fb4cd041bf1c', 'rename-project', '{}')")
+    await expect(restore()).rejects.toThrow('未完成')
+    const clean = live.snapshot().templates[0].assets[0].path
+    await change("DELETE FROM pending_operations; UPDATE assets SET path='../bad'")
+    await expect(restore()).rejects.toThrow('路径')
+    expect(fs.readdirSync(destination)).toHaveLength(0)
+    await change(`UPDATE assets SET path='${clean}';
+      CREATE TRIGGER unrecognized AFTER UPDATE ON projects BEGIN DELETE FROM document_tasks; END;`)
+    const paths = await restore()
+    const next = new WorkPackService(paths.workspace, undefined, { projectRoot: paths.project, templateRoot: paths.template })
+    try {
+      expect(next.db.prepare("SELECT name FROM sqlite_schema WHERE name='unrecognized'").get()).toBeUndefined()
+      expect(next.snapshot().projects[0].events[0].items[0].tasks).toHaveLength(1)
+    } finally { next.close() }
+  })
+
+  it('switches to a restored copy, retains the previous pointer over restart and recovers a failed config write', async () => {
+    const { projectId, project } = fixture()
+    const backup = await createWorkspaceBackup(live, git, root)
+    const recovered = await restoreWorkspaceBackup(live, git, backup.folder, destination)
+    live.close()
+    const storage = new StorageManager(data, projectRoot)
+    try {
+      expect(storage.previousWorkspace()).toBeNull()
+      const rename = fs.renameSync
+      const fail = vi.spyOn(fs, 'renameSync').mockImplementation((a, b) => {
+        if (b === storage.configPath) throw new Error('配置写入失败')
+        rename(a, b)
+      })
+      try { expect(() => storage.activateWorkspace(recovered)).toThrow('配置写入失败') }
+      finally { fail.mockRestore() }
+      expect(storage.service.projectPath(projectId)).toBe(project.folder)
+      expect(storage.previousWorkspace()).toBeNull()
+      expect(storage.service.db.open).toBe(true)
+      storage.activateWorkspace(recovered)
+      expect(storage.previousWorkspace()).toBe(fs.realpathSync(data))
+      expect(storage.service.projectPath(projectId)).not.toBe(project.folder)
+      storage.service.createLibraryEvent({ projectId, name: '恢复后创建' })
+    } finally { storage.close() }
+    const reopened = new StorageManager(data, projectRoot)
+    try {
+      expect(reopened.service.snapshot().projects[0].events).toHaveLength(2)
+      expect(reopened.previousWorkspace()).toBe(fs.realpathSync(data))
+      reopened.activateWorkspace()
+      expect(reopened.service.projectPath(projectId)).toBe(project.folder)
+      expect(reopened.service.snapshot().projects[0].events).toHaveLength(1)
+      expect(reopened.previousWorkspace()).toBe(fs.realpathSync(recovered.workspace))
+      reopened.activateWorkspace()
+      expect(reopened.service.snapshot().projects[0].events).toHaveLength(2)
+    } finally { reopened.close() }
+  })
+
+  it('restores an offline workspace with removed records, drafts, template files, finals and continued Git saves', async () => {
+    const { projectId, source, templateId, itemId, project } = fixture()
+    const original = manager(live)
+    const draftEvent = live.createLibraryEvent({ projectId, name: '新事项', templateIds: [templateId] })
+    try {
+      const draft = await original.startTemplateEdit({ eventId: draftEvent, templateId })
+      fs.writeFileSync(draft.draftFullPath, 'draft contents')
+      await original.probe(draft.id)
+      fs.writeFileSync(path.join(path.dirname(draft.draftFullPath), '副本.docx'), 'user copy')
+      fs.writeFileSync(source, 'first')
+      await original.history.importFile(itemId, null, source)
+      const output = live.listOutputs()[0], version = output.versions[0]
+      await original.history.setFinal({ outputId: output.id, versionId: version.id, expectedFinalId: null })
+      live.setOutputStages({ versionId: version.id, expectedRevision: 0, stages: ['signed'] })
+      fs.writeFileSync(source, 'second')
+      await original.history.importFile(itemId, output.id, source)
+      await original.history.removeRecord({ kind: 'item', targetId: itemId })
+      live.saveEditorPreference({ preferredEditorId: 'custom', customEditorPath: path.join(root, 'original-editor.exe') })
+      const backup = await createWorkspaceBackup(live, git, root)
+      const dbHash = await sha256File(path.join(backup.folder, backupDatabaseName))
+      original.close()
+      fs.renameSync(projectRoot, path.join(root, '离线项目'))
+      fs.renameSync(live.templateRoot, path.join(root, '离线模板'))
+      const locations = await restoreWorkspaceBackup(live, git, backup.folder, destination)
+      expect(fs.readdirSync(destination)).toEqual([path.basename(locations.workspace)])
+      expect(fs.existsSync(path.join(locations.workspace, '.restore-data'))).toBe(false)
+      expect(await sha256File(path.join(backup.folder, backupDatabaseName))).toBe(dbHash)
+      expect(live.snapshot().projects[0].folderExists).toBe(false)
+      const next = new WorkPackService(locations.workspace, undefined, {
+        projectRoot: locations.project, templateRoot: locations.template, databaseMustExist: true
+      })
+      const recovered = manager(next)
+      try {
+        const snapshot = next.snapshot()
+        expect(snapshot.projects[0]).toMatchObject({ id: projectId, folderExists: true, createdAt: project.createdAt })
+        expect(snapshot.projects[0].folder).toBe(path.join(locations.project, project.name))
+        expect(snapshot.templates[0].assets[0].exists).toBe(true)
+        expect(next.editorPreference()).toEqual({ preferredEditorId: 'system', customEditorPath: '' })
+        expect(snapshot.editSessions[0]).toMatchObject({ id: draft.id, fileExists: true, modified: true })
+        expect(fs.readFileSync(snapshot.editSessions[0].draftFullPath, 'utf8')).toBe('draft contents')
+        expect(snapshot.editSessions[0].extraFiles).toContain('副本.docx')
+        expect(snapshot.removed![0].targetId).toBe(itemId)
+        next.restoreRecord(snapshot.removed![0].id)
+        const record = next.listOutputs()[0]
+        expect(record.finalVersionId).toBe(version.id)
+        expect(record.versions.find(row => row.id === version.id)?.stages).toEqual(['signed'])
+        const exported = path.join(root, '最终版.docx')
+        await recovered.history.exportFinal(output.id, version.id, async () => exported)
+        expect(fs.readFileSync(exported, 'utf8')).toBe('first')
+        expect(fs.readFileSync(path.join(snapshot.projects[0].folder, record.path), 'utf8')).toBe('second')
+        fs.writeFileSync(source, 'third')
+        await recovered.history.importFile(itemId, output.id, source)
+        expect(next.listOutputs()[0].currentVersion).toBe(3)
+        await expect(recovered.commit({ sessionId: draft.id })).rejects.toThrow('请选择要保存的稿件')
+        await recovered.commit({ sessionId: draft.id, selectedFile: draft.fileName })
+        expect(fs.readFileSync(path.join(path.dirname(snapshot.editSessions[0].draftFullPath), '副本.docx'), 'utf8')).toBe('user copy')
+        expect(next.snapshot().editSessions).toHaveLength(0)
+        expect(live.listEditSessions()).toHaveLength(1)
+      } finally { recovered.close(); next.close() }
+    } finally { original.close() }
+  })
+})

@@ -85,6 +85,8 @@ type PageLocation = {
 }
 type ModalName = 'outputStages' | 'batchExport' | 'retainedCopies' | 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | 'license' | 'settings' | null
 
+const props = defineProps<{ workspaceNotice?: string }>()
+const emit = defineEmits<{ workspaceChanged: [message: string] }>()
 const emptySnapshot = (): Snapshot => ({ projects: [], templates: [], categories: [], pendingView: { filter: defaultPendingFilter(), groupBy: 'project' }, editSessions: [], outputs: [] })
 const snapshot = ref<Snapshot>(emptySnapshot())
 const view = ref<MainView>('home')
@@ -1378,6 +1380,7 @@ watch([outputCheckEventId, showingOutputs, snapshot], ([eventId, inLibrary, curr
 })
 onMounted(() => {
   refresh()
+  if (props.workspaceNotice) showToast(props.workspaceNotice)
   void loadEditors()
   unsubscribeEditSession = window.workpack.onEditSessionChanged(upsertEditSession)
   window.workpack.storageLocations().then(value => { storageLocations.value = value }).catch(() => {})
@@ -1780,7 +1783,7 @@ onBeforeUnmount(() => {
                 </div>
               </div>
             </section>
-            <WorkspaceBackup :busy="busy" :copied="copiedPath" :run="withBusyFocus" @copy="copyPath" />
+            <WorkspaceBackup :busy="busy" :copied="copiedPath" :run="withBusyFocus" @copy="copyPath" @switched="emit('workspaceChanged', $event)" />
             <div class="migration-notice"><UiIcon name="info" /><div><strong>工作空间数据迁移</strong><p>迁移会保留原数据。迁回前，请先备份并移走原目录中的 workpack-v3.sqlite 及同名的 -wal、-shm 文件。</p></div></div>
           </div>
           <div v-else-if="settingsTab === 'interface'" id="settings-panel-interface" role="tabpanel" aria-labelledby="settings-tab-interface" class="settings-panel">

@@ -262,7 +262,10 @@ function pendingSearchTerms(keyword: string) {
   return keyword.trim().toLowerCase().split(/\s+/u).filter(Boolean)
 }
 function pendingContext(row: PendingSearchRow) {
-  return [row.project.name, row.project.customer, row.project.owner, row.event.name, row.event.owner, row.item.name]
+  return [row.project.name, row.project.customer, row.project.owner, row.event.name, row.event.owner, row.item.name, row.event.linear?.identifier ?? '']
+}
+export function linearIdentifierMatched(identifier: string | undefined, keyword: string) {
+  return Boolean(identifier && pendingSearchTerms(keyword).some(term => /^[a-z][a-z0-9_]*-\d+$/i.test(term) && identifier.toLowerCase().includes(term)))
 }
 function pendingTaskNames(item: Item, task: DocumentTask) {
   const gap = !task.done || (task.position === 0 && !item.attachments.some(file => file.exists))

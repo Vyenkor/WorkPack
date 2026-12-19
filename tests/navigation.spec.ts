@@ -1,11 +1,11 @@
 import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
-import { execFile } from 'node:child_process'
+import { startWindowProbe } from './window-probe'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { promisify } from 'node:util'
 
-const runPowerShell = promisify(execFile)
+let probe: ReturnType<typeof startWindowProbe> | undefined
+function nativeProbe() { return probe ??= startWindowProbe() }
 
 let app: ElectronApplication
 let page: Page
@@ -23,6 +23,8 @@ test.beforeEach(async () => {
 })
 
 test.afterEach(async () => {
+  probe?.close()
+  probe = undefined
   await app?.close()
   const resolved = path.resolve(root)
   if (resolved.startsWith(path.resolve(os.tmpdir()) + path.sep) && path.basename(resolved).startsWith('workpack-navigation-')) {
@@ -224,7 +226,7 @@ test('integrated title bar keeps drag regions, clear control spacing, and zero o
           x: Math.round(x * metrics.devicePixelRatio),
           y: Math.round(centerY * metrics.devicePixelRatio)
         })
-        expect(await inspectWin32HitTests(hwnd, {
+        expect(await nativeProbe().hitTest(hwnd, {
           toggle: point(toggleX), back: point(backX), forward: point(forwardX),
           drag: point(metrics.searchBox.x - 32),
           search: point(metrics.searchBox.x + metrics.searchBox.width / 2),
@@ -288,63 +290,6 @@ async function nativeWindowHandle() {
   })
 }
 
-async function inspectWin32HitTests(hwnd: number, points: Record<string, { x: number; y: number }>) {
-  const ps = `
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public static class WindowHitTest {
-  [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
-  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
-  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
-  [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint ms, out IntPtr result);
-}
-"@
-[WindowHitTest]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
-$hwnd = [IntPtr]${hwnd}
-$points = '${JSON.stringify(points)}' | ConvertFrom-Json
-$origin = New-Object WindowHitTest+Point
-if (-not [WindowHitTest]::ClientToScreen($hwnd, [ref]$origin)) { throw 'ClientToScreen failed' }
-$results = [ordered]@{}
-foreach ($point in $points.PSObject.Properties) {
-  $x = $origin.X + $point.Value.x
-  $y = $origin.Y + $point.Value.y
-  $position = ($x -band 65535) -bor (($y -band 65535) -shl 16)
-  $hit = [IntPtr]::Zero
-  if ([WindowHitTest]::SendMessageTimeout($hwnd, 0x84, [IntPtr]::Zero, [IntPtr]$position, 2, 2000, [ref]$hit) -eq [IntPtr]::Zero) {
-    throw ('WM_NCHITTEST failed for ' + $point.Name)
-  }
-  $results[$point.Name] = $hit.ToInt32()
-}
-$results | ConvertTo-Json -Compress
-`
-  const { stdout } = await runPowerShell('powershell', ['-NoProfile', '-Command', ps], { encoding: 'utf8', timeout: 15_000 })
-  return JSON.parse(stdout) as Record<string, number>
-}
-
-async function inspectWin32WindowRgnType(hwnd: number) {
-  const ps = `
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public static class WinRgnCheck {
-  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
-  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
-  [DllImport("user32.dll")] public static extern int GetWindowRgnBox(IntPtr hWnd, out RECT r);
-}
-"@
-[WinRgnCheck]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
-$rgnBox = New-Object WinRgnCheck+RECT
-[WinRgnCheck]::GetWindowRgnBox([IntPtr]${hwnd}, [ref]$rgnBox)
-`
-  return await new Promise<number>((resolve, reject) => {
-    execFile('powershell', ['-NoProfile', '-Command', ps], { encoding: 'utf8' }, (err, stdout, stderr) => {
-      if (err) reject(new Error(stderr || err.message))
-      else resolve(Number.parseInt(stdout.trim(), 10))
-    })
-  })
-}
-
 test('main window keeps native shadow without custom SetWindowRgn or companion windows across states', async () => {
   const windowState = () => app.evaluate(({ BaseWindow, BrowserWindow }) => {
     const win = BrowserWindow.getAllWindows()[0]
@@ -366,7 +311,7 @@ test('main window keeps native shadow without custom SetWindowRgn or companion w
   if (process.platform === 'win32') {
     const hwnd = await nativeWindowHandle()
 
-    expect(await inspectWin32WindowRgnType(hwnd)).toBe(0)
+    expect(await nativeProbe().region(hwnd)).toBe(0)
 
     for (const [cw, ch] of [[1051, 701], [1180, 780]]) {
       await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size[0], size[1]), [cw, ch])
@@ -374,16 +319,16 @@ test('main window keeps native shadow without custom SetWindowRgn or companion w
         const [actualW, actualH] = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getContentSize())
         return Math.abs(actualW - cw) <= 2 && Math.abs(actualH - ch) <= 2
       }).toBe(true)
-      expect(await inspectWin32WindowRgnType(hwnd)).toBe(0)
+      expect(await nativeProbe().region(hwnd)).toBe(0)
     }
 
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].maximize())
     await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())).toBe(true)
-    expect(await inspectWin32WindowRgnType(hwnd)).toBe(0)
+    expect(await nativeProbe().region(hwnd)).toBe(0)
 
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].unmaximize())
     await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())).toBe(false)
-    expect(await inspectWin32WindowRgnType(hwnd)).toBe(0)
+    expect(await nativeProbe().region(hwnd)).toBe(0)
     await expect.poll(windowState).toEqual({
       browserCount: 1,
       baseCount: 1,

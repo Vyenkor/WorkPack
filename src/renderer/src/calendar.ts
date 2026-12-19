@@ -1,0 +1,94 @@
+import { eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type Project } from '../../shared/model'
+
+export interface CalendarView {
+  day: string
+  projectId: string
+  onlyPending: boolean
+  undated: boolean
+}
+
+export function initialCalendarView(): CalendarView {
+  return { day: '', projectId: '', onlyPending: false, undated: false }
+}
+
+export const weekdays = ['一', '二', '三', '四', '五', '六', '日']
+type Kind = 'deadline' | 'business' | 'target' | 'start' | 'undated'
+export const calendarKinds: Record<Kind, string> = {
+  deadline: '资料截止', business: '业务日期', target: '目标完成', start: '计划开始', undated: '未排期'
+}
+export interface CalendarEntry {
+  id: string
+  project: Project
+  event?: BusinessEvent
+  name: string
+  kinds: Kind[]
+  overdue: boolean
+  complete: boolean
+  files: { id: string; name: string; gaps: string[] }[]
+}
+
+// Use local noon for date arithmetic, including the days when daylight saving time changes.
+function calendarDate(year: number, month: number, day: number) {
+  const date = new Date(2000, 0, 1, 12)
+  date.setFullYear(year, month - 1, day)
+  return date
+}
+function dateKey(date: Date): string {
+  const year = date.getFullYear()
+  if (year < 1 || year > 9999) return ''
+  return [String(year).padStart(4, '0'), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-')
+}
+export function offsetDay(key: string, delta: number) {
+  const [year, month, day] = key.split('-').map(Number)
+  return dateKey(calendarDate(year, month, day + delta))
+}
+export function offsetMonth(key: string, delta: number) {
+  const [year, month, day] = key.split('-').map(Number)
+  const last = calendarDate(year, month + delta + 1, 0).getDate()
+  return dateKey(calendarDate(year, month + delta, Math.min(last, day)))
+}
+export function calendarLabel(key: string) {
+  const [year, month, day] = key.split('-').map(Number)
+  return `${year}年${month}月${day}日`
+}
+export function calendarWeeks(key: string) {
+  const [year, month] = key.split('-').map(Number)
+  const leading = (calendarDate(year, month, 1).getDay() + 6) % 7
+  return Array.from({ length: 6 }, (_, week) => Array.from({ length: 7 }, (_, weekday) =>
+    dateKey(calendarDate(year, month, 1 - leading + week * 7 + weekday))))
+}
+
+export function indexCalendar(projects: readonly Project[], today: string, projectId: string, onlyPending: boolean) {
+  const days = new Map<string, CalendarEntry[]>()
+  function add(day: string, entry: CalendarEntry) {
+    if (onlyPending && entry.complete) return
+    const entries = days.get(day)
+    if (entries) entries.push(entry)
+    else days.set(day, [entry])
+  }
+  for (const project of projects) {
+    if (projectId && project.id !== projectId) continue
+    if (project.plannedStart || project.targetDate) {
+      const data = { id: project.id, name: project.name, project, complete: projectComplete(project), files: [] }
+      if (project.targetDate) add(project.targetDate, { ...data, overdue: projectOverdue(project, today),
+        kinds: project.plannedStart === project.targetDate ? ['target', 'start'] : ['target'] })
+      if (project.plannedStart && project.plannedStart !== project.targetDate) {
+        add(project.plannedStart, { ...data, overdue: false, kinds: ['start'] })
+      }
+    }
+    for (const event of project.events) {
+      const files = event.items.map(item => ({ id: item.id, name: item.name, gaps: gaps(item) })).filter(file => file.gaps.length)
+      const data = { id: event.id, name: event.name, event, project, files, complete: event.items.length > 0 && files.length === 0 }
+      if (event.deadline) add(event.deadline, { ...data, overdue: eventOverdue(event, today),
+        kinds: event.date === event.deadline ? ['deadline', 'business'] : ['deadline'] })
+      if (event.date && event.date !== event.deadline) add(event.date, { ...data, overdue: false, kinds: ['business'] })
+      if (!event.date && !event.deadline) add('', { ...data, overdue: false, kinds: ['undated'] })
+    }
+  }
+  const order: Record<Kind, number> = { deadline: 0, business: 1, target: 2, start: 3, undated: 4 }
+  for (const entries of days.values()) {
+    entries.sort((a, b) => Number(b.overdue) - Number(a.overdue) || Number(a.complete) - Number(b.complete) ||
+      order[a.kinds[0]] - order[b.kinds[0]])
+  }
+  return { days, dates: [...days.keys()].filter(Boolean).sort() }
+}

@@ -1,0 +1,55 @@
+import { describe, expect, it } from 'vitest'
+import type { BusinessEvent, Project } from '../src/shared/model'
+import { calendarWeeks, indexCalendar, offsetDay, offsetMonth } from '../src/renderer/src/calendar'
+
+const matter = (id: string, date: string, deadline = '', complete = false): BusinessEvent => ({
+  id, projectId: 'p1', templateId: '', templateIds: [], name: '交付核对', date, deadline, owner: '',
+  items: [{
+    id: 'file-' + id, eventId: id, name: '签收单', note: '', templateId: null,
+    tasks: [{ id: 'check', itemId: 'file-' + id, name: '签字', position: 1, done: complete }],
+    attachments: []
+  }]
+})
+const project = (events: BusinessEvent[]): Project => ({
+  id: 'p1', name: '设备交付', customer: '客户', contact: '', owner: '经办人', note: '', folder: '', folderExists: true, events
+})
+
+describe('日历', () => {
+  it('从周一排到周日，跨年、闰日和月底都按本地日历计算', () => {
+    const january = calendarWeeks('2025-01')
+    expect(january.flat()).toHaveLength(42)
+    expect(january[0]).toEqual(['2024-12-30', '2024-12-31', '2025-01-01', '2025-01-02', '2025-01-03', '2025-01-04', '2025-01-05'])
+    expect(offsetDay('2024-12-31', 1)).toBe('2025-01-01')
+    expect(offsetDay('2028-03-01', -1)).toBe('2028-02-29')
+    expect(offsetMonth('2028-01-31', 1)).toBe('2028-02-29')
+    expect(offsetMonth('2028-02-29', -12)).toBe('2027-02-28')
+    expect(offsetMonth('0001-01-05', -1)).toBe('')
+    expect(offsetDay('9999-12-31', 1)).toBe('')
+    expect(calendarWeeks('0099-02').flat()).toContain('0099-02-28')
+  })
+  it('合并同一事项的重叠日期，保留同名事项，逾期仅标记仍有资料缺口的截止日', () => {
+    const events = [matter('one', '2026-12-01', '2026-12-04'), matter('two', '2026-12-04', '2026-12-04'),
+      matter('done', '', '2026-12-04', true), matter('free', '')]
+    const all = indexCalendar([project(events)], '2026-12-05', '', false)
+    expect(all.dates).toEqual(['2026-12-01', '2026-12-04'])
+    expect(all.days.get('2026-12-01')?.[0]).toMatchObject({ overdue: false, kinds: ['business'] })
+    const date = all.days.get('2026-12-04')!
+    expect(date.map(entry => entry.id)).toEqual(['one', 'two', 'done'])
+    expect(date[1]).toMatchObject({ kinds: ['deadline', 'business'], overdue: true, files: [{ name: '签收单', gaps: ['待签字'] }] })
+    expect(date[2]).toMatchObject({ complete: true, overdue: false, files: [] })
+    expect(all.days.get('')?.map(row => row.id)).toEqual(['free'])
+    const today = indexCalendar([project(events)], '2026-12-04', '', true)
+    expect(today.days.get('2026-12-04')?.map(row => row.overdue)).toEqual([false, false])
+    expect(indexCalendar([project(events)], '2026-12-05', 'other', true).days.size).toBe(0)
+  })
+  it('区分项目节点和事项，目标日期与开始日期同日只列一次，附件失效会重新显示缺口', () => {
+    const event = matter('event', '2026-01-01', '', true)
+    event.items[0].attachments.push({ id: 'file', itemId: 'file-event', path: '', name: '已签收.pdf', exists: false, createdAt: '' })
+    const p = { ...project([event]), plannedStart: '2026-01-01', targetDate: '2026-01-01' }
+    const index = indexCalendar([p], '2026-01-02', '', true)
+    expect(index.days.get('2026-01-01')).toMatchObject([
+      { id: p.id, kinds: ['target', 'start'], overdue: true },
+      { id: event.id, files: [{ gaps: ['附件失效'] }] }
+    ])
+  })
+})

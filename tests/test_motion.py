@@ -121,14 +121,14 @@ class NavIconMotionTest(unittest.TestCase):
 
     def test_every_main_nav_entry_uses_a_two_state_icon(self):
         nav = APP.split('<nav class="nav" aria-label="主导航">', 1)[1].split("</nav>", 1)[0]
-        for name in ("home", "projects", "pending", "library"):
+        for name in ("home", "projects", "pending", "calendar", "library"):
             with self.subTest(icon=name):
                 self.assertIn(f'<NavIcon class="nav-icon" name="{name}" />', nav)
         self.assertNotIn("<UiIcon", nav)
-        self.assertEqual(self.NAV_ICON.count('class="nav-fill"'), 4)
+        self.assertEqual(self.NAV_ICON.count('class="nav-fill"'), 5)
 
     def test_open_state_is_keyed_on_current_page(self):
-        for part in ("nav-fill", "nav-inbox-letter", "nav-cube-flap-left", "nav-cube-flap-right", "nav-clock-minute", "nav-library-line", "nav-library-pen"):
+        for part in ("nav-fill", "nav-inbox-letter", "nav-cube-flap-left", "nav-cube-flap-right", "nav-clock-minute", "nav-calendar-check", "nav-library-line", "nav-library-pen"):
             with self.subTest(part=part):
                 self.assertIn(f'class="{part}"', self.NAV_ICON)
                 self.assertRegex(MOTION, rf'\.nav button\[aria-current="page"\][^{{]*\.{part}')

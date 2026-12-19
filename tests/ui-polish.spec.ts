@@ -27,13 +27,17 @@ async function clip(selector: string, name: string, info: { outputPath: (name: s
 test('empty messages, plain breadcrumbs and selection feedback stay consistent across pages', async ({}, info) => {
   const selectedFill = 'rgb(225, 225, 226)'
   const hoveringFill = 'rgb(233, 233, 237)'
-  for (const name of ['工作台', '项目', '待处理', '文件库']) {
+  for (const name of ['工作台', '项目', '待处理', '日历', '文件库']) {
     const selected = nav(name)
     await selected.click()
     if (name !== '工作台') {
       await expect(page.locator('.page-heading h1')).toHaveCSS('font-size', '16px')
-      await expect(page.locator('.filter-search input')).toHaveCSS('font-size', '13px')
-      await expect(page.locator('.filter-search')).toHaveCSS('height', '34px')
+      if (name === '日历') {
+        await expect(page.getByLabel('日历项目')).toHaveCSS('height', '34px')
+      } else {
+        await expect(page.locator('.filter-search input')).toHaveCSS('font-size', '13px')
+        await expect(page.locator('.filter-search')).toHaveCSS('height', '34px')
+      }
     }
     await selected.hover()
     await expect(selected).toHaveAttribute('aria-current', 'page')
@@ -41,6 +45,7 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
     await expect(selected).toHaveCSS('font-weight', '500')
     const messages = page.locator('.empty h3, .empty > strong')
     if (name === '工作台') await expect(page.locator('.home-page .empty')).toHaveText('暂无项目')
+    else if (name === '日历') await expect(page.locator('.calendar-empty')).toHaveText('当天暂无安排')
     else expect(await messages.count()).toBeGreaterThan(0)
     for (const message of await messages.all()) {
       await expect(message).toHaveCSS('font-size', '13px')

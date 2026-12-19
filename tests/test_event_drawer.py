@@ -22,7 +22,10 @@ class EventDrawerTest(unittest.TestCase):
         self.assertIn("**侧边抽屉**（已实现）", patterns)
         self.assertNotIn("**侧边抽屉**（规划）", patterns)
         self.assertIn("720px", patterns)
-        self.assertIn("在工作台、项目详情或待处理页就地打开", patterns)
+        drawer = next(line for line in patterns.splitlines() if "**侧边抽屉**（已实现）" in line)
+        for page in ("工作台", "项目详情", "待处理", "日历"):
+            self.assertIn(page, drawer)
+        self.assertIn("就地打开", drawer)
         self.assertIn("Tab 在抽屉内循环", patterns)
         self.assertIn("有未保存修改时，关闭前需要确认", patterns)
 

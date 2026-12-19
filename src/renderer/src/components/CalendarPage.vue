@@ -1,0 +1,157 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue'
+import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project } from '../../../shared/model'
+import { calendarKinds, calendarLabel, calendarWeeks, indexCalendar, offsetDay, offsetMonth, weekdays,
+  type CalendarEntry, type CalendarView } from '../calendar'
+import { vFadeOnChange, vSlideIndicator } from '../motion'
+import UiIcon from './UiIcon.vue'
+
+const props = defineProps<{ projects: readonly Project[]; today: string }>()
+const emit = defineEmits<{ project: [project: Project]; event: [project: Project, event: BusinessEvent] }>()
+const view = defineModel<CalendarView>({ required: true })
+const grid = ref<HTMLElement>()
+const agenda = ref<HTMLElement>()
+const monthPicker = ref<HTMLInputElement>()
+const selected = computed(() => view.value.day || props.today)
+const month = computed(() => selected.value.slice(0, 7))
+const yearMonth = computed(() => `${Number(month.value.slice(0, 4))}年${Number(month.value.slice(5))}月`)
+const weeks = computed(() => calendarWeeks(month.value))
+const projectId = computed(() => view.value.projectId)
+const onlyPending = computed(() => view.value.onlyPending)
+const index = computed(() => indexCalendar(props.projects, props.today, projectId.value, onlyPending.value))
+const onDay = (date: string) => index.value.days.get(date) ?? []
+const agendaTitle = computed(() => view.value.undated ? '未排期事项' : calendarLabel(selected.value))
+const entries = computed(() => onDay(view.value.undated ? '' : selected.value))
+const previous = computed(() => index.value.dates.filter(date => date < selected.value).at(-1))
+const next = computed(() => index.value.dates.find(date => date > selected.value))
+const agendaKey = computed(() => [agendaTitle.value, projectId.value, onlyPending.value].join('|'))
+
+function update(changes: Partial<CalendarView>) { view.value = { ...view.value, ...changes } }
+watch(() => props.projects, projects => {
+  if (projectId.value && !projects.some(project => project.id === projectId.value)) update({ projectId: '' })
+}, { immediate: true })
+watch(agendaKey, () => { if (agenda.value) agenda.value.scrollTop = 0 }, { flush: 'post' })
+
+function chooseDay(day: string, focus = false) {
+  if (!day) return
+  update({ day, undated: false })
+  if (focus) void nextTick(() => grid.value?.querySelector<HTMLButtonElement>('[tabindex="0"]')?.focus())
+}
+function chooseMonth(value: string) {
+  if (!/^\d{4}-\d{2}$/.test(value)) return
+  const [y, m] = value.split('-').map(Number)
+  const [year, current] = month.value.split('-').map(Number)
+  chooseDay(offsetMonth(selected.value, (y - year) * 12 + m - current))
+}
+function navigate(event: KeyboardEvent, day: string, weekday: number) {
+  if (event.altKey || event.ctrlKey || event.metaKey) return
+  const steps: Record<string, number> = { ArrowRight: 1, ArrowLeft: -1, ArrowUp: -7, ArrowDown: 7, Home: -weekday, End: 6 - weekday }
+  const page = event.key === 'PageUp' ? -1 : event.key === 'PageDown' ? 1 : 0
+  if (!page && !(event.key in steps)) return
+  event.preventDefault()
+  chooseDay(page ? offsetMonth(day, page * (event.shiftKey ? 12 : 1)) : offsetDay(day, steps[event.key]), true)
+}
+function open(entry: CalendarEntry) {
+  if (entry.event) emit('event', entry.project, entry.event)
+  else emit('project', entry.project)
+}
+function priority(entry: CalendarEntry) {
+  const level = entry.event ? effectiveUrgency(entry.event, entry.project) : entry.project.urgency
+  if (!level || level === 'none') return ''
+  return entry.event ? eventUrgencyText(entry.event, entry.project) : urgencyText(level)
+}
+function dayTitle(day: string) {
+  const rows = onDay(day)
+  const labels = rows.slice(0, 5).map(item =>
+    [item.kinds.map(kind => calendarKinds[kind]).join('、'), item.event ? item.project.name : '', item.name].filter(Boolean).join(' · '))
+  if (rows.length > labels.length) labels.push(`另有 ${rows.length - labels.length} 项`)
+  return [calendarLabel(day), ...labels].join('\n')
+}
+function shortDate(day: string) {
+  return day.slice(0, 4) === month.value.slice(0, 4) ? calendarLabel(day).split('年')[1] : calendarLabel(day)
+}
+</script>
+
+<template>
+  <section class="page-section calendar-page">
+    <div class="page-heading calendar-toolbar">
+      <div class="calendar-controls">
+        <h1>
+          <button type="button" class="calendar-month" :aria-label="'选择月份，当前' + yearMonth" :title="yearMonth" @click="monthPicker?.showPicker()">
+            {{ yearMonth }}<UiIcon name="chevron-down" />
+          </button>
+          <input ref="monthPicker" aria-label="年月" tabindex="-1" type="month" min="0001-01" max="9999-12"
+            :value="month" @change="chooseMonth(($event.target as HTMLInputElement).value)">
+        </h1>
+        <button type="button" class="icon-button" aria-label="上个月" :disabled="!offsetMonth(selected, -1)" @click="chooseDay(offsetMonth(selected, -1))"><UiIcon name="back" /></button>
+        <button type="button" class="icon-button" aria-label="下个月" :disabled="!offsetMonth(selected, 1)" @click="chooseDay(offsetMonth(selected, 1))"><UiIcon name="forward" /></button>
+        <button type="button" class="button secondary calendar-today" @click="update({ day: '', undated: false })">今天</button>
+      </div>
+      <div class="calendar-filters">
+        <select aria-label="日历项目" :value="projectId" @change="update({ projectId: ($event.target as HTMLSelectElement).value })">
+          <option value="">全部项目</option>
+          <option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option>
+        </select>
+        <label><input type="checkbox" :checked="onlyPending" @change="update({ onlyPending: !onlyPending })">只看未完成</label>
+      </div>
+    </div>
+    <div class="calendar-body">
+      <div class="calendar-month-panel">
+        <div ref="grid" class="calendar-grid" role="grid" :aria-label="yearMonth" v-fade-on-change="month">
+          <div class="calendar-weekdays" role="row">
+            <span v-for="name in weekdays" :key="name" role="columnheader">周{{ name }}</span>
+          </div>
+          <div v-for="(week, row) in weeks" :key="row" class="calendar-week" role="row">
+            <div v-for="(day, column) in week" :key="column" role="gridcell" :aria-selected="day === selected" class="calendar-cell">
+              <button v-if="day" type="button" class="calendar-day" :data-date="day" :title="dayTitle(day)"
+                :class="{ selected: day === selected, outside: !day.startsWith(month) }"
+                :aria-label="`${calendarLabel(day)}，${onDay(day).length} 项`" :aria-current="day === today ? 'date' : undefined"
+                :tabindex="day === selected ? 0 : -1" @keydown="navigate($event, day, column)" @click="chooseDay(day, true)">
+                <span class="calendar-number"><span>{{ Number(day.slice(-2)) }}</span>
+                  <small v-if="onDay(day).length > 1">{{ onDay(day).length }} 项</small>
+                </span>
+                <span v-for="entry in onDay(day).slice(0, 3)" :key="entry.id" class="calendar-mark"
+                  :class="[entry.kinds[0], { overdue: entry.overdue, done: entry.complete }]">{{ entry.name }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="calendar-key" aria-label="日历图例">
+          <span class="deadline">资料截止</span><span class="business">业务日期</span><span class="target">项目计划</span><span class="done">已完成</span>
+        </div>
+      </div>
+      <aside class="calendar-agenda" aria-label="日历清单">
+        <div class="segmented" v-slide-indicator role="group" aria-label="日历清单范围">
+          <button type="button" :aria-pressed="!view.undated" :class="{ active: !view.undated }" @click="update({ undated: false })">当日安排</button>
+          <button type="button" :aria-pressed="view.undated" :class="{ active: view.undated }" @click="update({ undated: true })">未排期 {{ onDay('').length }}</button>
+        </div>
+        <div class="calendar-agenda-heading" aria-live="polite">
+          <h2>{{ agendaTitle }}</h2><span>{{ entries.length }} 项</span>
+        </div>
+        <div ref="agenda" class="calendar-agenda-list" v-fade-on-change="agendaKey" tabindex="-1">
+          <button v-for="entry in entries" :key="entry.id" type="button" class="calendar-entry" @click="open(entry)">
+            <span v-if="entry.event" class="calendar-project"><UiIcon name="cube" />{{ entry.project.name }}{{ entry.event.owner ? ' · ' + entry.event.owner : '' }}</span>
+            <strong>{{ entry.name }}</strong>
+            <span class="calendar-status">
+              <span v-for="kind in entry.kinds" :key="kind" class="tag" :class="kind">{{ calendarKinds[kind] }}</span>
+              <span v-if="entry.overdue" class="overdue">已逾期</span>
+              <span v-else-if="entry.complete" class="done">已完成</span>
+              <span v-if="!entry.complete && priority(entry)" class="calendar-priority">{{ priority(entry) }}</span>
+            </span>
+            <span v-for="file in entry.files" :key="file.id" class="calendar-task">
+              <UiIcon name="file" /><span>{{ file.name }}<small>{{ file.gaps.join('、') }}</small></span>
+            </span>
+            <small v-if="entry.event && !entry.event.items.length">尚未添加文件项</small>
+          </button>
+          <p v-if="!entries.length" class="calendar-empty">{{ view.undated ? '暂无未排期事项' : '当天暂无安排' }}</p>
+        </div>
+        <div v-if="!view.undated && (previous || next)" class="calendar-adjacent">
+          <button v-if="previous" type="button" class="link" aria-label="上一日程" :title="dayTitle(previous)" @click="chooseDay(previous, previous === index.dates[0])"><UiIcon name="back" />{{ shortDate(previous) }}</button>
+          <button v-if="next" type="button" class="link" aria-label="下一日程" :title="dayTitle(next)" @click="chooseDay(next, next === index.dates.at(-1))">{{ shortDate(next) }}<UiIcon name="forward" /></button>
+        </div>
+      </aside>
+    </div>
+  </section>
+</template>
+
+<style scoped src="./calendar.css"></style>

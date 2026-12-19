@@ -208,6 +208,9 @@ export interface WorkPackAPI {
 export function localDateInput(date = new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
+export function missingAttachmentCount(items: readonly Item[]) {
+  return items.reduce((count, item) => count + item.attachments.filter(file => !file.exists).length, 0)
+}
 export function progress(items: Item[]) {
   let total = 0, done = 0
   for (const item of items) for (const task of item.tasks) {

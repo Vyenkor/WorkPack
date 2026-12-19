@@ -314,14 +314,14 @@ export class OutputHistory {
       if (previous?.git_commit && previous.attachment_id) {
         const requested = path.basename(staged)
         const reuseName = requested === previous.git_name || requested === path.basename(previous.path)
-        await this.retire(projectId, itemId, previous, reuseName && requested !== path.basename(current.path) ? current : undefined)
+        await this.retire(projectId, itemId, previous, reuseName && requested !== path.basename(current.path) ? { ...current, sha256 } : undefined)
           .catch(() => { /* Keep an inaccessible or locked file registered as a copy. */ })
       }
       return version
     })
   }
 
-  private async retire(projectId: string, itemId: string, previous: Previous, replacement?: OutputCopy) {
+  private async retire(projectId: string, itemId: string, previous: Previous, replacement?: OutputCopy & { sha256: string }) {
     const root = this.service.projectPath(projectId)
     const file = inside(root, previous.path)
     // Never remove a legacy file, an ordinary attachment, or a user's changed copy.

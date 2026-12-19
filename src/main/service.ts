@@ -475,6 +475,7 @@ export class WorkPackService {
     }
   }
   private recover(kind: string, p: Record<string, string>): boolean {
+    if (kind === 'retire-output-copy') return this.recoverRetiredCopy(p)
     if (!folderPresent(p.root)) return false
     if (kind === 'restore-deleted-file' || kind === 'cleanup-deleted-file') {
       const { file, staged } = this.deletionPaths(p.root, p.relative, p.token)
@@ -2684,50 +2685,71 @@ export class WorkPackService {
     return projects.some(({ project, root }) => isSameOrInside(file, root) &&
       this.reservedProjectPaths(project.id, root).has(pathKey(file)))
   }
-  async retireOutputFile(projectId: string, itemId: string, previous: OutputCopy, replacement?: OutputCopy) {
+  private recoverRetiredCopy(p: Record<string, string>) {
+    // This runs before the visibility views are installed. Never unlink a file on recovery.
+    const row = this.db.prepare(`SELECT pr.id, pr.folder FROM attachments a
+      JOIN items i ON i.id=a.item_id JOIN events e ON e.id=i.event_id JOIN projects pr ON pr.id=e.project_id
+      WHERE pr.id=? AND a.id=? AND a.item_id=? AND a.path=?
+        AND NOT EXISTS (SELECT 1 FROM output_versions WHERE attachment_id=a.id)
+        AND NOT EXISTS (SELECT 1 FROM outputs WHERE attachment_id=a.id)
+        AND NOT EXISTS (SELECT 1 FROM edit_sessions WHERE source_kind='attachment' AND source_id=a.id)`)
+      .get(p.projectId, p.attachmentId, p.itemId, p.relative) as Row | undefined
+    if (!row) return true
+    const file = inside(this.root(row), p.relative)
+    // During the exclusive copy the old file has already been removed. Any
+    // partial or foreign bytes at that name are not the previous attachment.
+    if (p.phase !== 'copying' && fs.lstatSync(file, { throwIfNoEntry: false })) return true
+    this.db.prepare('DELETE FROM attachments WHERE id=? AND item_id=? AND path=?')
+      .run(p.attachmentId, p.itemId, p.relative)
+    return true
+  }
+  async retireOutputFile(projectId: string, itemId: string, previous: OutputCopy, replacement?: OutputCopy & { sha256: string }) {
     const root = this.projectPath(projectId)
     const file = inside(root, previous.path)
     const unclaimed = this.db.prepare(`SELECT 1 FROM attachments WHERE id=? AND item_id=? AND path=?
       AND NOT EXISTS (SELECT 1 FROM output_versions WHERE attachment_id=attachments.id)
-      AND NOT EXISTS (SELECT 1 FROM outputs WHERE attachment_id=attachments.id)`)
+      AND NOT EXISTS (SELECT 1 FROM outputs WHERE attachment_id=attachments.id)
+      AND NOT EXISTS (SELECT 1 FROM edit_sessions WHERE source_kind='attachment' AND source_id=attachments.id)`)
     const canRelease = () => unclaimed.get(previous.attachmentId, itemId, previous.path) &&
       !this.reservedProjectPaths(projectId, root, { attachmentId: previous.attachmentId }).has(pathKey(file))
     if (!canRelease()) return
-    const remove = this.db.prepare('DELETE FROM attachments WHERE id=? AND item_id=? AND path=?')
-    if (!unlinkUnchangedCopy(file, previous.fingerprint)) return
-
-    // Both paths stay registered until cleanup succeeds. If the numbered
-    // copy is locked, it remains visible as an ordinary attachment.
-    const numbered = replacement && inside(root, replacement.path)
-    if (!replacement?.fingerprint || !numbered || path.dirname(previous.path) !== path.dirname(replacement.path) ||
-      fileFingerprint(numbered) !== replacement.fingerprint) {
-      remove.run(previous.attachmentId, itemId, previous.path)
-      return
+    const initial = { projectId, itemId, attachmentId: previous.attachmentId, relative: previous.path, phase: 'release' }
+    const operation = this.beginOperation('retire-output-copy', initial)
+    const advance = (relative: string, phase: 'copying' | 'release') => {
+      const result = this.db.prepare('UPDATE pending_operations SET payload=? WHERE id=?')
+        .run(JSON.stringify({ ...initial, relative, phase }), operation)
+      if (!result.changes) throw new Error('产出清理记录已变化。')
     }
     try {
-      // rename can overwrite a file created after unlink. Copy exclusively,
-      // outside the SQLite transaction, and keep independent bytes on a lock.
+      if (!unlinkUnchangedCopy(file, previous.fingerprint)) return
+      const numbered = replacement && inside(root, replacement.path)
+      if (!replacement?.fingerprint || !numbered || path.dirname(previous.path) !== path.dirname(replacement.path) ||
+        fileFingerprint(numbered) !== replacement.fingerprint) return
+      advance(previous.path, 'copying')
+      // The numbered copy remains current until the exclusive copy has been verified.
       await fs.promises.copyFile(numbered, file, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE)
-    } catch (error) {
-      if (canRelease() && ((error as NodeJS.ErrnoException).code === 'EEXIST' || !fs.lstatSync(file, { throwIfNoEntry: false }))) {
-        remove.run(previous.attachmentId, itemId, previous.path)
-      }
-      return
+      const before = fileFingerprint(inside(root, previous.path))
+      if (!before || await fileDigest(file) !== replacement.sha256 || fileFingerprint(inside(root, previous.path)) !== before) return
+      if (this.projectPath(projectId) !== root || !canRelease()) return
+      if (fileFingerprint(inside(root, replacement.path)) !== replacement.fingerprint) return
+      if (this.reservedProjectPaths(projectId, root, { attachmentId: replacement.attachmentId }).has(pathKey(numbered))) return
+      const name = path.basename(previous.path)
+      this.db.transaction(() => {
+        const move = this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=? AND item_id=? AND path=?')
+        const changed = move.run(name, previous.path, replacement.attachmentId, itemId, replacement.path)
+        if (!changed.changes) throw new Error('当前产出位置已变化。')
+        move.run(path.basename(numbered), replacement.path, previous.attachmentId, itemId, previous.path)
+        this.db.prepare('UPDATE outputs SET file_name=?, path=? WHERE attachment_id=?').run(name, previous.path, replacement.attachmentId)
+        this.db.prepare('UPDATE output_versions SET file_name=?, path=? WHERE attachment_id=?').run(name, previous.path, replacement.attachmentId)
+        advance(replacement.path, 'release')
+      })()
+      unlinkUnchangedCopy(numbered, replacement.fingerprint)
+    } finally {
+      // Read the committed phase even if the path swap rolled back. A locked
+      // original or numbered copy remains registered while it still exists.
+      const entry = this.db.prepare('SELECT payload FROM pending_operations WHERE id=?').get(operation) as Row | undefined
+      if (entry && this.recoverRetiredCopy(JSON.parse(entry.payload))) this.endOperation(operation)
     }
-    if (this.projectPath(projectId) !== root || !canRelease() || !fileFingerprint(inside(root, previous.path))) return
-    if (fileFingerprint(inside(root, replacement.path)) !== replacement.fingerprint) return
-    if (this.reservedProjectPaths(projectId, root, { attachmentId: replacement.attachmentId }).has(pathKey(numbered))) return
-    const name = path.basename(previous.path)
-    this.db.transaction(() => {
-      const move = this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=? AND item_id=? AND path=?')
-      const changed = move.run(name, previous.path, replacement.attachmentId, itemId, replacement.path)
-      if (!changed.changes) throw new Error('当前产出位置已变化。')
-      move.run(path.basename(numbered), replacement.path, previous.attachmentId, itemId, previous.path)
-      this.db.prepare('UPDATE outputs SET file_name=?, path=? WHERE attachment_id=?').run(name, previous.path, replacement.attachmentId)
-      this.db.prepare('UPDATE output_versions SET file_name=?, path=? WHERE attachment_id=?').run(name, previous.path, replacement.attachmentId)
-    })()
-    if (!unlinkUnchangedCopy(numbered, replacement.fingerprint)) return
-    remove.run(previous.attachmentId, itemId, replacement.path)
   }
   assertOutputOwner(itemId: string, projectId: string) {
     if (this.projectForItem(itemId).project.id !== projectId) throw new Error('产出所属项目已变化，请刷新后重试。')

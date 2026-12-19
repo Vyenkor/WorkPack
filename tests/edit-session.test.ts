@@ -1687,6 +1687,79 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally { mock.mockRestore(); manager.close() }
   })
 
+  it.each(['before copying', 'partial copy', 'after switching paths'])(
+    'recovers interrupted attachment cleanup %s without losing the active version or an unrelated file',
+    async phase => {
+      const fixture = makeFixture()
+      const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+      let oldId = '', original = '', numbered = ''
+      try {
+        const draft = await manager.startTemplateEdit({ itemId: fixture.itemId })
+        fs.writeFileSync(draft.draftFullPath, 'first')
+        await manager.commit({ sessionId: draft.id, targetName: '合同.docx' })
+        const first = service.listOutputs()[0]
+        oldId = first.attachmentId!
+        original = service.outputPath(first.id)
+        numbered = path.join(path.dirname(original), '合同 (1).docx')
+        const next = await manager.startOutputEdit({ outputId: first.id })
+        fs.writeFileSync(next.draftFullPath, 'second')
+
+        // Leave the last committed database state on disk, including the cleanup journal.
+        service.db.exec(`CREATE TEMP TRIGGER interrupt_retirement BEFORE DELETE ON attachments
+          WHEN old.id='${oldId}' BEGIN SELECT RAISE(ABORT, 'interrupted'); END`)
+        const copy = fs.promises.copyFile
+        const hook = vi.spyOn(fs.promises, 'copyFile').mockImplementation(async (from, to, flags) => {
+          if (String(to) !== original || phase === 'after switching paths') return copy(from, to, flags)
+          if (phase === 'partial copy') fs.writeFileSync(original, 'unrelated bytes', { flag: 'wx' })
+          throw new Error('copy interrupted')
+        })
+        try { await manager.commit({ sessionId: next.id }) } finally { hook.mockRestore() }
+        expect(service.listOutputs()[0].currentVersion).toBe(2)
+        expect(service.db.prepare('SELECT id FROM attachments WHERE id=?').get(oldId)).toBeTruthy()
+      } finally { manager.close() }
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      const output = service.listOutputs()[0]
+      expect(service.db.prepare('SELECT id FROM attachments WHERE id=?').get(oldId)).toBeUndefined()
+      expect(service.db.prepare('SELECT * FROM pending_operations').all()).toEqual([])
+      const active = phase === 'after switching paths' ? original : numbered
+      expect(service.outputPath(output.id)).toBe(active)
+      expect(fs.readFileSync(active, 'utf8')).toBe('second')
+      if (phase === 'partial copy') expect(fs.readFileSync(original, 'utf8')).toBe('unrelated bytes')
+      const item = service.snapshot().projects[0].events[0].items[0]
+      expect(item.attachments.map(a => a.id)).toEqual([output.attachmentId])
+      const backup = await createWorkspaceBackup(service, developmentGit(), root)
+      expect(fs.readFileSync(path.join(backup.folder, 'projects', fixture.projectId, output.path), 'utf8')).toBe('second')
+      expect(output.versions[0]).toMatchObject({ version: 1, archived: true })
+    }
+  )
+
+  it('does not adopt an externally edited copy while reclaiming the original name', async () => {
+    const fixture = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const draft = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(draft.draftFullPath, 'first')
+      await manager.commit({ sessionId: draft.id, targetName: '合同.docx' })
+      const first = service.listOutputs()[0]
+      const original = service.outputPath(first.id)
+      const numbered = path.join(path.dirname(original), '合同 (1).docx')
+      const next = await manager.startOutputEdit({ outputId: first.id })
+      fs.writeFileSync(next.draftFullPath, 'second')
+      const copy = fs.promises.copyFile
+      const hook = vi.spyOn(fs.promises, 'copyFile').mockImplementation(async (from, to, flags) => {
+        await copy(from, to, flags)
+        if (String(to) === original) fs.writeFileSync(original, 'unrelated edit')
+      })
+      try { await manager.commit({ sessionId: next.id }) } finally { hook.mockRestore() }
+      expect(fs.readFileSync(original, 'utf8')).toBe('unrelated edit')
+      expect(service.outputPath(first.id)).toBe(numbered)
+      expect(fs.readFileSync(numbered, 'utf8')).toBe('second')
+      expect(service.db.prepare('SELECT * FROM pending_operations').all()).toEqual([])
+      expect(service.db.prepare('SELECT id FROM attachments WHERE id=?').get(first.attachmentId)).toBeUndefined()
+    } finally { manager.close() }
+  })
+
   it('blocks exports to a missing attachment in another project through a directory alias', async () => {
     const fixture = makeFixture()
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))

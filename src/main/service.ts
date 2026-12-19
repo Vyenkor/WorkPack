@@ -131,6 +131,12 @@ function* unresolvedVersions(current: number, rows: readonly Row[]) {
 }
 function present(file: string) { try { return fs.statSync(file).isFile() } catch { return false } }
 function folderPresent(file: string) { try { return fs.statSync(file).isDirectory() } catch { return false } }
+function matchesProjectMarker(folder: string, projectId: string) {
+  const marker = inside(folder, '.workpack-project.json')
+  if (!present(marker)) return false
+  try { return JSON.parse(fs.readFileSync(marker, 'utf8'))?.id === projectId }
+  catch { return false }
+}
 function pathKey(filePath: string): string {
   const resolved = path.resolve(filePath)
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
@@ -504,8 +510,7 @@ export class WorkPackService {
   private root(project: Row): string {
     if (!folderPresent(project.folder)) throw new Error('项目文件夹已失效，请先重新定位项目目录')
     const root = directory(project.folder)
-    const marker = inside(root, '.workpack-project.json')
-    if (!present(marker) || JSON.parse(fs.readFileSync(marker, 'utf8')).id !== project.id) throw new Error('目录与项目不匹配，请重新定位原项目文件夹')
+    if (!matchesProjectMarker(root, project.id)) throw new Error('目录与项目不匹配，请重新定位原项目文件夹')
     return root
   }
   private atomic<T>(action: (files: string[], dirs: string[]) => T): T {
@@ -718,7 +723,8 @@ export class WorkPackService {
       const previous = this.get('projects', data.id), oldRoot = this.root(previous)
       const start = data.plannedStart ?? previous.planned_start, target = data.targetDate ?? previous.target_date
       if (start && target && start > target) throw new Error('目标完成日期不能早于计划开始日期')
-      const newRoot = path.join(path.dirname(oldRoot), projectName)
+      // A relocated folder can carry an external name. Only an explicit project rename should move it.
+      const newRoot = projectName === previous.name ? oldRoot : path.join(path.dirname(oldRoot), projectName)
       let renamed = false, operation: string | null = null
       try {
         if (newRoot !== oldRoot) {
@@ -758,10 +764,12 @@ export class WorkPackService {
   }
   relocateProject(value: string, destination: string) {
     const project = this.get('projects', value), folder = directory(destination)
-    const marker = inside(folder, '.workpack-project.json')
-    if (!present(marker) || JSON.parse(fs.readFileSync(marker, 'utf8')).id !== value) throw new Error('请选择原项目文件夹，所选目录的项目标记不匹配')
-    if (path.basename(folder) !== project.name) throw new Error(`文件夹名称应为“${project.name}”，请先恢复名称`)
-    this.db.prepare('UPDATE projects SET folder=? WHERE id=?').run(folder, value)
+    if (folder === path.parse(folder).root || !matchesProjectMarker(folder, project.id)) throw new Error('请选择原项目文件夹，所选目录的项目标记不匹配')
+    this.db.transaction(() => {
+      this.db.prepare('UPDATE projects SET folder=? WHERE id=?').run(folder, project.id)
+      // The user has identified the project. A stale rename must not move another folder on recovery.
+      this.db.prepare("DELETE FROM pending_operations WHERE kind='rename-project' AND json_extract(payload, '$.projectId')=?").run(project.id)
+    })()
   }
   activeEditSessionIds(projectId: string): Set<string> {
     this.get('projects', projectId)

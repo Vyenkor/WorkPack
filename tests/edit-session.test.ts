@@ -954,6 +954,28 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally { manager.close() }
   })
 
+  it('rebinds open draft watchers when a missing project is relocated to a renamed directory', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const first = new EditSessionManager(service, detector)
+    const draft = await first.startTemplateEdit({ itemId: fixture.itemId })
+    first.close()
+    const moved = path.join(root, '已转交的存档')
+    fs.renameSync(fixture.projectFolder, moved)
+    const manager = new EditSessionManager(service, detector, undefined, { debounceMs: 30 })
+    try {
+      manager.restoreWatchers()
+      expect(service.getEditSession(draft.id).fileExists).toBe(false)
+      service.relocateProject(fixture.projectId, moved)
+      await manager.rebindProjectWatchers(fixture.projectId)
+      const file = path.join(moved, draft.draftPath)
+      expect(service.getEditSession(draft.id).draftFullPath).toBe(file)
+      fs.writeFileSync(file, '重新定位后修改的内容')
+      await vi.waitFor(() => expect(service.getEditSession(draft.id).modified).toBe(true), { timeout: 5000 })
+      await manager.discard(draft.id)
+    } finally { manager.close() }
+  })
+
   it('restores archived bytes after restart and project rename without overwriting edits or touching the user repository', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
@@ -975,7 +997,12 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(fs.readdirSync(path.dirname(service.outputPath(first.id)))).toEqual(['合同模板.docx'])
       manager.close()
       service.close()
+      const moved = path.join(root, '跨目录改名')
+      fs.renameSync(fixture.projectFolder, moved)
       service = new WorkPackService(dataDir, undefined, { projectRoot })
+      service.relocateProject(fixture.projectId, moved)
+      expect(fs.readFileSync(service.outputPath(first.id), 'utf8')).toBe('second')
+      expect(service.snapshot().projects[0].events[0].items[0].attachments[0].exists).toBe(true)
       service.saveProject({ id: fixture.projectId, name: '改名后 项目', customer: '甲', owner: '乙', contact: '', note: '' })
       manager = new EditSessionManager(service, detector)
       const draft = await manager.startOutputEdit({ outputId: first.id, versionId: first.versions[0].id })

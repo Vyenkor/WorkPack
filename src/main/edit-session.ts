@@ -224,6 +224,15 @@ export class EditSessionManager {
     }
   }
 
+  async rebindProjectWatchers(projectId: string) {
+    const drafts = this.service.listEditSessions().filter(session => session.projectId === projectId)
+    for (const session of drafts) {
+      this.stopWatcher(session.id)
+      this.ensureWatcher(session)
+      try { await this.probe(session.id) } catch { /* The draft may have been closed during relocation. */ }
+    }
+  }
+
   pruneWatchers() {
     const activeIds = new Set(this.service.listEditSessions().map(session => session.id))
     for (const id of [...this.watchers.keys()]) {

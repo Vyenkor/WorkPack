@@ -47,6 +47,84 @@ function fixture() {
 }
 
 describe('isolated workspace recovery', { timeout: 60_000 }, () => {
+  it('rejects changed current output in backup and in an older self-consistent manifest', async () => {
+    const { itemId, source, project } = fixture()
+    const original = manager(live)
+    try {
+      await original.history.importFile(itemId, null, source)
+      const output = live.listOutputs()[0]
+      const current = path.join(project.folder, output.path)
+      const backup = await createWorkspaceBackup(live, git, root)
+      const index = await readBackupIndex(backup.folder)
+      const manifest = path.join(backup.folder, backupIndexName)
+      const before = fs.readFileSync(current)
+      fs.writeFileSync(current, 'external change')
+      await expect(createWorkspaceBackup(live, git, destination)).rejects.toThrow('Version 1')
+      expect(fs.readdirSync(destination)).toEqual([])
+      expect(fs.readFileSync(current, 'utf8')).toBe('external change')
+      expect(fs.readFileSync(path.join(backup.folder, 'projects', project.id, output.path))).toEqual(before)
+
+      // Older backups could contain changed physical bytes with a matching manifest.
+      const key = `projects/${project.id}/${output.path.replaceAll('\\', '/')}`
+      const backedFile = path.join(backup.folder, key)
+      fs.writeFileSync(backedFile, 'external change')
+      const entry = index.files.find(row => row.path === key)!
+      entry.bytes = fs.statSync(backedFile).size
+      entry.sha256 = await sha256File(backedFile)
+      fs.writeFileSync(manifest, JSON.stringify(index))
+      await expect(restoreWorkspaceBackup(live, git, backup.folder, destination)).rejects.toThrow('Version 1')
+      expect(fs.readdirSync(destination)).toEqual([])
+      expect(fs.readFileSync(backedFile, 'utf8')).toBe('external change')
+    } finally { original.close() }
+  })
+
+  it('checks physical historical files and removed outputs, including conflicting records at one path', async () => {
+    const { itemId, source, project } = fixture()
+    const original = manager(live)
+    try {
+      await original.history.importFile(itemId, null, source)
+      const output = live.listOutputs()[0]
+      fs.writeFileSync(source, 'second version')
+      await original.history.importFile(itemId, output.id, source)
+      const first = live.listOutputs()[0].versions.find(v => v.version === 1)!
+      const current = live.listOutputs()[0]
+      const historical = path.join(project.folder, '历史副本.docx')
+      fs.writeFileSync(historical, 'template')
+      live.db.prepare('UPDATE output_versions SET path=? WHERE id=?').run(path.relative(project.folder, historical), first.id)
+      const backup = await createWorkspaceBackup(live, git, root)
+      const restored = await restoreWorkspaceBackup(live, git, backup.folder, destination)
+      const restoredProject = path.join(restored.project, project.name)
+      expect(fs.readFileSync(path.join(restoredProject, '历史副本.docx'), 'utf8')).toBe('template')
+      fs.writeFileSync(historical, 'changed history')
+      await original.history.removeRecord({ kind: 'output', targetId: output.id, expectedVersionId: live.currentOutputVersion(output.id).id })
+      await expect(createWorkspaceBackup(live, git, destination)).rejects.toThrow('Version 1')
+      expect(fs.readFileSync(historical, 'utf8')).toBe('changed history')
+      // Two confirmed versions cannot both match the same physical file.
+      live.db.prepare('UPDATE output_versions SET path=? WHERE id=?').run(current.path, first.id)
+      await expect(createWorkspaceBackup(live, git, destination)).rejects.toThrow('Version 1')
+      expect(fs.readdirSync(destination)).toEqual([path.basename(restored.workspace)])
+    } finally { original.close() }
+  })
+
+  it('keeps ordinary attachments and unverified legacy files outside output digest checks', async () => {
+    const { itemId, source, project } = fixture()
+    const original = manager(live)
+    try {
+      live.importAttachments(itemId, [source])
+      await original.history.importFile(itemId, null, source)
+      const output = live.listOutputs()[0]
+      const version = output.versions[0]
+      const attachment = live.snapshot().projects[0].events[0].items[0].attachments.find(a => a.id !== output.attachmentId)!
+      fs.writeFileSync(path.join(project.folder, attachment.path), 'ordinary attachment changed')
+      live.db.prepare("UPDATE output_versions SET source='unverified_legacy', sha256='', git_commit=NULL WHERE id=?").run(version.id)
+      live.db.prepare("UPDATE outputs SET sha256='' WHERE id=?").run(output.id)
+      fs.writeFileSync(path.join(project.folder, output.path), 'legacy content')
+      const backup = await createWorkspaceBackup(live, git, root)
+      const restored = await restoreWorkspaceBackup(live, git, backup.folder, destination)
+      expect(fs.existsSync(restored.workspace)).toBe(true)
+    } finally { original.close() }
+  })
+
   it('rejects a reserved path during backup before publishing an unusable directory', async () => {
     const { itemId } = fixture()
     const reserved = path.join(root, '.git')

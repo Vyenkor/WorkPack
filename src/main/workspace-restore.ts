@@ -9,6 +9,7 @@ import { rejectUnsuitable } from './storage'
 import { backupDatabaseName, backupIndexName, backupProjects, collectSources, requireSeparateDestination, type ProjectRow } from './workspace-backup'
 import { importWorkspaceRows } from './workspace-restore-db'
 import { maxIndexBytes, validateBackupPaths } from './workspace-backup-paths'
+import { physicalOutputChecks, verifyPhysicalOutputs } from './workspace-output-check'
 
 const files = fs.promises
 const indexSchema = z.object({
@@ -168,6 +169,9 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
       if (sources.size !== ordinary.size || [...sources.keys()].some(name => !ordinary.has(name))) {
         throw new Error('备份清单与登记文件不匹配。')
       }
+      // copyFiles has checked each file against the manifest. Compare those digests
+      // with the imported database before publishing the workspace.
+      verifyPhysicalOutputs(physicalOutputChecks(service), index.files)
       await restoreHistories(service, git, projects, packs, report)
       report({ phase: 'check', done: 0, total: 0 })
       service.snapshot()

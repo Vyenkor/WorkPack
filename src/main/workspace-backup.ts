@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { GitOutputStore, sha256File, type ManagedGit } from './git-output-store'
 import { listRetainedCopies } from './retained-copies'
 import { maxIndexBytes, validateBackupPaths } from './workspace-backup-paths'
+import { physicalOutputChecks, verifyPhysicalOutputs } from './workspace-output-check'
 import { fileFingerprint, inside, isSameOrInside, matchesProjectMarker, type WorkPackService } from './service'
 import type { WorkspaceBackupResult, WorkspaceBackupProgress } from '../shared/model'
 
@@ -65,7 +66,7 @@ function registeredFiles(service: WorkPackService) {
       JOIN items i ON i.id=a.item_id JOIN events e ON e.id=i.event_id
     UNION SELECT project_id, path FROM outputs
     UNION SELECT o.project_id, v.path FROM output_versions v JOIN outputs o ON o.id=v.output_id
-      WHERE v.source NOT IN ('deleted','missing_confirmed') AND (v.git_commit IS NULL OR v.version=o.current_version)
+      WHERE v.source NOT IN ('deleted','missing_confirmed') AND v.path<>''
     UNION SELECT project_id, draft_path FROM edit_sessions
   `).all()
 }
@@ -161,6 +162,7 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
   await requireSeparateDestination(service, destination, '备份位置')
   const starting = revision(service)
   const projects = backupProjects(service)
+  const outputChecks = physicalOutputChecks(service)
   const incomplete = service.db.prepare(`SELECT 1 FROM output_versions v JOIN outputs o ON o.id=v.output_id
     LEFT JOIN output_git_heads h ON h.project_id=o.project_id
     WHERE v.git_commit IS NOT NULL AND h.head IS NULL LIMIT 1`).get()
@@ -180,6 +182,7 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
       report({ phase: 'copy', done: done++, total: sources.size })
       entries.push(await copySource(stage, name, source))
     }
+    verifyPhysicalOutputs(outputChecks, entries)
     const histories = projects.filter(project => project.repository)
     for (const [index, project] of histories.entries()) {
       report({ phase: 'history', done: index, total: histories.length })

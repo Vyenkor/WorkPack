@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { OutputBatchInput, OutputBatchResult, SetOutputFinalInput } from '../shared/model'
+import { createWorkspaceBackup } from './workspace-backup'
+import type { WorkspaceBackupProgress, OutputBatchInput, OutputBatchResult, SetOutputFinalInput } from '../shared/model'
 import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
 import { fileFingerprint, inside, numberedFileName, safeFileName, suffixedFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
 
@@ -30,6 +31,11 @@ export function developmentGit() {
 export class OutputHistory {
   private readonly queues = new Map<string, Promise<unknown>>()
   constructor(private readonly service: WorkPackService, private readonly git: ManagedGit) {}
+
+  async backupWorkspace(parent: string, report: (value: WorkspaceBackupProgress) => void) {
+    if (this.queues.size) throw new Error('正在处理项目文件，请稍后再备份。')
+    return createWorkspaceBackup(this.service, this.git, parent, report)
+  }
 
   private async serial<T>(projectId: string, task: () => Promise<T>): Promise<T> {
     const prior = this.queues.get(projectId) ?? Promise.resolve()

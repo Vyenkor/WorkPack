@@ -5,7 +5,9 @@ import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EditSessionManager, isEditorLockFileName, normalizeDraftFileName } from '../src/main/edit-session'
 import { EditorDetector } from '../src/main/editor-detector'
-import { WorkPackService } from '../src/main/service'
+import { WorkPackService, libraryDatabaseFile } from '../src/main/service'
+import { createWorkspaceBackup, backupIndexName, backupDatabaseName } from '../src/main/workspace-backup'
+import Database from 'better-sqlite3'
 import { GitOutputStore } from '../src/main/git-output-store'
 import { developmentGit } from '../src/main/output-history'
 import { fileDigest } from '../src/main/storage'
@@ -61,6 +63,106 @@ function legacyManager(detector: EditorDetector) {
 
 // These scenarios launch real Git processes and Windows file-lock probes for multiple versions.
 describe('EditSessionManager', { timeout: 30_000 }, () => {
+  it('backs up relocated and removed workspace records, templates, drafts and verified Git history', async () => {
+    const { itemId, projectFolder, projectId, templateId } = makeFixture()
+    const relocated = path.join(root, '异地项目')
+    fs.renameSync(projectFolder, relocated)
+    service.relocateProject(projectId, relocated)
+    const templates = path.join(root, '外置模板')
+    fs.renameSync(service.templateRoot, templates)
+    service.templateRoot = templates
+    const git = developmentGit()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const source = path.join(root, '签收.docx'), signed = path.join(root, '签字.pdf')
+      fs.writeFileSync(source, 'original')
+      fs.writeFileSync(signed, 'signed')
+      await manager.history.importFile(itemId, null, source)
+      const output = service.listOutputs()[0], first = output.versions[0]
+      await manager.history.setFinal({ outputId: output.id, versionId: first.id, expectedFinalId: null })
+      await manager.history.importFile(itemId, output.id, signed)
+      const current = service.listOutputs()[0]
+      await manager.history.removeRecord({ kind: 'item', targetId: itemId })
+      const secondId = service.createLibraryEvent({ projectId, templateIds: [templateId], name: '补办' })
+      const draft = await manager.startTemplateEdit({ eventId: secondId, templateId })
+      fs.writeFileSync(path.join(path.dirname(draft.draftFullPath), '~$lock.docx'), 'ignore')
+      const extra = path.join('.workpack', 'editing', randomUUID(), '保留稿.docx')
+      fs.mkdirSync(path.dirname(path.join(relocated, extra)))
+      fs.writeFileSync(path.join(relocated, extra), 'retained')
+      fs.writeFileSync(path.join(relocated, '私人文件.txt'), 'exclude')
+      fs.writeFileSync(path.join(templates, '未登记.txt'), 'exclude')
+      fs.writeFileSync(path.join(relocated, '.workpack', 'outputs-repo', 'unrelated.txt'), 'exclude')
+      service.db.pragma('wal_autocheckpoint = 0')
+      service.saveDocumentTask({ itemId: draft.itemId, name: '最后一条待办' })
+      const backup = await createWorkspaceBackup(service, git, root)
+      expect(backup.projects).toBe(1)
+      const index = JSON.parse(fs.readFileSync(path.join(backup.folder, backupIndexName), 'utf8'))
+      expect(index.files).toHaveLength(backup.files)
+      expect(index.projects[0].id).toBe(projectId)
+      const folder = path.join(backup.folder, 'projects', projectId)
+      expect(fs.existsSync(path.join(folder, '私人文件.txt'))).toBe(false)
+      expect(fs.existsSync(path.join(folder, '.workpack', 'outputs-repo', 'unrelated.txt'))).toBe(false)
+      expect(fs.existsSync(path.join(backup.folder, 'templates', '未登记.txt'))).toBe(false)
+      expect(fs.existsSync(path.join(folder, path.dirname(draft.draftPath), '~$lock.docx'))).toBe(false)
+      expect(fs.readFileSync(path.join(folder, extra), 'utf8')).toBe('retained')
+      expect(fs.readFileSync(path.join(folder, draft.draftPath), 'utf8')).toBe('TEMPLATE-ORIGINAL-CONTENT-V1')
+      expect(fs.readFileSync(path.join(backup.folder, 'templates', templateId, '合同模板.docx'), 'utf8')).toBe('TEMPLATE-ORIGINAL-CONTENT-V1')
+      expect(fs.readFileSync(path.join(folder, current.path), 'utf8')).toBe('signed')
+      expect(fs.existsSync(path.join(backup.folder, libraryDatabaseFile))).toBe(false)
+      const saved = new Database(path.join(backup.folder, backupDatabaseName), { readonly: true })
+      try {
+        expect(saved.prepare('SELECT id FROM document_tasks WHERE name=?').get('最后一条待办')).toBeTruthy()
+        expect(saved.prepare('SELECT target_id FROM record_removals').get()).toEqual({ target_id: itemId })
+        expect(saved.prepare('SELECT version_id FROM output_final_changes').get()).toEqual({ version_id: first.id })
+        const copied = await GitOutputStore.open(git, folder, projectId, false)
+        const old = saved.prepare('SELECT git_commit AS commitId FROM output_versions WHERE id=?').get(first.id) as { commitId: string }
+        const exported = path.join(root, '还原第一版.docx')
+        await copied.export(old.commitId, { outputId: output.id, version: 1 }, exported)
+        expect(fs.readFileSync(exported, 'utf8')).toBe('original')
+      } finally { saved.close() }
+      const again = await createWorkspaceBackup(service, git, root)
+      expect(again.folder).not.toBe(backup.folder)
+      expect(fs.existsSync(path.join(backup.folder, backupIndexName))).toBe(true)
+    } finally { manager.close() }
+  })
+
+  it('blocks unsafe workspace backups and fails cleanly if a registered source changes', async () => {
+    const { projectFolder, templateAssetPath, itemId } = makeFixture()
+    const git = developmentGit()
+    for (const folder of [projectFolder, service.templateRoot, dataDir]) {
+      await expect(createWorkspaceBackup(service, git, folder)).rejects.toThrow('之外')
+    }
+    const destination = path.join(root, '备份')
+    fs.mkdirSync(destination)
+    fs.writeFileSync(path.join(destination, '不要覆盖'), 'keep')
+    const copy = fs.promises.copyFile
+    const spy = vi.spyOn(fs.promises, 'copyFile').mockImplementationOnce(async (from, to, flags) => {
+      await copy(from, to, flags)
+      service.saveDocumentTask({ itemId, name: '并发保存' })
+    })
+    try { await expect(createWorkspaceBackup(service, git, destination)).rejects.toThrow('工作空间有变化') }
+    finally { spy.mockRestore() }
+    const changed = vi.spyOn(fs.promises, 'copyFile').mockImplementationOnce(async (from, to, flags) => {
+      await copy(from, to, flags)
+      fs.writeFileSync(templateAssetPath, 'changed')
+    })
+    try { await expect(createWorkspaceBackup(service, git, destination)).rejects.toThrow('文件有变化') }
+    finally { changed.mockRestore() }
+    const disk = vi.spyOn(fs.promises, 'copyFile').mockRejectedValueOnce(new Error('磁盘空间不足'))
+    try { await expect(createWorkspaceBackup(service, git, destination)).rejects.toThrow('空间不足') }
+    finally { disk.mockRestore() }
+    await expect(createWorkspaceBackup(service, git, destination, progress => {
+      if (progress.phase !== 'check') return
+      const stage = fs.readdirSync(destination).find(name => name.startsWith('.workpack-backup-'))!
+      fs.writeFileSync(path.join(destination, stage, backupDatabaseName), 'damaged')
+    })).rejects.toThrow('校验失败')
+    fs.unlinkSync(templateAssetPath)
+    await expect(createWorkspaceBackup(service, git, destination)).rejects.toThrow('登记文件')
+    expect(fs.readdirSync(destination)).toEqual(['不要覆盖'])
+    expect(fs.readFileSync(path.join(destination, '不要覆盖'), 'utf8')).toBe('keep')
+    expect(service.snapshot().projects[0].events[0].items[0].tasks.some(task => task.name === '并发保存')).toBe(true)
+  })
+
   it('exports selected current or final versions without overwriting or accepting another output version', async () => {
     const { itemId, projectFolder } = makeFixture()
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))

@@ -1,6 +1,14 @@
 import { globalSearchResults } from './global-search'
 
 export interface Asset { id: string; name: string; path: string; exists: boolean }
+export type WorkspaceBackupProgress = { phase: 'collect' | 'copy' | 'history' | 'check'; done: number; total: number }
+export interface WorkspaceBackupResult {
+  folder: string
+  projects: number
+  files: number
+  bytes: number
+  createdAt: string
+}
 export interface Template { id: string; name: string; purpose: string; categoryId: string | null; assets: Asset[] }
 export interface LibraryCategory { id: string; name: string }
 export interface DocumentTask { completedAt?: string; id: string; itemId: string; name: string; done: boolean; position: number }
@@ -135,6 +143,9 @@ export interface WorkPackAPI {
   saveDocumentTask(input: { id?: string; itemId: string; name: string }): Promise<void>
   setDocumentTaskDone(input: { id: string; done: boolean }): Promise<void>
   deleteDocumentTask(id: string): Promise<void>
+  createWorkspaceBackup(): Promise<WorkspaceBackupResult | null>
+  cancelWorkspaceBackup(): Promise<void>
+  onWorkspaceBackupProgress(listener: (progress: WorkspaceBackupProgress) => void): () => void
   storageLocations(): Promise<StorageLocations>
   unavailableStorage(): Promise<(keyof StorageLocations)[]>
   chooseStorageLocation(kind: keyof StorageLocations): Promise<StorageChangeResult | null>

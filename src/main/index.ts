@@ -42,14 +42,27 @@ async function openWithSystem(file: string) {
 }
 
 function registerIPC() {
+  let backup: AbortController | undefined
+  let inFlight = 0
+  // Editor discovery and content checks can outlive opening Settings. They do not write workspace data.
+  const passive = new Set(['cancelWorkspaceBackup', 'snapshot', 'detectEditors', 'editorPreference', 'storageLocations',
+    'unavailableStorage', 'checkEventOutputContents', 'checkLibraryOutputContents', 'copyPath', 'outputStageHistory'])
   function handle(channel: string, action: (value: any) => unknown) {
+    const exclusive = !passive.has(channel)
     ipcMain.handle(`workpack:${channel}`, async (event, value) => {
       if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !validRendererFrame(event.senderFrame.url)) throw new Error('请求来源无效')
+      if (backup && exclusive) {
+        return { ok: false, error: '正在创建备份，请稍后重试。' }
+      }
+      if (channel === 'createWorkspaceBackup' && inFlight) {
+        return { ok: false, error: '请等待当前操作完成后再备份。' }
+      }
+      if (exclusive) inFlight++
       try { return { ok: true, value: await action(value) } }
       catch (error) {
         const message = error instanceof z.ZodError ? error.issues.map(i => i.message).join('；') : error instanceof Error ? error.message : '操作失败'
         return { ok: false, error: message }
-      }
+      } finally { if (exclusive) inFlight-- }
     })
   }
   const selectFolder = async () => {
@@ -177,6 +190,25 @@ function registerIPC() {
   handle('saveDocumentTask', value => service.saveDocumentTask(value))
   handle('setDocumentTaskDone', value => service.setDocumentTaskDone(value))
   handle('deleteDocumentTask', value => service.deleteDocumentTask(stringId.parse(value)))
+  handle('cancelWorkspaceBackup', () => { backup?.abort() })
+  handle('createWorkspaceBackup', async () => {
+    const controller = backup = new AbortController()
+    try {
+      const choice = await dialog.showOpenDialog(window, {
+        title: '选择备份存放位置', buttonLabel: '在此创建备份', properties: ['openDirectory', 'createDirectory']
+      })
+      if (choice.canceled || !choice.filePaths[0]) return null
+      let lastUpdate = 0, lastPhase = ''
+      return await editSessions.history.backupWorkspace(choice.filePaths[0], progress => {
+        if (controller.signal.aborted || window.isDestroyed()) throw new Error('已取消备份。')
+        if (progress.phase !== lastPhase || Date.now() - lastUpdate >= 120) {
+          lastUpdate = Date.now()
+          lastPhase = progress.phase
+          window.webContents.send('workpack:backup-progress', progress)
+        }
+      })
+    } finally { backup = undefined }
+  })
   handle('storageLocations', () => ({ ...storage.locations }))
   handle('unavailableStorage', () => storage.unavailable())
   handle('chooseStorageLocation', async value => {

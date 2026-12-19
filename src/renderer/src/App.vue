@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import ActionMenu from './components/ActionMenu.vue'
+import WorkspaceBackup from './components/WorkspaceBackup.vue'
 import CalendarPage from './components/CalendarPage.vue'
 import { filterCalendarIndex, indexCalendar, initialCalendarView, type CalendarView } from './calendar'
 import RemovedRecords from './components/RemovedRecords.vue'
@@ -1151,6 +1152,7 @@ async function chooseStorage(kind: keyof StorageLocations) {
 }
 
 function navigateSettingsTabs(event: KeyboardEvent) {
+  if (busy.value) return
   const tablist = event.currentTarget as HTMLElement
   if (!(event.target instanceof HTMLButtonElement) || event.target.role !== 'tab') return
   const index = settingsTabs.findIndex(tab => tab.id === settingsTab.value)
@@ -1754,7 +1756,7 @@ onBeforeUnmount(() => {
         </div>
         <div v-slide-indicator class="status-tabs settings-modal-tabs" role="tablist" aria-label="设置分类" @keydown="navigateSettingsTabs">
           <button v-for="tab in settingsTabs" :id="`settings-tab-${tab.id}`" :key="tab.id" type="button" role="tab"
-            :aria-controls="`settings-panel-${tab.id}`" :aria-selected="settingsTab === tab.id"
+            :aria-controls="`settings-panel-${tab.id}`" :aria-selected="settingsTab === tab.id" :disabled="busy"
             :tabindex="settingsTab === tab.id ? 0 : -1" :class="{ active: settingsTab === tab.id }"
             @click="settingsTab = tab.id">{{ tab.label }}</button>
         </div>
@@ -1778,6 +1780,7 @@ onBeforeUnmount(() => {
                 </div>
               </div>
             </section>
+            <WorkspaceBackup :busy="busy" :copied="copiedPath" :run="withBusyFocus" @copy="copyPath" />
             <div class="migration-notice"><UiIcon name="info" /><div><strong>工作空间数据迁移</strong><p>迁移会保留原数据。迁回前，请先备份并移走原目录中的 workpack-v3.sqlite 及同名的 -wal、-shm 文件。</p></div></div>
           </div>
           <div v-else-if="settingsTab === 'interface'" id="settings-panel-interface" role="tabpanel" aria-labelledby="settings-tab-interface" class="settings-panel">

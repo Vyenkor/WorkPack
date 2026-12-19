@@ -135,7 +135,7 @@ function* unresolvedVersions(current: number, rows: readonly Row[]) {
 }
 function present(file: string) { try { return fs.statSync(file).isFile() } catch { return false } }
 function folderPresent(file: string) { try { return fs.statSync(file).isDirectory() } catch { return false } }
-function matchesProjectMarker(folder: string, projectId: string) {
+export function matchesProjectMarker(folder: string, projectId: string) {
   const marker = inside(folder, '.workpack-project.json')
   if (!present(marker)) return false
   try { return JSON.parse(fs.readFileSync(marker, 'utf8'))?.id === projectId }

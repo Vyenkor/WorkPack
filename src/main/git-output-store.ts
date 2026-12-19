@@ -156,6 +156,23 @@ export class GitOutputStore {
     return value === null ? null : oid.parse(value)
   }
 
+  /** Transfer only the registered history. Never copy local config, hooks or unrelated refs. */
+  async backupInto(folder: string, expectedHead: string | null) {
+    if (await this.head() !== expectedHead) throw new Error('版本库与工作空间记录不一致，请先核对项目。')
+    const copy = await GitOutputStore.open(this.git, folder, this.projectId)
+    if (expectedHead) {
+      const head = oid.parse(expectedHead)
+      const pack = path.join(copy.repository, 'objects', 'pack', 'pack')
+      await this.run(['pack-objects', '--quiet', '--revs', pack], { input: head + '\n' })
+      await copy.run(['update-ref', '--no-deref', outputRef, head, noPreviousCommit])
+      await copy.run(['fsck', '--strict', '--full', '--no-progress'])
+    }
+    if (await copy.head() !== expectedHead || await this.head() !== expectedHead) {
+      throw new Error('备份期间版本库有变化，请重试。')
+    }
+    return copy
+  }
+
   async prepare(stagedFile: string, value: OutputManifest, previous: string | null): Promise<PreparedOutput> {
     const manifest = manifestSchema.parse(value)
     if (manifest.projectId !== this.projectId) throw new Error('版本清单与项目不匹配')

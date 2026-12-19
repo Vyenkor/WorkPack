@@ -537,10 +537,10 @@ export class WorkPackService {
   private assertNothingManagedInside(directory: string, ownProject: string) {
     const roots = [this.dataDirectory, this.templateRoot, ...(this.projectRoot ? [this.projectRoot] : []), ...this.projectFolders()]
     const target = real(directory)
-    if (roots.map(real).some(root => root !== real(ownProject) && isSameOrInside(root, target))) throw new Error('事项文件夹中包含存储位置或其他项目，已停止删除。请先在设置中把相关位置移出该事项文件夹')
+    if (roots.map(real).some(root => root !== real(ownProject) && isSameOrInside(root, target))) throw new Error('事项文件夹中包含存储位置或其他项目。请先在设置中把相关位置移出该事项文件夹')
   }
   /** Inspect the whole tree before moving it; only registered files can be removed. */
-  private eventDirectoryManifest(eventId: string, root: string, directory: string, recordedDirectory = directory) {
+  private eventDirectoryManifest(eventId: string, root: string, directory: string, recordedDirectory = directory, destination = directory) {
     const owned = new Set<string>(), directories = new Set<string>()
     const rows = this.db.prepare(`
       SELECT a.path, e.id AS event_id, p.folder FROM attachments a
@@ -552,12 +552,12 @@ export class WorkPackService {
     for (const row of rows) {
       if (!row.path) continue
       const full = path.resolve(row.folder, row.path)
-      if (recordedDirectory !== directory && isSameOrInside(full, directory)) {
+      if (recordedDirectory !== destination && isSameOrInside(full, destination)) {
         throw new Error('新日期目录中已有记录使用的文件，已停止改期。请先核对文件归属。')
       }
       if (!isSameOrInside(full, recordedDirectory) || full === recordedDirectory) continue
       if (path.isAbsolute(row.path) || row.event_id !== eventId || pathKey(row.folder) !== pathKey(root)) {
-        throw new Error('事项文件夹中包含其他记录使用的文件，已停止删除。请先核对文件归属。')
+        throw new Error('事项文件夹中包含其他记录使用的文件。请先核对文件归属。')
       }
       const actual = path.join(directory, path.relative(recordedDirectory, full))
       owned.add(pathKey(actual))
@@ -580,9 +580,9 @@ export class WorkPackService {
         } else if (stat.isFile() && owned.has(pathKey(entry))) {
           if (stat.nlink > 1) throw new Error('事项文件与其他位置共享，已停止操作。请先核对文件归属。')
           const fingerprint = fileFingerprint(entry)
-          if (!fingerprint) throw new Error('事项文件无法核对，已停止删除。')
+          if (!fingerprint) throw new Error('事项文件无法核对。请确认文件可读后重试。')
           files[relative] = fingerprint
-        } else throw new Error('事项文件夹中包含未登记或其他文件，已停止删除。请先移出这些文件。')
+        } else throw new Error('事项文件夹中有未登记的文件或文件夹。请先将其移出，再重试。')
       }
     }
     visit(directory)
@@ -931,7 +931,7 @@ export class WorkPackService {
       if (oldDir !== newDir && fs.existsSync(oldDir)) {
         if (fs.existsSync(newDir)) throw new Error('新的事项日期目录已存在，请使用其他日期')
         this.assertNothingManagedInside(oldDir, root)
-        this.eventDirectoryManifest(event.id, root, oldDir)
+        this.eventDirectoryManifest(event.id, root, oldDir, oldDir, newDir)
         operation = this.beginOperation('move-event', { eventId: event.id, root, from: oldDir, to: newDir })
         fs.renameSync(oldDir, newDir)
         renamed = true

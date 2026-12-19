@@ -155,6 +155,25 @@ describe('#39 deleting a matter across a crash', () => {
     } finally { w.cleanup() }
   })
 
+  it('does not adopt a missing file from another matter by renaming the folder', () => {
+    const w = workspace()
+    try {
+      const { eventDir, eventId, projectId, template, project } = seedEvent(w.manager, w.root)
+      const service = w.manager.service
+      const otherId = service.createLibraryEvent({ projectId, templateIds: [template.id], name: '其他事项', date: '', owner: '' })
+      const other = service.snapshot().projects[0].events.find(e => e.id === otherId)!.items[0]
+      const attachment = project.events[0].items[0].attachments[0]
+      const destination = path.join(path.dirname(eventDir), `2026-11-08_${eventId}`)
+      const target = path.join(destination, path.relative(eventDir, path.join(project.folder, attachment.path)))
+      service.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(
+        randomUUID(), other.id, attachment.name, path.relative(project.folder, target), new Date().toISOString()
+      )
+      expect(() => service.updateEvent({ id: eventId, projectId, name: '借用', date: '2026-11-08', owner: '张三' })).toThrow('新日期目录')
+      expect(fs.existsSync(target)).toBe(false)
+      expect(fs.readFileSync(path.join(project.folder, attachment.path), 'utf8')).toBe('content')
+    } finally { w.cleanup() }
+  })
+
   it('preserves a registered file shared through a hard link', () => {
     const w = workspace()
     try {

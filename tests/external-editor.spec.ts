@@ -363,6 +363,34 @@ test('configures custom external editor, edits template copy in project folder, 
   const templateDirs = fs.readdirSync(templateRoot)
   const storedTemplateFile = path.join(templateRoot, templateDirs[0], '交付方案模板.docx')
   expect(fs.readFileSync(storedTemplateFile, 'utf8')).toBe('ORIGINAL-TEMPLATE-BODY')
+
+  // Two drafts opened from the same version require confirmation for the second save.
+  for (let i = 0; i < 2; i++) {
+    await outputs.locator('.document-attachment').first().getByRole('button', { name: /操作$/ }).click()
+    await page.getByRole('button', { name: '编辑新版本', exact: true }).click()
+    await expect(drawer.locator('.edit-session-banner')).toHaveCount(i + 1)
+  }
+  const drafts = drawer.locator('.edit-session-banner')
+  await waitForDraftModified(drafts.nth(0))
+  await waitForDraftModified(drafts.nth(1))
+  await drafts.nth(0).getByRole('button', { name: '保存到项目' }).click()
+  await expect(drafts).toHaveCount(1)
+  await application.evaluate(({ dialog }) => {
+    Object.defineProperty(dialog, 'showMessageBox', {
+      configurable: true, value: async () => ({ response: 0, checkboxChecked: false })
+    })
+  })
+  await drafts.first().getByRole('button', { name: '保存到项目' }).click()
+  await expect(page.getByRole('alert')).toContainText('草稿已保留')
+  await expect(drafts).toHaveCount(1)
+  await application.evaluate(({ dialog }) => {
+    Object.defineProperty(dialog, 'showMessageBox', {
+      configurable: true, value: async () => ({ response: 1, checkboxChecked: false })
+    })
+  })
+  await drafts.first().getByRole('button', { name: '保存到项目' }).click()
+  await expect(drafts).toHaveCount(0)
+  await expect(outputs.getByText('Version 3', { exact: true })).toBeVisible()
 })
 
 test('starts controlled template editing from File Library, enforces source format, protects drafts on item delete, and lists output', async () => {

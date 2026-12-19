@@ -236,7 +236,19 @@ if (!hasInstanceLock) {
     editorDetector = new EditorDetector({ openWithSystem })
     editSessions = new EditSessionManager(service, editorDetector, session => {
       if (window && !window.isDestroyed()) window.webContents.send('workpack:edit-session-updated', session)
-    }, { git: app.isPackaged ? new ManagedGit(path.join(process.resourcesPath, 'mingit', 'cmd', 'git.exe')) : undefined })
+    }, {
+      git: app.isPackaged ? new ManagedGit(path.join(process.resourcesPath, 'mingit', 'cmd', 'git.exe')) : undefined,
+      confirmCurrent: async version => {
+        if (!window || window.isDestroyed()) return false
+        const result = await dialog.showMessageBox(window, {
+          type: 'question', title: '确认保存草稿',
+          message: `请核对当前产出 V${version} 后确认保存。`,
+          detail: '继续保存会将此草稿作为新版本。现有版本仍保留在历史中。',
+          buttons: ['取消', `确认保存到 V${version} 之后`], defaultId: 0, cancelId: 0
+        })
+        return result.response === 1
+      }
+    })
     await editSessions.history.recover()
     window = new BrowserWindow({
       title: 'WorkPack', width: 1440, height: 960, minWidth: MIN_WINDOW_WIDTH, minHeight: MIN_WINDOW_HEIGHT,

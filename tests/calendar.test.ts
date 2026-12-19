@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { BusinessEvent, Project } from '../src/shared/model'
-import { calendarWeeks, indexCalendar, offsetDay, offsetMonth } from '../src/renderer/src/calendar'
+import { calendarWeek, calendarWeeks, indexCalendar, offsetDay, offsetMonth } from '../src/renderer/src/calendar'
 
 const matter = (id: string, date: string, deadline = '', complete = false): BusinessEvent => ({
   id, projectId: 'p1', templateId: '', templateIds: [], name: '交付核对', date, deadline, owner: '',
@@ -26,6 +26,13 @@ describe('日历', () => {
     expect(offsetMonth('0001-01-05', -1)).toBe('')
     expect(offsetDay('9999-12-31', 1)).toBe('')
     expect(calendarWeeks('0099-02').flat()).toContain('0099-02-28')
+  })
+  it('按周一到周日列出选中周，跨月跨年保持真实日期', () => {
+    expect(calendarWeek('2027-01-01')).toEqual(['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31',
+      '2027-01-01', '2027-01-02', '2027-01-03'])
+    expect(calendarWeek('2028-02-29')).toEqual(calendarWeek('2028-03-05'))
+    expect(calendarWeek('2028-03-06')[0]).toBe('2028-03-06')
+    expect(calendarWeek('9999-12-31').filter(Boolean).at(-1)).toBe('9999-12-31')
   })
   it('合并同一事项的重叠日期，保留同名事项，逾期仅标记仍有资料缺口的截止日', () => {
     const events = [matter('one', '2026-12-01', '2026-12-04'), matter('two', '2026-12-04', '2026-12-04'),

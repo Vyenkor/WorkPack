@@ -1,4 +1,4 @@
-import { eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type Project } from '../../shared/model'
+import { eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type Item, type Project } from '../../shared/model'
 
 export interface CalendarView {
   mode: 'month' | 'week'
@@ -109,15 +109,7 @@ export function filterCalendarIndex(index: ReturnType<typeof indexCalendar>, que
   const terms = searchTerms(query)
   if (!terms.length) return index
   function matches(entry: CalendarEntry) {
-    const { project, event } = entry
-    const fields = [project.name, project.owner, project.customer]
-    if (event) {
-      fields.push(event.name, event.owner)
-      for (const item of event.items) {
-        fields.push(item.name, ...item.tasks.map(task => task.name), ...item.attachments.map(file => file.name))
-      }
-    }
-    const text = fields.join(' ').normalize('NFKC').toLowerCase()
+    const text = [calendarContext(entry), ...(entry.event?.items ?? []).map(itemText)].join(' ')
     return terms.every(term => text.includes(term))
   }
   const days = new Map<string, CalendarEntry[]>()
@@ -146,4 +138,35 @@ export function calendarSearchDetails(entry: CalendarEntry, query: string) {
     }
   }
   return [...details].slice(0, 3)
+}
+
+function searchableText(values: string[]) {
+  return values.join(' ').normalize('NFKC').toLowerCase()
+}
+
+function calendarContext({ project, event }: CalendarEntry) {
+  return searchableText([project.name, project.owner, project.customer, event?.name ?? '', event?.owner ?? ''])
+}
+
+function itemText(item: Item) {
+  return searchableText([item.name, ...item.tasks.map(task => task.name), ...item.attachments.map(file => file.name)])
+}
+
+type CalendarFileRow = { item: Item; index: number; section: '' | 'matched' | 'other' }
+
+// Keep original item positions when moving matching files to the front.
+export function calendarFileRows(entry: CalendarEntry, query: string) {
+  const items = entry.event?.items ?? []
+  const context = calendarContext(entry)
+  const fileTerms = searchTerms(query).filter(term => !context.includes(term))
+  const matched: CalendarFileRow[] = [], others: CalendarFileRow[] = []
+  items.forEach((item, index) => {
+    const text = fileTerms.length ? itemText(item) : ''
+    const section = fileTerms.some(term => text.includes(term)) ? matched : others
+    section.push({ item, index, section: '' })
+  })
+  if (!matched.length) return others
+  matched[0].section = 'matched'
+  if (others.length) others[0].section = 'other'
+  return matched.concat(others)
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { BusinessEvent, Project } from '../src/shared/model'
-import { calendarSearchDetails, filterCalendarIndex, indexCalendar } from '../src/renderer/src/calendar'
+import { calendarFileRows, calendarSearchDetails, filterCalendarIndex, indexCalendar } from '../src/renderer/src/calendar'
 
 const event: BusinessEvent = {
   id: 'e', projectId: 'p', templateId: '', templateIds: [], name: '验收', date: '2027-01-01',
@@ -34,4 +34,25 @@ describe('日历搜索', () => {
     expect(filterCalendarIndex(index, '不存在').days.size).toBe(0)
     expect(filterCalendarIndex(indexCalendar([project], '2026-12-20', 'other', false), '验收').days.size).toBe(0)
   })
+})
+
+it('匹配文件优先并保留原序号，元数据命中时保持完整原序', () => {
+  const base = event.items[0]
+  const expanded = { ...event, items: [
+    { ...base, id: 'one', name: '普通记录', tasks: [], attachments: [] },
+    { ...base, id: 'two', attachments: [], name: '签收单', tasks: [{ ...base.tasks[0], name: '客户签字' }] },
+    { ...base, id: 'three', name: '普通记录', tasks: [], attachments: [{ ...base.attachments[0], name: '验收报告.PDF' }] },
+    { ...base, id: 'four', name: '签收单', tasks: [], attachments: [] }
+  ] }
+  const entry = indexCalendar([{ ...project, events: [expanded] }], '2026-12-20', '', false).days.get('2027-01-01')![0]
+  const ids = (query: string) => calendarFileRows(entry, query).map(row => [row.item.id, row.index, row.section])
+  expect(ids('客户签字')).toEqual([['two', 1, 'matched'], ['one', 0, 'other'], ['three', 2, ''], ['four', 3, '']])
+  expect(ids('陶瓷设备 ＰＤＦ')).toEqual([['three', 2, 'matched'], ['one', 0, 'other'], ['two', 1, ''], ['four', 3, '']])
+  expect(ids('签收单')).toEqual([['two', 1, 'matched'], ['four', 3, ''], ['one', 0, 'other'], ['three', 2, '']])
+  for (const query of ['', '王工', '陶瓷设备', '验收', '李工', '实训中心']) {
+    expect(ids(query).map(row => row[0])).toEqual(['one', 'two', 'three', 'four'])
+    expect(calendarFileRows(entry, query).every(row => !row.section)).toBe(true)
+  }
+  expect(filterCalendarIndex(indexCalendar([{ ...project, events: [expanded] }], '2026-12-20', '', false), '客户签字 验收报告').dates)
+    .toEqual(['2027-01-01', '2027-01-03'])
 })

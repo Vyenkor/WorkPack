@@ -300,9 +300,10 @@ export function matchesPendingQuery(row: { project: Project; event: BusinessEven
   if (query.eventId && row.event.id !== query.eventId) return false
   if (query.customer.trim() && row.project.customer.trim() !== query.customer.trim()) return false
   if (query.owner.trim() && row.event.owner.trim() !== query.owner.trim()) return false
-  const inherited = !row.event.urgency || row.event.urgency === 'inherit'
-  if (query.urgency === 'inherit' ? !inherited : query.urgency === 'custom' ? inherited
-    : query.urgency && query.urgency !== 'all' && effectiveUrgency(row.event, row.project) !== query.urgency) return false
+  if (query.urgency === 'inherit' || query.urgency === 'custom') {
+    const inherited = !row.event.urgency || row.event.urgency === 'inherit'
+    if (inherited !== (query.urgency === 'inherit')) return false
+  } else if (query.urgency && query.urgency !== 'all' && effectiveUrgency(row.event, row.project) !== query.urgency) return false
   const unfinished = query.status !== 'all' || query.deadline === 'overdue' ? gaps(row.item).length > 0 : false
   if (!matchesPendingDeadline(row.event.deadline, unfinished, query.deadline, today)) return false
   if (query.status !== 'all' && (query.status === 'done' ? unfinished : !unfinished)) return false

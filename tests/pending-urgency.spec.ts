@@ -47,6 +47,10 @@ test('待处理按有效紧急程度和来源筛选，保留普通与快捷视�
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
       const box = await urgency.boundingBox()
       expect(box!.x + box!.width).toBeLessThanOrEqual(width)
+      const positions = await page.locator('.pending-filters > *').evaluateAll(nodes =>
+        nodes.map(node => Math.round(node.getBoundingClientRect().top)))
+      expect(new Set(positions).size).toBe(width <= 1320 ? 2 : 1)
+      expect(positions.filter(y => y === positions.at(-1))).toHaveLength(width <= 1320 ? 4 : 7)
       await page.screenshot({ path: info.outputPath(`pending-urgency-${width}.png`), scale: 'css' })
     }
     const source = path.join(root, '准备文件.docx')

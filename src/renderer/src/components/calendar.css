@@ -127,7 +127,9 @@
 .calendar-task-control:hover:has(input:enabled) { background: var(--color-surface-hover); }
 .calendar-task-control:has(input:checked) span { color: var(--color-ink-muted); }
 .calendar-file-warning { color: var(--color-danger); }
-.calendar-no-files { color: var(--color-ink-muted); font-size: var(--font-body-sm); }
+.calendar-no-files { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-xs); color: var(--color-ink-muted); font-size: var(--font-body-sm); }
+.calendar-add-item { flex: none; min-height: 28px; }
+.calendar-add-item svg { width: 15px; height: 15px; }
 .calendar-entry strong { font-size: var(--font-body); font-weight: 600; }
 .calendar-project, .calendar-status { display: flex; gap: var(--spacing-xxs); }
 .calendar-project svg { flex: none; width: 15px; height: 15px; margin-top: 2px; }

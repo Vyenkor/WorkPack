@@ -146,8 +146,8 @@ function shortDate(day: string) {
           <p v-if="!entries.length" class="calendar-empty">{{ view.undated ? '暂无未排期事项' : '当天暂无安排' }}</p>
         </div>
         <div v-if="!view.undated && (previous || next)" class="calendar-adjacent">
-          <button v-if="previous" type="button" class="link" aria-label="上一日程" :title="dayTitle(previous)" @click="chooseDay(previous)"><UiIcon name="back" />{{ shortDate(previous) }}</button>
-          <button v-if="next" type="button" class="link" aria-label="下一日程" :title="dayTitle(next)" @click="chooseDay(next)">{{ shortDate(next) }}<UiIcon name="forward" /></button>
+          <button v-if="previous" type="button" class="link" aria-label="上一日程" :title="dayTitle(previous)" @click="chooseDay(previous, previous === index.dates[0])"><UiIcon name="back" />{{ shortDate(previous) }}</button>
+          <button v-if="next" type="button" class="link" aria-label="下一日程" :title="dayTitle(next)" @click="chooseDay(next, next === index.dates.at(-1))">{{ shortDate(next) }}<UiIcon name="forward" /></button>
         </div>
       </aside>
     </div>

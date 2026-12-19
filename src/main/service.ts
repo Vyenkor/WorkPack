@@ -45,6 +45,7 @@ import { fileDigest } from './file-digest'
 import { extraDraftFiles } from './draft-files'
 
 const name = z.string().trim().min(1, '名称不能为空').max(100)
+export const outputDisplayName = name.refine(value => !/[\r\n\0]/.test(value), '名称不能包含换行或无效字符')
 const text = z.string().max(4000)
 const id = z.string().uuid()
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
@@ -2078,7 +2079,7 @@ export class WorkPackService {
     }
   }
   renameOutput(input: unknown): void {
-    const data = z.object({ outputId: id, name: name.refine(value => !/[\r\n\0]/.test(value), '名称不能包含换行或无效字符') }).strict().parse(input)
+    const data = z.object({ outputId: id, name: outputDisplayName }).strict().parse(input)
     if (this.get('outputs', data.outputId).name === data.name) return
     this.db.prepare('UPDATE outputs SET name=?, updated_at=? WHERE id=?').run(data.name, new Date().toISOString(), data.outputId)
   }
@@ -2808,8 +2809,10 @@ export class WorkPackService {
     this.checkOutputType(originalName)
     return this.atomic((files, dirs) => {
       const confirmation = input.confirmation
+      const displayName = outputDisplayName.optional().parse(confirmation?.displayName)
       if (confirmation) {
-        if (!confirmation.tasks.length && !confirmation.stages?.length) throw new Error('请至少选择一个阶段或一项待办。')
+        if (displayName && version !== 1) throw new Error('只能为新增产出填写显示名称。')
+        if (!displayName && !confirmation.tasks.length && !confirmation.stages?.length) throw new Error('请至少选择一个阶段、一项待办或填写显示名称。')
         if (new Set(confirmation.tasks.map(task => task.id)).size !== confirmation.tasks.length) throw new Error('待办不能重复。')
         if (version > 1) {
           const current = this.db.prepare(`SELECT v.id FROM active_outputs o JOIN output_versions v
@@ -2838,7 +2841,7 @@ export class WorkPackService {
         this.db.prepare(`INSERT INTO outputs
           (id, project_id, event_id, item_id, attachment_id, name, file_name, path, sha256, current_version, source_kind, source_id, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`)
-          .run(outputId, project.id, event.id, item.id, attachmentId, path.parse(originalName).name.trim() || item.name,
+          .run(outputId, project.id, event.id, item.id, attachmentId, displayName || path.parse(originalName).name.trim() || item.name,
             fileName, relativePath, sha256, session?.source_kind ?? 'import', session?.source_id ?? attachmentId, now, now)
       } else {
         const update = this.db.prepare(`UPDATE outputs SET attachment_id=?, file_name=?, path=?, sha256=?, current_version=?, updated_at=?

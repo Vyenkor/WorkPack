@@ -1,11 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { linearDateLabel, type LinearCustomer, type LinearProject } from '../../../shared/linear'
-import { urgencyLabels } from '../../../shared/model'
+import { urgencyLabels, type Project } from '../../../shared/model'
 import UiIcon from './UiIcon.vue'
+import LinearProjectImport from './LinearProjectImport.vue'
 
-const props = defineProps<{ workspace: string; busy: boolean; run: (action: () => Promise<void>) => Promise<void> }>()
+const props = defineProps<{
+  workspace: string; workspaceId: string; localProjects: Project[]; busy: boolean
+  openLocal: (id: string) => Promise<void>
+  run: (action: () => Promise<void>) => Promise<void>
+}>()
 defineEmits<{ back: [] }>()
+const dirty = defineModel<boolean>('dirty', { required: true })
+const importing = ref(false)
+const importButton = ref<HTMLButtonElement>()
 const panel = ref<HTMLElement>()
 const searchField = ref<HTMLInputElement>()
 const back = ref<HTMLButtonElement>()
@@ -14,6 +22,8 @@ const search = ref('')
 const projects = ref<LinearProject[]>([])
 const customers = ref<LinearCustomer[]>([])
 const selected = ref<LinearProject>()
+const linked = computed(() => props.localProjects.find(row =>
+  row.linear?.workspaceId === props.workspaceId && row.linear.externalId === selected.value?.id))
 const nextProject = ref<string | null>(null)
 const nextCustomer = ref<string | null>(null)
 const seenProjects = new Set<string>()
@@ -87,6 +97,13 @@ async function preview(project: LinearProject) {
   await read('customers')
 }
 
+async function cancelImport() {
+  if (dirty.value && !window.confirm('有未保存修改，关闭？')) return
+  dirty.value = false
+  importing.value = false
+  await nextTick()
+  importButton.value?.focus()
+}
 async function list() {
   const id = selected.value?.id
   selected.value = undefined
@@ -108,8 +125,8 @@ onMounted(() => read('search'))
 <template>
   <section ref="panel" class="news-section linear-projects" aria-label="Linear 项目">
     <div class="news-section-head linear-tools">
-      <button ref="back" type="button" class="back-button" :disabled="busy" @click="selected ? list() : $emit('back')">
-        <UiIcon name="back" />{{ selected ? '返回项目列表' : '返回连接' }}
+      <button ref="back" type="button" class="back-button" :disabled="busy" @click="importing ? cancelImport() : selected ? list() : $emit('back')">
+        <UiIcon name="back" />{{ importing ? '返回预览' : selected ? '返回项目列表' : '返回连接' }}
       </button>
       <h3>{{ workspace }}</h3>
     </div>
@@ -130,8 +147,15 @@ onMounted(() => read('search'))
       <p v-else-if="!loading && !error" role="status">{{ search ? '没有找到匹配的项目' : '没有可读取的项目' }}</p>
       <button v-if="nextProject && !loading && !failed" type="button" class="button secondary" :disabled="busy" @click="read('more')">加载更多项目</button>
     </template>
+    <LinearProjectImport v-else-if="importing" :project="selected" :workspace-id="workspaceId" :projects="localProjects"
+      :customers="customers" :customers-incomplete="Boolean(nextCustomer || failed === 'customers')" :busy="busy" :run="run" :open-local="openLocal" @cancel="cancelImport" @dirty="dirty = $event" />
     <div v-else class="news-card linear-preview">
-      <h3>{{ selected.name }}</h3>
+      <div class="news-section-head linear-tools">
+        <h3>{{ selected.name }}</h3>
+        <button v-if="linked" type="button" class="button secondary" :disabled="busy"
+          @click="run(() => openLocal(linked!.id))">查看本地项目</button>
+        <button v-else ref="importButton" type="button" class="button primary" :disabled="busy" @click="importing = true">导入项目</button>
+      </div>
       <dl>
         <dt>来源状态</dt><dd>{{ selected.status.name }}</dd>
         <dt>负责人</dt><dd>{{ selected.lead?.displayName || '未设置' }}</dd>
@@ -151,7 +175,7 @@ onMounted(() => read('search'))
       <p role="status">{{ loading === 'customers' ? '正在读取客户关联…' : '正在读取项目…' }}</p>
       <button type="button" class="link" :disabled="cancelling" @click="cancel">取消读取</button>
     </div>
-    <div v-else-if="error && failed" class="linear-tools">
+    <div v-else-if="!importing && error && failed" class="linear-tools">
       <p role="alert">{{ failed === 'customers' ? '客户关联未读完。' : '' }}{{ error }}</p>
       <button type="button" class="link retry" :disabled="busy" @click="read(failed)">重试</button>
     </div>

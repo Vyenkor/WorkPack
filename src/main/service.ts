@@ -1,4 +1,6 @@
 import { activeSource, installRemovalJournal, installVisibilityViews, listRemovedRecords } from './removals'
+import { existingLinearProject, installLinearProjectLinks, linearProjectDetails, linearProjectLinks, linkLinearProject } from './linear-project-links'
+import type { LinearProjectImport, LinearProjectSource } from '../shared/linear'
 import type { PreparedOutput } from './git-output-store'
 import Database from 'better-sqlite3'
 import fs from 'node:fs'
@@ -181,7 +183,7 @@ function unlinkProjectFile(filePath: string) {
   }
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
-export const currentSchemaVersion = 9
+export const currentSchemaVersion = 10
 const stageSelection = z.array(z.enum(outputStages)).max(outputStages.length).refine(
   values => new Set(values).size === values.length, '请勿重复选择同一阶段。'
 )
@@ -356,6 +358,10 @@ export class WorkPackService {
     if (version < 9) this.db.transaction(() => {
       installRemovalJournal(this.db)
       this.db.pragma('user_version = 9')
+    })()
+    if (version < 10) this.db.transaction(() => {
+      installLinearProjectLinks(this.db)
+      this.db.pragma('user_version = 10')
     })()
     installVisibilityViews(this.db)
   }
@@ -743,12 +749,13 @@ export class WorkPackService {
       UNION ALL
       SELECT t.id, a.recorded_at FROM active_document_tasks t JOIN activity_times a ON a.task_id=t.id
     `).all().map(row => [row.id, row.recorded_at] as const))
+    const links = linearProjectLinks(this.db)
     const eventTemplates = groupBy(this.all('event_templates'), 'event_id')
     const projects = this.all('active_projects').map(p => {
       let folderExists = false
       try { this.root(p); folderExists = true } catch { /* A replaced directory is not the original project. */ }
       return {
-      urgency: p.urgency, plannedStart: p.planned_start, targetDate: p.target_date, id: p.id, createdAt: activity.get(p.id), name: p.name, customer: p.customer, contact: p.contact, owner: p.owner, note: p.note, folder: p.folder, folderExists,
+      linear: links.get(p.id), urgency: p.urgency, plannedStart: p.planned_start, targetDate: p.target_date, id: p.id, createdAt: activity.get(p.id), name: p.name, customer: p.customer, contact: p.contact, owner: p.owner, note: p.note, folder: p.folder, folderExists,
       events: (allEvents.get(p.id) ?? []).map(e => ({
         urgency: e.urgency, deadline: e.deadline, id: e.id, createdAt: activity.get(e.id), projectId: p.id, templateId: e.template_id, templateIds: (eventTemplates.get(e.id) ?? []).map(link => link.template_id), name: e.name, date: e.date, owner: e.owner,
         items: (allItems.get(e.id) ?? []).map(i => ({
@@ -838,7 +845,29 @@ export class WorkPackService {
       return files.length
     })
   }
-  saveProject(input: unknown): string {
+  linearProjectSource(projectId: string) {
+    return linearProjectDetails(this.db, projectId)
+  }
+
+  importLinearProject(request: LinearProjectImport, source: LinearProjectSource) {
+    const previous = existingLinearProject(this.db, source.workspaceId, source.project.id)
+    if (previous) {
+      if (request.action === 'link' && previous !== request.localId) throw new Error('该来源已关联其他本地项目。')
+      return previous
+    }
+    if (request.action === 'link') {
+      this.get('projects', request.localId)
+      linkLinearProject(this.db, request.localId, source)
+      return request.localId
+    }
+    const projectName = safeName(request.values.name)
+    if (this.db.prepare('SELECT 1 FROM projects WHERE name=? COLLATE NOCASE').get(projectName)) {
+      throw new Error('本地已有同名项目，请选择关联已有项目，或填写其他名称。')
+    }
+    return this.saveProject({ ...request.values, contact: '', note: '' }, source)
+  }
+
+  saveProject(input: unknown, source?: LinearProjectSource): string {
     const data = projectSchema.parse(input), projectName = safeName(data.name)
     if (!data.id) {
       const projectParent = this.projectRoot
@@ -850,6 +879,7 @@ export class WorkPackService {
         const marker = path.join(root, '.workpack-project.json')
         fs.writeFileSync(marker, JSON.stringify({ id: projectId, version: 1 }), { flag: 'wx' }); files.push(marker)
         this.db.prepare('INSERT INTO projects (id,name,customer,contact,owner,note,folder,template_ids,planned_start,target_date,urgency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(projectId, projectName, data.customer, data.contact, data.owner, data.note, root, '[]', data.plannedStart ?? '', data.targetDate ?? '', data.urgency ?? 'none')
+        if (source) linkLinearProject(this.db, projectId, source)
       })
       return projectId
     } else {

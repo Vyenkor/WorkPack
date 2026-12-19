@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { EditSessionManager } from './edit-session'
 import { LinearReader } from './linear-api'
 import { LinearConnection } from './linear-connection'
+import { projectImportSchema } from './linear-project-links'
 import { ManagedGit } from './git-output-store'
 import { DraftSaveCancelled } from './output-history'
 import { EditorDetector } from './editor-detector'
@@ -95,6 +96,12 @@ function registerIPC() {
   handle('linearProjects', input => linear.projects(input))
   handle('linearCustomers', input => linear.customers(input))
   handle('cancelLinearRead', () => linear.cancel())
+  handle('importLinearProject', input => {
+    const request = projectImportSchema.safeParse(input)
+    if (!request.success) throw new Error('请核对项目名称、客户和负责人，每项最多 100 个字符。')
+    return service.importLinearProject(request.data, linear.selectedProject(request.data))
+  })
+  handle('linearProjectSource', id => service.linearProjectSource(stringId.parse(id)))
   handle('connectLinear', input => linear.connect(input))
   handle('checkLinear', () => linear.check())
   handle('disconnectLinear', () => linear.disconnect())

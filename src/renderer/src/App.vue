@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowR
 import ActionMenu from './components/ActionMenu.vue'
 import WorkspaceBackup from './components/WorkspaceBackup.vue'
 import LinearSettings from './components/LinearSettings.vue'
+import LinearProjectSource from './components/LinearProjectSource.vue'
 import CalendarPage from './components/CalendarPage.vue'
 import { filterCalendarIndex, indexCalendar, initialCalendarView, type CalendarView } from './calendar'
 import RemovedRecords from './components/RemovedRecords.vue'
@@ -127,6 +128,7 @@ function openSettingsModal() {
   workspaceMenu.value = false
   clearToast()
   settingsTab.value = 'storage'
+  linearDirty.value = false
   modal.value = 'settings'
   modalBaseline.value = ''
 }
@@ -389,6 +391,7 @@ let toastTimer: ReturnType<typeof setTimeout> | undefined
 const modalCard = ref<HTMLElement | null>(null)
 const modalFeedback = ref<HTMLElement | null>(null)
 const modalBaseline = ref('')
+const linearDirty = ref(false)
 
 const projectForm = reactive({ urgency: 'none' as Urgency, plannedStart: '', targetDate: '', id: '', name: '', customer: '', contact: '', owner: '', note: '', directoryPath: '' })
 const eventForm = reactive({ urgency: 'inherit' as EventUrgency, deadline: '', id: '', projectId: '', templateIds: [] as string[], name: '', date: localDateInput(), owner: '' })
@@ -583,7 +586,7 @@ const currentBreadcrumb = computed(() => {
   if (view.value !== 'project') return ({ home: '工作台', projects: '项目', pending: '待处理', calendar: '日历', drafts: '草稿箱', templates: '文件库', removed: '已移除' } as const)[view.value]
   return activeProject.value?.name ?? '项目详情'
 })
-const modalDirty = computed(() => Boolean(modal.value && modalBaseline.value && JSON.stringify(currentModalData()) !== modalBaseline.value))
+const modalDirty = computed(() => modal.value === 'settings' ? linearDirty.value : Boolean(modal.value && modalBaseline.value && JSON.stringify(currentModalData()) !== modalBaseline.value))
 
 function clone<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T }
 function currentModalData() {
@@ -1290,14 +1293,30 @@ async function chooseStorage(kind: keyof StorageLocations) {
   })
 }
 
+async function openLocalLinearProject(id: string) {
+  await refresh(false)
+  const project = snapshot.value.projects.find(row => row.id === id)
+  if (!project) { showToast('请刷新项目列表后查看关联。', 'error'); return }
+  linearDirty.value = false
+  modal.value = null
+  openProject(project)
+}
+
+function selectSettingsTab(tab: SettingsTab) {
+  if (busy.value || tab === settingsTab.value) return
+  if (linearDirty.value && !confirmDiscardUnsaved()) return
+  linearDirty.value = false
+  settingsTab.value = tab
+}
+
 function navigateSettingsTabs(event: KeyboardEvent) {
   if (busy.value) return
   const tablist = event.currentTarget as HTMLElement
   if (!(event.target instanceof HTMLButtonElement) || event.target.role !== 'tab') return
   const index = settingsTabs.findIndex(tab => tab.id === settingsTab.value)
-  if (event.key === 'Home') settingsTab.value = settingsTabs[0].id
-  else if (event.key === 'End') settingsTab.value = settingsTabs[settingsTabs.length - 1].id
-  else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') settingsTab.value = settingsTabs[(index + (event.key === 'ArrowRight' ? 1 : -1) + settingsTabs.length) % settingsTabs.length].id
+  if (event.key === 'Home') selectSettingsTab(settingsTabs[0].id)
+  else if (event.key === 'End') selectSettingsTab(settingsTabs[settingsTabs.length - 1].id)
+  else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') selectSettingsTab(settingsTabs[(index + (event.key === 'ArrowRight' ? 1 : -1) + settingsTabs.length) % settingsTabs.length].id)
   else return
   event.preventDefault()
   tablist.querySelector<HTMLButtonElement>(`#settings-tab-${settingsTab.value}`)?.focus()
@@ -1674,6 +1693,7 @@ onBeforeUnmount(() => {
                 <div class="heading-actions"><ActionMenu label="项目操作" :disabled="busy"><button @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button><button @click="showRetainedCopies"><UiIcon name="file" />查看保留稿件</button><button v-if="!activeProject.folderExists" @click="relocateProject(activeProject)">重新定位</button><button class="danger" @click="deleteProject(activeProject)">{{ retainedOwners.project.has(activeProject.id) ? '移除项目' : '删除项目' }}</button></ActionMenu><button class="button secondary" @click="openProjectModal(activeProject)"><UiIcon name="edit" />编辑项目</button></div>
               </div>
               <p v-if="activeProject.note" class="project-note">{{ activeProject.note }}</p>
+              <LinearProjectSource v-if="activeProject.linear" :key="activeProject.id" :project="activeProject" />
             </div>
             <div v-if="!activeProject.folderExists" class="warning-banner"><UiIcon name="warning" /><span>项目目录不可用</span><button class="button secondary small" @click="relocateProject(activeProject)">重新定位</button></div>
             <div class="project-overview-grid"><article><span>整体资料进度</span><strong><MotionNumber :value="projectProgress(activeProject).percent" />%</strong><div class="progress-track"><i :style="{ width: `${projectProgress(activeProject).percent}%` }"></i></div></article><article><span>文件清单</span><strong>{{ activeProject.events.reduce((total, event) => total + event.items.length, 0) }} 个</strong></article><article><span>业务事项</span><strong>{{ activeProject.events.length }} 个</strong></article></div>
@@ -1953,7 +1973,7 @@ onBeforeUnmount(() => {
           <button v-for="tab in settingsTabs" :id="`settings-tab-${tab.id}`" :key="tab.id" type="button" role="tab"
             :aria-controls="`settings-panel-${tab.id}`" :aria-selected="settingsTab === tab.id" :disabled="busy"
             :tabindex="settingsTab === tab.id ? 0 : -1" :class="{ active: settingsTab === tab.id }"
-            @click="settingsTab = tab.id">{{ tab.label }}</button>
+            @click="selectSettingsTab(tab.id)">{{ tab.label }}</button>
         </div>
         <div class="news-modal-body">
           <div v-if="settingsTab === 'storage'" id="settings-panel-storage" role="tabpanel" aria-labelledby="settings-tab-storage" class="settings-panel">
@@ -1979,7 +1999,7 @@ onBeforeUnmount(() => {
             <div class="migration-notice"><UiIcon name="info" /><div><strong>工作空间数据迁移</strong><p>迁移会保留原数据。迁回前，请先备份并移走原目录中的 workpack-v3.sqlite 及同名的 -wal、-shm 文件。</p></div></div>
           </div>
           <div v-else-if="settingsTab === 'linear'" id="settings-panel-linear" role="tabpanel" aria-labelledby="settings-tab-linear" class="settings-panel">
-            <LinearSettings :busy="busy" :run="withBusyFocus" />
+            <LinearSettings v-model:dirty="linearDirty" :projects="snapshot.projects" :busy="busy" :run="withBusyFocus" :open-local="openLocalLinearProject" />
           </div>
           <div v-else-if="settingsTab === 'interface'" id="settings-panel-interface" role="tabpanel" aria-labelledby="settings-tab-interface" class="settings-panel">
             <section class="news-section" aria-label="界面动效">

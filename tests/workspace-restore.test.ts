@@ -7,7 +7,7 @@ import { EditSessionManager } from '../src/main/edit-session'
 import { EditorDetector } from '../src/main/editor-detector'
 import { developmentGit } from '../src/main/output-history'
 import { sha256File } from '../src/main/git-output-store'
-import { WorkPackService } from '../src/main/service'
+import { currentSchemaVersion, WorkPackService } from '../src/main/service'
 import { StorageManager } from '../src/main/storage'
 import { backupDatabaseName, backupIndexName, createWorkspaceBackup } from '../src/main/workspace-backup'
 import { readBackupIndex, restoreWorkspaceBackup } from '../src/main/workspace-restore'
@@ -115,6 +115,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     live.restoreRecord(first.id)
     live.removeRecord(target)
     const second = live.snapshot().removed![0]
+    live.db.exec('DROP TABLE linear_project_links')
     const backup = await createWorkspaceBackup(live, git, root)
     const manifest = await readBackupIndex(backup.folder)
     expect(manifest.schema).toBe(8)
@@ -123,7 +124,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     live.close()
     live = new WorkPackService(data, undefined, { projectRoot })
     const verify = (copy: WorkPackService) => {
-      expect(copy.db.pragma('user_version', { simple: true })).toBe(9)
+      expect(copy.db.pragma('user_version', { simple: true })).toBe(currentSchemaVersion)
       expect(copy.snapshot().removed).toEqual([expect.objectContaining({ id: second.id, targetId: itemId })])
       expect(copy.db.prepare('SELECT id FROM record_removals WHERE restored_at IS NOT NULL').get()).toEqual({ id: first.id })
       copy.restoreRecord(second.id)
@@ -140,6 +141,22 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     expect(await sha256File(backupFile)).toBe(hash)
     fs.writeFileSync(path.join(backup.folder, backupIndexName), JSON.stringify({ ...manifest, schema: 9 }))
     await expect(restoreWorkspaceBackup(live, git, backup.folder, destination)).rejects.toThrow('数据库版本不匹配')
+  })
+
+  it('upgrades a v9 workspace and restores its original backup without a Linear link table', async () => {
+    const { projectId } = fixture()
+    live.db.exec('DROP TABLE linear_project_links; PRAGMA user_version = 9')
+    const backup = await createWorkspaceBackup(live, git, root)
+    live.close()
+    live = new WorkPackService(data, undefined, { projectRoot })
+    expect(live.snapshot().projects[0]).toMatchObject({ id: projectId, linear: undefined })
+    expect(live.db.pragma('user_version', { simple: true })).toBe(currentSchemaVersion)
+    const restored = await restoreWorkspaceBackup(live, git, backup.folder, destination)
+    const copy = new WorkPackService(restored.workspace, undefined, { projectRoot: restored.project, templateRoot: restored.template })
+    try {
+      expect(copy.snapshot().projects[0].id).toBe(projectId)
+      expect(copy.snapshot().projects[0].linear).toBeUndefined()
+    } finally { copy.close() }
   })
 
   it('discards imported triggers and checks database paths and pending operations even if file hashes match', async () => {

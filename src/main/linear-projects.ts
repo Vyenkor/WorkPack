@@ -8,7 +8,7 @@ const resolution = z.enum(['month', 'quarter', 'halfYear', 'year']).nullable()
 const pageInfo = z.object({ hasNextPage: z.boolean(), endCursor: cursor })
 const priorities = ['none', 'urgent', 'high', 'normal', 'low'] as const
 
-const project = z.object({
+export const linearProjectSchema = z.object({
   id: linearId, name: linearLabel, description: z.string().max(100_000),
   url: z.string().max(4096).refine(value => {
     try {
@@ -61,7 +61,7 @@ function nextPage(page: z.infer<typeof pageInfo>, after: string | null) {
   return page.endCursor
 }
 
-const projectsResponse = z.object({ projects: z.object({ nodes: z.array(project).max(20), pageInfo }) })
+const projectsResponse = z.object({ projects: z.object({ nodes: z.array(linearProjectSchema).max(20), pageInfo }) })
 const needsResponse = z.object({ customerNeeds: z.object({ nodes: z.array(customerNeed).max(50), pageInfo }) })
 
 export function projectPage(payload: unknown, after: string | null): LinearPage<LinearProject> {

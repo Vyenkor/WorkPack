@@ -2,6 +2,7 @@ import Database from 'better-sqlite3'
 import path from 'node:path'
 import { z } from 'zod'
 import { PENDING_VIEW_PREFERENCE_KEY } from '../shared/model'
+import { parseProjectLink } from './linear-project-links'
 import type { WorkPackService } from './service'
 import { portablePath } from './workspace-backup-paths'
 
@@ -11,6 +12,7 @@ const uuid = z.string().uuid()
 
 function normalizeRow(table: string, row: Row, projectFolders: Map<string, string>) {
   if ('id' in row && !uuid.safeParse(row.id).success) throw new Error('备份记录标识无效。')
+  if (table === 'linear_project_links') parseProjectLink(row)
   if (table === 'projects') {
     const folder = projectFolders.get(String(row.id))
     if (!folder) throw new Error('项目与备份清单不一致。')
@@ -49,6 +51,7 @@ export function importWorkspaceRows(file: string, service: WorkPackService, proj
     if (source.pragma('user_version', { simple: true }) !== schema) throw new Error('备份数据库版本不匹配。')
     const tables = target.prepare<[], { name: string }>(`SELECT name FROM main.sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'
       ORDER BY name='activity_times', name`).all().map(row => row.name)
+      .filter(name => schema >= 10 || name !== 'linear_project_links')
     const available = source.prepare<[], { name: string; type: string }>(
       "SELECT name, type FROM pragma_table_list WHERE schema='main' AND name NOT LIKE 'sqlite_%'"
     ).all()

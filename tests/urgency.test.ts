@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { WorkPackService } from '../src/main/service'
+import { currentSchemaVersion, WorkPackService } from '../src/main/service'
 import { compareUrgency, effectiveUrgency, eventUrgencyText, type BusinessEvent, type Project } from '../src/shared/model'
 
 describe('urgency', () => {
@@ -30,7 +30,7 @@ describe('urgency', () => {
       service.db.exec('ALTER TABLE projects DROP COLUMN urgency; ALTER TABLE events DROP COLUMN urgency; PRAGMA user_version=4;')
       service.close()
       service = open()
-      expect(service.db.pragma('user_version', { simple: true })).toBe(9)
+      expect(service.db.pragma('user_version', { simple: true })).toBe(currentSchemaVersion)
       expect(service.snapshot().projects[0].urgency).toBe('none')
       expect(service.snapshot().projects[0].events[0].urgency).toBe('inherit')
       service.saveProject({ ...input, id, urgency: 'urgent' })

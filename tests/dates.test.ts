@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { WorkPackService } from '../src/main/service'
+import { currentSchemaVersion, WorkPackService } from '../src/main/service'
 import { compareDates, eventOverdue, localDateInput, type BusinessEvent } from '../src/shared/model'
 
 describe('calendar dates', () => {
@@ -50,7 +50,7 @@ describe('calendar dates', () => {
       service.db.exec('ALTER TABLE projects DROP COLUMN urgency; ALTER TABLE events DROP COLUMN urgency; ALTER TABLE projects DROP COLUMN planned_start; ALTER TABLE projects DROP COLUMN target_date; ALTER TABLE events DROP COLUMN deadline; PRAGMA user_version=3;')
       service.close()
       service = open()
-      expect(service.db.pragma('user_version', { simple: true })).toBe(9)
+      expect(service.db.pragma('user_version', { simple: true })).toBe(currentSchemaVersion)
       expect(service.snapshot().projects[0]).toMatchObject({ plannedStart: '', targetDate: '' })
       expect(service.snapshot().projects[0].events[0]).toMatchObject({ date: '2025-12-31', deadline: '' })
     } finally { service.close(); fs.rmSync(root, { recursive: true, force: true }) }

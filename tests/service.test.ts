@@ -22,7 +22,7 @@ describe('current service and disk boundaries', () => {
       expect(f.service.snapshot().templates).toEqual([])
       expect(fs.readFileSync(old, 'utf8')).toBe('old workspace')
       expect(fs.existsSync(path.join(f.root, 'data', 'workpack-v3.sqlite'))).toBe(true)
-      expect(f.service.db.pragma('user_version', { simple: true })).toBe(9)
+      expect(f.service.db.pragma('user_version', { simple: true })).toBe(currentSchemaVersion)
     } finally { f.close() }
   })
   it('rejects reserved names and cannot mark preparation done without a file', () => {

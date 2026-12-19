@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import type { SetOutputFinalInput } from '../shared/model'
 import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
 import { fileFingerprint, inside, safeFileName, suffixedFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
 
@@ -118,6 +119,31 @@ export class OutputHistory {
       const saved = this.service.savedOutputVersion(previous.id)
       const { store } = await this.repository(projectId)
       await this.withVerifiedCopy(saved.target, saved.name, async staged => apply(staged, fileFingerprint(staged)), store)
+    })
+  }
+
+  async setFinal(input: SetOutputFinalInput) {
+    const { projectId } = this.service.outputFinalState(input.outputId)
+    return this.serial(projectId, async () => {
+      if (!input.versionId) return this.service.recordOutputFinal(input, null)
+      const saved = this.service.savedOutputVersion(input.versionId)
+      if (saved.outputId !== input.outputId) throw new Error('所选版本不属于该产出文件。')
+      await this.withVerifiedCopy(saved.target, saved.name, async () => {
+        this.service.recordOutputFinal(input, saved.target.expectedSha256)
+      })
+    })
+  }
+
+  async exportFinal(outputId: string, versionId: string, choose: (suggested: string) => Promise<string | undefined>) {
+    const state = this.service.outputFinalState(outputId)
+    if (state.versionId !== versionId) throw new Error('最终版已变更，请刷新后重新选择。')
+    const saved = this.service.savedOutputVersion(versionId)
+    if (saved.outputId !== outputId) throw new Error('所选版本不属于该产出文件。')
+    const selected = await choose(suffixedFileName(saved.name, `_V${saved.target.version}`))
+    if (!selected) return false
+    return this.serial(state.projectId, async () => {
+      if (this.service.outputFinalState(outputId).versionId !== versionId) throw new Error('最终版已变更，请刷新后重新选择。')
+      return this.exportVersion(versionId, async () => selected)
     })
   }
 

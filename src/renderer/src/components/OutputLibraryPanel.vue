@@ -18,7 +18,14 @@ import {
 } from '../output-library'
 
 const props = defineProps<{ rows: readonly OutputLibraryRow[]; projects: readonly Project[]; busy?: boolean }>()
-const emit = defineEmits<{ open: [id: string]; editNewVersion: [row: OutputLibraryRow]; locate: [row: OutputLibraryRow]; delete: [row: OutputLibraryRow] }>()
+const emit = defineEmits<{
+  open: [id: string]
+  editNewVersion: [row: OutputLibraryRow]
+  locate: [row: OutputLibraryRow]
+  delete: [row: OutputLibraryRow]
+  exportCurrent: [versionId: string]
+  exportFinal: [outputId: string, versionId: string]
+}>()
 const groupBy = defineModel<OutputGroupBy>('groupBy', { required: true })
 const groupOptions: { value: OutputGroupBy; label: string }[] = [{ value: 'none', label: '不分组' }, { value: 'project', label: '项目' }, { value: 'customer', label: '客户' }, { value: 'event', label: '事项' }]
 const filters = defineModel<OutputLibraryFilters>({ required: true })
@@ -47,6 +54,7 @@ function filterControl(key: keyof OutputLibraryFilters) {
 
 const updatedFrom = filterControl('updatedFrom')
 const updatedTo = filterControl('updatedTo')
+const finalStatus = filterControl('finalStatus')
 const dateError = computed(() => outputDateRangeError(filters.value))
 const dateFilterActive = computed(() => Boolean(updatedFrom.value || updatedTo.value))
 const formattedTimes = computed(() => new Map(props.rows.map(row => [row.id, formatOutputUpdatedAt(row.updatedAt)])))
@@ -95,10 +103,16 @@ function clearFilters() {
   </div>
 
   <details ref="advancedFilters" class="output-advanced-filters" @toggle="keepDateErrorVisible">
-    <summary @click="dateError && advancedFilters?.open && $event.preventDefault()">更多筛选 <span v-if="dateFilterActive" class="tag">日期筛选</span></summary>
+    <summary @click="dateError && advancedFilters?.open && $event.preventDefault()">更多筛选
+      <span v-if="dateFilterActive" class="tag">日期筛选</span>
+      <span v-if="finalStatus" class="tag">{{ finalStatus === 'assigned' ? '已指定最终版' : '未指定最终版' }}</span>
+    </summary>
     <div class="output-date-filters">
       <label>更新开始日期<input v-model="updatedFrom" type="date" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined"></label>
       <label>更新结束日期<input v-model="updatedTo" type="date" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined"></label>
+      <label>最终版<select v-model="finalStatus" aria-label="最终版">
+        <option value="">全部</option><option value="assigned">已指定最终版</option><option value="unset">未指定最终版</option>
+      </select></label>
       <p v-if="dateError" id="output-date-error" role="alert" class="file-warning">{{ dateError }}</p>
     </div>
   </details>
@@ -132,13 +146,20 @@ function clearFilters() {
           <td><span class="project-title"><UiIcon name="cube" class="project-mark" />{{ row.projectName }}</span></td>
           <td>{{ row.customer || '—' }}</td>
           <td>{{ row.eventName }}</td>
-          <td><span class="tag" :class="outputLibraryActionState(row).canEdit ? 'green' : 'orange'">{{ formatOutputVersion(row.currentVersion, row.currentVersionLabel) }}</span></td>
+          <td>
+            <span class="tag" :class="outputLibraryActionState(row).canEdit ? 'green' : 'orange'">{{ formatOutputVersion(row.currentVersion, row.currentVersionLabel) }}</span>
+            <span v-if="row.final" class="output-final-label" :class="{ designated: row.final.version === row.currentVersion }">
+              <template v-if="row.final.version !== row.currentVersion">当前 V{{ row.currentVersion }}<br></template>最终版 V{{ row.final.version }}
+            </span>
+          </td>
           <td><time v-if="formattedTimes.get(row.id) !== '—'" :datetime="row.updatedAt">{{ formattedTimes.get(row.id) }}</time><span v-else>—</span></td>
           <td>
             <div class="inline-actions">
               <button type="button" class="button secondary small" title="打开只读副本" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)">只读打开</button>
               <ActionMenu :label="`${row.name}操作`" :disabled="busy">
                 <button :disabled="busy || !outputLibraryActionState(row).canEdit" :title="outputLibraryActionState(row).warning || '基于当前版本编辑新版本'" @click="emit('editNewVersion', row)"><UiIcon name="edit" />编辑新版本</button>
+                <button v-if="row.currentId" :disabled="busy || !row.canExportCurrent" @click="emit('exportCurrent', row.currentId)">导出当前版</button>
+                <button v-if="row.final" :disabled="busy || !row.final.canExport" :title="row.final.canExport ? '导出 V' + row.final.version : '请在事项中核对原件或恢复版本库'" @click="emit('exportFinal', row.id, row.final.id)">导出最终版</button>
                 <button @click="emit('locate', row)"><UiIcon name="event" />查看事项</button>
                 <template v-if="row.canDelete">
                   <hr>

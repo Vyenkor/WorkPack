@@ -10,7 +10,7 @@ import { GitOutputStore } from '../src/main/git-output-store'
 import { developmentGit } from '../src/main/output-history'
 import { fileDigest } from '../src/main/storage'
 import { listRetainedCopies } from '../src/main/retained-copies'
-import { formatOutputVersion } from '../src/shared/model'
+import { finalVersion, formatOutputVersion } from '../src/shared/model'
 
 let root: string
 let dataDir: string
@@ -154,6 +154,107 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(fs.readFileSync(source, 'utf8')).toBe('original')
     } finally { manager.close() }
   })
+  it('keeps a selected final version through upload, restore, restart and project rename', async () => {
+    const { itemId, eventId, projectId } = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    let manager = new EditSessionManager(service, detector)
+    try {
+      const source = path.join(root, '签收单.docx')
+      const signed = path.join(root, '签字.pdf')
+      const stamped = path.join(root, '盖章.png')
+      fs.writeFileSync(source, 'Word')
+      fs.writeFileSync(signed, 'signed')
+      fs.writeFileSync(stamped, 'stamped')
+      await manager.history.importFile(itemId, null, source)
+      const outputId = service.listOutputs()[0].id
+      const current = () => service.listOutputs(eventId).find(o => o.id === outputId)!
+      const select = (versionId: string | null, expectedFinalId: string | null) =>
+        manager.history.setFinal({ outputId, versionId, expectedFinalId })
+      const first = current().versions[0]
+      expect(finalVersion(current())).toBeUndefined()
+      await select(first.id, null)
+      await manager.history.importFile(itemId, outputId, signed)
+      await manager.history.importFile(itemId, outputId, stamped)
+      expect(finalVersion(current())?.version).toBe(1)
+      const second = current().versions[1]
+      await expect(select(second.id, null)).rejects.toThrow('最终版已变更')
+      await select(second.id, first.id)
+      await select(second.id, second.id)
+      await manager.history.restore(first.id)
+      expect(current().currentVersion).toBe(4)
+      expect(finalVersion(current())?.version).toBe(2)
+      await manager.history.importFile(itemId, null, source)
+      const other = service.listOutputs().find(o => o.id !== outputId)!
+      await expect(select(other.versions[0].id, second.id)).rejects.toThrow('不属于')
+      expect(other.finalVersionId).toBeNull()
+      manager.close()
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      manager = new EditSessionManager(service, detector)
+      service.saveProject({ id: projectId, name: '调整后项目', customer: '客户乙', contact: '', owner: '李工', note: '' })
+      expect(finalVersion(current())?.id).toBe(second.id)
+      const destination = path.join(root, '交付.pdf')
+      await expect(manager.history.exportFinal(outputId, first.id, async () => destination)).rejects.toThrow('最终版已变更')
+      await expect(manager.history.exportFinal(outputId, second.id, async () => undefined)).resolves.toBe(false)
+      await manager.history.exportFinal(outputId, second.id, async suggested => {
+        expect(suggested).toBe('签字_V2.pdf')
+        return destination
+      })
+      expect(fs.readFileSync(destination, 'utf8')).toBe('signed')
+      expect(fs.readFileSync(service.outputPath(outputId), 'utf8')).toBe('Word')
+      await expect(manager.history.exportFinal(outputId, second.id, async () => destination)).rejects.toThrow(/同名/)
+      await expect(manager.history.deleteVersion({ outputId, versionId: second.id })).rejects.toThrow('最终版')
+      expect(() => service.resolveOutputVersion({ action: 'unlink', versionId: second.id })).toThrow('最终版')
+      expect(() => service.deleteItem(itemId)).toThrow('最终版')
+      expect(() => service.deleteEvent(eventId)).toThrow('最终版')
+      expect(() => service.deleteProject(projectId)).toThrow('最终版')
+      const obsolete = path.join(root, '撤销.pdf')
+      await expect(manager.history.exportFinal(outputId, second.id, async () => {
+        await select(null, second.id)
+        return obsolete
+      })).rejects.toThrow('最终版已变更')
+      expect(fs.existsSync(obsolete)).toBe(false)
+      expect(current().finalVersionId).toBeNull()
+      const changes = service.db.prepare('SELECT version, sha256 FROM output_final_changes WHERE output_id=? ORDER BY sequence').all(outputId)
+      expect(changes).toEqual([{ version: 1, sha256: first.sha256 }, { version: 2, sha256: second.sha256 }, { version: null, sha256: null }])
+      await manager.history.deleteVersion({ outputId, versionId: second.id })
+      expect(current().versions.find(v => v.id === second.id)?.status).toBe('deleted')
+    } finally { manager.close() }
+  }, 60_000)
+
+  it('migrates saved outputs without guessing a final version and verifies legacy bytes before selection', async () => {
+    const { itemId } = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    let manager = legacyManager(detector)
+    try {
+      const draft = await manager.startTemplateEdit({ itemId })
+      fs.writeFileSync(draft.draftFullPath, 'legacy')
+      await manager.commit({ sessionId: draft.id })
+      manager.close()
+      service.db.exec('DROP TABLE output_final_changes; PRAGMA user_version = 5;')
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      manager = new EditSessionManager(service, detector)
+      const output = service.snapshot().outputs[0]
+      expect(output.finalVersionId).toBeNull()
+      const version = output.versions[0]
+      const input = { outputId: output.id, versionId: version.id, expectedFinalId: null }
+      const file = service.outputPath(output.id)
+      fs.writeFileSync(file, 'external change')
+      await expect(manager.history.setFinal(input)).rejects.toThrow('不一致')
+      fs.writeFileSync(file, 'legacy')
+      service.db.prepare("UPDATE output_versions SET source='unverified_legacy' WHERE id=?").run(version.id)
+      await expect(manager.history.setFinal(input)).rejects.toThrow('核对')
+      service.resolveOutputVersion({ action: 'confirm', versionId: version.id })
+      await manager.history.setFinal(input)
+      expect(service.snapshot().outputs[0].finalVersionId).toBe(version.id)
+      fs.unlinkSync(file)
+      await expect(manager.history.exportFinal(output.id, version.id, async () => path.join(root, '缺失.docx'))).rejects.toThrow('找不到')
+      await manager.history.setFinal({ outputId: output.id, versionId: null, expectedFinalId: version.id })
+      expect(service.snapshot().outputs[0].finalVersionId).toBeNull()
+    } finally { manager.close() }
+  })
+
   it('archives signed copies across formats and counts imports separately for each output', async () => {
     const { itemId } = makeFixture()
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
@@ -1466,6 +1567,18 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     // and confirm the true V1!
     service.resolveOutputVersion({ action: 'assign', outputId, version: 1, attachmentId: ordinaryAttachmentId })
     fs.copyFileSync(originalV1SavedCopy, wrongRelocatedFile)
+
+    // A backup cannot silently replace an explicitly selected manual version.
+    const review = new EditSessionManager(service, detector)
+    try {
+      const selected = service.listOutputs()[0].versions.find(v => v.version === 1)!
+      await review.history.setFinal({ outputId, versionId: selected.id, expectedFinalId: null })
+      const protectedReport = service.reconcileOutputHistoryFromBackup(v1BackupPath)
+      expect(protectedReport.protectedFinals).toBe(1)
+      expect(protectedReport.revoked).toBe(0)
+      expect(finalVersion(service.listOutputs()[0])?.attachmentId).toBe(ordinaryAttachmentId)
+      await review.history.setFinal({ outputId, versionId: null, expectedFinalId: selected.id })
+    } finally { review.close() }
 
     const fixedReport = service.reconcileOutputHistoryFromBackup(v1BackupPath)
     expect(fixedReport.revoked).toBe(1)

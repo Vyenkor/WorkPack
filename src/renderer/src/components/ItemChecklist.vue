@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref } from 'vue'
-import { formatOutputVersion, isSupportedDocumentName, type DetectedEditor, type EditSession, type Item, type OutputVersion, type ProjectOutput, type ResolveOutputVersionInput, type Template } from '../../../shared/model'
-import { canDeleteOutputVersion } from '../output-library'
+import { finalVersion, formatOutputVersion, isSupportedDocumentName, type DetectedEditor, type EditSession, type Item, type OutputVersion, type ProjectOutput, type ResolveOutputVersionInput, type Template } from '../../../shared/model'
+import { canDeleteOutputVersion, canExportSavedVersion } from '../output-library'
 import UiIcon from './UiIcon.vue'
 import ActionMenu from './ActionMenu.vue'
 
@@ -29,6 +29,8 @@ const emit = defineEmits<{
   openOutput: [id: string]
   openOutputVersion: [versionId: string]
   exportOutputVersion: [versionId: string]
+  setOutputFinal: [output: ProjectOutput, version: OutputVersion | null]
+  exportOutputFinal: [outputId: string, versionId: string]
   restoreOutputVersion: [version: OutputVersion]
   relocate: [id: string]
   relocateOutputVersion: [versionId: string]
@@ -322,9 +324,18 @@ function canRelocateRow(row: ChecklistFileRow, itemId: string) {
 }
 
 function canExport(row: ChecklistFileRow) {
-  const info = row.info
-  if (!isSupportedDocumentName(row.name) || !info?.hasVersionRecord || info.version.status !== 'confirmed' || info.version.archiveMissing) return false
-  return (info.isCurrent && info.version.archived) || (row.exists && !row.contentMismatch)
+  return Boolean(row.info?.hasVersionRecord && canExportSavedVersion(row.info.version))
+}
+
+function isFinal(row: ChecklistFileRow) {
+  return Boolean(row.info?.hasVersionRecord && row.info.output.finalVersionId === row.info.version.id)
+}
+
+function finalLabel(row: ChecklistFileRow) {
+  if (!row.info) return ''
+  if (isFinal(row)) return `最终版 V${row.info.version.version}`
+  const selected = row.info.isCurrent && finalVersion(row.info.output)
+  return selected ? `当前 V${row.info.version.version} · 最终版 V${selected.version}` : ''
 }
 
 function canRestore(row: ChecklistFileRow) {
@@ -356,7 +367,7 @@ function deleteRow(row: ChecklistFileRow) {
 }
 
 function hasRowMenuSecondaryActions(row: ChecklistFileRow, itemId: string) {
-  return Boolean(canExport(row) || row.info?.version.reversible || canRelocateRow(row, itemId) || canDeleteRow(row, itemId))
+  return Boolean(isFinal(row) || canExport(row) || row.info?.version.reversible || canRelocateRow(row, itemId) || canDeleteRow(row, itemId))
 }
 
 function hasRowMenu(row: ChecklistFileRow, itemId: string) {
@@ -591,7 +602,10 @@ function toggle(id: string, event: Event) {
             <div class="document-attachments">
               <div v-for="row in group.rows" :key="row.key" class="document-attachment">
                 <UiIcon name="file" />
-                <button class="attachment-name" :title="attachmentTitle(row)" :disabled="busy || !canOpenRow(row)" @click="openRow(row)">{{ row.name }}</button>
+                <button class="attachment-name" :title="attachmentTitle(row)" :disabled="busy || !canOpenRow(row)" @click="openRow(row)">
+                  {{ row.name }}
+                  <span v-if="finalLabel(row)" class="output-final-label" :class="{ designated: isFinal(row) }">{{ finalLabel(row) }}</span>
+                </button>
                 <input
                   v-if="row.info?.hasVersionRecord && editingVersionId === row.info.version.id"
                   ref="versionInputRef"
@@ -633,9 +647,14 @@ function toggle(id: string, event: Event) {
                     <button v-for="editor in specificEditors" :key="editor.id" @click="emit('startAttachmentEdit', row.file!.id, editor.id)"><UiIcon name="edit" />用 {{ editor.name }} 编辑副本</button>
                     <hr v-if="hasRowMenuSecondaryActions(row, item.id)">
                   </template>
+                  <template v-if="row.info && isFinal(row)">
+                    <button v-if="canExport(row)" @click="emit('exportOutputFinal', row.info.output.id, row.info.version.id)">导出最终版</button>
+                    <button @click="emit('setOutputFinal', row.info.output, null)">取消指定最终版</button>
+                  </template>
+                  <button v-else-if="row.info && canExport(row)" @click="emit('setOutputFinal', row.info.output, row.info.version)">设为最终版</button>
                   <button v-if="row.info && canExport(row)" @click="emit('exportOutputVersion', row.info.version.id)">导出此版本</button>
                   <button v-if="row.info && canRestore(row)" @click="emit('restoreOutputVersion', row.info.version)">恢复为新版本</button>
-                  <button v-if="row.info?.version.reversible" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: row.info.version.id })">撤回历史版本关联</button>
+                  <button v-if="row.info?.version.reversible && !isFinal(row)" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: row.info.version.id })">撤回历史版本关联</button>
                   <button v-if="canRelocateRow(row, item.id)" @click="relocateRow(row)">重新定位</button>
                   <button v-if="canDeleteRow(row, item.id)" class="danger" @click="deleteRow(row)">删除附件</button>
                 </ActionMenu>

@@ -251,6 +251,31 @@ export function matchesProjectTargetDate(project: Project, filter: PendingDeadli
   return matchesPendingDeadline(project.targetDate, false, filter, today)
 }
 
+type PendingSearchRow = { project: Project; event: BusinessEvent; item: Item }
+function pendingSearchTerms(keyword: string) {
+  return keyword.trim().toLowerCase().split(/\s+/u).filter(Boolean)
+}
+function pendingContext(row: PendingSearchRow) {
+  return [row.project.name, row.project.customer, row.project.owner, row.event.name, row.event.owner, row.item.name]
+}
+function pendingTaskNames(item: Item, task: DocumentTask) {
+  const gap = !task.done || (task.position === 0 && !item.attachments.some(file => file.exists))
+  return gap ? [task.name, task.position === 0 ? '待准备文件' : '待' + task.name] : [task.name]
+}
+function containsTerm(text: string, term: string) { return text.toLowerCase().includes(term) }
+
+/** Locate the matching task or attachment in this row's detail drawer. */
+export function pendingKeywordTarget(row: PendingSearchRow, keyword: string): { kind: 'task' | 'attachment'; id: string } | undefined {
+  const context = pendingContext(row)
+  const remaining = pendingSearchTerms(keyword).filter(term => !context.some(text => containsTerm(text, term)))
+  if (!remaining.length) return
+  const task = row.item.tasks.find(task => remaining.some(term => pendingTaskNames(row.item, task).some(text => containsTerm(text, term))))
+  if (task) return { kind: 'task', id: task.id }
+  const file = row.item.attachments.find(file => remaining.some(term => containsTerm(file.name, term))) ??
+    row.item.attachments.find(file => !file.exists && remaining.some(term => '附件失效'.includes(term)))
+  if (file) return { kind: 'attachment', id: file.id }
+}
+
 export function matchesPendingQuery(row: { project: Project; event: BusinessEvent; item: Item }, query: PendingFilterQuery, today = localDateInput()) {
   if (query.projectId && row.project.id !== query.projectId) return false
   if (query.eventId && row.event.id !== query.eventId) return false
@@ -259,8 +284,15 @@ export function matchesPendingQuery(row: { project: Project; event: BusinessEven
   const unfinished = query.status !== 'all' || query.deadline === 'overdue' ? gaps(row.item).length > 0 : false
   if (!matchesPendingDeadline(row.event.deadline, unfinished, query.deadline, today)) return false
   if (query.status !== 'all' && (query.status === 'done' ? unfinished : !unfinished)) return false
-  const keyword = query.keyword.trim().toLowerCase()
-  return !keyword || [row.project.name, row.project.customer, row.project.owner, row.event.name, row.event.owner, row.item.name].some(value => value.toLowerCase().includes(keyword))
+  const terms = pendingSearchTerms(query.keyword)
+  if (!terms.length) return true
+  const fields = [
+    ...pendingContext(row),
+    ...row.item.tasks.flatMap(task => pendingTaskNames(row.item, task)),
+    ...row.item.attachments.map(file => file.name),
+    ...(row.item.attachments.some(file => !file.exists) ? ['附件失效'] : [])
+  ]
+  return terms.every(term => fields.some(text => containsTerm(text, term)))
 }
 export type SearchTarget = { project: Project; event?: BusinessEvent }
 /** Compatibility for callers which only need the first destination. */

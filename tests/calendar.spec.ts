@@ -66,7 +66,7 @@ test('日历按日期列出事项和待办，切换项目、改期及返回保�
     await day('2026-12-09').click()
     await expect(day('2026-12-09')).toContainText('3 项')
     await expect(agenda.locator('.calendar-entry')).toHaveCount(3)
-    await expect(agenda.locator('.calendar-entry').first()).toContainText('待客户签字')
+    await expect(agenda.getByRole('checkbox', { name: '到货签收单 · 客户签字' })).not.toBeChecked()
     await expect(agenda).toContainText('已完成')
     await expect(agenda).toContainText('高 · 独立设置')
     await expect(agenda.locator('.calendar-entry').first().locator('.tag')).toHaveText(['资料截止', '业务日期'])

@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project } from '../../../shared/model'
+import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project, type Item, type DocumentTask } from '../../../shared/model'
 import { calendarKinds, calendarLabel, calendarSearchDetails, calendarWeek, calendarWeeks, filterCalendarIndex, indexCalendar, offsetDay, offsetMonth, weekdays,
   type CalendarEntry, type CalendarView } from '../calendar'
 import { vFadeOnChange, vSlideIndicator } from '../motion'
 import UiIcon from './UiIcon.vue'
 
-const props = defineProps<{ projects: readonly Project[]; today: string }>()
+const props = defineProps<{ projects: readonly Project[]; today: string; busy: boolean; toggleTask: (id: string, done: boolean, control: HTMLElement) => Promise<void> }>()
 const emit = defineEmits<{
   project: [project: Project]
   event: [project: Project, event: BusinessEvent]
@@ -69,6 +69,35 @@ function navigate(event: KeyboardEvent, day: string, weekday: number) {
   const target = !page ? offsetDay(day, steps[event.key])
     : event.shiftKey ? offsetMonth(day, page * 12) : shiftPeriod(day, page)
   chooseDay(target, true)
+}
+function taskChecked(item: Item, task: DocumentTask) {
+  return task.done && (task.position !== 0 || item.attachments.some(file => file.exists))
+}
+function taskUnavailable(item: Item, task: DocumentTask) {
+  return props.busy || (task.position === 0 && !item.attachments.some(file => file.exists))
+}
+async function changeTask(id: string, event: Event) {
+  const control = event.target as HTMLInputElement
+  const done = control.checked
+  control.checked = !done
+  const list = agenda.value
+  const entry = control.closest<HTMLElement>('.calendar-entry')
+  const neighbor = (entry?.nextElementSibling ?? entry?.previousElementSibling) as HTMLElement | null
+  const anchor = neighbor?.querySelector<HTMLButtonElement>('.calendar-entry-open')
+  const anchorTop = anchor?.getBoundingClientRect().top
+  const focused = document.activeElement === control
+  await props.toggleTask(id, done, control)
+  await nextTick()
+  if ((!control.isConnected || control.disabled) && list?.isConnected) {
+    if (!control.isConnected && anchor?.isConnected && anchorTop !== undefined) {
+      list.scrollTop += anchor.getBoundingClientRect().top - anchorTop
+    }
+    if (focused && (document.activeElement === document.body || document.activeElement === control)) {
+      const ownOpen = entry?.isConnected ? entry.querySelector<HTMLButtonElement>('.calendar-entry-open') : null
+      const target = ownOpen ?? (anchor?.isConnected ? anchor : list)
+      target.focus({ preventScroll: true })
+    }
+  }
 }
 function open(entry: CalendarEntry) {
   if (entry.event) emit('event', entry.project, entry.event)
@@ -194,21 +223,30 @@ function shortDate(day: string) {
           <h2>{{ agendaTitle }}</h2><span>{{ entries.length }} 项</span>
         </div>
         <div ref="agenda" class="calendar-agenda-list" v-fade-on-change="agendaKey" tabindex="-1">
-          <button v-for="entry in entries" :key="entry.id" type="button" class="calendar-entry" :data-event-id="entry.event?.id" @click="open(entry)">
-            <span v-if="entry.event" class="calendar-project"><UiIcon name="cube" />{{ entry.project.name }}{{ entry.event.owner ? ' · ' + entry.event.owner : '' }}</span>
-            <strong>{{ entry.name }}</strong>
-            <span class="calendar-status">
-              <span v-for="kind in entry.kinds" :key="kind" class="tag" :class="kind">{{ calendarKinds[kind] }}</span>
-              <span v-if="entry.overdue" class="overdue">已逾期</span>
-              <span v-else-if="entry.complete" class="done">已完成</span>
-              <span v-if="!entry.complete && priority(entry)" class="calendar-priority">{{ priority(entry) }}</span>
-            </span>
-            <small v-for="detail in calendarSearchDetails(entry, view.query)" :key="detail" class="calendar-match-detail">{{ detail }}</small>
-            <span v-for="file in entry.files" :key="file.id" class="calendar-task">
-              <UiIcon name="file" /><span>{{ file.name }}<small>{{ file.gaps.join('、') }}</small></span>
-            </span>
-            <small v-if="entry.event && !entry.event.items.length">尚未添加文件项</small>
-          </button>
+          <div v-for="entry in entries" :key="entry.id" class="calendar-entry" :data-event-id="entry.event?.id">
+            <button type="button" class="calendar-entry-open" @click="open(entry)">
+              <span v-if="entry.event" class="calendar-project"><UiIcon name="cube" />{{ entry.project.name }}{{ entry.event.owner ? ' · ' + entry.event.owner : '' }}</span>
+              <strong>{{ entry.name }}</strong>
+              <span class="calendar-status">
+                <span v-for="kind in entry.kinds" :key="kind" class="tag" :class="kind">{{ calendarKinds[kind] }}</span>
+                <span v-if="entry.overdue" class="overdue">已逾期</span>
+                <span v-else-if="entry.complete" class="done">已完成</span>
+                <span v-if="!entry.complete && priority(entry)" class="calendar-priority">{{ priority(entry) }}</span>
+              </span>
+              <small v-for="detail in calendarSearchDetails(entry, view.query)" :key="detail" class="calendar-match-detail">{{ detail }}</small>
+            </button>
+            <div v-for="item in entry.event?.items ?? []" :key="item.id" class="calendar-file-tasks" role="group" :aria-label="item.name">
+              <span class="calendar-file-name"><UiIcon name="file" />{{ item.name }}</span>
+              <label v-for="task in item.tasks" :key="task.id" class="calendar-task-control">
+                <input type="checkbox" :aria-label="`${item.name} · ${task.name}`" :checked="taskChecked(item, task)"
+                  :disabled="taskUnavailable(item, task)" :title="task.position === 0 && !item.attachments.some(file => file.exists) ? '请先添加文件' : undefined"
+                  @change="changeTask(task.id, $event)">
+                <span>{{ task.name }}</span>
+              </label>
+              <small v-if="item.attachments.some(file => !file.exists)" class="calendar-file-warning">附件失效</small>
+            </div>
+            <small v-if="entry.event && !entry.event.items.length" class="calendar-no-files">尚未添加文件项</small>
+          </div>
           <p v-if="!entries.length" class="calendar-empty">{{ searching ? '当前范围没有匹配的安排' : view.undated ? '暂无未排期事项' : '当天暂无安排' }}</p>
         </div>
         <div v-if="(!view.undated || searching) && (previous || next)" class="calendar-adjacent">

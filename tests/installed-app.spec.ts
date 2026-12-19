@@ -9,16 +9,18 @@ const installedExe = process.env.WORKPACK_INSTALLED_EXE
 
 test.skip(!installedExe, '未设置 WORKPACK_INSTALLED_EXE，跳过安装后的程序检查')
 
+// Windows CI can expose a short alias for the temporary directory.
+const tempFolder = fs.realpathSync(os.tmpdir())
 let testRoot: string
 const applications = new Set<ElectronApplication>()
 
 test.beforeEach(() => {
-  testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-i-'))
+  testRoot = fs.mkdtempSync(path.join(tempFolder, 'wp-i-'))
 })
 
 test.afterEach(async () => {
   await Promise.all([...applications].map(app => app.close()))
-  if (testRoot && path.resolve(testRoot).startsWith(path.resolve(os.tmpdir()) + path.sep) && path.basename(testRoot).startsWith('wp-i-')) {
+  if (testRoot && path.resolve(testRoot).startsWith(tempFolder + path.sep) && path.basename(testRoot).startsWith('wp-i-')) {
     fs.rmSync(testRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }
 })

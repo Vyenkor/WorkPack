@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { isSupportedDocumentName, type EditSession, type Project } from '../../../shared/model'
-import { draftRows } from '../draft-inbox'
+import { draftProjectOptions, draftRows } from '../draft-inbox'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ projects: Project[]; sessions: EditSession[]; busy: boolean }>()
@@ -10,7 +10,12 @@ const emit = defineEmits<{
   action: [action: 'reopen' | 'folder' | 'refresh', sessionId: string, origin: HTMLElement]
 }>()
 const search = ref('')
-const rows = computed(() => draftRows(props.projects, props.sessions, search.value))
+const projectId = ref('')
+const projectOptions = computed(() => draftProjectOptions(props.projects))
+watch(() => props.projects, projects => {
+  if (projectId.value && !projects.some(project => project.id === projectId.value)) projectId.value = ''
+}, { immediate: true })
+const rows = computed(() => draftRows(props.projects, props.sessions, search.value, projectId.value))
 function locate(session: EditSession, event: MouseEvent) {
   if (event.currentTarget instanceof HTMLElement) emit('locate', session, event.currentTarget)
 }
@@ -28,11 +33,12 @@ function time(value: string) {
     <div class="page-heading"><div class="title-with-count"><h1>草稿箱</h1><span>{{ rows.length }} 份</span></div></div>
     <div class="filter-bar">
       <label class="filter-search"><UiIcon name="search" /><input v-model="search" type="search" aria-label="搜索草稿" placeholder="搜索项目、事项、文件项或稿件"></label>
+      <select v-model="projectId" aria-label="草稿项目"><option value="">全部项目</option><option v-for="project in projectOptions" :key="project.id" :value="project.id">{{ project.label }}</option></select>
       <button v-if="search" type="button" class="link" @click="search = ''">清除搜索</button>
     </div>
     <div v-if="!rows.length" class="empty">
       <UiIcon name="edit" class="empty-icon" />
-      <h3>{{ search.trim() ? '没有符合条件的草稿' : '暂无草稿' }}</h3>
+      <h3>{{ search.trim() || projectId ? '没有符合条件的草稿' : '暂无草稿' }}</h3>
     </div>
     <div v-else class="draft-list">
       <article v-for="row in rows" :key="row.session.id" class="draft-row"
@@ -58,6 +64,7 @@ function time(value: string) {
 </template>
 
 <style scoped>
+.filter-bar select { height: var(--control-height); width: clamp(116px, 16vw, 220px); max-width: 100%; text-overflow: ellipsis; }
 .draft-list { display: grid; }
 .draft-row { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-md); padding: var(--spacing-sm) 0; border-bottom: 1px solid var(--color-hairline); }
 .draft-main { min-width: 0; flex: 1; }

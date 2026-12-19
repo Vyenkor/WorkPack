@@ -273,9 +273,13 @@ small { font-size: var(--font-body-sm); }
 .status-tabs { display: flex; align-items: stretch; gap: var(--spacing-lg); border-bottom: 1px solid var(--color-hairline); margin-bottom: var(--spacing-md); }
 .status-tabs button, .status-tabs > span { padding: var(--spacing-xs) var(--spacing-sm); border-bottom: 2px solid transparent; }
 .status-tabs .active { color: var(--color-primary); border-bottom-color: var(--color-primary); font-weight: 600; }
-.pending-filters { display: grid; grid-template-columns: minmax(180px, 1.5fr) repeat(5, minmax(0, 1fr)); }
+.pending-filters { display: grid; grid-template-columns: minmax(180px, 1.5fr) repeat(6, minmax(0, 1fr)); }
 .pending-filters .filter-search { min-width: 0; max-width: none; }
 .pending-filters select { min-width: 0; width: 100%; text-overflow: ellipsis; }
+@media (max-width: 1320px) {
+  .pending-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .pending-filters .filter-search { grid-column: span 2; }
+}
 .list-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-md); padding-bottom: var(--spacing-xs); border-bottom: 1px solid var(--color-hairline); color: var(--color-ink-muted); }
 .group-control { display: flex; align-items: center; gap: var(--spacing-md); margin-left: auto; }
 .pending-table-head, .pending-row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr) minmax(100px, 1fr) minmax(60px, .55fr) minmax(96px, .8fr); align-items: center; gap: var(--spacing-md); width: 100%; text-align: left; padding: var(--spacing-xs) var(--spacing-sm); }
@@ -663,7 +667,6 @@ option:disabled { color: var(--color-ink-muted); cursor: not-allowed; }
   .view { padding-inline: var(--spacing-md); }
   .global-search { width: 240px; }
   .project-overview-grid article { padding: 0 var(--spacing-md); }
-  .pending-filters { gap: var(--spacing-xs); grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .pending-table-head, .pending-row { gap: var(--spacing-xs); }
   .library-table { min-width: 740px; }
   .event-drawer { max-width: calc(100vw - 192px); }

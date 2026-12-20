@@ -421,6 +421,8 @@ async function flushPendingView() {
         break
       }
       if (pendingViewDirty) continue
+      // A historical visit may have restored a different selection while this save was in flight.
+      if (requested.filter.projectId !== pendingFilter.projectId || requested.filter.eventId !== pendingFilter.eventId) continue
       const projectChanged = saved.filter.projectId !== pendingFilter.projectId
       if (!projectChanged && saved.filter.eventId === pendingFilter.eventId) continue
       applyingPendingView = true
@@ -464,12 +466,14 @@ const drawerProjectId = ref<string | null>(null)
 const drawerProject = computed(() => snapshot.value.projects.find(project => project.id === drawerProjectId.value) ?? null)
 const activeEvent = computed(() => drawerProject.value?.events.find(event => event.id === activeEventId.value) ?? null)
 
-function restorePendingShortcut(saved: PendingShortcut | null | undefined): PendingShortcut | null {
-  if (!saved) return null
-  const filter = { ...saved.filter }
+function restorePendingFilter(saved: PendingFilterQuery) {
+  const filter = { ...saved }
   if (filter.projectId && !snapshot.value.projects.some(project => project.id === filter.projectId)) filter.projectId = ''
   if (filter.eventId && !outputEventOptions(snapshot.value.projects, filter).some(event => event.id === filter.eventId)) filter.eventId = ''
-  return { ...saved, filter }
+  return filter
+}
+function restorePendingShortcut(saved: PendingShortcut | null | undefined): PendingShortcut | null {
+  return saved ? { ...saved, filter: restorePendingFilter(saved.filter) } : null
 }
 function copyPendingShortcut(value: PendingShortcut | null): PendingShortcut | null {
   return value ? { ...value, filter: { ...value.filter } } : null
@@ -576,7 +580,7 @@ async function travelPage(direction: -1 | 1) {
     const location = pageLocations.value[index]
     if (location.view === 'pending' && location.pendingView) {
       applyingPendingView = true
-      Object.assign(pendingFilter, location.pendingView.filter)
+      Object.assign(pendingFilter, restorePendingFilter(location.pendingView.filter))
       pendingGroupBy.value = location.pendingView.groupBy
       applyingPendingView = false
     }

@@ -161,3 +161,47 @@ test('同一事项已完成和未完成文件分开定位，保留原序号并�
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+for (const withEvent of [false, true]) test(`普通待处理返回时清除已删除的${withEvent ? '项目和事项' : '项目'}条件，保留其余筛选`, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-pending-deleted-filter-'))
+  const app = await _electron.launch({ executablePath: require('electron'), args: ['.'],
+    env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') } })
+  try {
+    const page = await app.firstWindow()
+    await page.evaluate(async () => {
+      const api = window.workpack
+      for (const name of ['待删项目', '保留项目']) {
+        const projectId = await api.saveProject({ name, customer: '甲方', owner: '小张', note: '', contact: '' })
+        const eventId = await api.createLibraryEvent({ projectId, name: name + '验收', deadline: '2030-08-02' })
+        await api.saveItem({ eventId, name: name + '资料', note: '' })
+      }
+    })
+    await page.reload()
+    const nav = page.getByRole('navigation', { name: '主导航' })
+    await nav.getByRole('button', { name: '待处理' }).click()
+    const project = page.getByRole('combobox', { name: '项目', exact: true })
+    const event = page.getByRole('combobox', { name: '事项', exact: true })
+    await project.selectOption({ label: '待删项目' })
+    if (withEvent) await event.selectOption({ label: '待删项目验收' })
+    await page.getByRole('searchbox', { name: '搜索待处理' }).fill('资料')
+    await page.getByRole('button', { name: '截止日', exact: true }).click()
+    await page.getByRole('button', { name: '在日历查看资料截止：2030-08-02' }).click()
+    await expect(page.getByLabel('日历项目')).toBeVisible()
+    await nav.getByRole('button', { name: '项目', exact: true }).click()
+    await page.getByRole('button', { name: /待删项目/ }).first().click()
+    await page.getByRole('button', { name: '项目操作' }).click()
+    page.once('dialog', dialog => dialog.accept())
+    await page.getByRole('button', { name: '删除项目', exact: true }).click()
+    await expect(page.getByRole('heading', { name: '项目', exact: true })).toBeVisible()
+    await page.keyboard.press('Alt+ArrowLeft')
+    await expect(page.getByLabel('日历项目')).toBeVisible()
+    await page.keyboard.press('Alt+ArrowLeft')
+    await expect(project).toHaveValue('')
+    await expect(event).toHaveValue('')
+    await expect(page.getByRole('searchbox', { name: '搜索待处理' })).toHaveValue('资料')
+    await expect(page.getByText('保留项目资料', { exact: true })).toBeVisible()
+  } finally {
+    await app.close()
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+  }
+})

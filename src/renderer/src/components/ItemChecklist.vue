@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import VersionDetails from './VersionDetails.vue'
+import VersionTechnicalInfo from './VersionTechnicalInfo.vue'
 import { computed, nextTick, reactive, ref } from 'vue'
 import { finalVersion, formatOutputVersion, outputStageText, isSupportedDocumentName, type DetectedEditor, type EditSession, type Item, type OutputVersion, type ProjectOutput, type ResolveOutputVersionInput, type Template } from '../../../shared/model'
 import { canDeleteOutputVersion, canExportSavedVersion } from '../output-library'
@@ -612,6 +613,7 @@ function toggle(id: string, event: Event) {
                   </button>
                   <small v-if="row.info?.version.restoredFrom" class="muted">从 V{{ row.info.version.restoredFrom }} 恢复</small>
                   <VersionDetails v-if="row.info?.version.details" :details="row.info.version.details" />
+                  <VersionTechnicalInfo v-if="row.info?.hasVersionRecord" :version="row.info.version" />
                   <button v-if="row.info?.hasVersionRecord && row.info.version.status === 'confirmed'" type="button"
                     class="version-stages" :disabled="busy" :aria-label="`设置 V${row.info.version.version} 阶段，${outputStageText(row.info.version.stages)}`"
                     @click="emit('editStages', row.info.version.id)">

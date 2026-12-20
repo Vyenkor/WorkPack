@@ -2075,6 +2075,7 @@ export class WorkPackService {
           originalName: ver.git_name || ver.file_name,
           path: ver.path,
           sha256: ver.sha256,
+          gitCommit: ver.git_commit || undefined,
           archived: Boolean(ver.git_commit),
           archiveMissing: Boolean(ver.git_commit && !repositories.get(row.project_id)),
           exists: storedInGit ? Boolean(repositories.get(row.project_id)) : verExists,

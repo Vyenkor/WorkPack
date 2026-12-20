@@ -86,6 +86,8 @@ class ReadmeTest(unittest.TestCase):
         linked = set(re.findall(r"\]\(docs/assets/([\w-]+\.png)\)", README))
         self.assertIn("backup.png", linked)
         self.assertEqual(linked, set(re.findall(r"await shot\('([^']+)'", capture)))
+        self.assertIn("sync-brand-assets.cjs", capture)
+        self.assertIn("--preview-only", capture)
         self.assertIn("模拟数据", README)
         for feature in ("批量导出", "最终版", "草稿箱", "日历", "Linear", "已移除", "从备份恢复"):
             self.assertIn(feature, README)

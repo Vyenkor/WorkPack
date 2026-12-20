@@ -1,5 +1,6 @@
 // Capture real Electron screens with disposable example data.
 const { _electron, expect } = require('@playwright/test')
+const { execFileSync } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
 const zlib = require('node:zlib')
@@ -285,7 +286,7 @@ async function socialPreview() {
   const screen = pathToFileURL(path.join(output, 'workbench.png'))
   fs.writeFileSync(html, `<!doctype html><meta charset="utf-8">
     <style>
-      body { margin:0; width:1280px; height:640px; overflow:hidden; background:#ededee; color:#212124; filter:grayscale(1); font-family:"Microsoft YaHei",sans-serif }
+      body { margin:0; width:1280px; height:640px; overflow:hidden; background:#ededee; color:#212124; font-family:"Microsoft YaHei",sans-serif }
       header { height:168px; margin:0 72px; display:flex; align-items:center; justify-content:space-between }
       header img { width:306px }
       h1 { font-size:32px; font-weight:600; letter-spacing:1px }
@@ -310,6 +311,8 @@ async function socialPreview() {
   } finally {
     await preview.close()
   }
+  // Convert the final PNG, including the canvas background and antialiased text.
+  execFileSync(process.execPath, [path.join(__dirname, 'sync-brand-assets.cjs'), '--preview-only'], { windowsHide: true })
 }
 
 async function main() {

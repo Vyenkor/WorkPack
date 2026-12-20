@@ -68,6 +68,12 @@ export interface CalendarEntry {
   outputNames?: ReadonlyMap<string, string[]>
 }
 
+export function calendarChecklistHint(entry: CalendarEntry, today: string): string {
+  if (!entry.event || entry.event.items.length) return ''
+  return entry.kinds.includes('deadline') && entry.event.deadline && entry.event.deadline < today
+    ? '已过截止日，尚未添加文件项' : '尚未添加文件项'
+}
+
 // Use local noon for date arithmetic, including the days when daylight saving time changes.
 function calendarDate(year: number, month: number, day: number) {
   const date = new Date(2000, 0, 1, 12)

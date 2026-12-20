@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project, type ProjectOutput, type Item } from '../../../shared/model'
-import { calendarFileRows, calendarMonthAgenda, calendarKinds, calendarLabel, calendarSearchDetails, calendarWeek, calendarWeeks, filterCalendarIndex, filterCalendarKinds, indexCalendar, offsetDay, offsetMonth, weekdays,
+import { calendarChecklistHint, calendarFileRows, calendarMonthAgenda, calendarKinds, calendarLabel, calendarSearchDetails, calendarWeek, calendarWeeks, filterCalendarIndex, filterCalendarKinds, indexCalendar, offsetDay, offsetMonth, weekdays,
   type CalendarEntry, type CalendarEventDateField, type CalendarKindFilter, type CalendarTaskBatch, type CalendarView } from '../calendar'
 import { vFadeOnChange, vSlideIndicator } from '../motion'
 import CalendarTaskList from './CalendarTaskList.vue'
@@ -344,7 +344,7 @@ function shortDate(day: string) {
                 <small v-if="entry.files.length" class="calendar-list-gap" :title="entry.files[0].name + ' · ' + entry.files[0].gaps.join('、')">
                   {{ entry.files[0].name }} · {{ entry.files[0].gaps.slice(0, 2).join('、') }}{{ entry.files.length > 1 ? ' 等 ' + entry.files.length + ' 份' : '' }}
                 </small>
-                <small v-else-if="entry.event && !entry.event.items.length" class="calendar-list-gap">尚未添加文件项</small>
+                <small v-else-if="entry.event && !entry.event.items.length" class="calendar-list-gap">{{ calendarChecklistHint(entry, today) }}</small>
               </span>
               <small v-if="group.count > group.preview.length" class="calendar-list-rest">另有 {{ group.count - group.preview.length }} 项</small>
             </span>
@@ -460,7 +460,7 @@ function shortDate(day: string) {
             <button v-if="(fileRows.get(entry.id)?.length ?? 0) > fileLimit(entry.id)" type="button"
               class="button secondary small calendar-more" @click="moreFiles(entry)">显示更多文件项</button>
             <div v-if="entry.event && !entry.event.items.length" class="calendar-no-files">
-              <span>尚未添加文件项</span>
+              <span>{{ calendarChecklistHint(entry, today) }}</span>
               <button type="button" class="button secondary small calendar-add-item" :disabled="busy"
                 :aria-label="`添加文件项：${entry.name}`" @click="emit('addItem', entry.event!)"><UiIcon name="plus" />添加文件项</button>
             </div>

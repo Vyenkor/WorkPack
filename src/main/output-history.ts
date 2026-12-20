@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { type readBackupIndex, restoreWorkspaceBackup } from './workspace-restore'
 import { createWorkspaceBackup } from './workspace-backup'
-import type { WorkspaceBackupProgress, OutputBatchInput, OutputBatchResult, SetOutputFinalInput, OutputUploadConfirmation } from '../shared/model'
+import type { OutputRecoveryProject, WorkspaceBackupProgress, OutputBatchInput, OutputBatchResult, SetOutputFinalInput, OutputUploadConfirmation } from '../shared/model'
 import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
 import { fileFingerprint, inside, numberedFileName, safeFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
 import { outputExportName } from './output-export-name'
@@ -35,6 +35,7 @@ export function developmentGit() {
 // prior current file intact. Only rewind a ref that still equals our pending commit.
 export class OutputHistory {
   private readonly queues = new Map<string, Promise<unknown>>()
+  private readonly publishing = new Set<string>()
   constructor(private readonly service: WorkPackService, private readonly git: ManagedGit) {}
 
   async backupWorkspace(parent: string, report: (value: WorkspaceBackupProgress) => void) {
@@ -68,11 +69,30 @@ export class OutputHistory {
     return { store, head }
   }
 
+  pendingRecoveries(): OutputRecoveryProject[] {
+    const projects = this.service.db.prepare(`SELECT p.id, p.name, p.folder FROM output_git_heads h
+      JOIN projects p ON h.project_id=p.id WHERE h.pending IS NOT NULL ORDER BY p.name, p.id`).all() as OutputRecoveryProject[]
+    // A snapshot can be requested between publication and the SQLite commit.
+    return projects.filter(project => !this.publishing.has(project.id))
+  }
+
+  retryRecovery(projectId: string) {
+    return this.serial(projectId, async () => {
+      const pending = this.service.db.prepare('SELECT 1 FROM output_git_heads WHERE project_id=? AND pending IS NOT NULL')
+        .get(projectId)
+      if (!pending) return false
+      try { this.service.projectPath(projectId) }
+      catch { throw new Error('无法访问原项目文件夹。请连接项目磁盘或重新定位项目后重试。') }
+      try { await this.repository(projectId) }
+      catch { throw new Error('无法核对项目版本。请检查原项目版本库与当前工作空间是否配套，确认后重试。') }
+      return true
+    })
+  }
+
   async recover() {
-    const pending = this.service.db.prepare('SELECT project_id FROM output_git_heads WHERE pending IS NOT NULL').all() as { project_id: string }[]
-    for (const row of pending) {
-      try { await this.serial(row.project_id, () => this.repository(row.project_id)) }
-      catch { /* Offline projects retry the same recovery on their next save. */ }
+    for (const project of this.pendingRecoveries()) {
+      try { await this.retryRecovery(project.id) }
+      catch { /* Keep the pending entry visible on the workbench for an explicit retry. */ }
     }
   }
 
@@ -304,6 +324,7 @@ export class OutputHistory {
           WHERE head IS excluded.head AND pending IS NULL`).run(projectId, head, prepared.commit))
       if (!claimed.changes) throw new Error('项目正在保存其他版本，请稍后重试。')
       let current: OutputCopy
+      this.publishing.add(projectId)
       try {
         await withOutputSpace(repositoryLocation, undefined, () => store.publish(prepared))
         if (!fingerprint || fileFingerprint(staged) !== fingerprint ||
@@ -328,7 +349,7 @@ export class OutputHistory {
       } catch (error) {
         await this.repository(projectId).catch(() => { /* The journal remains for recovery. */ })
         throw error
-      }
+      } finally { this.publishing.delete(projectId) }
       if (previous?.git_commit && previous.attachment_id) {
         const requested = path.basename(staged)
         const reuseName = requested === previous.git_name || requested === path.basename(previous.path)

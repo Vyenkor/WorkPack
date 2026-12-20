@@ -904,6 +904,20 @@ async function run<T>(action: () => Promise<T>, success?: string, options: { rea
     }
   })
 }
+function saveOutputVersion<T>(action: () => Promise<T>, success?: string) {
+  return run(async () => {
+    try { return await action() }
+    catch (error) {
+      // A full database snapshot would overwrite the live lock state sent by the editor probe.
+      try { snapshot.value.outputRecovery = await window.workpack.pendingOutputRecoveries() }
+      catch { /* Preserve the original save error and the last known recovery status. */ }
+      throw error
+    }
+  }, success)
+}
+async function retryOutputRecovery(projectId: string) {
+  await saveOutputVersion(() => window.workpack.retryOutputRecovery(projectId), '已恢复到上次成功保存的状态')
+}
 function locateCalendarItem(project: Project, event: BusinessEvent, itemId: string) {
   if (!event.items.some(item => item.id === itemId)) return
   drawerFocusSelector = `[data-search-key="item:${CSS.escape(itemId)}"]`
@@ -1310,7 +1324,7 @@ function locateOutput(row: OutputLibraryRow) {
 }
 async function relocateAttachment(id: string) { await run(() => window.workpack.relocateAttachment(id), '已重新关联') }
 async function importOutput(itemId: string, outputId: string | null, file?: File) {
-  const number = await run(() => window.workpack.importOutput(itemId, outputId, file))
+  const number = await saveOutputVersion(() => window.workpack.importOutput(itemId, outputId, file))
   if (typeof number === 'number') showToast(outputId ? `已添加为第 ${number} 版` : '已新增产出文件')
 }
 const outputTaskForm = reactive({
@@ -1351,7 +1365,7 @@ async function submitOutputTasks() {
   const stages = [...outputTaskForm.stages]
   const displayName = uploadDisplayName.value || undefined
   if (!uploadReady.value) return
-  const number = await run(() => window.workpack.importOutput(outputTaskForm.itemId, outputId, outputTaskFile.value,
+  const number = await saveOutputVersion(() => window.workpack.importOutput(outputTaskForm.itemId, outputId, outputTaskFile.value,
     { tasks, stages, displayName, details: uploadDetails.value, expectedCurrentVersionId: currentId }))
   if (typeof number !== 'number') return
   modal.value = null
@@ -1420,7 +1434,7 @@ async function exportOutputFinal(outputId: string, versionId: string) {
 }
 async function restoreOutputVersion(version: OutputVersion) {
   if (!window.confirm(`将「${version.fileName}」的 ${formatOutputVersion(version.version, version.label)} 恢复为新版本？已保存的版本都会保留。`)) return
-  const number = await run(() => window.workpack.restoreOutputVersion(version.id))
+  const number = await saveOutputVersion(() => window.workpack.restoreOutputVersion(version.id))
   if (typeof number === 'number') showToast(`已恢复为 ${formatOutputVersion(number)}`)
 }
 async function relocateOutputVersion(id: string) { await run(() => window.workpack.relocateOutputVersion(id), '已重新关联') }
@@ -1668,7 +1682,7 @@ async function commitEditSession(sessionId: string, selectedFile?: string) {
   if (busy.value || savingSessionId.value) return false
   savingSessionId.value = sessionId
   try {
-    const result = await run(() => window.workpack.commitEditSession({ sessionId, selectedFile, completePrepTask: true }), '已保存为项目产出')
+    const result = await saveOutputVersion(() => window.workpack.commitEditSession({ sessionId, selectedFile, completePrepTask: true }), '已保存为项目产出')
     return result !== false
   } finally { savingSessionId.value = null }
 }
@@ -1820,7 +1834,7 @@ onBeforeUnmount(() => {
 
         <template v-else>
           <Workbench v-if="view === 'home'" key="home" v-model:sort="homeSort" v-model:expanded="homeExpanded"
-            :snapshot="snapshot" :rows="itemRows" :today="today"
+            :snapshot="snapshot" :rows="itemRows" :today="today" :busy="busy" :retry-recovery="retryOutputRecovery" @removed="go('removed')"
             @project="openProject" @event="openEvent" @pending="openPendingGroup" @overdue="openPendingOverdue" @agenda="openAgenda" @unplanned="openUnplanned" />
           <section v-else-if="view === 'projects'" key="projects" class="page-section projects-page">
             <div class="page-heading"><h1>项目</h1><button class="button primary" @click="openProjectModal()"><UiIcon name="plus" />新建项目</button></div>

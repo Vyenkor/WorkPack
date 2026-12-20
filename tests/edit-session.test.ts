@@ -2033,6 +2033,49 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally { manager.close() }
   })
 
+  it('shows interrupted saves only after a failed rewind and retries once without losing the draft', async () => {
+    const { itemId, projectId, projectFolder } = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    const history = manager.history
+    try {
+      const source = path.join(root, '交付.docx')
+      fs.writeFileSync(source, 'first version')
+      await history.importFile(itemId, null, source)
+      const output = service.listOutputs()[0]
+      const store = await GitOutputStore.open(developmentGit(), projectFolder, projectId, false)
+      const original = await store.head()
+      const draft = await manager.startOutputEdit({ outputId: output.id })
+      fs.writeFileSync(draft.draftFullPath, 'unsaved edits')
+      const publish = GitOutputStore.prototype.publish
+      const during = vi.spyOn(GitOutputStore.prototype, 'publish').mockImplementationOnce(async function (this: GitOutputStore, prepared) {
+        expect(history.pendingRecoveries()).toEqual([])
+        return publish.call(this, prepared)
+      })
+      vi.spyOn(service, 'recordOutput').mockImplementationOnce(() => { throw new Error('write failed') })
+      vi.spyOn(GitOutputStore.prototype, 'rollback').mockRejectedValueOnce(new Error('offline'))
+      await expect(manager.commit({ sessionId: draft.id })).rejects.toThrow('write failed')
+      expect(during).toHaveBeenCalledTimes(1)
+      expect(history.pendingRecoveries()).toEqual([{ id: projectId, name: '测试项目A', folder: projectFolder }])
+      expect(() => service.removeRecord({ kind: 'project', targetId: projectId })).toThrow('重试恢复')
+      fs.mkdirSync(path.join(root, 'backup'))
+      await expect(history.backupWorkspace(path.join(root, 'backup'), () => {})).rejects.toThrow('工作台')
+      const published = await store.head()
+      expect(published).not.toBe(original)
+      const journal = service.db.prepare('UPDATE output_git_heads SET pending=? WHERE project_id=?')
+      journal.run('f'.repeat(40), projectId)
+      await expect(history.retryRecovery(projectId)).rejects.toThrow('无法核对')
+      expect(await store.head()).toBe(published)
+      expect(history.pendingRecoveries()).toHaveLength(1)
+      journal.run(published, projectId)
+      await expect(Promise.all([history.retryRecovery(projectId), history.retryRecovery(projectId)])).resolves.toEqual([true, false])
+      expect(history.pendingRecoveries()).toEqual([])
+      expect(await store.head()).toBe(original)
+      expect(service.listOutputs()[0].versions).toHaveLength(1)
+      expect(fs.readFileSync(service.outputPath(output.id), 'utf8')).toBe('first version')
+      expect(fs.readFileSync(draft.draftFullPath, 'utf8')).toBe('unsaved edits')
+    } finally { vi.restoreAllMocks(); manager.close() }
+  })
+
   it('keeps the changed draft when an editor saves again during publication', async () => {
     const fixture = makeFixture()
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))

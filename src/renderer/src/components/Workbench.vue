@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { compareDates, compareUrgency, urgencyText, eventUrgencyText, effectiveUrgency, type DateUrgencySort, eventOverdue, gaps, projectOverdue, progress, projectComplete, type Project, type BusinessEvent, type Snapshot } from '../../../shared/model'
 import { activityTime, overduePendingCount, recentActivity, summarizePending } from '../workbench'
 import { workbenchSchedule } from '../agenda'
@@ -9,8 +9,8 @@ import AttachmentHealth from './AttachmentHealth.vue'
 import MotionNumber from './MotionNumber.vue'
 import UiIcon from './UiIcon.vue'
 
-const props = defineProps<{ snapshot: Snapshot; rows: { event: BusinessEvent; gaps: string[] }[]; today: string }>()
-const emit = defineEmits<{ project: [project: Project]; event: [project: Project, event: BusinessEvent]; pending: [label: string]; overdue: []; agenda: [day: string]; unplanned: [] }>()
+const props = defineProps<{ busy: boolean; retryRecovery: (projectId: string) => Promise<void>; snapshot: Snapshot; rows: { event: BusinessEvent; gaps: string[] }[]; today: string }>()
+const emit = defineEmits<{ removed: []; project: [project: Project]; event: [project: Project, event: BusinessEvent]; pending: [label: string]; overdue: []; agenda: [day: string]; unplanned: [] }>()
 const dateSort = defineModel<DateUrgencySort>('sort', { required: true })
 const expanded = defineModel<boolean>('expanded', { required: true })
 const schedule = computed(() => workbenchSchedule(props.snapshot.projects, props.today))
@@ -20,6 +20,17 @@ const projects = computed(() => props.snapshot.projects.map(project => ({
   project, pendingEvent: nextPendingEvent(project), summary: progress(project.events.flatMap(event => event.items)), complete: projectComplete(project)
 })).sort((a, b) => dateSort.value === 'date' ? compareDates(a.project.targetDate, b.project.targetDate) : dateSort.value === 'urgency' ? compareUrgency(a.project.urgency, b.project.urgency) : Number(a.complete) - Number(b.complete)))
 const root = ref<HTMLElement>()
+const recoveries = computed(() => (props.snapshot.outputRecovery ?? []).map(row => ({
+  ...row, active: props.snapshot.projects.some(project => project.id === row.id)
+})))
+async function retryProject(id: string, event: MouseEvent) {
+  const origin = event.currentTarget as HTMLButtonElement
+  await props.retryRecovery(id)
+  await nextTick()
+  if (!root.value?.isConnected || (document.activeElement !== document.body && document.activeElement !== origin)) return
+  const target = origin.isConnected ? origin : root.value.querySelector<HTMLElement>('.recovery-notice button, .home-project')
+  target?.focus({ preventScroll: true })
+}
 const columns = ref(4)
 const visibleProjects = computed(() => expanded.value ? projects.value : projects.value.slice(0, columns.value * 2))
 const activity = computed(() => recentActivity(props.snapshot))
@@ -53,6 +64,19 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
 
 <template>
   <section ref="root" class="page-section home-page" aria-label="工作台">
+    <section v-if="recoveries.length" aria-label="产出版本恢复">
+      <div v-for="project in recoveries" :key="project.id" class="warning-banner recovery-notice">
+        <UiIcon name="warning" />
+        <span>
+          <strong>{{ project.name }} · 产出保存中断</strong>
+          <span>{{ project.active ? '请检查原项目文件夹和版本库，再恢复到上次成功保存的状态。' : '请先在「已移除」中恢复此项目。' }}</span>
+          <small :title="project.folder">{{ project.folder }}</small>
+        </span>
+        <button v-if="project.active" type="button" class="button secondary small" :disabled="busy"
+          :aria-label="'重试恢复：' + project.name" @click="retryProject(project.id, $event)">重试恢复</button>
+        <button v-else type="button" class="button secondary small" :disabled="busy" @click="emit('removed')">查看已移除</button>
+      </div>
+    </section>
     <section v-if="agenda" class="home-agenda" aria-label="近期安排">
       <button type="button" class="home-agenda-date" @click="emit('agenda', agenda.day)">
         <span class="home-agenda-heading">

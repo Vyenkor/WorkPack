@@ -16,6 +16,7 @@ import { z } from 'zod'
 import {
   formatOutputVersion,
   outputStages,
+  type LibraryContentScope,
   type OutputStageChange,
   urgencyLevels,
   isSupportedDocumentName,
@@ -1948,18 +1949,23 @@ export class WorkPackService {
     this.get('events', eventId)
     return this.checkOutputContents(eventId)
   }
-  async checkLibraryOutputContents(): Promise<ProjectOutput[]> {
-    return this.checkOutputContents()
+  async checkLibraryOutputContents(scope: LibraryContentScope): Promise<ProjectOutput[]> {
+    return this.checkOutputContents(scope)
   }
-  private async checkOutputContents(eventId?: string): Promise<ProjectOutput[]> {
+  private async checkOutputContents(scope: string | LibraryContentScope): Promise<ProjectOutput[]> {
     this.outputCheck?.abort()
-    // The library only displays current files. Historical copies are checked in the event drawer.
-    const records = (eventId ? this.db.prepare(`
-      SELECT project_id, path FROM active_outputs WHERE event_id=? AND sha256 != ''
+    // The drawer needs all versions of one matter. The library needs displayed files
+    // and the local copies in its single expanded history.
+    const library = typeof scope !== 'string'
+    if (library && !scope.outputIds.length) return []
+    const current = library ? 'o.id IN (SELECT value FROM json_each(?))' : 'o.event_id=?'
+    const history = library ? 'o.id=?' : 'o.event_id=?'
+    const records = this.db.prepare<[string, string | null], { project_id: string; path: string }>(`
+      SELECT o.project_id, o.path FROM active_outputs o WHERE ${current} AND o.sha256 != ''
       UNION
       SELECT o.project_id, v.path FROM output_versions v JOIN active_outputs o ON o.id=v.output_id
-        WHERE o.event_id=? AND v.path != '' AND v.sha256 != '' AND v.source NOT IN ('unverified_legacy', 'missing_confirmed', 'deleted')
-    `).all(eventId, eventId) : this.db.prepare("SELECT project_id, path FROM active_outputs WHERE sha256 != ''").all()) as { project_id: string; path: string }[]
+        WHERE ${history} AND v.path != '' AND v.sha256 != '' AND v.source NOT IN ('unverified_legacy', 'missing_confirmed', 'deleted')
+    `).all(library ? JSON.stringify(scope.outputIds) : scope, library ? scope.historyId : scope)
     const folders = new Map<string, string | null>()
     const controller = new AbortController()
     this.outputCheck = controller
@@ -1983,22 +1989,26 @@ export class WorkPackService {
           }
         } catch { /* An unavailable or changing file can be checked on the next request. */ }
       }
-      return controller.signal.aborted ? [] : this.listOutputs(eventId)
+      if (controller.signal.aborted) return []
+      return library ? this.loadOutputs(undefined, scope.outputIds) : this.listOutputs(scope)
     } finally {
       if (this.outputCheck === controller) this.outputCheck = null
     }
   }
-  private outputsWithFinals(eventId?: string, outputId?: string) {
+  private outputsWithFinals(eventId?: string, selection?: string | string[]) {
+    const where = Array.isArray(selection) ? 'WHERE o.id IN (SELECT value FROM json_each(?))'
+      : selection ? 'WHERE o.id=?' : eventId ? 'WHERE o.event_id=?' : ''
+    const value = Array.isArray(selection) ? JSON.stringify(selection) : selection || eventId
     return this.db.prepare<string[], Row>(`SELECT o.*,
       (SELECT version_id FROM output_final_changes WHERE output_id=o.id ORDER BY sequence DESC LIMIT 1) AS final_version_id
-      FROM active_outputs o ${outputId ? 'WHERE o.id=?' : eventId ? 'WHERE o.event_id=?' : ''} ORDER BY o.rowid`)
-      .iterate(...(outputId ? [outputId] : eventId ? [eventId] : []))
+      FROM active_outputs o ${where} ORDER BY o.rowid`)
+      .iterate(...(value ? [value] : []))
   }
   listOutputs(eventId?: string): ProjectOutput[] {
     return this.loadOutputs(eventId)
   }
   // Keep file checks and project lookups within the requested output or event.
-  private loadOutputs(eventId?: string, outputId?: string): ProjectOutput[] {
+  private loadOutputs(eventId?: string, selection?: string | string[]): ProjectOutput[] {
     // The outer cursor already applies visibility. Only read versions of those IDs.
     const readVersions = this.db.prepare<[string], Row>(`SELECT v.*, s.revision AS stage_revision, s.stages, d.note, d.operator_name,
         (SELECT source_number FROM output_restore_sources WHERE version_id=v.id) AS restored_from
@@ -2096,7 +2106,7 @@ export class WorkPackService {
       }
     }
     const outputs: ProjectOutput[] = []
-    for (const page of outputPages(this.outputsWithFinals(eventId, outputId))) {
+    for (const page of outputPages(this.outputsWithFinals(eventId, selection))) {
       const versionRows = readVersions.iterate(JSON.stringify(page.map(row => row.id)))
       const versions = groupBy(versionRows, 'output_id')
       for (const row of page) outputs.push(toOutput(row, versions.get(row.id) ?? []))

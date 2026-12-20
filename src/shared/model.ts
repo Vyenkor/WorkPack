@@ -38,6 +38,7 @@ export const outputStageLabels: Record<OutputStage, string> = { filled: '已填�
 export function outputStageText(stages?: readonly OutputStage[]) {
   return stages?.length ? stages.map(stage => outputStageLabels[stage]).join('、') : '待处理'
 }
+export interface LibraryContentScope { outputIds: string[]; historyId: string | null }
 export interface OutputStageChange { revision: number; stages: OutputStage[]; changedAt: string }
 export interface SetOutputStagesInput { versionId: string; expectedRevision: number; stages: OutputStage[] }
 export interface OutputVersionDetails { note: string; operator: string }
@@ -146,7 +147,7 @@ export interface WorkPackAPI {
   snapshot(): Promise<Snapshot>
   listTemplates(): Promise<Template[]>
   checkEventOutputContents(eventId: string | null): Promise<ProjectOutput[]>
-  checkLibraryOutputContents(): Promise<ProjectOutput[]>
+  checkLibraryOutputContents(scope: LibraryContentScope): Promise<ProjectOutput[]>
   copyPath(value: string): Promise<void>
   openExternalLink(kind: ExternalLinkKind): Promise<void>
   savePendingView(input: PendingViewState): Promise<PendingViewState>

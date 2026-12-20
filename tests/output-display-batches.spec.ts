@@ -105,6 +105,27 @@ test('产出按批显示并保留完整分组、筛选与批量选择范围', as
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
       await page.screenshot({ path: info.outputPath(`output-batches-${width}.png`), scale: 'css' })
     }
+    // The next tab visit should check the new first page, leaving the last file for a later filter.
+    await page.getByRole('tab', { name: '模板文件' }).click()
+    for (const n of ['000', '179']) fs.writeFileSync(path.join(fixture.folder, '产出 ' + n + '.docx'), '外部修改')
+    await page.getByRole('tab', { name: '产出文件' }).click()
+    const warning = panel.getByText('内容不一致，请先恢复正确版本')
+    await expect(warning).toHaveCount(1)
+    await expect(panel.getByRole('button', { name: '产出 000', exact: true })).toBeDisabled()
+    const mismatches = () => page.evaluate(async () => (await window.workpack.snapshot()).outputs
+      .filter(output => output.contentMismatch).map(output => output.name))
+    expect(await mismatches()).toEqual(['产出 000'])
+    await search.fill('产出 179')
+    await expect(rows).toHaveCount(1)
+    await expect(panel.getByRole('button', { name: '产出 179', exact: true })).toBeDisabled()
+    await expect(warning).toHaveCount(1)
+    expect(await mismatches()).toEqual(['产出 000', '产出 179'])
+    fs.writeFileSync(path.join(fixture.folder, '产出 179.docx'), '内容')
+    await search.fill('没有匹配')
+    await expect(rows).toHaveCount(0)
+    await search.fill('产出 179')
+    await expect(panel.getByRole('button', { name: '产出 179', exact: true })).toBeEnabled()
+    await expect(warning).toHaveCount(0)
   } finally {
     await app.close()
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 })

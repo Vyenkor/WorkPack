@@ -136,7 +136,11 @@ function registerIPC() {
   handle('snapshot', () => service.snapshot())
   handle('listTemplates', () => service.listTemplates())
   handle('checkEventOutputContents', value => service.checkEventOutputContents(stringId.nullable().parse(value)))
-  handle('checkLibraryOutputContents', () => service.checkLibraryOutputContents())
+  handle('checkLibraryOutputContents', value => {
+    const scope = z.object({ outputIds: z.array(stringId), historyId: stringId.nullable() }).strict()
+      .refine(data => !data.historyId || data.outputIds.includes(data.historyId), '展开的产出必须在当前列表中。').parse(value)
+    return service.checkLibraryOutputContents(scope)
+  })
   handle('copyPath', value => { clipboard.writeText(z.string().min(1).max(32768).refine(text => !text.includes('\0')).parse(value)) })
   handle('openExternalLink', async value => {
     const kind = z.enum(['repo', 'releases', 'license']).parse(value)

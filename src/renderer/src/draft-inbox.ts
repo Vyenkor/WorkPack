@@ -4,6 +4,18 @@ export function hasSupportedDraft(session: EditSession) {
   return (session.fileExists && isSupportedDocumentName(session.fileName)) || session.extraFiles.some(isSupportedDocumentName)
 }
 
+export function hasCompetingDraft(session: EditSession, sessions: readonly EditSession[]) {
+  return sessions.some(other => other.id !== session.id && other.projectId === session.projectId &&
+    (session.outputId ? other.outputId === session.outputId
+      : !other.outputId && other.itemId === session.itemId && other.sourceKind === session.sourceKind && other.sourceId === session.sourceId))
+}
+
+/** Direct saving requires one unambiguous, modified draft for this target. */
+export function canSaveDraftDirectly(session: EditSession, sessions: readonly EditSession[]) {
+  return session.fileExists && session.modified && !session.locked && !session.extraFiles.length &&
+    isSupportedDocumentName(session.fileName) && !hasCompetingDraft(session, sessions)
+}
+
 export function draftBadge(session: EditSession) {
   if (!session.fileExists && !session.extraFiles.length) return { label: '找不到草稿', tone: 'danger' }
   if (!hasSupportedDraft(session)) return { label: '不支持此格式', tone: 'orange' }

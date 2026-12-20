@@ -1,5 +1,6 @@
 import { isSupportedDocumentName, localDateInput } from '../../shared/model'
 import type { OutputStage, OutputVersion, Project, ProjectOutput } from '../../shared/model'
+import type { VersionTechnical } from './version-technical'
 
 export function canDeleteOutputVersion(output: ProjectOutput, version: OutputVersion | undefined) {
   if (output.finalVersionId && output.finalVersionId === version?.id) return false
@@ -26,6 +27,7 @@ export interface OutputHistoryEntry {
   label?: string
   restoredFrom?: number
   details?: OutputVersion['details']
+  technical: VersionTechnical
   name: string
   createdAt: string
   stages?: readonly OutputStage[]
@@ -41,6 +43,7 @@ export function outputHistoryEntries(output: ProjectOutput): OutputHistoryEntry[
     .map(version => ({
       id: version.id, version: version.version, label: version.label, restoredFrom: version.restoredFrom,
       details: version.details,
+      technical: { fileName: version.fileName, originalName: version.originalName, gitCommit: version.gitCommit, sha256: version.sha256 },
       name: version.originalName || version.fileName, createdAt: version.createdAt,
       stages: version.status === 'confirmed' ? version.stages ?? [] : undefined,
       current: version.version === output.currentVersion,

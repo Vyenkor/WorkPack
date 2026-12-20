@@ -141,16 +141,20 @@ async function digestWithRetry(filePath: string): Promise<{ sha256: string | nul
   return { sha256: null, busy: true }
 }
 
-async function stageReadableCopy(source: string, destination: string): Promise<string> {
+async function stageReadableCopy(source: string, destination: string) {
   for (let attempt = 0; attempt < DIGEST_RETRY_COUNT; attempt++) {
     try {
       await fs.promises.copyFile(source, destination, fs.constants.COPYFILE_EXCL)
+      const stat = await fs.promises.lstat(destination)
+      if (!stat.isFile() || stat.nlink !== 1) throw new Error('暂存文件路径已变化。')
       await ensureWritable(destination)
-      return await fileDigest(destination)
+      const fingerprint = fileFingerprint(destination)
+      const sha256 = await fileDigest(destination)
+      if (!fingerprint || fileFingerprint(destination) !== fingerprint) throw new Error('暂存文件已变化，请重新保存。')
+      return { fingerprint, sha256 }
     } catch (error) {
-      await ensureWritable(destination)
-      await fs.promises.rm(destination, { force: true }).catch(() => {})
-      if (isBusyError(error)) {
+      // An incomplete or replaced destination remains available for review.
+      if (isBusyError(error) && !fs.existsSync(destination)) {
         if (attempt + 1 < DIGEST_RETRY_COUNT) { await sleep(DIGEST_RETRY_DELAY_MS); continue }
         throw new Error('文档占用中。请在编辑器中保存并关闭文档，再保存到项目。')
       }
@@ -583,21 +587,19 @@ export class EditSessionManager {
       throw new Error(`草稿内容未变（${resolved.draftFile}）。请按 Ctrl+S 保存后关闭文档。${extraHint}另存到其他位置的文件可在事项中添加为附件。`)
     }
 
-    const stagingDir = inside(resolved.projectRoot, path.join('.workpack', 'editing', `.commit-${randomUUID()}`))
     const fingerprint = fileFingerprint(chosenFile)
     if (!fingerprint) throw new Error('稿件已移动，请重新选择。')
     const targetName = normalizeDraftFileName(input.targetName, chosenBaseName)
-    const stagedFile = path.join(stagingDir, targetName)
     const size = BigInt((await fs.promises.stat(chosenFile)).size)
+    const staging = this.service.beginStagedDraft(latest.projectId, targetName)
     try {
-      const stagedSha256 = await withOutputSpace(stagingDir, size, async () => {
-        await fs.promises.mkdir(stagingDir, { recursive: true })
-        return stageReadableCopy(chosenFile, stagedFile)
-      })
+      const { sha256: stagedSha256, fingerprint: stagedFingerprint } = await withOutputSpace(staging.directory, size,
+        () => stageReadableCopy(chosenFile, staging.file))
+      this.service.markStagedDraft(staging.operation, stagedFingerprint, stagedSha256)
       if (submittingTrackedDraft && stagedSha256 === latest.initialSha256) {
         throw new Error(`草稿内容未变（${resolved.draftFile}）。请保存修改后重试。`)
       }
-      await this.history.save(stagedFile, {
+      await this.history.save(staging.file, {
         draft: { file: chosenFile, fingerprint },
         sessionId: latest.id, itemId: latest.itemId, projectId: latest.projectId, outputId: latest.outputId,
         confirmCurrent: this.confirmCurrent,
@@ -605,7 +607,7 @@ export class EditSessionManager {
         sha256: stagedSha256
       })
     } finally {
-      await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(error => reportOutputCleanupFailure(stagingDir, error))
+      this.service.finishStagedDraft(staging.operation)
     }
 
     this.stopWatcher(latest.id)

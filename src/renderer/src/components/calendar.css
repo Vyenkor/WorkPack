@@ -82,6 +82,10 @@
   padding: 1px var(--spacing-xxs); font-size: var(--font-caption); line-height: 18px;
 }
 .calendar-mark { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; flex: none; }
+.calendar-day-preview {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; flex: none;
+  padding-inline: var(--spacing-xxs); color: var(--color-ink-muted); font-size: var(--font-caption); line-height: 18px;
+}
 .calendar-mark.overdue { box-shadow: inset 2px 0 var(--mark); padding-left: 6px; }
 .calendar-key { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-md); margin-top: var(--spacing-sm); font-size: var(--font-caption); color: var(--color-ink-muted); }
 .calendar-key span { display: inline-flex; align-items: center; gap: var(--spacing-xxs); }
@@ -197,6 +201,9 @@
 @container (height < 88px) {
   .calendar-day { padding-block: var(--spacing-xxs); gap: 3px; }
   .calendar-mark { line-height: 16px; }
+}
+@container (height < 76px) {
+  .calendar-day-preview { display: none; }
 }
 @container (height < 73px) {
   .calendar-mark:nth-of-type(3) { display: none; }

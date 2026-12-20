@@ -204,7 +204,7 @@ test('上传后仅完成用户勾选的文件待办', async ({}, info) => {
     await expect(history.getByText('已核对客户名称')).toBeVisible()
     await expect(history.getByText('操作人 陈工')).toBeVisible()
     await expect(history.getByText(longNote)).toBeHidden()
-    await history.locator('summary').click()
+    await history.locator('summary').filter({ hasText: '版本说明' }).click()
     await expect(history.getByText(longNote)).toBeVisible()
     for (const [width, height] of [[1050, 700], [1280, 800], [1600, 1000]]) {
       await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [width, height])

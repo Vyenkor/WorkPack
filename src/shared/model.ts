@@ -48,6 +48,7 @@ export interface OutputVersion {
   stages?: OutputStage[]
   stageRevision?: number
   archived?: boolean
+  gitCommit?: string
   archiveMissing?: boolean
   originalName?: string
   id: string; outputId: string; version: number; label?: string; attachmentId: string | null

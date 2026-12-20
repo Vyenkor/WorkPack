@@ -74,6 +74,45 @@ export function calendarChecklistHint(entry: CalendarEntry, today: string): stri
     ? '已过截止日，尚未添加文件项' : '尚未添加文件项'
 }
 
+/** Summarize outstanding files and tasks using the gaps already calculated by the index. */
+export function calendarGapPreview(entry: CalendarEntry, query = '') {
+  if (!entry.event || entry.complete) return []
+  if (!entry.event.items.length) return ['尚未添加文件项']
+  const context = searchableText(calendarFields(entry))
+  const terms = searchTerms(query).filter(term => !context.includes(term))
+  const files = entry.files
+  // Surface a matching gap first when a search is active.
+  const matching = terms.length ? files.findIndex(file => {
+    return [file.name, ...file.gaps].some(value => {
+      const text = value.normalize('NFKC').toLowerCase()
+      return terms.some(term => text.includes(term))
+    })
+  }) : -1
+  const selected = matching > 0 ? [files[matching], files[0]] : files.slice(0, 2)
+  return selected.map(file => {
+    const remaining = file.gaps.length - 2
+    return `${file.name} · ${file.gaps.slice(0, 2).join('、')}${remaining > 0 ? ` 等 ${file.gaps.length} 项` : ''}`
+  })
+}
+
+/** Fit one outstanding task into a month cell. */
+export function calendarCellPreview(entry: CalendarEntry, query = '') {
+  if (!entry.event || entry.complete) return ''
+  if (!entry.event.items.length) return '尚未添加文件项'
+  const terms = searchTerms(query).filter(term => !searchableText(calendarFields(entry)).includes(term))
+  if (terms.length) {
+    for (const file of entry.files) {
+      const match = file.gaps.find(gap => terms.some(term => gap.normalize('NFKC').toLowerCase().includes(term)))
+      if (match) return match
+    }
+  }
+  for (const file of entry.files) {
+    const task = file.gaps.find(gap => gap !== '待准备文件')
+    if (task) return task
+  }
+  return entry.files[0]?.gaps[0] ?? ''
+}
+
 // Use local noon for date arithmetic, including the days when daylight saving time changes.
 function calendarDate(year: number, month: number, day: number) {
   const date = new Date(2000, 0, 1, 12)

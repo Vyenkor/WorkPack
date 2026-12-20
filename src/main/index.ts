@@ -64,7 +64,7 @@ function registerIPC() {
       if (backup && exclusive) {
         return { ok: false, error: `正在${backup.label}，请稍后重试。` }
       }
-      if (inFlight && ['createWorkspaceBackup', 'restoreWorkspaceBackup', 'switchPreviousWorkspace'].includes(channel)) {
+      if (inFlight && ['createWorkspaceBackup', 'restoreWorkspaceBackup', 'switchPreviousWorkspace', 'retryOutputRecovery'].includes(channel)) {
         return { ok: false, error: '请等待当前操作完成后再试。' }
       }
       if (exclusive) inFlight++
@@ -133,7 +133,8 @@ function registerIPC() {
   handle('connectLinear', input => linear.connect(input))
   handle('checkLinear', () => linear.check())
   handle('disconnectLinear', () => linear.disconnect())
-  handle('snapshot', () => service.snapshot())
+  handle('snapshot', () => ({ ...service.snapshot(), outputRecovery: editSessions.history.pendingRecoveries() }))
+  handle('retryOutputRecovery', value => workspaceAction('核对产出版本', () => editSessions.history.retryRecovery(stringId.parse(value)))())
   handle('listTemplates', () => service.listTemplates())
   handle('checkEventOutputContents', value => service.checkEventOutputContents(stringId.nullable().parse(value)))
   handle('checkLibraryOutputContents', value => {

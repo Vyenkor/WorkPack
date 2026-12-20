@@ -21,9 +21,11 @@ type Source = { base: string; relative: string; fingerprint: string }
 
 function revision(service: WorkPackService) {
   const db = service.db
-  if (!db.open || service.templateMoveInProgress || db.prepare('SELECT 1 FROM pending_operations LIMIT 1').get()
-    || db.prepare('SELECT 1 FROM output_git_heads WHERE pending IS NOT NULL LIMIT 1').get()) {
+  if (!db.open || service.templateMoveInProgress || db.prepare('SELECT 1 FROM pending_operations LIMIT 1').get()) {
     throw new Error('还有未完成的文件操作。请连接项目磁盘，重新打开 WorkPack 后再试。')
+  }
+  if (db.prepare('SELECT 1 FROM output_git_heads WHERE pending IS NOT NULL LIMIT 1').get()) {
+    throw new Error('还有未完成的文件操作。请在工作台重试产出版本恢复后再备份。')
   }
   return JSON.stringify([service.dataDirectory, service.templateRoot, service.projectRoot,
     db.pragma('data_version', { simple: true }), db.prepare('SELECT total_changes() AS n').get()])

@@ -1045,10 +1045,11 @@ export class WorkPackService {
   removeRecord(value: unknown) {
     this.db.transaction(() => {
       const { kind, targetId, column, projectId, eventId } = this.removalContext(value)
+      if ((kind === 'output' || kind === 'project') &&
+          this.db.prepare('SELECT 1 FROM output_git_heads WHERE project_id=? AND pending IS NOT NULL').get(projectId)) {
+        throw new Error('项目还有待完成的版本保存操作，请在工作台重试恢复。')
+      }
       if (kind === 'output') {
-        if (this.db.prepare('SELECT 1 FROM output_git_heads WHERE project_id=? AND pending IS NOT NULL').get(projectId)) {
-          throw new Error('项目还有待完成的版本保存操作，请稍后再试。')
-        }
         const files = this.db.prepare<[string, string], { file: string }>(`
           SELECT attachment_id AS file FROM outputs WHERE id=? AND attachment_id IS NOT NULL
           UNION SELECT attachment_id FROM output_versions WHERE output_id=? AND attachment_id IS NOT NULL

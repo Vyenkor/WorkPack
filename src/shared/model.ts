@@ -113,7 +113,8 @@ export function removalContextText(record: RemovedRecord) {
     record.kind === 'output' ? record.itemName : '', record.currentVersion ? `V${record.currentVersion}` : '', record.fileName
   ].filter(Boolean).join(' · ')
 }
-export interface Snapshot { removed?: RemovedRecord[]; projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState; editSessions: EditSession[]; outputs: ProjectOutput[] }
+export type OutputRecoveryProject = Pick<Project, 'id' | 'name' | 'folder'>
+export interface Snapshot { outputRecovery?: OutputRecoveryProject[]; removed?: RemovedRecord[]; projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState; editSessions: EditSession[]; outputs: ProjectOutput[] }
 export interface StorageLocations { project: string; template: string; workspace: string }
 export interface StorageChangeResult { locations: StorageLocations; unavailable: (keyof StorageLocations)[]; warning?: string }
 export interface ProjectInput { urgency?: Urgency; plannedStart?: string; targetDate?: string; id?: string; name: string; customer: string; contact: string; owner: string; note: string }
@@ -145,6 +146,7 @@ export interface WorkPackAPI {
   checkLinear(): Promise<LinearStatus>
   disconnectLinear(): Promise<LinearStatus>
   snapshot(): Promise<Snapshot>
+  retryOutputRecovery(projectId: string): Promise<boolean>
   listTemplates(): Promise<Template[]>
   checkEventOutputContents(eventId: string | null): Promise<ProjectOutput[]>
   checkLibraryOutputContents(scope: LibraryContentScope): Promise<ProjectOutput[]>

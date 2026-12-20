@@ -14,6 +14,7 @@ import { DraftSaveCancelled } from './output-history'
 import { EditorDetector } from './editor-detector'
 import { listRetainedCopies, retainedCopyFolder } from './retained-copies'
 import { outputDisplayName, stageSelection, WorkPackService } from './service'
+import { outputVersionDetails } from './output-version-details'
 import { readBackupIndex } from './workspace-restore'
 import type { WorkspaceBackupProgress, StorageLocations } from '../shared/model'
 import { StorageManager, WorkspaceMissingError, type StorageKind, type WorkspaceRecovery } from './storage'
@@ -193,10 +194,11 @@ function registerIPC() {
       confirmation: z.object({
         tasks: z.array(z.object({ id: stringId, name: z.string().min(1).max(100) }).strict()),
         displayName: outputDisplayName.optional(),
+        details: outputVersionDetails.optional(),
         stages: stageSelection.optional(),
         expectedCurrentVersionId: stringId.optional()
       }).strict()
-        .refine(data => Boolean(data.displayName) || data.tasks.length > 0 || Boolean(data.stages?.length), '请至少选择一个阶段、一项待办或填写显示名称。')
+        .refine(data => Boolean(data.details || data.displayName) || data.tasks.length > 0 || Boolean(data.stages?.length), '请至少选择一个阶段、一项待办或填写版本信息。')
         .refine(data => new Set(data.tasks.map(task => task.id)).size === data.tasks.length, '待办不能重复。').optional()
     }).parse(value)
     if (outputId && confirmation?.displayName) throw new Error('只能为新增产出填写显示名称。')

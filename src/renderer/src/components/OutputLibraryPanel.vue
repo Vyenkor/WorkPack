@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import VersionDetails from './VersionDetails.vue'
 import { flipRows, vSlideIndicator } from '../motion'
 import { formatOutputVersion, outputStages, outputStageLabels, outputStageText, type Project } from '../../../shared/model'
 import ActionMenu from './ActionMenu.vue'
@@ -287,6 +288,7 @@ function clearFilters() {
                       <span v-if="version.stages">{{ outputStageText(version.stages) }}</span>
                       <span v-if="version.warning" class="history-warning">{{ version.warning }}</span>
                     </div>
+                    <VersionDetails v-if="version.details" :details="version.details" />
                   </div>
                   <div class="inline-actions">
                     <button type="button" class="button secondary small" :disabled="busy || !version.canOpen"

@@ -92,6 +92,15 @@
 .calendar-agenda-heading { display: flex; justify-content: space-between; align-items: center; padding: var(--spacing-md) 0 var(--spacing-sm); gap: var(--spacing-xs); }
 .calendar-agenda-heading h2 { font-size: var(--font-section-title); font-weight: 600; margin: 0; }
 .calendar-agenda-heading > span, .calendar-project, .calendar-entry > small, .calendar-empty { color: var(--color-ink-muted); font-size: var(--font-body-sm); }
+.calendar-pending-scope {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: var(--control-height);
+  gap: var(--spacing-xs);
+  color: var(--color-ink-muted);
+  font-size: var(--font-caption);
+}
 .calendar-agenda-list { overflow-y: auto; flex: 1; min-height: 0; }
 .calendar-entry {
   display: flex; flex-direction: column; align-items: stretch; gap: var(--spacing-xxs); width: 100%;

@@ -1,4 +1,4 @@
-import { eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type EventUpdateInput, type Item, type Project, type ProjectOutput } from '../../shared/model'
+import { eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type EventUpdateInput, type Item, type PendingFilterQuery, type Project, type ProjectOutput } from '../../shared/model'
 
 export interface CalendarTaskBatch { limit: number; recent?: string }
 
@@ -11,6 +11,7 @@ export interface CalendarView {
   undated: boolean
   query: string
   selectedForScheduling?: string
+  pendingFileIds?: string[]
   kind: CalendarKindFilter
   expansion?: { scope: string; agendaLimit: number; fileLimits: Record<string, number>; taskBatches?: Record<string, CalendarTaskBatch> }
 }
@@ -28,6 +29,14 @@ export function calendarRescheduleInput(event: BusinessEvent, field: CalendarEve
     urgency: event.urgency, date: field === 'date' ? day : event.date,
     deadline: field === 'deadline' ? day : event.deadline ?? ''
   }
+}
+
+/** Open the document deadline represented by a pending group. */
+export function pendingCalendarDestination(day: string, filter: PendingFilterQuery, projects: readonly Project[], pendingFileIds: string[]): CalendarView | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null
+  const projectId = filter.projectId || (filter.eventId
+    ? projects.find(project => project.events.some(event => event.id === filter.eventId))?.id ?? '' : '')
+  return { ...initialCalendarView(), day, projectId, pendingFileIds, kind: 'deadline', onlyPending: filter.status === 'open' }
 }
 
 /** Prefer an event date, then the nearest project milestone. */

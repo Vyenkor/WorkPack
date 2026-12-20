@@ -45,6 +45,9 @@ test('产出保存中断时工作台支持重新连接项目并重试，保留�
     await page.keyboard.press('Enter')
     await expect(page.getByText(/请连接项目磁盘或重新定位项目后重试/)).toBeVisible()
     await expect(retry).toBeFocused()
+    expect(await page.evaluate(() => window.workpack.pendingOutputRecoveries())).toEqual([
+      { id: project.id, name: project.name, folder: project.folder }
+    ])
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(1050)
     expect(await notice.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
@@ -55,6 +58,7 @@ test('产出保存中断时工作台支持重新连接项目并重试，保留�
     await expect(page.locator('.home-project')).toBeFocused()
     const restored = await page.evaluate(() => window.workpack.snapshot())
     expect(restored.outputRecovery).toEqual([])
+    expect(await page.evaluate(() => window.workpack.pendingOutputRecoveries())).toEqual([])
     expect(restored.outputs[0].versions).toHaveLength(1)
     expect(fs.readFileSync(path.join(project.folder, restored.outputs[0].path), 'utf8')).toBe('已保存的签收记录')
     await app.close()

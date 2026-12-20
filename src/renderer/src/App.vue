@@ -888,7 +888,7 @@ async function withBusyFocus<T>(action: () => Promise<T>): Promise<T> {
   }
 }
 /** `readOnly` actions such as opening a file change no data, so only a failure (e.g. a missing file) needs a refresh. */
-async function run<T>(action: () => Promise<T>, success?: string, options: { readOnly?: boolean; refreshOnFailure?: boolean } = {}): Promise<T | boolean> {
+async function run<T>(action: () => Promise<T>, success?: string, options: { readOnly?: boolean } = {}): Promise<T | boolean> {
   if (busy.value) return false
   return await withBusyFocus(async () => {
     try {
@@ -898,17 +898,25 @@ async function run<T>(action: () => Promise<T>, success?: string, options: { rea
       if (success && completed !== false) showToast(success)
       return completed
     } catch (error) {
-      if (options.readOnly || options.refreshOnFailure) await refresh(false)
+      if (options.readOnly) await refresh(false)
       showToast(error instanceof Error ? error.message : '操作失败', 'error')
       return false
     }
   })
 }
 function saveOutputVersion<T>(action: () => Promise<T>, success?: string) {
-  return run(action, success, { refreshOnFailure: true })
+  return run(async () => {
+    try { return await action() }
+    catch (error) {
+      // A full database snapshot would overwrite the live lock state sent by the editor probe.
+      try { snapshot.value.outputRecovery = await window.workpack.pendingOutputRecoveries() }
+      catch { /* Preserve the original save error and the last known recovery status. */ }
+      throw error
+    }
+  }, success)
 }
 async function retryOutputRecovery(projectId: string) {
-  await run(() => window.workpack.retryOutputRecovery(projectId), '已恢复到上次成功保存的状态', { refreshOnFailure: true })
+  await saveOutputVersion(() => window.workpack.retryOutputRecovery(projectId), '已恢复到上次成功保存的状态')
 }
 function locateCalendarItem(project: Project, event: BusinessEvent, itemId: string) {
   if (!event.items.some(item => item.id === itemId)) return

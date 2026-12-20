@@ -55,7 +55,7 @@ function registerIPC() {
   let backup: { controller: AbortController; label: string } | undefined
   let inFlight = 0
   // Editor discovery and content checks can outlive opening Settings. They do not write workspace data.
-  const passive = new Set(['cancelWorkspaceBackup', 'snapshot', 'listTemplates', 'detectEditors', 'editorPreference', 'storageLocations', 'previousWorkspace',
+  const passive = new Set(['cancelWorkspaceBackup', 'snapshot', 'pendingOutputRecoveries', 'listTemplates', 'detectEditors', 'editorPreference', 'storageLocations', 'previousWorkspace',
     'unavailableStorage', 'checkEventOutputContents', 'checkLibraryOutputContents', 'copyPath', 'outputStageHistory'])
   function handle(channel: string, action: (value: any) => unknown) {
     const exclusive = !passive.has(channel)
@@ -134,6 +134,7 @@ function registerIPC() {
   handle('checkLinear', () => linear.check())
   handle('disconnectLinear', () => linear.disconnect())
   handle('snapshot', () => ({ ...service.snapshot(), outputRecovery: editSessions.history.pendingRecoveries() }))
+  handle('pendingOutputRecoveries', () => editSessions.history.pendingRecoveries())
   handle('retryOutputRecovery', value => workspaceAction('核对产出版本', () => editSessions.history.retryRecovery(stringId.parse(value)))())
   handle('listTemplates', () => service.listTemplates())
   handle('checkEventOutputContents', value => service.checkEventOutputContents(stringId.nullable().parse(value)))

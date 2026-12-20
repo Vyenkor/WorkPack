@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import VersionDetails from './VersionDetails.vue'
 import { flipRows, vSlideIndicator } from '../motion'
-import { formatOutputVersion, outputStages, outputStageLabels, outputStageText, type Project } from '../../../shared/model'
+import { formatOutputVersion, outputStages, outputStageLabels, outputStageText, type LibraryContentScope, type Project } from '../../../shared/model'
 import ActionMenu from './ActionMenu.vue'
 import UiIcon from './UiIcon.vue'
 import {
@@ -47,6 +48,14 @@ const groups = computed(() => groupOutputLibrary(visibleRows.value, groupBy.valu
 const displayedGroups = computed(() => displayOutputGroups(groups.value, displayLimit.value))
 const displayedCount = computed(() => Math.min(displayLimit.value, visibleRows.value.length))
 const expandedId = ref('')
+// A digest result replaces the rows. Keep the same scope when only file status changed.
+const contentScope = computed<LibraryContentScope>(previous => {
+  const outputIds = displayedGroups.value.flatMap(group => group.rows.map(row => row.id))
+  const historyId = outputIds.includes(expandedId.value) ? expandedId.value : null
+  if (previous && previous.historyId === historyId && previous.outputIds.length === outputIds.length &&
+      outputIds.every((id, index) => id === previous.outputIds[index])) return previous
+  return { outputIds, historyId }
+})
 const matchingVersions = computed(() => {
   const query = filters.value.keyword?.trim().toLowerCase()
   const row = visibleRows.value.find(item => item.id === expandedId.value)
@@ -127,7 +136,7 @@ function restoreFocus(target: OutputListFocus | null) {
   const control = controls?.[target.control] ?? controls?.[0]
   control?.focus({ preventScroll: true })
 }
-defineExpose({ restoreFocus })
+defineExpose({ restoreFocus, contentScope })
 async function showMore(event: MouseEvent) {
   const first = displayedCount.value
   const button = event.currentTarget as HTMLButtonElement
@@ -287,6 +296,7 @@ function clearFilters() {
                       <span v-if="version.stages">{{ outputStageText(version.stages) }}</span>
                       <span v-if="version.warning" class="history-warning">{{ version.warning }}</span>
                     </div>
+                    <VersionDetails v-if="version.details" :details="version.details" />
                   </div>
                   <div class="inline-actions">
                     <button type="button" class="button secondary small" :disabled="busy || !version.canOpen"

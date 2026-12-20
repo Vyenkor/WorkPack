@@ -38,10 +38,13 @@ export const outputStageLabels: Record<OutputStage, string> = { filled: '已填�
 export function outputStageText(stages?: readonly OutputStage[]) {
   return stages?.length ? stages.map(stage => outputStageLabels[stage]).join('、') : '待处理'
 }
+export interface LibraryContentScope { outputIds: string[]; historyId: string | null }
 export interface OutputStageChange { revision: number; stages: OutputStage[]; changedAt: string }
 export interface SetOutputStagesInput { versionId: string; expectedRevision: number; stages: OutputStage[] }
+export interface OutputVersionDetails { note: string; operator: string }
 export interface OutputVersion {
   restoredFrom?: number
+  details?: OutputVersionDetails
   stages?: OutputStage[]
   stageRevision?: number
   archived?: boolean
@@ -86,6 +89,7 @@ export interface StartOutputEditInput { outputId: string; versionId?: string; ed
 export interface ReopenEditSessionInput { sessionId: string; editorId?: string }
 export interface CommitEditSessionInput { sessionId: string; selectedFile?: string; targetName?: string; completePrepTask?: boolean }
 export interface OutputUploadConfirmation {
+  details?: OutputVersionDetails
   displayName?: string
   stages?: OutputStage[]
   tasks: { id: string; name: string }[]
@@ -141,8 +145,9 @@ export interface WorkPackAPI {
   checkLinear(): Promise<LinearStatus>
   disconnectLinear(): Promise<LinearStatus>
   snapshot(): Promise<Snapshot>
+  listTemplates(): Promise<Template[]>
   checkEventOutputContents(eventId: string | null): Promise<ProjectOutput[]>
-  checkLibraryOutputContents(): Promise<ProjectOutput[]>
+  checkLibraryOutputContents(scope: LibraryContentScope): Promise<ProjectOutput[]>
   copyPath(value: string): Promise<void>
   openExternalLink(kind: ExternalLinkKind): Promise<void>
   savePendingView(input: PendingViewState): Promise<PendingViewState>

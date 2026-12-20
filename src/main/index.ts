@@ -14,6 +14,7 @@ import { DraftSaveCancelled } from './output-history'
 import { EditorDetector } from './editor-detector'
 import { listRetainedCopies, retainedCopyFolder } from './retained-copies'
 import { outputDisplayName, stageSelection, WorkPackService } from './service'
+import { outputVersionDetails } from './output-version-details'
 import { readBackupIndex } from './workspace-restore'
 import type { WorkspaceBackupProgress, StorageLocations } from '../shared/model'
 import { StorageManager, WorkspaceMissingError, type StorageKind, type WorkspaceRecovery } from './storage'
@@ -54,7 +55,7 @@ function registerIPC() {
   let backup: { controller: AbortController; label: string } | undefined
   let inFlight = 0
   // Editor discovery and content checks can outlive opening Settings. They do not write workspace data.
-  const passive = new Set(['cancelWorkspaceBackup', 'snapshot', 'detectEditors', 'editorPreference', 'storageLocations', 'previousWorkspace',
+  const passive = new Set(['cancelWorkspaceBackup', 'snapshot', 'listTemplates', 'detectEditors', 'editorPreference', 'storageLocations', 'previousWorkspace',
     'unavailableStorage', 'checkEventOutputContents', 'checkLibraryOutputContents', 'copyPath', 'outputStageHistory'])
   function handle(channel: string, action: (value: any) => unknown) {
     const exclusive = !passive.has(channel)
@@ -133,8 +134,13 @@ function registerIPC() {
   handle('checkLinear', () => linear.check())
   handle('disconnectLinear', () => linear.disconnect())
   handle('snapshot', () => service.snapshot())
+  handle('listTemplates', () => service.listTemplates())
   handle('checkEventOutputContents', value => service.checkEventOutputContents(stringId.nullable().parse(value)))
-  handle('checkLibraryOutputContents', () => service.checkLibraryOutputContents())
+  handle('checkLibraryOutputContents', value => {
+    const scope = z.object({ outputIds: z.array(stringId), historyId: stringId.nullable() }).strict()
+      .refine(data => !data.historyId || data.outputIds.includes(data.historyId), '展开的产出必须在当前列表中。').parse(value)
+    return service.checkLibraryOutputContents(scope)
+  })
   handle('copyPath', value => { clipboard.writeText(z.string().min(1).max(32768).refine(text => !text.includes('\0')).parse(value)) })
   handle('openExternalLink', async value => {
     const kind = z.enum(['repo', 'releases', 'license']).parse(value)
@@ -193,10 +199,11 @@ function registerIPC() {
       confirmation: z.object({
         tasks: z.array(z.object({ id: stringId, name: z.string().min(1).max(100) }).strict()),
         displayName: outputDisplayName.optional(),
+        details: outputVersionDetails.optional(),
         stages: stageSelection.optional(),
         expectedCurrentVersionId: stringId.optional()
       }).strict()
-        .refine(data => Boolean(data.displayName) || data.tasks.length > 0 || Boolean(data.stages?.length), '请至少选择一个阶段、一项待办或填写显示名称。')
+        .refine(data => Boolean(data.details || data.displayName) || data.tasks.length > 0 || Boolean(data.stages?.length), '请至少选择一个阶段、一项待办或填写版本信息。')
         .refine(data => new Set(data.tasks.map(task => task.id)).size === data.tasks.length, '待办不能重复。').optional()
     }).parse(value)
     if (outputId && confirmation?.displayName) throw new Error('只能为新增产出填写显示名称。')

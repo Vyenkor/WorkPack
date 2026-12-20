@@ -17,6 +17,7 @@ import DraftInbox from './components/DraftInbox.vue'
 import GlobalSearch from './components/GlobalSearch.vue'
 import type { GlobalSearchResult } from '../../shared/global-search'
 import { canSaveDraftDirectly, draftRows } from './draft-inbox'
+import { matchesTemplateHealth, templateFileHealth, templateHealthLabels, type TemplateHealthFilter } from './template-health'
 import { matchesProjectMatter } from './project-matter-search'
 import MotionNumber from './components/MotionNumber.vue'
 import NavIcon from './components/NavIcon.vue'
@@ -239,7 +240,32 @@ const globalSearch = ref<InstanceType<typeof GlobalSearch> | null>(null)
 const libraryTabs = [{ id: 'templates', label: '模板文件' }, { id: 'outputs', label: '产出文件' }] as const
 const libraryTab = ref<(typeof libraryTabs)[number]['id']>('templates')
 const librarySearch = ref('')
+const librarySearchField = ref<HTMLInputElement | null>(null)
 const libraryCategory = ref<string | null>(null)
+const libraryHealth = ref<TemplateHealthFilter>('all')
+const showingTemplateFiles = computed(() => view.value === 'templates' && libraryTab.value === 'templates')
+async function refreshTemplateHealth() {
+  const current = snapshot.value
+  try {
+    const templates = await window.workpack.listTemplates()
+    if (current === snapshot.value && showingTemplateFiles.value) current.templates = templates
+  } catch (error) {
+    if (current === snapshot.value && showingTemplateFiles.value) showToast(error instanceof Error ? error.message : '无法读取模板文件', 'error')
+  }
+}
+watch(showingTemplateFiles, visible => { if (visible) void refreshTemplateHealth() })
+function refreshTemplateHealthOnFocus() {
+  if (showingTemplateFiles.value && !busy.value && !modal.value) void refreshTemplateHealth()
+}
+onMounted(() => window.addEventListener('focus', refreshTemplateHealthOnFocus))
+onBeforeUnmount(() => window.removeEventListener('focus', refreshTemplateHealthOnFocus))
+const libraryFiltersActive = computed(() => Boolean(librarySearch.value.trim() || libraryCategory.value !== null || libraryHealth.value !== 'all'))
+function clearLibraryFilters() {
+  librarySearch.value = ''
+  libraryCategory.value = null
+  libraryHealth.value = 'all'
+  void nextTick(() => librarySearchField.value?.focus())
+}
 const outputLibraryRows = computed<OutputLibraryRow[]>(() => {
   const projects = new Map(snapshot.value.projects.map(project => [project.id, project]))
   return snapshot.value.outputs.flatMap(output => {
@@ -301,10 +327,10 @@ const statusOptions: { value: CompletionFilter; label: string }[] = [{ value: 'a
 const storageKinds: { key: keyof StorageLocations; label: string }[] = [{ key: 'project', label: '项目存储位置' }, { key: 'template', label: '模板存储位置' }, { key: 'workspace', label: '工作空间数据位置' }]
 const filteredLibrary = computed(() => snapshot.value.templates.filter(file =>
   (libraryCategory.value === null || (file.categoryId ?? '') === libraryCategory.value) &&
+  matchesTemplateHealth(file, libraryHealth.value) &&
   [file.name, file.purpose, ...file.assets.map(asset => asset.name)].some(value => value.toLowerCase().includes(librarySearch.value.trim().toLowerCase()))))
 const selectedCategory = computed(() => snapshot.value.categories.find(category => category.id === libraryCategory.value))
 function categoryName(id: string | null) { return snapshot.value.categories.find(category => category.id === id)?.name ?? '未分类' }
-function templateStatus(file: Template) { return !file.assets.length ? '未导入' : file.assets.every(asset => asset.exists) ? '可用' : '失效' }
 const copiedPath = ref('')
 let copiedPathTimer: ReturnType<typeof setTimeout> | undefined
 async function copyPath(value: string) {
@@ -645,7 +671,7 @@ const modalDirty = computed(() => (modal.value === 'settings' || modal.value ===
 function clone<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T }
 function currentModalData() {
   if (modal.value === 'outputName') return clone(outputNameForm)
-  if (modal.value === 'outputTasks') return [outputTaskForm.outputId, uploadDisplayName.value, outputTaskForm.stages.slice().sort(), outputTaskForm.selected.slice().sort()]
+  if (modal.value === 'outputTasks') return [outputTaskForm.outputId, uploadDisplayName.value, uploadDetails.value, outputTaskForm.stages.slice().sort(), outputTaskForm.selected.slice().sort()]
   if (modal.value === 'outputStages') return [...stageForm.stages].sort()
   if (modal.value === 'project') return clone(projectForm)
   if (modal.value === 'event') return clone(eventForm)
@@ -1257,18 +1283,25 @@ async function importOutput(itemId: string, outputId: string | null, file?: File
   if (typeof number === 'number') showToast(outputId ? `已添加为第 ${number} 版` : '已新增产出文件')
 }
 const outputTaskForm = reactive({
-  itemId: '', outputId: '', displayName: '', selected: [] as string[], stages: [] as OutputStage[],
+  itemId: '', outputId: '', displayName: '', note: '', operator: '', selected: [] as string[], stages: [] as OutputStage[],
   tasks: [] as { id: string; name: string }[],
   outputs: [] as { id: string; name: string; currentId?: string }[]
 })
 const uploadDisplayName = computed(() => outputTaskForm.outputId ? '' : outputTaskForm.displayName.trim())
+const uploadDetails = computed(() => {
+  const note = outputTaskForm.note.trim()
+  const operator = outputTaskForm.operator.trim()
+  return note || operator ? { note, operator } : undefined
+})
+const uploadReady = computed(() => Boolean(uploadDisplayName.value || uploadDetails.value ||
+  outputTaskForm.selected.length || outputTaskForm.stages.length))
 const outputTaskFile = shallowRef<File>()
 function openOutputTasks(itemId: string, file?: File) {
   const item = snapshot.value.projects.flatMap(project => project.events.flatMap(event => event.items)).find(item => item.id === itemId)
   if (!item) return
   outputTaskFile.value = file
   Object.assign(outputTaskForm, {
-    itemId, outputId: '', displayName: '', selected: [], stages: [],
+    itemId, outputId: '', displayName: '', note: '', operator: '', selected: [], stages: [],
     tasks: item.tasks.filter(task => !task.done).map(({ id, name }) => ({ id, name })),
     outputs: snapshot.value.outputs.filter(output => output.itemId === itemId).map(output => ({
       id: output.id, name: `${output.name} · ${output.fileName} · V${output.currentVersion}`,
@@ -1286,9 +1319,9 @@ async function submitOutputTasks() {
   const currentId = outputTaskForm.outputs.find(output => output.id === outputId)?.currentId
   const stages = [...outputTaskForm.stages]
   const displayName = uploadDisplayName.value || undefined
-  if (!displayName && !tasks.length && !stages.length) return
+  if (!uploadReady.value) return
   const number = await run(() => window.workpack.importOutput(outputTaskForm.itemId, outputId, outputTaskFile.value,
-    { tasks, stages, displayName, expectedCurrentVersionId: currentId }))
+    { tasks, stages, displayName, details: uploadDetails.value, expectedCurrentVersionId: currentId }))
   if (typeof number !== 'number') return
   modal.value = null
   outputTaskFile.value = undefined
@@ -1667,17 +1700,18 @@ watch(modal, value => {
 })
 watch(drawerOpen, open => { if (open) focusDrawer() })
 const outputCheckEventId = computed(() => drawerOpen.value ? activeEventId.value : null)
-watch([outputCheckEventId, showingOutputs, snapshot], ([eventId, inLibrary, current], _, onCleanup) => {
-  if (!eventId && !inLibrary) return
-  if (!current.outputs.some(output => !eventId || output.eventId === eventId)) return
+const libraryContentScope = computed(() => showingOutputs.value && !outputCheckEventId.value ? outputLibraryPanel.value?.contentScope : undefined)
+watch([outputCheckEventId, libraryContentScope, snapshot], ([eventId, scope, current], _, onCleanup) => {
+  if (!eventId && !scope?.outputIds.length) return
+  if (eventId && !current.outputs.some(output => output.eventId === eventId)) return
   let active = true
   onCleanup(() => {
     active = false
     void window.workpack.checkEventOutputContents(null).catch(() => {})
   })
-  const check = eventId ? window.workpack.checkEventOutputContents(eventId) : window.workpack.checkLibraryOutputContents()
+  const check = eventId ? window.workpack.checkEventOutputContents(eventId) : window.workpack.checkLibraryOutputContents(scope!)
   void check.then(outputs => {
-    if (!active || current !== snapshot.value || eventId !== outputCheckEventId.value || inLibrary !== showingOutputs.value) return
+    if (!active || current !== snapshot.value || eventId !== outputCheckEventId.value || scope !== libraryContentScope.value) return
     const checked = new Map(outputs.map(output => [output.id, output]))
     current.outputs = current.outputs.map(output => checked.get(output.id) ?? output)
   }).catch(() => {})
@@ -1799,9 +1833,9 @@ onBeforeUnmount(() => {
             <div v-show="libraryTab === 'templates'" id="library-panel-templates" v-fade-on-change="libraryTab" role="tabpanel" aria-labelledby="library-tab-templates">
             <template v-if="libraryTab === 'templates'">
             <div class="library-note"><UiIcon name="info" /><span>待办清单由各事项单独管理。</span></div>
-            <div class="filter-bar library-filters"><label class="filter-search"><UiIcon name="search" /><input v-model="librarySearch" type="search" aria-label="搜索文件模板" placeholder="搜索文件模板"></label><div class="category-filters" role="group" aria-label="文件分类"><button :class="{ active: libraryCategory === null }" :aria-pressed="libraryCategory === null" @click="libraryCategory = null">全部 {{ snapshot.templates.length }}</button><button :class="{ active: libraryCategory === '' }" :aria-pressed="libraryCategory === ''" @click="libraryCategory = ''">未分类 {{ snapshot.templates.filter(file => !file.categoryId).length }}</button><button v-for="category in snapshot.categories" :key="category.id" :aria-pressed="libraryCategory === category.id" :class="{ active: libraryCategory === category.id }" @click="libraryCategory = category.id">{{ category.name }} {{ snapshot.templates.filter(file => file.categoryId === category.id).length }}</button></div><ActionMenu v-if="selectedCategory" label="分类操作"><button @click="openCategoryModal(selectedCategory)">重命名</button><button class="danger" @click="deleteCategory(selectedCategory!)">删除分类</button></ActionMenu></div>
-            <div v-fade-on-change="libraryCategory" class="table-wrap"><table class="library-table"><thead><tr><th>模板名称</th><th>分类</th><th>模板文件</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="file in filteredLibrary" :key="file.id" :data-flip-key="file.id"><td><div class="library-name"><span class="file-tile"><UiIcon name="file" /></span><button class="title-button" :title="file.purpose || file.name" @click="openTemplateModal(file)">{{ file.name }}</button></div></td><td><span class="tag neutral">{{ categoryName(file.categoryId) }}</span></td><td><span v-for="asset in file.assets" :key="asset.id" class="library-asset" :title="asset.path"><UiIcon name="file" />{{ asset.name }}</span><span v-if="!file.assets.length" class="muted">未导入</span></td><td><span class="availability" :class="{ ok: templateStatus(file) === '可用', warning: templateStatus(file) === '失效' }"><i></i>{{ templateStatus(file) }}</span></td><td><div class="inline-actions"><button class="button secondary small" :disabled="busy || !file.assets.length || file.assets.some(asset => !asset.exists)" @click="exportTemplate(file)">导出</button><ActionMenu :label="`${file.name}操作`" :disabled="busy"><button @click="openTemplateModal(file)"><UiIcon name="edit" />编辑模板</button><button @click="importTemplateAssets(file)"><UiIcon name="upload" />导入模板</button><button v-if="file.assets.some(asset => asset.exists)" :disabled="!file.assets.some(asset => asset.exists && isSupportedDocumentName(asset.name))" :title="file.assets.some(asset => asset.exists && isSupportedDocumentName(asset.name)) ? '创建并打开草稿' : '不支持的文件类型请在项目文件夹中编辑'" @click="openTemplateEditModal(file)"><UiIcon name="edit" />用模板新建草稿</button><button v-for="asset in file.assets" :key="asset.id" @click="removeTemplateAsset(asset.id)"><UiIcon name="file" />{{ file.assets.length > 1 ? `移除 ${asset.name}` : '移除模板文件' }}</button><hr><button class="danger" @click="deleteTemplate(file)">删除模板</button></ActionMenu></div></td></tr></tbody></table></div>
-            <div v-if="!filteredLibrary.length" class="empty"><UiIcon name="library" class="empty-icon" /><h3>{{ snapshot.templates.length ? '没有符合条件的模板' : '文件库还没有文件' }}</h3><button v-if="librarySearch || libraryCategory !== null" class="button secondary" @click="librarySearch = ''; libraryCategory = null">清除筛选</button></div><div class="list-footer">共 {{ filteredLibrary.length }} 个模板</div>
+            <div class="filter-bar library-filters"><label class="filter-search"><UiIcon name="search" /><input ref="librarySearchField" v-model="librarySearch" type="search" aria-label="搜索文件模板" placeholder="搜索文件模板"></label><select v-model="libraryHealth" aria-label="模板文件状态"><option value="all">全部文件状态</option><option value="unavailable">有失效文件</option><option value="empty">未导入文件</option><option value="available">全部可用</option></select><div class="category-filters" role="group" aria-label="文件分类"><button :class="{ active: libraryCategory === null }" :aria-pressed="libraryCategory === null" @click="libraryCategory = null">全部 {{ snapshot.templates.length }}</button><button :class="{ active: libraryCategory === '' }" :aria-pressed="libraryCategory === ''" @click="libraryCategory = ''">未分类 {{ snapshot.templates.filter(file => !file.categoryId).length }}</button><button v-for="category in snapshot.categories" :key="category.id" :aria-pressed="libraryCategory === category.id" :class="{ active: libraryCategory === category.id }" @click="libraryCategory = category.id">{{ category.name }} {{ snapshot.templates.filter(file => file.categoryId === category.id).length }}</button></div><ActionMenu v-if="selectedCategory" label="分类操作"><button @click="openCategoryModal(selectedCategory)">重命名</button><button class="danger" @click="deleteCategory(selectedCategory!)">删除分类</button></ActionMenu><button v-if="libraryFiltersActive" type="button" class="link" @click="clearLibraryFilters">清除筛选</button></div>
+            <div v-fade-on-change="libraryCategory" class="table-wrap"><table class="library-table"><thead><tr><th>模板名称</th><th>分类</th><th>模板文件</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="file in filteredLibrary" :key="file.id" :data-flip-key="file.id"><td><div class="library-name"><span class="file-tile"><UiIcon name="file" /></span><button class="title-button" :title="file.purpose || file.name" @click="openTemplateModal(file)">{{ file.name }}</button></div></td><td><span class="tag neutral">{{ categoryName(file.categoryId) }}</span></td><td><span v-for="asset in file.assets" :key="asset.id" class="library-asset" :class="{ 'asset-missing': !asset.exists }" :title="asset.path"><UiIcon name="file" />{{ asset.name }}<small v-if="!asset.exists">失效</small></span><span v-if="!file.assets.length" class="muted">未导入</span></td><td><span class="availability" :class="{ ok: templateFileHealth(file) === 'available', warning: ['partial', 'missing'].includes(templateFileHealth(file)) }"><i></i>{{ templateHealthLabels[templateFileHealth(file)] }}</span></td><td><div class="inline-actions"><button class="button secondary small" :disabled="busy || !file.assets.length || file.assets.some(asset => !asset.exists)" @click="exportTemplate(file)">导出</button><ActionMenu :label="`${file.name}操作`" :disabled="busy"><button @click="openTemplateModal(file)"><UiIcon name="edit" />编辑模板</button><button @click="importTemplateAssets(file)"><UiIcon name="upload" />导入模板</button><button v-if="file.assets.some(asset => asset.exists)" :disabled="!file.assets.some(asset => asset.exists && isSupportedDocumentName(asset.name))" :title="file.assets.some(asset => asset.exists && isSupportedDocumentName(asset.name)) ? '创建并打开草稿' : '不支持的文件类型请在项目文件夹中编辑'" @click="openTemplateEditModal(file)"><UiIcon name="edit" />用模板新建草稿</button><button v-for="asset in file.assets" :key="asset.id" @click="removeTemplateAsset(asset.id)"><UiIcon name="file" />{{ file.assets.length > 1 ? `移除 ${asset.name}` : '移除模板文件' }}</button><hr><button class="danger" @click="deleteTemplate(file)">删除模板</button></ActionMenu></div></td></tr></tbody></table></div>
+            <div v-if="!filteredLibrary.length" class="empty"><UiIcon name="library" class="empty-icon" /><h3>{{ snapshot.templates.length ? '没有符合条件的模板' : '文件库还没有文件' }}</h3></div><div class="list-footer">共 {{ filteredLibrary.length }} 个模板</div>
             </template>
             </div>
             <div v-show="libraryTab === 'outputs'" id="library-panel-outputs" v-fade-on-change="libraryTab" role="tabpanel" aria-labelledby="library-tab-outputs">
@@ -1888,8 +1922,14 @@ onBeforeUnmount(() => {
                 <option v-for="output in outputTaskForm.outputs" :key="output.id" :value="output.id">作为新版本 · {{ output.name }}</option>
               </select>
             </label>
-            <label v-if="!outputTaskForm.outputId" class="full-width">显示名称
+            <label v-if="!outputTaskForm.outputId">显示名称
               <input v-model="outputTaskForm.displayName" maxlength="100" placeholder="留空使用文件名">
+            </label>
+            <label :class="{ 'full-width': outputTaskForm.outputId }">操作人
+              <input v-model="outputTaskForm.operator" maxlength="100" placeholder="选填">
+            </label>
+            <label class="full-width">版本说明
+              <textarea v-model="outputTaskForm.note" rows="2" maxlength="500" placeholder="本次修改了哪些内容"></textarea>
             </label>
             <OutputStageOptions v-model="outputTaskForm.stages" :busy="busy" legend="本版已完成的阶段" />
             <div v-if="outputTaskForm.tasks.length" class="full-width output-task-options" role="group" aria-label="同时完成的待办">
@@ -1899,7 +1939,7 @@ onBeforeUnmount(() => {
             <p v-if="outputTaskFile" class="full-width form-help">{{ outputTaskFile.name }}</p>
             <div class="modal-actions full-width">
               <button type="button" class="button secondary" @click="requestCloseModal">取消</button>
-              <button type="submit" class="button primary" :disabled="busy || (!uploadDisplayName && !outputTaskForm.selected.length && !outputTaskForm.stages.length)">{{ outputTaskFile ? '上传文件' : '选择文件并上传' }}</button>
+              <button type="submit" class="button primary" :disabled="busy || !uploadReady">{{ outputTaskFile ? '上传文件' : '选择文件并上传' }}</button>
             </div>
           </fieldset>
         </form>

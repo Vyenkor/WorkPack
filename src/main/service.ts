@@ -16,6 +16,7 @@ import { z } from 'zod'
 import {
   formatOutputVersion,
   outputStages,
+  type LibraryContentScope,
   type OutputStageChange,
   urgencyLevels,
   isSupportedDocumentName,
@@ -42,6 +43,7 @@ import {
   type Template
 } from '../shared/model'
 import { fileDigest } from './file-digest'
+import { outputVersionDetails } from './output-version-details'
 import { extraDraftFiles } from './draft-files'
 
 const name = z.string().trim().min(1, '名称不能为空').max(100)
@@ -220,7 +222,7 @@ function unlinkProjectFile(filePath: string) {
   }
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
-export const currentSchemaVersion = 14
+export const currentSchemaVersion = 15
 export const stageSelection = z.array(z.enum(outputStages)).max(outputStages.length).refine(
   values => new Set(values).size === values.length, '请勿重复选择同一阶段。'
 )
@@ -432,6 +434,15 @@ export class WorkPackService {
       );
       CREATE INDEX IF NOT EXISTS output_restore_source ON output_restore_sources(source_id)`)
       this.db.pragma('user_version = 14')
+    })()
+    if (version < 15) this.db.transaction(() => {
+      this.db.exec(`CREATE TABLE IF NOT EXISTS output_version_details (
+        version_id TEXT PRIMARY KEY NOT NULL REFERENCES output_versions(id) ON DELETE CASCADE,
+        note TEXT NOT NULL CHECK(length(note) <= 500),
+        operator_name TEXT NOT NULL CHECK(length(operator_name) <= 100),
+        CHECK(note <> '' OR operator_name <> '')
+      )`)
+      this.db.pragma('user_version = 15')
     })()
     // A reconciled legacy row can keep its ID while its bytes change.
     this.db.exec(`CREATE TRIGGER IF NOT EXISTS detach_changed_restore_source
@@ -812,14 +823,16 @@ export class WorkPackService {
     }
     throw new Error('重名文件过多，请整理目标目录')
   }
-  snapshot(): Snapshot {
+  listTemplates(): Template[] {
     const assets = groupBy(this.all('assets'), 'template_id')
     const metadata = new Map(this.all('library_meta').map(m => [m.template_id, m]))
-    const templates = this.all('templates').map(t => ({ ...t, purpose: metadata.get(t.id)?.purpose ?? '', categoryId: metadata.get(t.id)?.category_id ?? null, assets: (assets.get(t.id) ?? []).map(a => {
+    return this.all('templates').map(t => ({ id: t.id, name: t.name, purpose: metadata.get(t.id)?.purpose ?? '', categoryId: metadata.get(t.id)?.category_id ?? null, assets: (assets.get(t.id) ?? []).map(a => {
       let exists = false
       try { exists = present(inside(this.templateRoot, a.path)) } catch { /* Keep unavailable assets visible. */ }
       return { id: a.id, name: a.name, path: a.path, exists }
     }) })) as Template[]
+  }
+  snapshot(): Snapshot {
     const allEvents = groupBy(this.all('active_events'), 'project_id'), allItems = groupBy(this.all('active_items'), 'event_id'), attachments = groupBy(this.all('active_attachments'), 'item_id')
     const tasks = groupBy(this.all('active_document_tasks'), 'item_id')
     // Keep recorded times for visible records, including those restored from the removal journal.
@@ -854,7 +867,7 @@ export class WorkPackService {
     for (const project of projects) for (const event of project.events) for (const item of event.items) {
       if (!item.attachments.some(a => a.exists)) for (const task of item.tasks ?? []) if (task.position === 0) task.done = false
     }
-    return { projects, removed: listRemovedRecords(this.db), templates: templates.map(template => ({ id: template.id, name: template.name, purpose: template.purpose, categoryId: template.categoryId, assets: template.assets })), categories: this.all('library_categories') as {id:string;name:string}[], pendingView: this.reconcilePendingView(), editSessions: this.listEditSessions(), outputs: this.listOutputs() }
+    return { projects, removed: listRemovedRecords(this.db), templates: this.listTemplates(), categories: this.all('library_categories') as {id:string;name:string}[], pendingView: this.reconcilePendingView(), editSessions: this.listEditSessions(), outputs: this.listOutputs() }
   }
   savePendingView(input: unknown): PendingViewState {
     const normalized = this.normalizePendingView(input)
@@ -1936,18 +1949,23 @@ export class WorkPackService {
     this.get('events', eventId)
     return this.checkOutputContents(eventId)
   }
-  async checkLibraryOutputContents(): Promise<ProjectOutput[]> {
-    return this.checkOutputContents()
+  async checkLibraryOutputContents(scope: LibraryContentScope): Promise<ProjectOutput[]> {
+    return this.checkOutputContents(scope)
   }
-  private async checkOutputContents(eventId?: string): Promise<ProjectOutput[]> {
+  private async checkOutputContents(scope: string | LibraryContentScope): Promise<ProjectOutput[]> {
     this.outputCheck?.abort()
-    // The library only displays current files. Historical copies are checked in the event drawer.
-    const records = (eventId ? this.db.prepare(`
-      SELECT project_id, path FROM active_outputs WHERE event_id=? AND sha256 != ''
+    // The drawer needs all versions of one matter. The library needs displayed files
+    // and the local copies in its single expanded history.
+    const library = typeof scope !== 'string'
+    if (library && !scope.outputIds.length) return []
+    const current = library ? 'o.id IN (SELECT value FROM json_each(?))' : 'o.event_id=?'
+    const history = library ? 'o.id=?' : 'o.event_id=?'
+    const records = this.db.prepare<[string, string | null], { project_id: string; path: string }>(`
+      SELECT o.project_id, o.path FROM active_outputs o WHERE ${current} AND o.sha256 != ''
       UNION
       SELECT o.project_id, v.path FROM output_versions v JOIN active_outputs o ON o.id=v.output_id
-        WHERE o.event_id=? AND v.path != '' AND v.sha256 != '' AND v.source NOT IN ('unverified_legacy', 'missing_confirmed', 'deleted')
-    `).all(eventId, eventId) : this.db.prepare("SELECT project_id, path FROM active_outputs WHERE sha256 != ''").all()) as { project_id: string; path: string }[]
+        WHERE ${history} AND v.path != '' AND v.sha256 != '' AND v.source NOT IN ('unverified_legacy', 'missing_confirmed', 'deleted')
+    `).all(library ? JSON.stringify(scope.outputIds) : scope, library ? scope.historyId : scope)
     const folders = new Map<string, string | null>()
     const controller = new AbortController()
     this.outputCheck = controller
@@ -1971,26 +1989,31 @@ export class WorkPackService {
           }
         } catch { /* An unavailable or changing file can be checked on the next request. */ }
       }
-      return controller.signal.aborted ? [] : this.listOutputs(eventId)
+      if (controller.signal.aborted) return []
+      return library ? this.loadOutputs(undefined, scope.outputIds) : this.listOutputs(scope)
     } finally {
       if (this.outputCheck === controller) this.outputCheck = null
     }
   }
-  private outputsWithFinals(eventId?: string, outputId?: string) {
+  private outputsWithFinals(eventId?: string, selection?: string | string[]) {
+    const where = Array.isArray(selection) ? 'WHERE o.id IN (SELECT value FROM json_each(?))'
+      : selection ? 'WHERE o.id=?' : eventId ? 'WHERE o.event_id=?' : ''
+    const value = Array.isArray(selection) ? JSON.stringify(selection) : selection || eventId
     return this.db.prepare<string[], Row>(`SELECT o.*,
       (SELECT version_id FROM output_final_changes WHERE output_id=o.id ORDER BY sequence DESC LIMIT 1) AS final_version_id
-      FROM active_outputs o ${outputId ? 'WHERE o.id=?' : eventId ? 'WHERE o.event_id=?' : ''} ORDER BY o.rowid`)
-      .iterate(...(outputId ? [outputId] : eventId ? [eventId] : []))
+      FROM active_outputs o ${where} ORDER BY o.rowid`)
+      .iterate(...(value ? [value] : []))
   }
   listOutputs(eventId?: string): ProjectOutput[] {
     return this.loadOutputs(eventId)
   }
   // Keep file checks and project lookups within the requested output or event.
-  private loadOutputs(eventId?: string, outputId?: string): ProjectOutput[] {
+  private loadOutputs(eventId?: string, selection?: string | string[]): ProjectOutput[] {
     // The outer cursor already applies visibility. Only read versions of those IDs.
-    const readVersions = this.db.prepare<[string], Row>(`SELECT v.*, s.revision AS stage_revision, s.stages,
+    const readVersions = this.db.prepare<[string], Row>(`SELECT v.*, s.revision AS stage_revision, s.stages, d.note, d.operator_name,
         (SELECT source_number FROM output_restore_sources WHERE version_id=v.id) AS restored_from
       FROM output_versions v
+      LEFT JOIN output_version_details d ON d.version_id=v.id
       LEFT JOIN output_stage_changes s ON s.revision=(
         SELECT revision FROM output_stage_changes WHERE version_id=v.id AND sha256=v.sha256 ORDER BY revision DESC LIMIT 1
       ) WHERE v.output_id IN (SELECT value FROM json_each(?)) ORDER BY v.output_id, v.version`)
@@ -2043,6 +2066,7 @@ export class WorkPackService {
           outputId: ver.output_id,
           version: versionNum,
           restoredFrom: ver.restored_from ?? undefined,
+          details: ver.note || ver.operator_name ? { note: ver.note, operator: ver.operator_name } : undefined,
           stages: ver.stages ? stageSelection.parse(JSON.parse(ver.stages)) : [],
           stageRevision: ver.stage_revision ?? 0,
           label: typeof ver.label === 'string' ? ver.label : '',
@@ -2082,7 +2106,7 @@ export class WorkPackService {
       }
     }
     const outputs: ProjectOutput[] = []
-    for (const page of outputPages(this.outputsWithFinals(eventId, outputId))) {
+    for (const page of outputPages(this.outputsWithFinals(eventId, selection))) {
       const versionRows = readVersions.iterate(JSON.stringify(page.map(row => row.id)))
       const versions = groupBy(versionRows, 'output_id')
       for (const row of page) outputs.push(toOutput(row, versions.get(row.id) ?? []))
@@ -2861,9 +2885,10 @@ export class WorkPackService {
     return this.atomic((files, dirs) => {
       const confirmation = input.confirmation
       const displayName = outputDisplayName.optional().parse(confirmation?.displayName)
+      const details = outputVersionDetails.optional().parse(confirmation?.details)
       if (confirmation) {
         if (displayName && version !== 1) throw new Error('只能为新增产出填写显示名称。')
-        if (!displayName && !confirmation.tasks.length && !confirmation.stages?.length) throw new Error('请至少选择一个阶段、一项待办或填写显示名称。')
+        if (!details && !displayName && !confirmation.tasks.length && !confirmation.stages?.length) throw new Error('请至少选择一个阶段、一项待办或填写版本信息。')
         if (new Set(confirmation.tasks.map(task => task.id)).size !== confirmation.tasks.length) throw new Error('待办不能重复。')
         if (version > 1) {
           const current = this.db.prepare(`SELECT v.id FROM active_outputs o JOIN output_versions v
@@ -2913,6 +2938,10 @@ export class WorkPackService {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?)`)
         .run(versionId, outputId, version, attachmentId, fileName, relativePath, sha256, now,
           prepared?.commit ?? null, prepared?.manifest.originalName ?? null, label)
+      if (details) {
+        this.db.prepare('INSERT INTO output_version_details (version_id, note, operator_name) VALUES (?, ?, ?)')
+          .run(versionId, details.note, details.operator)
+      }
       if (input.restoredFrom) {
         const source = this.get('output_versions', input.restoredFrom.id)
         if (source.output_id !== outputId || source.version !== input.restoredFrom.version ||

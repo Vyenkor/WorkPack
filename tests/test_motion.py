@@ -52,6 +52,10 @@ class ReducedMotionTest(unittest.TestCase):
         media = MOTION.split("@media (prefers-reduced-motion: reduce) {", 1)[1].split("\n}\n", 1)[0]
         self.assertEqual(sorted(re.findall(r"--motion-[\w-]+: [^;]+;", media)), sorted(re.findall(r"--motion-[\w-]+: [^;]+;", self.reduce_block())))
 
+    def test_page_and_button_share_spinner_speed(self):
+        for css in (STYLE, MOTION):
+            self.assertIn("spin var(--motion-duration-spin) linear infinite", css)
+
     def test_reduced_motion_turns_every_spinner_into_a_pulse(self):
         pulse = "{ animation: wp-pulse 1.6s ease-in-out infinite; }"
         for prefix in (":root:not([data-motion])", ':root[data-motion="reduce"]'):

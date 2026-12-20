@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { projectFilterOptions } from '../project-filter-options'
 import { computed, nextTick, ref, watch } from 'vue'
 import { isSupportedDocumentName, type EditSession, type Project } from '../../../shared/model'
-import { canSaveDraftDirectly, draftProjectOptions, draftRows, hasCompetingDraft } from '../draft-inbox'
+import { canSaveDraftDirectly, draftRows, hasCompetingDraft } from '../draft-inbox'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ projects: Project[]; sessions: EditSession[]; busy: boolean; save: (id: string) => Promise<boolean> }>()
@@ -13,7 +14,7 @@ const search = ref('')
 const projectId = ref('')
 const inbox = ref<HTMLElement | null>(null)
 const saving = ref(false)
-const projectOptions = computed(() => draftProjectOptions(props.projects))
+const projectOptions = computed(() => projectFilterOptions(props.projects))
 watch(() => props.projects, projects => {
   if (projectId.value && !projects.some(project => project.id === projectId.value)) projectId.value = ''
 }, { immediate: true })

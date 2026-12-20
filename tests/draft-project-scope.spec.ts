@@ -49,6 +49,8 @@ test('草稿箱项目筛选组合搜索并在定位后恢复焦点', async ({}, 
     await project.selectOption(sessions[0].projectId)
     await expect(rows).toHaveCount(1)
     await expect(rows).toContainText('陶瓷项目')
+    await search.fill('陶瓷　验收  ＤＯＣＸ')
+    await expect(rows).toHaveCount(1)
     await search.fill('装配项目')
     await expect(page.getByText('没有符合条件的草稿')).toBeVisible()
     await page.getByRole('button', { name: '清除搜索' }).click()

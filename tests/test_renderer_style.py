@@ -16,6 +16,13 @@ class RendererStyleTest(unittest.TestCase):
                 self.assertIn(f"--color-{name}: {color};", ROOT)
         self.assertNotRegex(REST, r"#[0-9a-fA-F]{3,8}\b|rgba?\(")
 
+    def test_surface_spacing_and_weight_tokens(self):
+        for name, value in TOKENS["spacing"].items():
+            self.assertIn(f"--spacing-{name}: {value};", ROOT)
+            self.assertEqual(int(value.removesuffix("px")) % 4, 0)
+        self.assertNotRegex(REST, r"background:\s*white\b|--news-surface")
+        self.assertNotRegex(REST, r"font(?:-weight)?:\s*(?:550|650|700)\b")
+
     def test_css_font_sizes_match_design_tokens(self):
         for name, typography in TOKENS["typography"].items():
             with self.subTest(typography=name):

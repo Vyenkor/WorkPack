@@ -31,6 +31,8 @@ describe('Linear 来源编号离线搜索', () => {
     expect(search('WP-123 签收单').map(row => row.key)).toEqual(['item:i1'])
     expect(search('客户签字 wp-123').map(row => row.key)).toEqual(['task:t1'])
     expect(search('wp-123 报告.PDF').map(row => row.key)).toEqual(['attachment:a1'])
+    expect(search('ＷＰ－１２３ 报告.ＰＤＦ').map(row => row.key)).toEqual(['attachment:a1'])
+    expect(search('wp-12 签字')).toEqual([])
     expect(search('wp-123 不存在')).toEqual([])
     expect(search('验收 签字')).toEqual([])
     expect(search('客户签字').map(row => row.key)).toEqual(['task:t1', 'task:t2'])

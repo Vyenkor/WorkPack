@@ -16,9 +16,15 @@ const expanded = defineModel<boolean>('expanded', { required: true })
 const schedule = computed(() => workbenchSchedule(props.snapshot.projects, props.today))
 const agenda = computed(() => schedule.value.agenda)
 const unplanned = computed(() => schedule.value.unplanned)
-const projects = computed(() => props.snapshot.projects.map(project => ({
-  project, pendingEvent: nextPendingEvent(project), summary: progress(project.events.flatMap(event => event.items)), complete: projectComplete(project)
-})).sort((a, b) => dateSort.value === 'date' ? compareDates(a.project.targetDate, b.project.targetDate) : dateSort.value === 'urgency' ? compareUrgency(a.project.urgency, b.project.urgency) : Number(a.complete) - Number(b.complete)))
+const projects = computed(() => props.snapshot.projects.map(project => {
+  const pendingEvent = nextPendingEvent(project)
+  // 独立选择的“未设置”需要显示，继承项目的默认空值则省略。
+  const hasUrgency = pendingEvent && (pendingEvent.urgency === 'none' || effectiveUrgency(pendingEvent, project) !== 'none')
+  return {
+    project, pendingEvent, pendingUrgency: hasUrgency ? eventUrgencyText(pendingEvent, project) : '',
+    summary: progress(project.events.flatMap(event => event.items)), complete: projectComplete(project)
+  }
+}).sort((a, b) => dateSort.value === 'date' ? compareDates(a.project.targetDate, b.project.targetDate) : dateSort.value === 'urgency' ? compareUrgency(a.project.urgency, b.project.urgency) : Number(a.complete) - Number(b.complete)))
 const root = ref<HTMLElement>()
 const recoveries = computed(() => (props.snapshot.outputRecovery ?? []).map(row => ({
   ...row, active: props.snapshot.projects.some(project => project.id === row.id)
@@ -112,7 +118,7 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
       <button v-if="projects.length > columns * 2" class="link" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '查看全部' }}</button>
     </div>
     <div v-if="projects.length" class="home-projects">
-      <button v-for="{ project, summary, complete, pendingEvent } in visibleProjects" :key="project.id" type="button"
+      <button v-for="{ project, summary, complete, pendingEvent, pendingUrgency } in visibleProjects" :key="project.id" type="button"
         class="home-project" :title="project.name" @click="emit('project', project)">
         <span class="progress-ring" :class="{ complete }">
           <svg viewBox="0 0 100 100" aria-hidden="true" fill="none" stroke-width="8">
@@ -128,7 +134,7 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
         <small v-if="project.targetDate || project.plannedStart" :class="{ overdue: projectOverdue(project, today) }">{{ project.targetDate ? '目标 ' + project.targetDate : '开始 ' + project.plannedStart }}{{ projectOverdue(project, today) ? ' · 已逾期' : '' }}</small>
         <small v-if="pendingEvent" class="home-deadline" :class="{ overdue: eventOverdue(pendingEvent, today) }">
           <span :title="pendingEvent.name">{{ pendingEvent.name }}</span>
-          <span v-if="effectiveUrgency(pendingEvent, project) !== 'none' || pendingEvent.urgency === 'none'">{{ eventUrgencyText(pendingEvent, project) }}</span>
+          <span v-if="pendingUrgency">{{ pendingUrgency }}</span>
           <template v-if="pendingEvent.deadline">截止 {{ pendingEvent.deadline }}{{ eventOverdue(pendingEvent, today) ? ' · 已逾期' : '' }}</template>
         </small>
         <small>{{ summary.total ? `已完成 ${summary.done} 项，共 ${summary.total} 项` : '暂无待办' }}</small>

@@ -112,7 +112,7 @@ onMounted(load)
 </template>
 
 <style scoped>
-.linear-settings { display: grid; gap: var(--spacing-md); padding: 14px 16px; font-size: var(--font-body-sm); }
+.linear-settings { display: grid; gap: var(--spacing-md); padding: var(--spacing-sm) var(--spacing-md); font-size: var(--font-body-sm); }
 .linear-actions, .linear-settings label { display: flex; align-items: center; gap: var(--spacing-sm); }
 .linear-actions input { flex: 1; }
 .linear-settings label { width: fit-content; cursor: pointer; }

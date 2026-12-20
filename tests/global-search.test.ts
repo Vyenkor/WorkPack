@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { highlightSearchText } from '../src/renderer/src/search-highlight'
 import { computed, reactive, ref } from 'vue'
 import { createGlobalSearchIndex, globalSearchResults } from '../src/shared/global-search'
 import { findSearchTarget, type BusinessEvent, type Project, type ProjectOutput, type OutputVersion } from '../src/shared/model'
@@ -12,6 +13,21 @@ function project(id: string): Project {
 }
 describe('全局搜索结果', () => {
   const projects = [project('1'), project('2')]
+  it('全角和半角混合查询可换序，普通关键词须在同一字段全部命中', () => {
+    const p = project('3')
+    p.name = 'Ａｌｐｈａ 测试项目'
+    const search = createGlobalSearchIndex([p])
+    expect(search(' 项目　 ALPHA  ')).toMatchObject([{ key: 'project:3', title: p.name }])
+    expect(search('项目 beta')).toEqual([])
+    expect(search('ＰＤＦ 验收')).toMatchObject([{ key: 'attachment:a3' }])
+  })
+  it('高亮合并交叠命中，保留原文中的连字、组合音标、全角字符和表情', () => {
+    expect(highlightSearchText('ﬃ / e\u0301📄ＡＢＡＢＡ', ['fi', 'é', 'aba'])).toEqual([
+      { text: 'ﬃ', matched: true }, { text: ' / ', matched: false }, { text: 'e\u0301', matched: true },
+      { text: '📄', matched: false }, { text: 'ＡＢＡＢＡ', matched: true }
+    ])
+    expect(highlightSearchText('项目·项目', ['项目', '项目']).map(part => part.matched)).toEqual([true, false, true])
+  })
   it('连续查询复用索引并在快照变化后更新结果', () => {
     const index = createGlobalSearchIndex(projects)
     for (const query of ['', ' 验收 ', '.PDF', '签字', '客户1', '不存在', '负责人']) {

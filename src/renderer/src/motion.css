@@ -6,6 +6,7 @@
   --motion-duration-moderate-2: 220ms;
   --motion-duration-slow: 280ms;
   --motion-duration-data: 480ms;
+  --motion-duration-spin: 800ms;
   --motion-ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --motion-ease-enter: cubic-bezier(0.23, 1, 0.32, 1);
   --motion-ease-exit: cubic-bezier(0.3, 0, 0.8, 0.15);
@@ -117,7 +118,7 @@ input:not([type="checkbox"]), textarea, select, .global-search, .filter-search {
   border: 2px solid currentColor;
   border-right-color: transparent;
   border-radius: 50%;
-  animation: spin .8s linear infinite, wp-fade-in var(--motion-duration-fast-2) var(--motion-ease-enter);
+  animation: spin var(--motion-duration-spin) linear infinite, wp-fade-in var(--motion-duration-fast-2) var(--motion-ease-enter);
 }
 
 /* Native select picker */

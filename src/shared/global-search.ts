@@ -1,3 +1,4 @@
+import { normalizeSearchText, searchTerms } from './search-text'
 import type { BusinessEvent, Project, ProjectOutput } from './model'
 
 export type GlobalSearchKind = 'project' | 'event' | 'item' | 'attachment' | 'task' | 'output'
@@ -35,7 +36,7 @@ export function createGlobalSearchIndex(projects: readonly Project[], outputs: r
     for (const [label, text] of inputs) {
       if (!text) continue
       let lower = folded.get(text)
-      if (lower === undefined) { lower = text.toLocaleLowerCase(); folded.set(text, lower) }
+      if (lower === undefined) { lower = normalizeSearchText(text); folded.set(text, lower) }
       fields.push({ label, text, folded: lower })
     }
     return { base, fields }
@@ -140,18 +141,18 @@ export function createGlobalSearchIndex(projects: readonly Project[], outputs: r
   }
 
   return (keyword: string): GlobalSearchResult[] => {
-    const query = keyword.trim().toLocaleLowerCase()
-    if (!query) return []
-    const terms = query.split(/\s+/u)
+    const terms = searchTerms(keyword)
+    if (!terms.length) return []
     const identifier = terms.length > 1 ? terms.find(term => /^[a-z][a-z0-9_]*-\d+$/i.test(term)) : undefined
     function match(entry: Entry): GlobalSearchResult | undefined {
-      const field = entry.fields.find(field => field.folded.includes(query))
+      // Ordinary terms must match the same field. Only a full Linear ID can join related fields.
+      const field = entry.fields.find(field => terms.every(term => field.folded.includes(term)))
       if (field) return { ...entry.base, matchedField: field.label, matchedText: field.text }
       const event = entry.base.event
-      if (!identifier || event?.linear?.identifier.toLocaleLowerCase() !== identifier) return
+      if (!identifier || !event?.linear || normalizeSearchText(event.linear.identifier) !== identifier) return
       const own = entry.fields.find(field => terms.some(term => field.folded.includes(term)))
       if (!own) return
-      const context = [entry.base.context, event.name, event.owner, event.linear.identifier].join(' ').toLocaleLowerCase()
+      const context = normalizeSearchText([entry.base.context, event.name, event.owner, event.linear.identifier].join(' '))
       if (!terms.every(term => context.includes(term) || entry.fields.some(field => field.folded.includes(term)))) return
       return { ...entry.base, matchedField: 'Linear 编号', matchedText: event.linear.identifier }
     }

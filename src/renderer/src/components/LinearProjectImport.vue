@@ -111,7 +111,7 @@ async function save() {
 </template>
 
 <style scoped>
-.linear-import { padding: 14px 16px; }
+.linear-import { padding: var(--spacing-sm) var(--spacing-md); }
 .linear-import .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--spacing-sm) var(--spacing-md); }
 .linear-actions { display: flex; justify-content: flex-end; gap: var(--spacing-sm); }
 .linear-import legend { font-weight: 600; overflow-wrap: anywhere; }

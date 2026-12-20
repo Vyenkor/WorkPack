@@ -100,7 +100,7 @@ async function cancel() {
 
 <style scoped>
 .backup-panel, .backup-result { display: grid; gap: var(--spacing-xs); min-width: 0; }
-.backup-panel { padding: 14px 16px; }
+.backup-panel { padding: var(--spacing-sm) var(--spacing-md); }
 .backup-actions { display: flex; justify-content: space-between; align-items: center; gap: var(--spacing-sm); }
 .backup-actions h3, .backup-result strong { font: 600 var(--font-body-sm)/1.4 var(--font-family); color: var(--color-ink); margin: 0; }
 .backup-panel p { color: var(--color-ink-muted); font-size: var(--font-body-sm); line-height: 1.5; margin: 0; }

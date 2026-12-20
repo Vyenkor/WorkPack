@@ -2,6 +2,8 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { createGlobalSearchIndex, type GlobalSearchResult } from '../../../shared/global-search'
 import type { Project, ProjectOutput } from '../../../shared/model'
+import { searchTerms } from '../../../shared/search-text'
+import SearchHighlight from './SearchHighlight.vue'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ projects: Project[]; outputs: ProjectOutput[]; disabled?: boolean }>()
@@ -18,17 +20,12 @@ const start = ref(0)
 const end = ref(batchSize)
 const searchIndex = computed(() => createGlobalSearchIndex(props.projects, props.outputs))
 const results = computed(() => query.value.trim() ? searchIndex.value(query.value) : [])
+const terms = computed(() => searchTerms(query.value))
 const rows = computed(() => results.value.slice(start.value, end.value).map((result, offset) => ({
-  result, index: start.value + offset, title: highlight(result.title)
+  result, index: start.value + offset
 })))
 const visible = computed(() => !props.disabled && open.value && Boolean(query.value.trim()))
 const kindLabels = { project: '项目', event: '事项', item: '文件项', attachment: '附件', task: '待办', output: '产出版本' } as const
-function highlight(text: string) {
-  const term = query.value.trim().toLocaleLowerCase()
-  const index = text.toLocaleLowerCase().indexOf(term)
-  if (!term || index < 0) return { before: text, match: '', after: '' }
-  return { before: text.slice(0, index), match: text.slice(index, index + term.length), after: text.slice(index + term.length) }
-}
 
 function focus() {
   input.value?.focus()
@@ -114,12 +111,12 @@ watch(visible, (shown, _, onCleanup) => {
     <div v-if="visible" class="search-results">
       <div class="search-results-heading" aria-live="polite">{{ results.length ? `找到 ${results.length} 条结果` : '没有匹配结果' }}</div>
       <div id="global-search-results" ref="list" role="listbox" aria-label="搜索结果" class="search-results-list" @scroll="expandList">
-        <div v-for="{ result, index, title } in rows" :id="`global-search-option-${index}`" :key="result.key"
+        <div v-for="{ result, index } in rows" :id="`global-search-option-${index}`" :key="result.key"
           role="option" :aria-posinset="index + 1" :aria-setsize="results.length" :aria-selected="index === active" class="search-result"
           @pointermove="($event.movementX || $event.movementY) && (active = index)" @mousedown.prevent @click="choose(result)">
-          <div class="search-result-title"><span class="search-result-kind">{{ kindLabels[result.kind] }}</span><strong>{{ title.before }}<mark v-if="title.match">{{ title.match }}</mark>{{ title.after }}</strong></div>
-          <div v-if="result.context" class="search-result-context">{{ result.context }}</div>
-          <div v-if="result.matchedText !== result.title" class="search-result-match">匹配{{ result.matchedField }} · {{ result.matchedText }}</div>
+          <div class="search-result-title"><span class="search-result-kind">{{ kindLabels[result.kind] }}</span><strong><SearchHighlight :text="result.title" :terms="terms" /></strong></div>
+          <div v-if="result.context" class="search-result-context"><SearchHighlight :text="result.context" :terms="terms" /></div>
+          <div v-if="result.matchedText !== result.title" class="search-result-match">匹配{{ result.matchedField }} · <SearchHighlight :text="result.matchedText" :terms="terms" /></div>
         </div>
       </div>
       <p v-if="!results.length" class="search-results-empty">试试项目、事项、文件、待办或经办人。</p>
@@ -129,16 +126,15 @@ watch(visible, (shown, _, onCleanup) => {
 
 <style scoped>
 .global-search-control { position: relative; -webkit-app-region: no-drag; app-region: no-drag; }
-.search-results { position: absolute; top: calc(100% + 6px); right: 0; z-index: 45; width: min(460px, calc(100vw - 40px)); background: var(--color-surface); border: 1px solid var(--color-hairline-strong); border-radius: var(--radius-xl); box-shadow: var(--floating-shadow); overflow: hidden; }
-.search-results-heading { padding: 10px 12px; color: var(--color-ink-muted); font-size: var(--font-caption); }
+.search-results { position: absolute; top: calc(100% + var(--spacing-xs)); right: 0; z-index: 45; width: min(460px, calc(100vw - 40px)); background: var(--color-surface); border: 1px solid var(--color-hairline-strong); border-radius: var(--radius-xl); box-shadow: var(--floating-shadow); overflow: hidden; }
+.search-results-heading { padding: var(--spacing-xs) var(--spacing-sm); color: var(--color-ink-muted); font-size: var(--font-caption); }
 .search-results-list { max-height: min(420px, calc(100vh - 130px)); overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; }
-.search-result { padding: 9px 12px; cursor: pointer; border-top: 1px solid var(--color-hairline); overflow-wrap: anywhere; }
+.search-result { padding: var(--spacing-xs) var(--spacing-sm); cursor: pointer; border-top: 1px solid var(--color-hairline); overflow-wrap: anywhere; }
 .search-result[aria-selected="true"] { background: var(--color-primary-soft); }
-.search-result-title { display: flex; gap: 8px; align-items: baseline; }
-.search-result-title strong { font-weight: 550; }
-.search-result-title mark { background: transparent; color: var(--color-primary); }
+.search-result-title { display: flex; gap: var(--spacing-xs); align-items: baseline; }
+.search-result-title strong { font-weight: 500; }
 .search-result-kind, .search-result-context, .search-result-match, .search-results-empty { font-size: var(--font-caption); color: var(--color-ink-muted); }
 .search-result-kind { flex: none; }
-.search-result-context, .search-result-match { margin-top: 3px; }
-.search-results-empty { margin: 0; padding: 0 12px 12px; }
+.search-result-context, .search-result-match { margin-top: var(--spacing-xxs); }
+.search-results-empty { margin: 0; padding: 0 var(--spacing-sm) var(--spacing-sm); }
 </style>

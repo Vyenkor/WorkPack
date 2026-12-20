@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { projectFilterOptions } from '../project-filter-options'
 import { computed, nextTick, ref, watch } from 'vue'
 import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project, type ProjectOutput, type Item } from '../../../shared/model'
 import { calendarTaskPreview, calendarChecklistHint, calendarFileRows, calendarMonthAgenda, calendarKinds, calendarLabel, calendarSearchDetails, calendarWeek, calendarWeeks, filterCalendarIndex, filterCalendarKinds, indexCalendar, offsetDay, offsetMonth, weekdays,
@@ -33,21 +34,7 @@ const week = computed(() => calendarWeek(selected.value))
 const shiftPeriod = (day: string, delta: number) => weekly.value ? offsetDay(day, delta * 7) : offsetMonth(day, delta)
 const previousPeriod = computed(() => shiftPeriod(selected.value, -1))
 const nextPeriod = computed(() => shiftPeriod(selected.value, 1))
-const projectOptions = computed(() => {
-  const names = new Map<string, number>()
-  const customers = new Map<string, number>()
-  for (const project of props.projects) {
-    names.set(project.name, (names.get(project.name) ?? 0) + 1)
-    const key = JSON.stringify([project.name, project.customer])
-    customers.set(key, (customers.get(key) ?? 0) + 1)
-  }
-  return props.projects.map(project => {
-    const sameName = (names.get(project.name) ?? 0) > 1
-    const sameCustomer = (customers.get(JSON.stringify([project.name, project.customer])) ?? 0) > 1
-    const detail = sameName ? [project.customer, sameCustomer ? project.id.slice(-8) : ''].filter(Boolean).join(' · ') : ''
-    return { id: project.id, label: detail ? project.name + ' · ' + detail : project.name }
-  })
-})
+const projectOptions = computed(() => projectFilterOptions(props.projects))
 const projectId = computed(() => view.value.projectId)
 const onlyPending = computed(() => view.value.onlyPending)
 const baseIndex = computed(() => indexCalendar(props.projects, props.today, projectId.value, onlyPending.value, props.outputs))

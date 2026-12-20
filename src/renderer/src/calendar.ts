@@ -1,3 +1,4 @@
+import { normalizeSearchText, searchTerms } from '../../shared/search-text'
 import { eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type EventUpdateInput, type Item, type PendingFilterQuery, type Project, type ProjectOutput } from '../../shared/model'
 
 export interface CalendarTaskBatch { limit: number; recent?: string }
@@ -95,7 +96,7 @@ export function calendarTaskPreview(entry: CalendarEntry, today: string, query: 
     const terms = searchTerms(query).filter(term => !context.includes(term))
     if (terms.length) {
       const matches = (value: string) => {
-        const text = value.normalize('NFKC').toLowerCase()
+        const text = normalizeSearchText(value)
         return terms.some(term => text.includes(term))
       }
       // Favor a named task, then a matching file. Stop as soon as a task matches.
@@ -205,10 +206,6 @@ export function indexCalendar(projects: readonly Project[], today: string, proje
   return { days, dates: [...days.keys()].filter(Boolean).sort() }
 }
 
-function searchTerms(query: string) {
-  return query.normalize('NFKC').toLowerCase().trim().split(/\s+/u).filter(Boolean)
-}
-
 export function filterCalendarIndex(index: ReturnType<typeof indexCalendar>, query: string) {
   const terms = searchTerms(query)
   if (!terms.length) return index
@@ -238,7 +235,7 @@ export function calendarSearchDetails(entry: CalendarEntry, query: string) {
   const details = new Set<string>()
   const outputDetails = new Set<string>()
   function add(label: string, value: string, target = details) {
-    const text = value.normalize('NFKC').toLowerCase()
+    const text = normalizeSearchText(value)
     if (terms.some(term => text.includes(term))) target.add(`${label} · ${value}`)
   }
   add('客户', entry.project.customer)
@@ -267,7 +264,7 @@ export function calendarSearchDetails(entry: CalendarEntry, query: string) {
 }
 
 function searchableText(values: string[]) {
-  return values.join(' ').normalize('NFKC').toLowerCase()
+  return normalizeSearchText(values.join(' '))
 }
 
 function calendarFields({ project, event }: CalendarEntry) {
@@ -308,7 +305,7 @@ export function calendarTaskRows(item: Pick<Item, 'tasks'>, query: string) {
   const terms = [...new Set(searchTerms(query))]
   if (!terms.length || item.tasks.length < 2) return item.tasks
   const ranked = item.tasks.map(task => {
-    const text = task.name.normalize('NFKC').toLowerCase()
+    const text = normalizeSearchText(task.name)
     const matches = terms.reduce((count, term) => count + Number(text.includes(term)), 0)
     return { task, matches: task.position === 0 ? Infinity : matches }
   })

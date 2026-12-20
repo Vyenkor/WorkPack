@@ -57,6 +57,7 @@ test('urgency inheritance, overrides and sorting in the desktop app', async ({},
     await expect(page.locator('.home-project-name')).toHaveText(['紧急程度项目', '普通项目', '待分级项目'])
     await expect(page.locator('.home-project').nth(1)).toContainText('临时加急核对')
     await expect(page.locator('.home-project').nth(1)).not.toContainText('截止')
+    await expect(page.locator('.home-project').nth(1)).toContainText('紧急 · 独立设置')
     for (const [width, height] of [[1600, 1000], [1280, 800], [1050, 700]]) {
       await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size[0], size[1]), [width, height])
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)

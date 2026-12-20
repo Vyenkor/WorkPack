@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { useId } from 'vue'
+
+const openingId = 'nav-inbox-opening-' + useId()
 defineProps<{ name: 'home' | 'projects' | 'pending' | 'calendar' | 'drafts' | 'library' | 'removed' }>()
 const icons = { home: 'inbox', projects: 'cube', pending: 'clock', calendar: 'event', drafts: 'edit', library: 'library', removed: 'restore' } as const
 </script>
@@ -7,9 +10,9 @@ const icons = { home: 'inbox', projects: 'cube', pending: 'clock', calendar: 'ev
 <template>
   <svg :data-icon="icons[name]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
     <template v-if="name === 'home'">
-      <clipPath id="nav-inbox-opening"><rect x="0" y="0" width="24" height="13" /></clipPath>
+      <clipPath :id="openingId"><rect x="0" y="0" width="24" height="13" /></clipPath>
       <path class="nav-fill" d="M3.5 13h4.1a1.4 1.4 0 0 1 1.3.9l.3.7a1.4 1.4 0 0 0 1.3.9h3a1.4 1.4 0 0 0 1.3-.9l.3-.7a1.4 1.4 0 0 1 1.3-.9h4.1v4.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z" />
-      <g clip-path="url(#nav-inbox-opening)"><path class="nav-inbox-letter" d="M8.5 13V8.75a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1V13M10.5 10.5h3" /></g>
+      <g :clip-path="`url(#${openingId})`"><path class="nav-inbox-letter" d="M8.5 13V8.75a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1V13M10.5 10.5h3" /></g>
       <path d="M7.4 4.5h9.2a2 2 0 0 1 1.9 1.4l2 7.1v4.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V13l2-7.1a2 2 0 0 1 1.9-1.4Z" />
       <path d="M3.5 13h4.1a1.4 1.4 0 0 1 1.3.9l.3.7a1.4 1.4 0 0 0 1.3.9h3a1.4 1.4 0 0 0 1.3-.9l.3-.7a1.4 1.4 0 0 1 1.3-.9h4.1" />
     </template>

@@ -74,43 +74,40 @@ export function calendarChecklistHint(entry: CalendarEntry, today: string): stri
     ? '已过截止日，尚未添加文件项' : '尚未添加文件项'
 }
 
-/** Summarize outstanding files and tasks using the gaps already calculated by the index. */
-export function calendarGapPreview(entry: CalendarEntry, query = '') {
-  if (!entry.event || entry.complete) return []
-  if (!entry.event.items.length) return ['尚未添加文件项']
-  const context = searchableText(calendarFields(entry))
-  const terms = searchTerms(query).filter(term => !context.includes(term))
+/** The month cell and the hover summary should refer to the same matching task. */
+export function calendarTaskPreview(entry: CalendarEntry, today: string, query: string) {
+  if (!entry.event || entry.complete) return { cell: '', lines: [] as string[] }
+  const hint = calendarChecklistHint(entry, today)
+  if (hint) return { cell: hint, lines: [hint] }
   const files = entry.files
-  // Surface a matching gap first when a search is active.
-  const matching = terms.length ? files.findIndex(file => {
-    return [file.name, ...file.gaps].some(value => {
-      const text = value.normalize('NFKC').toLowerCase()
-      return terms.some(term => text.includes(term))
-    })
-  }) : -1
-  const selected = matching > 0 ? [files[matching], files[0]] : files.slice(0, 2)
-  return selected.map(file => {
-    const remaining = file.gaps.length - 2
-    return `${file.name} · ${file.gaps.slice(0, 2).join('、')}${remaining > 0 ? ` 等 ${file.gaps.length} 项` : ''}`
-  })
-}
-
-/** Fit one outstanding task into a month cell. */
-export function calendarCellPreview(entry: CalendarEntry, query = '') {
-  if (!entry.event || entry.complete) return ''
-  if (!entry.event.items.length) return '尚未添加文件项'
-  const terms = searchTerms(query).filter(term => !searchableText(calendarFields(entry)).includes(term))
-  if (terms.length) {
-    for (const file of entry.files) {
-      const match = file.gaps.find(gap => terms.some(term => gap.normalize('NFKC').toLowerCase().includes(term)))
-      if (match) return match
+  let first = 0, gapIndex = -1
+  if (query.trim()) {
+    const context = searchableText(calendarFields(entry))
+    const terms = searchTerms(query).filter(term => !context.includes(term))
+    if (terms.length) {
+      const matches = (value: string) => {
+        const text = value.normalize('NFKC').toLowerCase()
+        return terms.some(term => text.includes(term))
+      }
+      // Favor a named task, then a matching file. Stop as soon as a task matches.
+      let fileMatch = -1
+      for (const [i, file] of files.entries()) {
+        const gap = file.gaps.findIndex(matches)
+        if (gap !== -1) { first = i; gapIndex = gap; break }
+        if (fileMatch === -1 && (matches(file.name) || entry.outputNames?.get(file.id)?.some(matches))) fileMatch = i
+      }
+      if (gapIndex === -1 && fileMatch !== -1) first = fileMatch
     }
   }
-  for (const file of entry.files) {
-    const task = file.gaps.find(gap => gap !== '待准备文件')
-    if (task) return task
-  }
-  return entry.files[0]?.gaps[0] ?? ''
+  const selected = first > 0 ? [files[first], files[0]] : files.slice(0, 2)
+  const lines = selected.map((file, i) => {
+    const gaps = file.gaps
+    const visible = i === 0 && gapIndex > 1 ? [gaps[gapIndex], gaps[0]] : gaps.slice(0, 2)
+    return `${file.name} · ${visible.join('、')}${gaps.length > 2 ? ` 等 ${gaps.length} 项` : ''}`
+  })
+  const gaps = files[first]?.gaps
+  const cell = gapIndex !== -1 ? gaps[gapIndex] : gaps?.[0] === '待准备文件' ? gaps[1] ?? gaps[0] : gaps?.[0]
+  return { cell: cell ?? '', lines }
 }
 
 // Use local noon for date arithmetic, including the days when daylight saving time changes.

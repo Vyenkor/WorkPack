@@ -5,7 +5,7 @@ import path from 'node:path'
 import { localDateInput } from '../src/shared/model'
 import { offsetDay } from '../src/renderer/src/calendar'
 
-test('月历预览待办，月周列表悬停展示文件缺口', async ({}) => {
+test('月历预览待办，月周列表悬停展示文件缺口', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-gap-preview-'))
   const projects = path.join(root, 'projects')
   fs.mkdirSync(projects)
@@ -46,7 +46,7 @@ test('月历预览待办，月周列表悬停展示文件缺口', async ({}) => 
       const visible = await day.locator('.calendar-day-preview').evaluate(el => getComputedStyle(el).display !== 'none')
       const cellHeight = await day.evaluate(el => el.parentElement!.clientHeight)
       expect(visible).toBe(cellHeight >= 76)
-      await page.screenshot({ path: path.resolve(`../task-preview-${width}.png`), scale: 'css' })
+      await page.screenshot({ path: info.outputPath(`task-preview-${width}.png`), scale: 'css' })
     }
     await page.getByRole('button', { name: '周视图' }).click()
     await expect(page.locator(`.calendar-day[data-date="${today}"]`)).toHaveAttribute('title', /客户签字/)

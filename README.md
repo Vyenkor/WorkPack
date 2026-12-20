@@ -1,32 +1,43 @@
-# WorkPack
+<p align="center">
+  <img src="docs/assets/social-preview.png" alt="WorkPack 工作台预览，展示今日安排和项目进度" width="720">
+</p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workpack-logo-on-light.png">
-  <img alt="WorkPack" src="src/renderer/src/assets/workpack-logo.png" width="260">
-</picture>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workpack-logo-on-light.png">
+    <img alt="WorkPack" src="src/renderer/src/assets/workpack-logo.png" width="260">
+  </picture>
+</p>
 
-**WorkPack 是一款 Windows 桌面应用，按项目管理资料、待办和文件版本。**
+<p align="center">
+  <a href="https://github.com/Vyenkor/WorkPack/releases/latest">下载 Windows x64 稳定版</a> ·
+  <a href="https://github.com/Vyenkor/WorkPack/releases">更新日志</a> ·
+  <a href="docs/USAGE.md">使用指南</a> ·
+  <a href="docs/DEVELOPMENT.md">开发指南</a>
+</p>
 
-客户签回了第二版交付清单，同事又在第三版补了备注。把第二版设为**最终版**，你就能继续修改第三版，交付时仍能直接导出客户签过字的那份。
+**在 Windows 上管理项目资料、文件待办和文档版本。**
 
-[下载 Windows x64 稳定版](https://github.com/Vyenkor/WorkPack/releases/latest) · [更新日志](https://github.com/Vyenkor/WorkPack/releases) · [使用指南](docs/USAGE.md) · [开发指南](docs/DEVELOPMENT.md)
+一份设备交付清单，从起草到客户签字，往往要改好几次。WorkPack 把模板、草稿、每次保存的版本和待办放在同一个事项里。打开「待处理」，就能看到哪份资料还要复核、哪份在等签字。
 
-本文展示当前分支的功能。安装包包含的功能见对应版本的[发布说明](https://github.com/Vyenkor/WorkPack/releases/latest)。
+## 在日历里安排交付
+
+**月视图**把项目计划、业务日期和资料截止日放在同一张日历上。选中交付当天，右侧就会列出经办人、要交的文件和每份文件的待办。日期还没定的事项可以先放在「未排期」，确定后再补上日期。
+
+![月视图选中设备交付当天，右侧列出交付清单、合同确认单和归档清单](docs/assets/calendar.png)
+
+**周视图**按天列出这一周的安排。勾选「只看未完成」，就能找出还要跟进的事项。收到签字件后，直接在右侧勾选「签字确认」。交付改期时，点「调整业务日期」即可。
+
+![周视图按天列出培训、点检和交付安排，右侧可逐项勾选文件待办](docs/assets/calendar-week.png)
+
+## 跟进项目进度
+
+从**工作台**打开当天的安排，或点进度圆环进入项目。每个项目都有独立的文件夹，项目下按「设备出库与交付」「现场验收资料」等事项整理文件。
 
 ![工作台显示今天的设备交付安排、四个项目的资料进度、最近动态和待办概览](docs/assets/workbench.png)
 
-## 今天要交哪些资料？
-
-从**工作台**打开当天的安排，或点项目进度圆环进入项目。每个项目都有独立的文件夹，项目下按「设备出库与交付」「现场验收资料」等事项整理文件。
-
-在**日历**里选中一天，可以新建事项、调整日期，或直接勾选文件待办。月视图适合看整月排期，周视图可以逐天核对资料截止日。还没确定日期的事项集中在「未排期」。
-
-![月历选中交付当天，右侧列出相关事项、文件和待办](docs/assets/calendar.png)
-
 <details>
-<summary>查看周视图、项目列表和待处理清单</summary>
-
-![周视图按天列出项目安排](docs/assets/calendar-week.png)
+<summary>查看项目列表和待处理清单</summary>
 
 ![项目列表显示客户、负责人、事项和资料进度](docs/assets/projects.png)
 
@@ -55,6 +66,8 @@
 </details>
 
 ## 交付时选对版本
+
+客户签回了第二版交付清单，同事又在第三版补了备注。把第二版设为**最终版**，你就能继续修改第三版，交付时仍能直接导出客户签过字的那份。
 
 每一版都能单独记录说明、操作人和签字、盖章等阶段。打开**文件库 → 产出文件**，展开「版本历史」，可以核对每版的原文件名、时间和阶段。
 
@@ -87,7 +100,7 @@
 
 ## 安装、备份与恢复
 
-下载 Windows x64 安装包，运行 `WorkPack-<版本>-Setup.exe`。打开「我的工作空间」中的**设置 → 存储**，可以查看或更改项目、模板和工作空间的位置。
+在[发布说明](https://github.com/Vyenkor/WorkPack/releases/latest)中查看稳定版功能，下载 Windows x64 安装包，运行 `WorkPack-<版本>-Setup.exe`。打开「我的工作空间」中的**设置 → 存储**，可以查看或更改项目、模板和工作空间的位置。
 
 **数据保存在本机。** 当前文件在事项文件夹里，历史版本由项目内的 Git 版本库管理。Windows 安装包已包含 Git，离线也能保存和查看版本。
 

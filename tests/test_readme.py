@@ -21,7 +21,10 @@ class ReadmeTest(unittest.TestCase):
 
     def test_linked_files_exist(self):
         for document in (ROOT / "README.md", ROOT / "docs/USAGE.md", ROOT / "docs/DEVELOPMENT.md"):
-            links = [link for link in re.findall(r"\]\(([^)#]+)\)", document.read_text(encoding="utf-8")) if "://" not in link]
+            content = document.read_text(encoding="utf-8")
+            targets = re.findall(r"\]\(([^)]+)\)", content)
+            targets += re.findall(r'(?:href|src|srcset)="([^"]+)"', content)
+            links = [url.split("#")[0] for url in targets if "://" not in url and not url.startswith("#")]
             for link in links:
                 with self.subTest(document=document.name, link=link):
                     self.assertTrue((document.parent / link).is_file())
@@ -54,6 +57,21 @@ class ReadmeTest(unittest.TestCase):
             self.assertIn(topic, USAGE)
         for topic in ["WORKPACK_TEST_DATA", "python3 -m unittest"]:
             self.assertIn(topic, GUIDE)
+
+    def test_centered_preview_logo_and_guides_precede_introduction(self):
+        header, intro = README.split("在 Windows 上管理项目资料、文件待办和文档版本。", 1)
+        blocks = re.findall(r'<p align="center">(.*?)</p>', header, re.S)
+        self.assertEqual(len(blocks), 3)
+        self.assertIn("docs/assets/social-preview.png", blocks[0])
+        self.assertIn("src/renderer/src/assets/workpack-logo.png", blocks[1])
+        self.assertEqual(re.findall(r'<a href="([^"]+)">', blocks[2]), [
+            "https://github.com/Vyenkor/WorkPack/releases/latest",
+            "https://github.com/Vyenkor/WorkPack/releases",
+            "docs/USAGE.md", "docs/DEVELOPMENT.md",
+        ])
+        visible = re.sub(r"<details>.*?</details>", "", intro, flags=re.S)
+        for image in ("calendar.png", "calendar-week.png"):
+            self.assertIn(f"](docs/assets/{image})", visible)
 
     def test_landing_visuals_are_linked(self):
         self.assertIn("src/renderer/src/assets/workpack-logo.png", README)

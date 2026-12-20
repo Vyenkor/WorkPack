@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project, type ProjectOutput, type Item } from '../../../shared/model'
-import { calendarChecklistHint, calendarFileRows, calendarMonthAgenda, calendarKinds, calendarLabel, calendarSearchDetails, calendarWeek, calendarWeeks, filterCalendarIndex, filterCalendarKinds, indexCalendar, offsetDay, offsetMonth, weekdays,
+import { calendarTaskPreview, calendarChecklistHint, calendarFileRows, calendarMonthAgenda, calendarKinds, calendarLabel, calendarSearchDetails, calendarWeek, calendarWeeks, filterCalendarIndex, filterCalendarKinds, indexCalendar, offsetDay, offsetMonth, weekdays,
   type CalendarEntry, type CalendarEventDateField, type CalendarKindFilter, type CalendarTaskBatch, type CalendarView } from '../calendar'
 import { vFadeOnChange, vSlideIndicator } from '../motion'
 import CalendarTaskList from './CalendarTaskList.vue'
@@ -279,10 +279,22 @@ function priority(entry: CalendarEntry) {
   if (!level || level === 'none') return ''
   return entry.event ? eventUrgencyText(entry.event, entry.project) : urgencyText(level)
 }
+const taskPreview = computed(() => {
+  const query = view.value.query, today = props.today
+  const cache = new WeakMap<CalendarEntry, ReturnType<typeof calendarTaskPreview>>()
+  return (entry: CalendarEntry) => {
+    let preview = cache.get(entry)
+    if (!preview) { preview = calendarTaskPreview(entry, today, query); cache.set(entry, preview) }
+    return preview
+  }
+})
 function dayTitle(day: string) {
   const rows = onDay(day)
-  const labels = rows.slice(0, 5).map(item =>
-    [item.kinds.map(kind => calendarKinds[kind]).join('、'), item.event ? item.project.name : '', item.name].filter(Boolean).join(' · '))
+  const labels = rows.slice(0, 5).map(item => {
+    const heading = [item.kinds.map(kind => calendarKinds[kind]).join('、'), item.event ? item.project.name : '', item.name,
+      item.complete ? '已完成' : item.overdue ? '已逾期' : ''].filter(Boolean).join(' · ')
+    return [heading, ...taskPreview.value(item).lines.map(line => '  ' + line)].join('\n')
+  })
   if (rows.length > labels.length) labels.push(`另有 ${rows.length - labels.length} 项`)
   return [calendarLabel(day), ...labels].join('\n')
 }
@@ -345,7 +357,7 @@ function shortDate(day: string) {
     <div class="calendar-body">
       <div class="calendar-month-panel">
         <div v-if="listMode" ref="grid" class="calendar-month-list" role="group" :aria-label="yearMonth + '安排列表'">
-          <button v-for="group in monthAgenda" :key="group.day" type="button" class="calendar-list-day"
+          <button v-for="group in monthAgenda" :key="group.day" type="button" class="calendar-list-day" :title="dayTitle(group.day)"
             :data-date="group.day" :class="{ selected: group.day === selected && !view.undated }"
             :aria-pressed="group.day === selected && !view.undated" :aria-current="group.day === today ? 'date' : undefined"
             :tabindex="group.day === listFocusDay ? 0 : -1"
@@ -417,6 +429,9 @@ function shortDate(day: string) {
                 </span>
                 <span v-for="entry in onDay(day).slice(0, 3)" :key="entry.id" class="calendar-mark"
                   :class="[summaryKind(entry), { overdue: entry.overdue, done: entry.complete }]">{{ entry.name }}</span>
+                <span v-if="onDay(day).length === 1 && taskPreview(onDay(day)[0]).cell" class="calendar-day-preview">
+                  {{ taskPreview(onDay(day)[0]).cell }}
+                </span>
               </button>
             </div>
           </div>

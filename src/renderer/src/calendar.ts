@@ -83,6 +83,42 @@ export function calendarChecklistHint(entry: CalendarEntry, today: string): stri
     ? '已过截止日，尚未添加文件项' : '尚未添加文件项'
 }
 
+/** The month cell and the hover summary should refer to the same matching task. */
+export function calendarTaskPreview(entry: CalendarEntry, today: string, query: string) {
+  if (!entry.event || entry.complete) return { cell: '', lines: [] as string[] }
+  const hint = calendarChecklistHint(entry, today)
+  if (hint) return { cell: hint, lines: [hint] }
+  const files = entry.files
+  let first = 0, gapIndex = -1
+  if (query.trim()) {
+    const context = searchableText(calendarFields(entry))
+    const terms = searchTerms(query).filter(term => !context.includes(term))
+    if (terms.length) {
+      const matches = (value: string) => {
+        const text = value.normalize('NFKC').toLowerCase()
+        return terms.some(term => text.includes(term))
+      }
+      // Favor a named task, then a matching file. Stop as soon as a task matches.
+      let fileMatch = -1
+      for (const [i, file] of files.entries()) {
+        const gap = file.gaps.findIndex(matches)
+        if (gap !== -1) { first = i; gapIndex = gap; break }
+        if (fileMatch === -1 && (matches(file.name) || entry.outputNames?.get(file.id)?.some(matches))) fileMatch = i
+      }
+      if (gapIndex === -1 && fileMatch !== -1) first = fileMatch
+    }
+  }
+  const selected = first > 0 ? [files[first], files[0]] : files.slice(0, 2)
+  const lines = selected.map((file, i) => {
+    const gaps = file.gaps
+    const visible = i === 0 && gapIndex > 1 ? [gaps[gapIndex], gaps[0]] : gaps.slice(0, 2)
+    return `${file.name} · ${visible.join('、')}${gaps.length > 2 ? ` 等 ${gaps.length} 项` : ''}`
+  })
+  const gaps = files[first]?.gaps
+  const cell = gapIndex !== -1 ? gaps[gapIndex] : gaps?.[0] === '待准备文件' ? gaps[1] ?? gaps[0] : gaps?.[0]
+  return { cell: cell ?? '', lines }
+}
+
 // Use local noon for date arithmetic, including the days when daylight saving time changes.
 function calendarDate(year: number, month: number, day: number) {
   const date = new Date(2000, 0, 1, 12)

@@ -25,7 +25,7 @@ test('项目目标日期筛选组合、返回及跨日更新', async ({}, info) 
     await page.evaluate(async rows => {
       for (const [name, targetDate, urgency] of rows) {
         const projectId = await window.workpack.saveProject({ name, targetDate, urgency: urgency as 'high' | 'normal',
-          customer: '客户甲', contact: '', owner: '负责人', note: '' })
+          customer: 'Vip客户甲', contact: '', owner: '负责人', note: '' })
         const eventId = await window.workpack.createLibraryEvent({ projectId, name: '交付' })
         await window.workpack.saveItem({ eventId, name: '清单', note: '' })
       }
@@ -43,7 +43,10 @@ test('项目目标日期筛选组合、返回及跨日更新', async ({}, info) 
     await page.getByLabel('项目排序').selectOption('date')
     await expect(cards).toHaveText(['项目明天', '项目第七天'])
     await page.getByLabel('项目排序').selectOption('urgency')
-    await page.getByRole('searchbox', { name: '搜索项目', exact: true }).fill('明天')
+    const search = page.getByRole('searchbox', { name: '搜索项目', exact: true })
+    await search.fill('ＶＩＰ　负责人  明天')
+    await expect(cards).toHaveText(['项目明天'])
+    await search.fill('明天')
     await page.getByRole('group', { name: '项目完成状态' }).getByRole('button', { name: '进行中' }).click()
     await expect(cards).toHaveText(['项目明天'])
     await page.locator('.project-card-main').click()

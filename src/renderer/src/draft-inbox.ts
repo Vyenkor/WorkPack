@@ -1,4 +1,4 @@
-import { normalizeSearchText, searchTerms } from '../../shared/search-text'
+import { matchesSearchTerms, searchTerms } from '../../shared/search-text'
 import { isSupportedDocumentName, type EditSession, type Project } from '../../shared/model'
 
 export function hasSupportedDraft(session: EditSession) {
@@ -36,8 +36,8 @@ export function draftRows(projects: Project[], sessions: EditSession[], keyword:
     if (!project || !event || !item) return []
     const badge = draftBadge(session)
     if (terms.length) {
-      const text = normalizeSearchText([project.name, event.name, item.name, session.fileName, badge.label, ...session.extraFiles].join(' '))
-      if (!terms.every(term => text.includes(term))) return []
+      const fields = [project.name, event.name, item.name, session.fileName, badge.label, ...session.extraFiles]
+      if (!matchesSearchTerms(fields, terms)) return []
     }
     return [{ session, project, event, item, badge }]
   }).sort((a, b) => b.session.updatedAt.localeCompare(a.session.updatedAt) || a.session.id.localeCompare(b.session.id))

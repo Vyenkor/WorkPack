@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { searchTerms } from '../../../shared/search-text'
 import VersionDetails from './VersionDetails.vue'
 import VersionTechnicalInfo from './VersionTechnicalInfo.vue'
 import { flipRows, vSlideIndicator } from '../motion'
@@ -17,6 +18,7 @@ import {
   type OutputGroupBy,
   outputEventOptions,
   outputLibraryActionState,
+  outputSearchMatch,
   type OutputLibraryFilters,
   type OutputListFocus,
   type OutputLibraryRow
@@ -58,9 +60,9 @@ const contentScope = computed<LibraryContentScope>(previous => {
   return { outputIds, historyId }
 })
 const matchingVersions = computed(() => {
-  const query = filters.value.keyword?.trim().toLowerCase()
-  const row = visibleRows.value.find(item => item.id === expandedId.value)
-  return new Set(query ? row?.files?.filter(file => file.name.toLowerCase().includes(query)).map(file => file.version) : [])
+  const terms = searchTerms(filters.value.keyword ?? '')
+  const row = expandedId.value && visibleRows.value.find(item => item.id === expandedId.value)
+  return new Set(row && terms.length ? outputSearchMatch(row, terms).files.map(file => file.version) : [])
 })
 const selectedRows = computed(() => visibleRows.value.filter(row => selectedIds.value.has(row.id)))
 const allSelected = computed(() => visibleRows.value.length > 0 && selectedRows.value.length === visibleRows.value.length)

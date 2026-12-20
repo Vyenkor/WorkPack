@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { listRetainedCopies, retainedCopyFolder } from '../src/main/retained-copies'
 import { WorkPackService } from '../src/main/service'
-import { defaultOutputLibraryFilters, filterOutputLibrary, groupOutputLibrary, formatOutputUpdatedAt, outputLocalDay, outputDateRangeError, outputEventOptions, outputHistoryEntries, outputLibraryActionState, type OutputLibraryRow } from '../src/renderer/src/output-library'
+import { defaultOutputLibraryFilters, filterOutputLibrary, groupOutputLibrary, formatOutputUpdatedAt, outputLocalDay, outputDateRangeError, outputEventOptions, outputHistoryEntries, outputLibraryActionState, outputSearchMatch, type OutputLibraryRow } from '../src/renderer/src/output-library'
 import { recentActivity, summarizePending } from '../src/renderer/src/workbench'
 import { gaps, progress, type Project, type ProjectOutput, type OutputVersion } from '../src/shared/model'
 
@@ -254,6 +254,22 @@ describe('output file library', () => {
     expect(filterOutputLibrary(outputs, scope)).toEqual([first])
     expect(filterOutputLibrary(outputs, { ...scope, customer: '客户丙' })).toEqual([])
     expect(filterOutputLibrary([], scope)).toEqual([])
+  })
+
+  it('组合归属和原文件名搜索时，所有文件关键词须匹配同一版', () => {
+    const files = [{ version: 2, name: '已盖章.pdf' }, { version: 1, name: 'Ｄｒａｆｔ-A.docx' }]
+    const row = { ...first, files }
+    const search = (keyword: string) => filterOutputLibrary([row], { ...defaultOutputLibraryFilters(), keyword })
+    expect(search('客户甲　ＤＯＣＸ  draft 项目甲')).toEqual([{ ...row, matchedFile: files[1] }])
+    expect(search('客户甲 交付 签收')).toEqual([row])
+    expect(search('盖章 draft')).toEqual([])
+    const originalTitle = { ...row, name: 'Draft-A' }
+    expect(outputSearchMatch(originalTitle, ['draft', 'pdf']).files).toEqual([])
+    expect(outputSearchMatch({ ...originalTitle, files: [...files, { version: 3, name: '终稿.docx' }] },
+      ['项目甲', 'draft', 'docx']).files).toEqual([files[1]])
+    expect(search('客户乙 draft')).toEqual([])
+    expect(outputSearchMatch(row, ['客户甲', 'docx', 'draft']).files).toEqual([files[1]])
+    expect(outputSearchMatch(row, ['项目甲']).files).toEqual([])
   })
 
   it('finds one current row by a past file name and respects project, customer and matter filters', () => {

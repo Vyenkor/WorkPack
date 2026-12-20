@@ -1,3 +1,4 @@
+import { normalizeSearchText, searchTerms } from '../../shared/search-text'
 import { isSupportedDocumentName, localDateInput } from '../../shared/model'
 import type { OutputStage, OutputVersion, Project, ProjectOutput } from '../../shared/model'
 import type { VersionTechnical } from './version-technical'
@@ -150,9 +151,25 @@ export function formatOutputUpdatedAt(timestamp?: string) {
   return `${localDateInput(date)} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
 }
 
+export function outputSearchMatch(row: OutputLibraryRow, terms: readonly string[]) {
+  if (!terms.length) return { matchesRow: true, files: [] }
+  const context = normalizeSearchText([row.projectName, row.customer, row.eventName].join(' '))
+  const nameTerms = terms.filter(term => !context.includes(term))
+  const title = normalizeSearchText(row.name)
+  const matchesRow = nameTerms.every(term => title.includes(term))
+  const files = row.files ?? []
+  const names = files.map(file => normalizeSearchText(file.name))
+  // A display name often comes from V1. If a term also occurs in a filename,
+  // keep it in the version match so a shared extension cannot highlight unrelated versions.
+  const fileTerms = nameTerms.length ? nameTerms : terms
+  const required = fileTerms.filter(term => !title.includes(term) || names.some(name => name.includes(term)))
+  const matches = required.length ? files.filter((_, i) => required.every(term => names[i].includes(term))) : []
+  return { matchesRow, files: matches }
+}
+
 export function filterOutputLibrary(rows: readonly OutputLibraryRow[], filters: OutputLibraryFilters): OutputLibraryRow[] {
   if (outputDateRangeError(filters)) return []
-  const keyword = filters.keyword?.trim().toLowerCase()
+  const terms = searchTerms(filters.keyword ?? '')
   const result: OutputLibraryRow[] = []
   for (const row of rows) {
     if (filters.stage === 'pending' ? row.stages?.length !== 0 : filters.stage && !row.stages?.includes(filters.stage)) continue
@@ -162,14 +179,12 @@ export function filterOutputLibrary(rows: readonly OutputLibraryRow[], filters: 
       if (!day || (filters.updatedFrom && day < filters.updatedFrom) || (filters.updatedTo && day > filters.updatedTo)) continue
     }
     if (!matchesScope(row, filters) || (filters.eventId && row.eventId !== filters.eventId)) continue
-    const matchedFile = keyword ? row.files?.find(file => file.version !== row.currentVersion && file.name.toLowerCase().includes(keyword)) : undefined
-    const anyMatchedFile = matchedFile ?? (keyword ? row.files?.find(file => file.name.toLowerCase().includes(keyword)) : undefined)
-    if (!keyword || [row.name, row.projectName, row.customer, row.eventName].some(value => value.toLowerCase().includes(keyword))) {
-      result.push(matchedFile ? { ...row, matchedFile } : row)
-      continue
-    }
-    // Show why a historical name matched, while actions still target the current version.
-    if (anyMatchedFile) result.push({ ...row, matchedFile: anyMatchedFile })
+    if (!terms.length) { result.push(row); continue }
+    const { matchesRow, files } = outputSearchMatch(row, terms)
+    // Prefer a historical filename in the hint. Actions still target the current version.
+    const matchedFile = files.find(file => file.version !== row.currentVersion) ?? (matchesRow ? undefined : files[0])
+    if (matchedFile) result.push({ ...row, matchedFile })
+    else if (matchesRow) result.push(row)
   }
   return result
 }

@@ -53,6 +53,13 @@ it('creates an independent project once, keeps coarse dates out of the calendar 
   expect(second).not.toBe(id)
 })
 
+it('Linear 导入按规范化名称查重，保留本地原名且不自动关联', () => {
+  const id = service.saveProject({ name: 'Ｖｉｐ客户', owner: '甲', customer: '客户', contact: '', note: '' })
+  expect(() => service.importLinearProject({ ...request, values: { ...request.values, name: 'VIP客户' } }, source)).toThrow('同名')
+  expect(service.snapshot().projects.map(p => p.name)).toEqual(['Ｖｉｐ客户'])
+  expect(service.hasLinearProjectNameConflict('vip客户', id)).toBe(false)
+})
+
 it('never matches by name and links existing local records without changing their folders, files or metadata', () => {
   const localId = service.saveProject({ name: project.name, owner: '甲', customer: '自有客户', contact: '本地联系人', note: '现场记录' })
   const before = service.snapshot().projects[0]

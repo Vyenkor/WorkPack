@@ -26,9 +26,9 @@ function blockedFields(service: WorkPackService, projectId: string, previous: Li
   const fields = linearProjectFields(next.project, next.customer)
   try {
     safeName(fields.name)
-    if (fields.name !== previous.local.name && service.db.prepare(
-      'SELECT 1 FROM projects WHERE name=? COLLATE NOCASE AND id<>?'
-    ).get(fields.name, projectId)) blocked.name = '本地已有同名项目'
+    if (fields.name !== previous.local.name && service.hasLinearProjectNameConflict(fields.name, projectId)) {
+      blocked.name = '本地已有同名项目'
+    }
   } catch { blocked.name = '来源名称不适用于本地项目' }
   if (!fields.owner) blocked.owner = '来源未指定负责人'
   else if (fields.owner.length > 100) blocked.owner = '负责人超过 100 个字符'

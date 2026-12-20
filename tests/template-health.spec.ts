@@ -58,6 +58,9 @@ test('模板文件状态组合筛选并保留页签选择', async ({}, info) => 
     await expect(rows.filter({ hasText: '验收混合' }).locator('.asset-missing')).toContainText('旧签收.docx')
     await expect(rows.filter({ hasText: '验收失效' })).toContainText('失效')
     await page.getByRole('button', { name: /验收分类/ }).click()
+    await search.fill('混合　旧签收 ＤＯＣＸ')
+    await expect(rows).toHaveCount(1)
+    await expect(rows).toContainText('验收混合')
     await search.fill('混合')
     await expect(rows).toHaveCount(1)
     for (const width of [1050, 1280, 1600]) {

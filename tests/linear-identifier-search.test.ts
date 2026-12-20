@@ -46,6 +46,8 @@ describe('Linear 来源编号离线搜索', () => {
     expect(pendingKeywordTarget(row, 'wp-123 报告')).toEqual({ kind: 'attachment', id: 'a1' })
     expect(linearIdentifierMatched('WP-123', 'wp-123 签字')).toBe(true)
     expect(linearIdentifierMatched('WP-123', '签字')).toBe(false)
+    expect(linearIdentifierMatched('WP-123', 'ｗｐ－１２３　签字')).toBe(true)
+    expect(pendingKeywordTarget(row, 'ｗｐ－１２３　签字')).toEqual({ kind: 'task', id: 't1' })
     const index = indexCalendar(projects, '2026-12-20', '', false)
     const filtered = filterCalendarIndex(index, 'wp-123 签字')
     expect(filtered.dates).toEqual(['2027-01-01', '2027-01-03'])

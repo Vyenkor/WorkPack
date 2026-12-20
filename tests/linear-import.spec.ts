@@ -22,7 +22,7 @@ test('导入或关联 Linear 项目，保留来源精度和本地字段，可离
         if (!query.startsWith('query WorkPack')) throw new Error('Unexpected request')
         if (query.includes('WorkPackIdentity')) return Response.json({ data: identity })
         if (query.includes('WorkPackProjects')) return Response.json({ data: { ...identity, projects: batch([
-          project, { ...project, id: 'project-next', name: '已有同名项目', lead: null }
+          project, { ...project, id: 'project-next', name: 'Vip已有同名项目', lead: null }
         ]) } })
         if (query.includes('WorkPackProjectCustomers')) return Response.json({ data: { ...identity, customerNeeds: batch([
           { project: { id: variables.projectId }, customer: { id: 'c1', name: '培训中心', archivedAt: null } },
@@ -36,7 +36,7 @@ test('导入或关联 Linear 项目，保留来源精度和本地字段，可离
       const api = window.workpack
       await api.chooseStorageLocation('project')
       await api.connectLinear({ key: 'synthetic-project-key', remember: false })
-      await api.saveProject({ name: '已有同名项目', owner: '陈工', customer: '本机客户', contact: '现场联系人', note: '本地备注' })
+      await api.saveProject({ name: 'Vip已有同名项目', owner: '陈工', customer: '本机客户', contact: '现场联系人', note: '本地备注' })
       return (await api.snapshot()).projects[0]
     })
     await page.reload()
@@ -74,7 +74,7 @@ test('导入或关联 Linear 项目，保留来源精度和本地字段，可离
     await expect(form.getByLabel('本地客户')).toHaveValue('教务处')
     await form.getByRole('button', { name: '取消' }).click()
     await expect(start).toBeFocused()
-    expect(fs.readdirSync(projects)).toEqual(['已有同名项目'])
+    expect(fs.readdirSync(projects)).toEqual(['Vip已有同名项目'])
     await start.click()
     await form.getByLabel('关联客户').selectOption('c1')
     await form.getByLabel('负责人').fill('张工')
@@ -95,6 +95,10 @@ test('导入或关联 Linear 项目，保留来源精度和本地字段，可离
     await expect(detail.locator('h1')).toHaveText(exampleProject.name)
     await choose(saved.name)
     await start.click()
+    await expect(form.getByRole('alert')).toContainText('已有同名')
+    await form.getByLabel('项目名称').fill('ＶＩＰ项目')
+    await expect(form.getByRole('alert')).toHaveCount(0)
+    await form.getByLabel('项目名称').fill('ＶＩＰ已有同名项目')
     await expect(form.getByRole('alert')).toContainText('已有同名')
     await form.getByLabel('导入方式').selectOption('link')
     await form.getByRole('combobox', { name: '本地项目', exact: true }).selectOption(saved.id)

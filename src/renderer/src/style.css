@@ -325,7 +325,7 @@ small { font-size: var(--font-body-sm); }
 .output-library-table th:last-child { width: 144px; }
 @container (max-width: 928px) {
   .output-library-table { min-width: 780px; }
-  .output-library-table :is(th, td) { padding-inline: 6px; }
+  .output-library-table :is(th, td) { padding-inline: var(--spacing-xxs); }
   .output-library-table th:first-child { width: 162px; }
   .output-library-table th:nth-child(2) { width: 86px; }
   .output-library-table th:nth-child(3) { width: 56px; }
@@ -629,7 +629,7 @@ small { font-size: var(--font-body-sm); }
 .license-clause code { font: var(--font-caption)/1.4 "Cascadia Mono", Consolas, monospace; background: var(--color-surface-subtle); padding: 1px 5px; border-radius: var(--radius-sm); color: var(--color-ink); }
 .license-quote { margin: var(--spacing-xxs) 0 0; padding: var(--spacing-xs) var(--spacing-sm); border-left: 3px solid var(--color-hairline-strong); background: var(--color-surface-subtle); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; font: var(--font-caption)/1.5 "Cascadia Mono", Consolas, monospace; color: var(--color-ink); overflow-wrap: anywhere; }
 .modal-card.settings-modal { width: 720px; }
-.settings-modal-head { border-bottom: 0; padding-bottom: 6px; }
+.settings-modal-head { border-bottom: 0; padding-bottom: var(--spacing-xs); }
 .settings-modal-tabs { flex-shrink: 0; margin-bottom: 0; padding: 0 var(--spacing-ml); gap: var(--spacing-md); background: var(--color-surface); }
 .settings-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--spacing-md); min-width: 0; }
 .settings-panel .warning-banner { margin: 0; }
@@ -655,7 +655,7 @@ legend { padding: 0; margin-bottom: var(--spacing-sm); font-size: var(--font-lab
 .toast { display: flex; align-items: center; gap: var(--spacing-sm); position: fixed; left: 50%; bottom: 24px; translate: -50% 0; border: 1px solid var(--color-hairline-strong); border-radius: var(--radius-md); padding: var(--spacing-sm) var(--spacing-lg); box-shadow: var(--floating-shadow); max-width: 80vw; z-index: 120; }
 .modal-feedback .toast { position: static; translate: none; max-width: none; margin-top: var(--spacing-md); box-shadow: none; }
 .news-modal .modal-feedback { flex-shrink: 0; }
-.news-modal .modal-feedback .toast { margin: 12px 20px 16px; }
+.news-modal .modal-feedback .toast { margin: var(--spacing-sm) var(--spacing-ml) var(--spacing-md); }
 .toast-message { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .toast.success { background: var(--color-status-done-soft); color: var(--color-status-done); }
 .toast.error { background: var(--color-danger-soft); color: var(--color-danger); }

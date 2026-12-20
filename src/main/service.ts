@@ -3,6 +3,7 @@ import {
   existingLinearProject, installLinearProjectLinks, installProjectOverrides, linearProjectDetails,
   linearProjectLinks, linkLinearProject, markEditedProjectFields
 } from './linear-project-links'
+import { normalizeSearchText } from '../shared/search-text'
 import type { LinearProjectImport, LinearProjectSource } from '../shared/linear'
 import type { LinearIssue, LinearIssueFields } from '../shared/linear-issues'
 import { importHistory, installImportHistory } from './linear-import-history'
@@ -1054,6 +1055,16 @@ export class WorkPackService {
     return linearProjectDetails(this.db, projectId)
   }
 
+  // SQLite NOCASE only folds ASCII. Match the Linear preview without changing stored names.
+  hasLinearProjectNameConflict(name: string, exceptId?: string) {
+    const key = normalizeSearchText(name.trim())
+    const projects = this.db.prepare<[], { id: string; name: string }>('SELECT id, name FROM projects')
+    for (const row of projects.iterate()) {
+      if (row.id !== exceptId && normalizeSearchText(row.name) === key) return true
+    }
+    return false
+  }
+
   importLinearProject(request: LinearProjectImport, source: LinearProjectSource) {
     const previous = existingLinearProject(this.db, source.workspaceId, source.project.id)
     if (previous) {
@@ -1066,7 +1077,7 @@ export class WorkPackService {
       return request.localId
     }
     const projectName = safeName(request.values.name)
-    if (this.db.prepare('SELECT 1 FROM projects WHERE name=? COLLATE NOCASE').get(projectName)) {
+    if (this.hasLinearProjectNameConflict(projectName)) {
       throw new Error('本地已有同名项目，请选择关联已有项目，或填写其他名称。')
     }
     return this.saveProject({ ...request.values, contact: '', note: '' }, source)

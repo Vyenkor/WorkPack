@@ -134,6 +134,14 @@ it('blocks stale, cross-workspace, forged and disconnected previews', async () =
   expect(service.linearProjectSource(id).project).toEqual(project)
 })
 
+it('Linear 更新预览阻止与全角本地名称冲突的改名', async () => {
+  service.saveProject({ name: 'ＡＢＣ项目', customer: '学校', owner: '孙工', contact: '', note: '' })
+  rows = [{ ...changed, name: 'abc项目' }]
+  const plan = await preview()
+  expect(plan.blocked.name).toContain('同名')
+  expect(() => plan.confirm([...plan.follow, 'name'])).toThrow('同名')
+})
+
 it('rolls back source, fields and overrides together; revalidates duplicate names and date ranges', async () => {
   const before = service.linearProjectSource(id)
   const plan = await preview()

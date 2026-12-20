@@ -1,4 +1,4 @@
-import { normalizeSearchText, searchTerms } from '../../shared/search-text'
+import { matchesSearchTerms, searchTerms } from '../../shared/search-text'
 import type { BusinessEvent } from '../../shared/model'
 
 export function matchesProjectMatter(event: BusinessEvent, query: string) {
@@ -8,6 +8,5 @@ export function matchesProjectMatter(event: BusinessEvent, query: string) {
   for (const item of event.items) {
     fields.push(item.name, ...item.tasks.map(task => task.name))
   }
-  const text = normalizeSearchText(fields.join(' '))
-  return terms.every(term => text.includes(term))
+  return matchesSearchTerms(fields, terms)
 }

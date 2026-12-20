@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { normalizeSearchText } from '../../../shared/search-text'
 import { urgencyLabels, urgencyLevels, type Project } from '../../../shared/model'
 import { linearDateLabel, linearProjectFields, type LinearCustomer, type LinearProject } from '../../../shared/linear'
 
@@ -23,8 +24,11 @@ const error = ref('')
 const mode = ref<HTMLSelectElement>()
 const candidates = computed(() => props.projects.filter(project => !project.linear))
 const local = computed(() => candidates.value.find(row => row.id === localId.value))
-const duplicate = computed(() => action.value === 'create' && props.projects.some(row =>
-  row.name.toLowerCase() === fields.name.trim().toLowerCase()))
+const duplicate = computed(() => {
+  if (action.value !== 'create') return false
+  const name = normalizeSearchText(fields.name.trim())
+  return props.projects.some(row => normalizeSearchText(row.name) === name)
+})
 const missing = computed(() => action.value === 'link' ? !local.value :
   !fields.name.trim() || !fields.owner.trim() || !fields.customer.trim() || duplicate.value)
 const changed = computed(() => Boolean(localId.value || customerId.value || JSON.stringify(fields) !== JSON.stringify(initial)))

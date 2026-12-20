@@ -18,6 +18,7 @@ import GlobalSearch from './components/GlobalSearch.vue'
 import type { GlobalSearchResult } from '../../shared/global-search'
 import { canSaveDraftDirectly, draftRows } from './draft-inbox'
 import { matchesTemplateHealth, templateFileHealth, templateHealthLabels, type TemplateHealthFilter } from './template-health'
+import { matchesSearchTerms, searchTerms } from '../../shared/search-text'
 import { matchesProjectMatter } from './project-matter-search'
 import MotionNumber from './components/MotionNumber.vue'
 import NavIcon from './components/NavIcon.vue'
@@ -327,10 +328,13 @@ function navigateLibraryTabs(event: KeyboardEvent) {
 
 const statusOptions: { value: CompletionFilter; label: string }[] = [{ value: 'all', label: '全部' }, { value: 'open', label: '未完成' }, { value: 'done', label: '已完成' }]
 const storageKinds: { key: keyof StorageLocations; label: string }[] = [{ key: 'project', label: '项目存储位置' }, { key: 'template', label: '模板存储位置' }, { key: 'workspace', label: '工作空间数据位置' }]
-const filteredLibrary = computed(() => snapshot.value.templates.filter(file =>
-  (libraryCategory.value === null || (file.categoryId ?? '') === libraryCategory.value) &&
-  matchesTemplateHealth(file, libraryHealth.value) &&
-  [file.name, file.purpose, ...file.assets.map(asset => asset.name)].some(value => value.toLowerCase().includes(librarySearch.value.trim().toLowerCase()))))
+const filteredLibrary = computed(() => {
+  const terms = searchTerms(librarySearch.value)
+  return snapshot.value.templates.filter(file =>
+    (libraryCategory.value === null || (file.categoryId ?? '') === libraryCategory.value) &&
+    matchesTemplateHealth(file, libraryHealth.value) &&
+    (!terms.length || matchesSearchTerms([file.name, file.purpose, ...file.assets.map(asset => asset.name)], terms)))
+})
 const selectedCategory = computed(() => snapshot.value.categories.find(category => category.id === libraryCategory.value))
 function categoryName(id: string | null) { return snapshot.value.categories.find(category => category.id === id)?.name ?? '未分类' }
 const copiedPath = ref('')
@@ -630,9 +634,9 @@ const itemRows = computed(() => allEvents.value.flatMap(({ project, event }) => 
 const navPending = computed(() => itemRows.value.filter(row => row.gaps.length).length)
 const navDrafts = computed(() => draftRows(snapshot.value.projects, snapshot.value.editSessions, '').length)
 const filteredProjects = computed(() => {
-  const keyword = projectFilter.keyword.trim().toLowerCase()
+  const terms = searchTerms(projectFilter.keyword)
   return snapshot.value.projects.filter(project => {
-    const matchesKeyword = !keyword || [project.name, project.customer, project.owner].some(value => value.toLowerCase().includes(keyword))
+    const matchesKeyword = matchesSearchTerms([project.name, project.customer, project.owner], terms)
     return matchesKeyword && matchesCompletionFilter(projectComplete(project), projectFilter.status)
       && matchesProjectTargetDate(project, projectFilter.targetDate, today.value)
   })

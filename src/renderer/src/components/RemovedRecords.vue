@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { matchesSearchTerms, searchTerms } from '../../../shared/search-text'
 import { removalLabels, removalContextText, type RemovedRecord } from '../../../shared/model'
 import { formatOutputUpdatedAt } from '../output-library'
 import UiIcon from './UiIcon.vue'
@@ -31,9 +32,9 @@ function parents(record: RemovedRecord) {
 }
 const visible = computed(() => {
   if (focused.value) return [focused.value]
-  const keyword = query.value.trim().toLowerCase()
+  const terms = searchTerms(query.value)
   return props.entries.filter(record => (!kind.value || record.kind === kind.value) &&
-    [record.name, record.projectName, record.eventName, record.customer, record.itemName, record.fileName].some(text => text?.toLowerCase().includes(keyword)))
+    matchesSearchTerms([record.name, record.projectName, record.eventName, record.customer, record.itemName, record.fileName], terms))
 })
 function viewport() { return document.querySelector<HTMLElement>('main.view') }
 async function locate(record: RemovedRecord, parent: RemovedRecord) {

@@ -22,6 +22,12 @@ describe('pending task and attachment search', () => {
     expect(rows.some(row => matchesPendingQuery(row, query('签字 合同')))).toBe(false)
     expect(matchesPendingQuery(rows[0], query('待签字'))).toBe(true)
   })
+  it('全角查询的附件命中和定位保持一致', () => {
+    const keyword = '项目甲　ＲＥＰＯＲＴ ＰＤＦ'
+    expect(matchesPendingQuery(rows[0], query(keyword))).toBe(true)
+    expect(pendingKeywordTarget(rows[0], keyword)).toEqual({ kind: 'attachment', id: 'file1' })
+    expect(matchesPendingQuery(rows[1], query(keyword))).toBe(false)
+  })
   it('locates the matching task or attachment and leaves context-only searches at the item', () => {
     expect(pendingKeywordTarget(rows[0], '项目甲 签字')).toEqual({ kind: 'task', id: 'task1' })
     expect(pendingKeywordTarget(rows[1], '交付 合同')).toEqual({ kind: 'attachment', id: 'file2' })

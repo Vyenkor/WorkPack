@@ -63,7 +63,7 @@ test('待处理搜索定位本文件的待办和附件并保留筛选', async ({
     await expect(page.locator('.pending-file')).toHaveText(['第一文件项'])
     await search.fill('项目甲 签字 合同附件')
     await expect(page.locator('.pending-row')).toHaveCount(0)
-    await search.fill('合同附件')
+    await search.fill('交付　合同附件 ＰＤＦ')
     await expect(page.locator('.pending-file')).toHaveText(['第二文件项'])
     await page.locator('.pending-row').click()
     await expect(page.locator('.event-drawer [data-search-key^="attachment:"]:focus')).toContainText('合同附件.pdf')

@@ -22,7 +22,10 @@ class EventDrawerTest(unittest.TestCase):
         self.assertIn("**侧边抽屉**（已实现）", patterns)
         self.assertNotIn("**侧边抽屉**（规划）", patterns)
         self.assertIn("720px", patterns)
-        self.assertIn("在工作台、项目详情或待处理页就地打开", patterns)
+        drawer = next(line for line in patterns.splitlines() if "**侧边抽屉**（已实现）" in line)
+        for page in ("工作台", "项目详情", "待处理", "日历", "草稿箱"):
+            self.assertIn(page, drawer)
+        self.assertIn("就地打开", drawer)
         self.assertIn("Tab 在抽屉内循环", patterns)
         self.assertIn("有未保存修改时，关闭前需要确认", patterns)
 
@@ -40,8 +43,11 @@ class EventDrawerTest(unittest.TestCase):
         self.assertNotIn("每份文件都有独立的待办清单。", drawer)
         self.assertIn('class="drawer-scrim"', APP)
         self.assertIn("view.value === 'pending'", APP)
-        self.assertIn("openEvent(target.project, target.event, { projectPage: true })", APP)
-        self.assertIn('@click="openEvent(row.project, row.event)"', APP)
+        self.assertIn("openEvent(result.project, result.event, { projectPage: true })", APP)
+        self.assertIn('@click="openPendingFile(row.project, row.event, row.item)"', APP)
+        pending = APP.split('function openPendingFile(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('drawerFocusSelector', pending)
+        self.assertIn('showEventDrawer(project, event)', pending)
         self.assertIn("closeDrawer(true)", APP)
         self.assertIn("restoreDrawerFocus", APP)
 

@@ -93,7 +93,7 @@ class DesignMdTest(unittest.TestCase):
 
     def test_focus_and_control_boundaries_meet_non_text_contrast(self):
         for indicator in ("focus-ring", "control-border"):
-            for background in ("surface", "canvas", "surface-subtle", "surface-hover", "sidebar"):
+            for background in ("surface", "surface-raised", "canvas", "surface-subtle", "surface-hover", "sidebar"):
                 with self.subTest(indicator=indicator, background=background):
                     self.assertGreaterEqual(contrast(COLORS[indicator], COLORS[background]), 3)
 
@@ -166,7 +166,10 @@ class DesignMdTest(unittest.TestCase):
         self.assertEqual(list(durations.values()), sorted(durations.values()))
         for name, value in durations.items():
             with self.subTest(duration=name):
-                self.assertLessEqual(value, 300 if name != "duration-data" else 500)
+                if name == "duration-spin":
+                    self.assertEqual(value, 800)
+                else:
+                    self.assertLessEqual(value, 500 if name == "duration-data" else 300)
         for name in ("ease-standard", "ease-enter", "ease-exit", "ease-drawer"):
             with self.subTest(easing=name):
                 self.assertRegex(motion[name], r"^cubic-bezier\([\d.]+, [\d.]+, [\d.]+, [\d.]+\)$")

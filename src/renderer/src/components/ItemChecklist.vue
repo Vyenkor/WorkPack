@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import VersionDetails from './VersionDetails.vue'
+import VersionTechnicalInfo from './VersionTechnicalInfo.vue'
 import { computed, nextTick, reactive, ref } from 'vue'
-import { formatOutputVersion, isSupportedDocumentName, type DetectedEditor, type EditSession, type Item, type OutputVersion, type ProjectOutput, type ResolveOutputVersionInput, type Template } from '../../../shared/model'
-import { canDeleteOutputVersion } from '../output-library'
+import { finalVersion, formatOutputVersion, outputStageText, isSupportedDocumentName, type DetectedEditor, type EditSession, type Item, type OutputVersion, type ProjectOutput, type ResolveOutputVersionInput, type Template } from '../../../shared/model'
+import { canDeleteOutputVersion, canExportSavedVersion } from '../output-library'
+import { draftBadge as sessionBadge, hasSupportedDraft } from '../draft-inbox'
 import UiIcon from './UiIcon.vue'
 import ActionMenu from './ActionMenu.vue'
 
@@ -12,6 +15,7 @@ const props = defineProps<{
   templates: Template[]
   editSessions: EditSession[]
   outputs: ProjectOutput[]
+  retainedItemIds: ReadonlySet<string>
   editors: DetectedEditor[]
 }>()
 
@@ -22,13 +26,19 @@ const emit = defineEmits<{
   removeTask: [id: string]
   edit: [item: Item]
   remove: [item: Item]
+  removeOutput: [outputId: string]
+  renameOutput: [output: ProjectOutput]
   addAttachments: [id: string, files?: File[]]
   importOutput: [itemId: string, outputId: string | null, file?: File]
+  importWithTasks: [itemId: string, file?: File]
   dropError: [message: string]
   open: [id: string]
   openOutput: [id: string]
   openOutputVersion: [versionId: string]
   exportOutputVersion: [versionId: string]
+  editStages: [versionId: string]
+  setOutputFinal: [output: ProjectOutput, version: OutputVersion | null]
+  exportOutputFinal: [outputId: string, versionId: string]
   restoreOutputVersion: [version: OutputVersion]
   relocate: [id: string]
   relocateOutputVersion: [versionId: string]
@@ -130,10 +140,10 @@ function itemHasPendingHistory(itemId: string) {
   return pendingOutputsForItem(itemId).length > 0
 }
 
-function reversibleMissingVersionsForItem(itemId: string) {
+function missingVersionsForItem(itemId: string) {
   return itemOutputs(itemId).flatMap(output =>
     output.versions
-      .filter(ver => ver.status === 'missing' && ver.reversible)
+      .filter(ver => ver.status === 'missing')
       .map(ver => ({ output, version: ver }))
   )
 }
@@ -322,9 +332,18 @@ function canRelocateRow(row: ChecklistFileRow, itemId: string) {
 }
 
 function canExport(row: ChecklistFileRow) {
-  const info = row.info
-  if (!isSupportedDocumentName(row.name) || !info?.hasVersionRecord || info.version.status !== 'confirmed' || info.version.archiveMissing) return false
-  return (info.isCurrent && info.version.archived) || (row.exists && !row.contentMismatch)
+  return Boolean(row.info?.hasVersionRecord && canExportSavedVersion(row.info.version))
+}
+
+function isFinal(row: ChecklistFileRow) {
+  return Boolean(row.info?.hasVersionRecord && row.info.output.finalVersionId === row.info.version.id)
+}
+
+function finalLabel(row: ChecklistFileRow) {
+  if (!row.info) return ''
+  if (isFinal(row)) return `最终版 V${row.info.version.version}`
+  const selected = row.info.isCurrent && finalVersion(row.info.output)
+  return selected ? `当前 V${row.info.version.version} · 最终版 V${selected.version}` : ''
 }
 
 function canRestore(row: ChecklistFileRow) {
@@ -356,7 +375,7 @@ function deleteRow(row: ChecklistFileRow) {
 }
 
 function hasRowMenuSecondaryActions(row: ChecklistFileRow, itemId: string) {
-  return Boolean(canExport(row) || row.info?.version.reversible || canRelocateRow(row, itemId) || canDeleteRow(row, itemId))
+  return Boolean(row.info?.isCurrent || isFinal(row) || canExport(row) || row.info?.version.reversible || canRelocateRow(row, itemId) || canDeleteRow(row, itemId))
 }
 
 function hasRowMenu(row: ChecklistFileRow, itemId: string) {
@@ -420,19 +439,6 @@ function cancelVersionLabelEdit(versionId: string) {
   })
 }
 
-function hasSupportedDraft(session: EditSession) {
-  return (session.fileExists && isSupportedDocumentName(session.fileName)) || session.extraFiles.some(isSupportedDocumentName)
-}
-
-function sessionBadge(session: EditSession) {
-  if (!session.fileExists && !session.extraFiles.length) return { label: '找不到草稿', tone: 'danger' }
-  if (!hasSupportedDraft(session)) return { label: '不支持此格式', tone: 'orange' }
-  if (session.locked) return { label: '文档占用中', tone: 'orange', live: true }
-  if (session.extraFiles.length) return { label: '有另存件', tone: 'orange' }
-  if (session.modified) return { label: '草稿已修改', tone: 'green' }
-  return { label: '编辑中', tone: 'neutral', live: true }
-}
-
 function sessionHint(session: EditSession) {
   if (!session.fileExists && !session.extraFiles.length) return '放弃草稿后可重新开始编辑。'
   if (!hasSupportedDraft(session)) return '请在草稿文件夹中处理此文件。'
@@ -473,7 +479,7 @@ function toggle(id: string, event: Event) {
       :data-testid="`item-${item.id}`" :data-flip-key="item.id">
       <div class="document-card-heading">
         <div class="document-card-title">
-          <button type="button" class="icon-button document-fold"
+          <button type="button" class="icon-button document-fold" :data-search-key="'item:' + item.id"
             :aria-expanded="!collapsedItems.has(item.id)" :aria-controls="`item-body-${item.id}`"
             :aria-label="`${collapsedItems.has(item.id) ? '展开' : '收起'}文件项：${item.name}`"
             :title="collapsedItems.has(item.id) ? '展开文件项' : '收起文件项'" @click="toggleItem(item.id)">
@@ -481,12 +487,12 @@ function toggle(id: string, event: Event) {
           </button>
           <h4>{{ item.name }}</h4>
         </div>
-        <div class="inline-actions"><button type="button" class="button secondary small" :disabled="busy" title="选择文件，或将文件拖到此卡片" @click="emit('addAttachments', item.id)"><UiIcon name="plus" />{{ dropTarget === item.id ? '松开添加' : '添加附件' }}</button><ActionMenu :label="`${item.name}操作`" :disabled="busy"><button @click="emit('edit', item)"><UiIcon name="edit" />编辑</button><template v-if="pendingOutputsForItem(item.id).length || hasReversibleHistoryForItem(item.id)"><hr><button @click="emit('reconcileOutputBackup')">用备份核对历史版本</button><button v-for="entry in reversibleMissingVersionsForItem(item.id)" :key="entry.version.id" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: entry.version.id })">撤回 {{ entry.output.name }} {{ formatOutputVersion(entry.version.version, entry.version.label) }} 的缺失标记</button></template><hr><button class="danger" @click="emit('remove', item)">删除文件项</button></ActionMenu></div></div>
+        <div class="inline-actions"><button type="button" class="button secondary small" :disabled="busy" title="选择文件，或将文件拖到此卡片" @click="emit('addAttachments', item.id)"><UiIcon name="plus" />{{ dropTarget === item.id ? '松开添加' : '添加附件' }}</button><ActionMenu :label="`${item.name}操作`" :disabled="busy"><button @click="emit('edit', item)"><UiIcon name="edit" />编辑</button><template v-if="pendingOutputsForItem(item.id).length || hasReversibleHistoryForItem(item.id)"><hr><button @click="emit('reconcileOutputBackup')">用备份核对历史版本</button><button v-for="entry in missingVersionsForItem(item.id).filter(row => row.version.reversible)" :key="entry.version.id" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: entry.version.id })">撤回 {{ entry.output.name }} {{ formatOutputVersion(entry.version.version, entry.version.label) }} 的缺失标记</button></template><hr><button class="danger" @click="emit('remove', item)">{{ retainedItemIds.has(item.id) ? '移除文件项' : '删除文件项' }}</button></ActionMenu></div></div>
       <div :id="`item-body-${item.id}`" class="document-card-body" :inert="collapsedItems.has(item.id)">
         <p v-if="item.note" class="document-card-note">{{ item.note }}</p>
-        <div class="document-task-area"><div class="document-tasks"><div v-for="task in item.tasks" :key="task.id" class="document-task"><label><input type="checkbox" :checked="task.done && (task.position !== 0 || item.attachments.some(file => file.exists))" :disabled="busy || (task.position === 0 && !task.done && !item.attachments.some(file => file.exists))" @change="toggle(task.id, $event)"><span>{{ task.name }}</span></label><button v-if="task.position !== 0" class="task-remove" :disabled="busy" :aria-label="`删除${task.name}`" @click.prevent="emit('removeTask', task.id)">×</button></div><button class="link" :disabled="busy" @click="emit('addTask', item)"><UiIcon name="plus" />添加待办</button></div></div>
+        <div class="document-task-area"><div class="document-tasks"><div v-for="task in item.tasks" :key="task.id" class="document-task" :data-search-key="'task:' + task.id" tabindex="-1"><label><input type="checkbox" :checked="task.done && (task.position !== 0 || item.attachments.some(file => file.exists))" :disabled="busy || (task.position === 0 && !task.done && !item.attachments.some(file => file.exists))" @change="toggle(task.id, $event)"><span>{{ task.name }}</span></label><button v-if="task.position !== 0" class="task-remove" :disabled="busy" :aria-label="`删除${task.name}`" @click.prevent="emit('removeTask', task.id)">×</button></div><button class="link" :disabled="busy" @click="emit('addTask', item)"><UiIcon name="plus" />添加待办</button></div></div>
         <div v-if="itemSessions(item.id).length" class="edit-session-list">
-          <div v-for="session in itemSessions(item.id)" :key="session.id" class="edit-session-banner" :data-testid="`edit-session-${session.id}`">
+          <div v-for="session in itemSessions(item.id)" :key="session.id" class="edit-session-banner" :data-session-id="session.id" tabindex="-1" :data-testid="`edit-session-${session.id}`">
             <div class="edit-session-info">
               <div class="edit-session-title">
                 <UiIcon name="file" />
@@ -552,6 +558,8 @@ function toggle(id: string, event: Event) {
                     <span>{{ output.name }}<br><small class="muted">{{ output.fileName }} · V{{ output.currentVersion }}</small></span>
                   </button>
                 </template>
+                <hr>
+                <button type="button" @click="emit('importWithTasks', item.id, droppedOutput(item.id))">填写版本信息并上传</button>
                 <template v-if="droppedOutput(item.id)">
                   <hr>
                   <button type="button">取消</button>
@@ -588,10 +596,30 @@ function toggle(id: string, event: Event) {
                 </div>
               </div>
             </div>
+            <template v-if="group.id === 'outputs'">
+              <div v-for="{ output, version } in missingVersionsForItem(item.id)" :key="version.id"
+                class="output-history-row" :data-output-key="'version:' + version.id" tabindex="-1">
+                <span>{{ output.name }} · {{ formatOutputVersion(version.version, version.label) }} · 缺少原件</span>
+              </div>
+            </template>
             <div class="document-attachments">
-              <div v-for="row in group.rows" :key="row.key" class="document-attachment">
+              <div v-for="row in group.rows" :key="row.key" class="document-attachment"
+                :data-search-key="row.file ? 'attachment:' + row.file.id : undefined" :data-output-key="row.info ? row.key : undefined" tabindex="-1">
                 <UiIcon name="file" />
-                <button class="attachment-name" :title="attachmentTitle(row)" :disabled="busy || !canOpenRow(row)" @click="openRow(row)">{{ row.name }}</button>
+                <div class="attachment-details">
+                  <button class="attachment-name" :title="attachmentTitle(row)" :disabled="busy || !canOpenRow(row)" @click="openRow(row)">
+                    {{ row.name }}
+                    <span v-if="finalLabel(row)" class="output-final-label" :class="{ designated: isFinal(row) }">{{ finalLabel(row) }}</span>
+                  </button>
+                  <small v-if="row.info?.version.restoredFrom" class="muted">从 V{{ row.info.version.restoredFrom }} 恢复</small>
+                  <VersionDetails v-if="row.info?.version.details" :details="row.info.version.details" />
+                  <VersionTechnicalInfo v-if="row.info?.hasVersionRecord" :version="row.info.version" />
+                  <button v-if="row.info?.hasVersionRecord && row.info.version.status === 'confirmed'" type="button"
+                    class="version-stages" :disabled="busy" :aria-label="`设置 V${row.info.version.version} 阶段，${outputStageText(row.info.version.stages)}`"
+                    @click="emit('editStages', row.info.version.id)">
+                    {{ outputStageText(row.info.version.stages) }}<UiIcon name="edit" />
+                  </button>
+                </div>
                 <input
                   v-if="row.info?.hasVersionRecord && editingVersionId === row.info.version.id"
                   ref="versionInputRef"
@@ -633,10 +661,17 @@ function toggle(id: string, event: Event) {
                     <button v-for="editor in specificEditors" :key="editor.id" @click="emit('startAttachmentEdit', row.file!.id, editor.id)"><UiIcon name="edit" />用 {{ editor.name }} 编辑副本</button>
                     <hr v-if="hasRowMenuSecondaryActions(row, item.id)">
                   </template>
+                  <template v-if="row.info && isFinal(row)">
+                    <button v-if="canExport(row)" @click="emit('exportOutputFinal', row.info.output.id, row.info.version.id)">导出最终版</button>
+                    <button @click="emit('setOutputFinal', row.info.output, null)">取消指定最终版</button>
+                  </template>
+                  <button v-else-if="row.info && canExport(row)" @click="emit('setOutputFinal', row.info.output, row.info.version)">设为最终版</button>
                   <button v-if="row.info && canExport(row)" @click="emit('exportOutputVersion', row.info.version.id)">导出此版本</button>
                   <button v-if="row.info && canRestore(row)" @click="emit('restoreOutputVersion', row.info.version)">恢复为新版本</button>
-                  <button v-if="row.info?.version.reversible" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: row.info.version.id })">撤回历史版本关联</button>
+                  <button v-if="row.info?.version.reversible && !isFinal(row)" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: row.info.version.id })">撤回历史版本关联</button>
                   <button v-if="canRelocateRow(row, item.id)" @click="relocateRow(row)">重新定位</button>
+                  <button v-if="row.info?.isCurrent" @click="emit('removeOutput', row.info.output.id)">移除产出</button>
+                  <button v-if="row.info?.isCurrent" @click="emit('renameOutput', row.info.output)"><UiIcon name="edit" />修改显示名称</button>
                   <button v-if="canDeleteRow(row, item.id)" class="danger" @click="deleteRow(row)">删除附件</button>
                 </ActionMenu>
               </div>

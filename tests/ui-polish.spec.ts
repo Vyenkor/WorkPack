@@ -27,13 +27,17 @@ async function clip(selector: string, name: string, info: { outputPath: (name: s
 test('empty messages, plain breadcrumbs and selection feedback stay consistent across pages', async ({}, info) => {
   const selectedFill = 'rgb(225, 225, 226)'
   const hoveringFill = 'rgb(233, 233, 237)'
-  for (const name of ['工作台', '项目', '待处理', '文件库']) {
+  for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '已移除']) {
     const selected = nav(name)
     await selected.click()
     if (name !== '工作台') {
       await expect(page.locator('.page-heading h1')).toHaveCSS('font-size', '16px')
-      await expect(page.locator('.filter-search input')).toHaveCSS('font-size', '13px')
-      await expect(page.locator('.filter-search')).toHaveCSS('height', '34px')
+      if (name === '日历') {
+        await expect(page.getByLabel('日历项目')).toHaveCSS('height', '34px')
+      } else {
+        await expect(page.locator('.filter-search input')).toHaveCSS('font-size', '13px')
+        await expect(page.locator('.filter-search')).toHaveCSS('height', '34px')
+      }
     }
     await selected.hover()
     await expect(selected).toHaveAttribute('aria-current', 'page')
@@ -41,6 +45,7 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
     await expect(selected).toHaveCSS('font-weight', '500')
     const messages = page.locator('.empty h3, .empty > strong')
     if (name === '工作台') await expect(page.locator('.home-page .empty')).toHaveText('暂无项目')
+    else if (name === '日历') await expect(page.locator('.calendar-empty')).toHaveText('当天暂无安排')
     else expect(await messages.count()).toBeGreaterThan(0)
     for (const message of await messages.all()) {
       await expect(message).toHaveCSS('font-size', '13px')
@@ -56,6 +61,7 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
   await expect(nav('工作台').locator('svg')).toHaveAttribute('data-icon', 'inbox')
   await expect(nav('项目').locator('svg')).toHaveAttribute('data-icon', 'cube')
   await expect(nav('文件库').locator('svg')).toHaveAttribute('data-icon', 'library')
+  await nav('文件库').click()
   await expect(page.locator('.library-page .empty-icon')).toHaveAttribute('data-icon', 'library')
   const navigationFile = await nav('文件库').locator('svg path:not(.nav-fill):not(.nav-library-line)').evaluateAll(paths => paths.map(path => path.getAttribute('d')))
   const emptyFile = await page.locator('.library-page .empty-icon path').evaluateAll(paths => paths.map(path => path.getAttribute('d')))
@@ -64,7 +70,7 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
   await expect(nav('项目')).toHaveCSS('background-color', hoveringFill)
   await expect(nav('文件库')).toHaveCSS('background-color', selectedFill)
   await page.keyboard.press('Control+k')
-  await expect(page.getByRole('searchbox', { name: '搜索项目或任意内容' })).toBeFocused()
+  await expect(page.getByRole('combobox', { name: '搜索项目或任意内容' })).toBeFocused()
   await page.screenshot({ path: info.outputPath('library-empty-polish.png'), scale: 'css' })
   await nav('项目').click()
   await expect(page.locator('.projects-page .empty-icon')).toHaveAttribute('data-icon', 'cube')
@@ -80,7 +86,7 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
   await clip('.nav', 'nav.png', info)
 
   await page.keyboard.press('Control+k')
-  const search = page.getByRole('searchbox', { name: '搜索项目或任意内容' })
+  const search = page.getByRole('combobox', { name: '搜索项目或任意内容' })
   await expect(search).toHaveAttribute('placeholder', '搜索项目或任意内容')
   await expect(search).toBeFocused()
   await expect(search).toHaveCSS('outline-style', 'none')
@@ -128,7 +134,7 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
   await filter.click()
   await expect(filter).toHaveCSS('outline-style', 'none')
   await clip('.pending-filters', 'pending-search-focus.png', info)
-  const projectSelect = page.getByRole('combobox', { name: '项目' })
+  const projectSelect = page.getByRole('combobox', { name: '项目', exact: true })
   await expect(projectSelect).toHaveCSS('font-size', '13px')
   await expect(page.locator('.group-control > span')).toHaveCSS('font-size', '13px')
   await expect(projectSelect).toHaveCSS('appearance', 'base-select')

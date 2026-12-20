@@ -2,6 +2,7 @@ import { _electron, expect, test, type ElectronApplication, type Page } from '@p
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { isolateClipboard } from './clipboard'
 
 let app: ElectronApplication
 let page: Page
@@ -11,6 +12,7 @@ const errors: string[] = []
 test.beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-redesign-'))
   app = await _electron.launch({ executablePath: require('electron'), args: ['.'], env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') } })
+  await isolateClipboard(app)
   page = await app.firstWindow()
   errors.length = 0
   page.on('pageerror', error => errors.push(error.message))
@@ -55,7 +57,7 @@ test('Linear light empty pages, six dialogs and minimum desktop window', async (
   const shell = await page.evaluate(() => ({ color: getComputedStyle(document.body).color, background: getComputedStyle(document.querySelector('.app-shell')!).backgroundColor, left: document.querySelector('.sidebar')!.getBoundingClientRect().left, radius: getComputedStyle(document.querySelector('.sidebar')!).borderRadius }))
   expect(shell).toMatchObject({ background: 'rgb(237, 237, 238)', left: 0, radius: '0px' })
   await expect(page.locator('.view')).toHaveCSS('border-top-left-radius', '12px')
-  await page.keyboard.press('Control+k'); await expect(page.getByRole('searchbox', { name: '搜索项目或任意内容' })).toBeFocused()
+  await page.keyboard.press('Control+k'); await expect(page.getByRole('combobox', { name: '搜索项目或任意内容' })).toBeFocused()
   await nav('待处理').click(); await expect(page.getByRole('heading', { name: '暂无待处理事项' })).toBeVisible()
   await page.screenshot({ path: info.outputPath('02-pending.png'), scale: 'css' })
   await nav('文件库').click(); await page.screenshot({ path: info.outputPath('03-library-empty.png'), scale: 'css' })
@@ -131,7 +133,7 @@ test('Linear light empty pages, six dialogs and minimum desktop window', async (
   await page.keyboard.press('Escape')
   await expect(page.locator('.settings-modal')).toHaveCount(0)
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
-  for (const name of ['工作台', '项目', '待处理', '文件库']) {
+  for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '已移除']) {
     await nav(name).click()
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)
     expect(overflow, name).toBe(false)
@@ -285,11 +287,14 @@ test('file library switches views and keeps independent filters for the session'
   const project = output.getByRole('combobox', { name: '项目' })
   const customer = output.getByRole('combobox', { name: '客户' })
   const matter = output.getByRole('combobox', { name: '事项' })
+  const outputSearch = output.getByRole('searchbox', { name: '搜索产出文件' })
+  await outputSearch.fill('交付')
   await expect(output.getByRole('combobox')).toHaveCount(3)
   for (const filter of [project, customer, matter]) await expect(filter).toHaveValue('')
   await matter.selectOption({ label: '山职陶瓷展会 · 第一批交付' })
   await project.selectOption({ label: '第二项目' })
   await expect(matter).toHaveValue('')
+  await expect(outputSearch).toHaveValue('交付')
   await expect(matter.getByRole('option')).toHaveText(['全部事项', '第二批交付'])
   await project.selectOption('')
   await matter.selectOption({ label: '第二项目 · 第二批交付' })
@@ -309,6 +314,7 @@ test('file library switches views and keeps independent filters for the session'
   await expect(customer).toHaveValue('山东职业学院')
   await expect(matter).toHaveValue(eventId)
   await output.getByRole('button', { name: '清除筛选' }).click()
+  await expect(outputSearch).toHaveValue('')
   for (const filter of [project, customer, matter]) await expect(filter).toHaveValue('')
   await templateTab.click()
   await expect(templateSearch).toHaveValue('签收')
@@ -340,9 +346,10 @@ test('all pages and dialogs fit supported window sizes with real content', async
   async function shot(name: string) { await page.screenshot({ path: info.outputPath(name + '.png'), scale: 'css' }) }
   for (const [width, height] of [[1600, 1000], [1280, 800], [1050, 700]]) {
     await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size as [number, number]), [width, height])
-    for (const name of ['工作台', '项目', '待处理', '文件库']) {
+    for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '已移除']) {
       await nav(name).click(); await fits('.view'); await shot(`${width}-${name}`)
     }
+    await nav('文件库').click()
     await expect(page.getByRole('tabpanel', { name: '模板文件' }).locator('.table-wrap')).toHaveCSS('overflow-x', 'auto')
     await page.getByRole('tab', { name: '产出文件' }).click()
     await fits('.view'); await fits('.output-library-filters')
@@ -409,11 +416,20 @@ test('missing files, cancelled pickers, category changes and relocation retain r
   await expect(page.locator('.event-drawer').getByRole('button', { name: '返回事项' })).toBeFocused()
   await page.keyboard.press('Escape'); await nav('项目').click()
   const movedParent = path.join(root, '移动后的项目'); fs.mkdirSync(movedParent)
-  const relocated = path.join(movedParent, project.name); fs.renameSync(project.folder, relocated)
+  const relocated = path.join(movedParent, '客户接收的资料'); fs.renameSync(project.folder, relocated)
   await page.reload(); await nav('项目').click(); await expect(page.locator('.project-card')).toContainText('目录不可用')
   await page.getByRole('button', { name: '山职陶瓷展会操作' }).click(); await pick(relocated); await page.locator('.action-menu-panel').getByRole('button', { name: '重新定位', exact: true }).click()
   await expect(page.locator('.project-folder-warning')).toHaveCount(0)
-  expect((await page.evaluate(() => window.workpack.snapshot())).projects[0].folder).toBe(relocated)
+  await expect(page.locator('.project-card')).not.toContainText('目录不可用')
+  expect((await page.evaluate(() => window.workpack.snapshot())).projects[0]).toMatchObject({ folder: relocated, name: project.name, folderExists: true })
+  await page.getByRole('button', { name: '山职陶瓷展会操作' }).click()
+  await page.locator('.action-menu-panel').getByRole('button', { name: '编辑项目' }).click()
+  await page.getByLabel('负责人').fill('移交后经办人')
+  await submit()
+  await expect(page.locator('.project-detail')).toContainText('移交后经办人')
+  const edited = (await page.evaluate(() => window.workpack.snapshot())).projects[0]
+  expect(edited.folder).toBe(relocated)
+  expect(edited.events[0].items[0].attachments[0].exists).toBe(true)
   await settings(); await pick(original); await page.locator('.storage-row').first().getByRole('button', { name: '更改位置' }).click(); await expect(page.getByRole('alert')).toBeVisible()
   await expect(page.locator('.storage-row').first()).toContainText(pickerPath)
 })

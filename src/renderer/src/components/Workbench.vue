@@ -1,23 +1,60 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { progress, projectComplete, type Project, type BusinessEvent, type Snapshot } from '../../../shared/model'
-import { activityTime, recentActivity, summarizePending } from '../workbench'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { compareDates, compareUrgency, urgencyText, eventUrgencyText, effectiveUrgency, type DateUrgencySort, eventOverdue, gaps, projectOverdue, progress, projectComplete, type Project, type BusinessEvent, type Snapshot } from '../../../shared/model'
+import { activityTime, overduePendingCount, recentActivity, summarizePending } from '../workbench'
+import { workbenchSchedule } from '../agenda'
+import { calendarKinds, calendarLabel } from '../calendar'
+import { missingAttachmentCount } from '../../../shared/model'
+import AttachmentHealth from './AttachmentHealth.vue'
 import MotionNumber from './MotionNumber.vue'
 import UiIcon from './UiIcon.vue'
 
-const props = defineProps<{ snapshot: Snapshot; rows: { gaps: string[] }[] }>()
-const emit = defineEmits<{ project: [project: Project]; event: [project: Project, event: BusinessEvent]; pending: [label: string] }>()
-const projects = computed(() => props.snapshot.projects.map(project => ({
-  project, summary: progress(project.events.flatMap(event => event.items)), complete: projectComplete(project)
-})).sort((a, b) => Number(a.complete) - Number(b.complete)))
-const expanded = ref(false)
+const props = defineProps<{ busy: boolean; retryRecovery: (projectId: string) => Promise<void>; snapshot: Snapshot; rows: { event: BusinessEvent; gaps: string[] }[]; today: string }>()
+const emit = defineEmits<{ removed: []; project: [project: Project]; event: [project: Project, event: BusinessEvent]; pending: [label: string]; overdue: []; agenda: [day: string]; unplanned: [] }>()
+const dateSort = defineModel<DateUrgencySort>('sort', { required: true })
+const expanded = defineModel<boolean>('expanded', { required: true })
+const schedule = computed(() => workbenchSchedule(props.snapshot.projects, props.today))
+const agenda = computed(() => schedule.value.agenda)
+const unplanned = computed(() => schedule.value.unplanned)
+const projects = computed(() => props.snapshot.projects.map(project => {
+  const pendingEvent = nextPendingEvent(project)
+  // 独立选择的“未设置”需要显示，继承项目的默认空值则省略。
+  const hasUrgency = pendingEvent && (pendingEvent.urgency === 'none' || effectiveUrgency(pendingEvent, project) !== 'none')
+  return {
+    project, pendingEvent, pendingUrgency: hasUrgency ? eventUrgencyText(pendingEvent, project) : '',
+    summary: progress(project.events.flatMap(event => event.items)), complete: projectComplete(project)
+  }
+}).sort((a, b) => dateSort.value === 'date' ? compareDates(a.project.targetDate, b.project.targetDate) : dateSort.value === 'urgency' ? compareUrgency(a.project.urgency, b.project.urgency) : Number(a.complete) - Number(b.complete)))
 const root = ref<HTMLElement>()
+const recoveries = computed(() => (props.snapshot.outputRecovery ?? []).map(row => ({
+  ...row, active: props.snapshot.projects.some(project => project.id === row.id)
+})))
+async function retryProject(id: string, event: MouseEvent) {
+  const origin = event.currentTarget as HTMLButtonElement
+  await props.retryRecovery(id)
+  await nextTick()
+  if (!root.value?.isConnected || (document.activeElement !== document.body && document.activeElement !== origin)) return
+  const target = origin.isConnected ? origin : root.value.querySelector<HTMLElement>('.recovery-notice button, .home-project')
+  target?.focus({ preventScroll: true })
+}
 const columns = ref(4)
 const visibleProjects = computed(() => expanded.value ? projects.value : projects.value.slice(0, columns.value * 2))
 const activity = computed(() => recentActivity(props.snapshot))
 const pending = computed(() => summarizePending(props.rows))
 const pendingFiles = computed(() => props.rows.filter(row => row.gaps.length).length)
+const overdueFiles = computed(() => overduePendingCount(props.rows, props.today))
 const now = ref(Date.now())
+function nextPendingEvent(project: Project) {
+  let next: BusinessEvent | undefined
+  let priority: BusinessEvent | undefined
+  for (const event of project.events) {
+    if (!event.items.some(item => gaps(item).length > 0)) continue
+    if (event.deadline && (!next?.deadline || event.deadline < next.deadline)) next = event
+    if ((event.urgency === 'urgent' || event.urgency === 'high') &&
+        (!priority || compareUrgency(event.urgency, effectiveUrgency(priority, project)) < 0)) priority = event
+  }
+  return next ?? priority
+}
 let timer: number
 const resize = new ResizeObserver(([entry]) => {
   const style = getComputedStyle(entry.target)
@@ -33,12 +70,55 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
 
 <template>
   <section ref="root" class="page-section home-page" aria-label="工作台">
+    <section v-if="recoveries.length" aria-label="产出版本恢复">
+      <div v-for="project in recoveries" :key="project.id" class="warning-banner recovery-notice">
+        <UiIcon name="warning" />
+        <span>
+          <strong>{{ project.name }} · 产出保存中断</strong>
+          <span>{{ project.active ? '请检查原项目文件夹和版本库，再恢复到上次成功保存的状态。' : '请先在「已移除」中恢复此项目。' }}</span>
+          <small :title="project.folder">{{ project.folder }}</small>
+        </span>
+        <button v-if="project.active" type="button" class="button secondary small" :disabled="busy"
+          :aria-label="'重试恢复：' + project.name" @click="retryProject(project.id, $event)">重试恢复</button>
+        <button v-else type="button" class="button secondary small" :disabled="busy" @click="emit('removed')">查看已移除</button>
+      </div>
+    </section>
+    <section v-if="agenda" class="home-agenda" aria-label="近期安排">
+      <button type="button" class="home-agenda-date" @click="emit('agenda', agenda.day)">
+        <span class="home-agenda-heading">
+          <UiIcon name="event" /><strong>{{ agenda.day === today ? '今日安排' : '近期安排' }}</strong>
+          <span>{{ agenda.count }} 项未完成</span>
+        </span>
+        <time :datetime="agenda.day">{{ calendarLabel(agenda.day) }}</time>
+      </button>
+      <div class="home-agenda-entries">
+        <button v-for="entry in agenda.entries" :key="entry.id" type="button" class="home-agenda-entry"
+          :title="[entry.name, entry.event ? entry.project.name : '', entry.kinds.map(kind => calendarKinds[kind]).join('、')].filter(Boolean).join(' · ')"
+          @click="entry.event ? emit('event', entry.project, entry.event) : emit('project', entry.project)">
+          <strong>{{ entry.name }}</strong>
+          <small>{{ entry.event ? entry.project.name + ' · ' : '' }}{{ entry.kinds.map(kind => calendarKinds[kind]).join('、') }}</small>
+        </button>
+      </div>
+    </section>
+    <section v-if="unplanned" class="home-unplanned" aria-label="未排期安排">
+      <button type="button" class="home-agenda-date home-unplanned-link" @click="emit('unplanned')">
+        <span class="home-agenda-heading"><UiIcon name="clock" /><strong>未排期</strong><span>{{ unplanned.count }} 项未完成</span></span>
+      </button>
+      <div class="home-agenda-entries">
+        <button v-for="entry in unplanned.entries" :key="entry.id" type="button"
+          class="home-agenda-entry home-unplanned-preview" :title="entry.name + ' · ' + entry.project.name"
+          @click="entry.event && emit('event', entry.project, entry.event)">
+          <span><strong>{{ entry.name }}</strong> <small>· {{ entry.project.name }}</small></span>
+        </button>
+      </div>
+    </section>
     <div class="page-heading">
       <div class="title-with-count"><h2>项目进度</h2><span v-if="projects.length" class="count-badge">{{ projects.length }}</span></div>
+      <label v-if="snapshot.projects.length > 1 && snapshot.projects.some(p => p.targetDate || (p.urgency && p.urgency !== 'none'))" class="date-sort"><select v-model="dateSort" aria-label="工作台排序"><option value="default">默认排序</option><option value="date">按目标日期排序</option><option value="urgency">按紧急程度排序</option></select></label>
       <button v-if="projects.length > columns * 2" class="link" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '查看全部' }}</button>
     </div>
     <div v-if="projects.length" class="home-projects">
-      <button v-for="{ project, summary, complete } in visibleProjects" :key="project.id" type="button"
+      <button v-for="{ project, summary, complete, pendingEvent, pendingUrgency } in visibleProjects" :key="project.id" type="button"
         class="home-project" :title="project.name" @click="emit('project', project)">
         <span class="progress-ring" :class="{ complete }">
           <svg viewBox="0 0 100 100" aria-hidden="true" fill="none" stroke-width="8">
@@ -50,7 +130,15 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
           <strong><MotionNumber :value="summary.percent" />%</strong>
         </span>
         <strong class="home-project-name">{{ project.name }}</strong>
+        <small v-if="project.urgency && project.urgency !== 'none'" class="urgency-label">紧急程度 {{ urgencyText(project.urgency) }}</small>
+        <small v-if="project.targetDate || project.plannedStart" :class="{ overdue: projectOverdue(project, today) }">{{ project.targetDate ? '目标 ' + project.targetDate : '开始 ' + project.plannedStart }}{{ projectOverdue(project, today) ? ' · 已逾期' : '' }}</small>
+        <small v-if="pendingEvent" class="home-deadline" :class="{ overdue: eventOverdue(pendingEvent, today) }">
+          <span :title="pendingEvent.name">{{ pendingEvent.name }}</span>
+          <span v-if="pendingUrgency">{{ pendingUrgency }}</span>
+          <template v-if="pendingEvent.deadline">截止 {{ pendingEvent.deadline }}{{ eventOverdue(pendingEvent, today) ? ' · 已逾期' : '' }}</template>
+        </small>
         <small>{{ summary.total ? `已完成 ${summary.done} 项，共 ${summary.total} 项` : '暂无待办' }}</small>
+        <AttachmentHealth :count="missingAttachmentCount(project.events.flatMap(event => event.items))" />
       </button>
     </div>
     <div v-else class="empty"><UiIcon name="cube" class="empty-icon" /><h3>暂无项目</h3></div>
@@ -69,7 +157,10 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
         <p v-if="!activity.length" class="workbench-empty">暂无动态</p>
       </section>
       <section class="overview-panel" aria-label="待办概览">
-        <h2>待办概览</h2>
+        <div class="overview-heading">
+          <h2>待办概览</h2>
+          <button v-if="overdueFiles" type="button" class="overview-overdue" @click="emit('overdue')">已逾期 {{ overdueFiles }} 份</button>
+        </div>
         <button v-for="group in pending" :key="group.label" class="overview-row" @click="emit('pending', group.label)">
           <span>{{ group.label }}</span><strong>{{ group.count }}</strong>
           <span class="progress-track"><i :style="{ width: (group.count / pendingFiles * 100) + '%' }"></i></span>

@@ -8,7 +8,8 @@ const root = path.resolve(__dirname, '..')
 if (!process.versions.electron) {
   const env = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE
-  const result = spawnSync(require('electron'), [__filename], { cwd: root, env, stdio: 'inherit', windowsHide: true })
+  const args = process.argv.includes('--preview-only') ? [__filename, '--preview-only'] : [__filename]
+  const result = spawnSync(require('electron'), args, { cwd: root, env, stdio: 'inherit', windowsHide: true })
   process.exit(result.status ?? 1)
 }
 
@@ -30,11 +31,16 @@ function grayscale(png) {
   return nativeImage.createFromBitmap(bitmap, { width, height }).toPNG()
 }
 
+function syncPng(name) {
+  const file = path.join(root, name)
+  fs.writeFileSync(file, grayscale(fs.readFileSync(file)))
+}
+
 function sync() {
-  for (const name of ['src/renderer/src/assets/workpack-logo.png', 'docs/assets/workpack-logo-on-light.png', 'docs/assets/social-preview.png']) {
-    const file = path.join(root, name)
-    fs.writeFileSync(file, grayscale(fs.readFileSync(file)))
-  }
+  syncPng('docs/assets/social-preview.png')
+  if (process.argv.includes('--preview-only')) return
+  syncPng('src/renderer/src/assets/workpack-logo.png')
+  syncPng('docs/assets/workpack-logo-on-light.png')
   const iconFile = path.join(root, 'build/icon.ico')
   const original = fs.readFileSync(iconFile)
   const count = original.readUInt16LE(4)

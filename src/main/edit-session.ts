@@ -13,6 +13,7 @@ import {
   type StartTemplateEditInput
 } from '../shared/model'
 import { OutputHistory, developmentGit } from './output-history'
+import { reportOutputCleanupFailure, withOutputSpace } from './output-space'
 import type { ManagedGit } from './git-output-store'
 import { EditorDetector } from './editor-detector'
 import { fileDigest } from './file-digest'
@@ -140,16 +141,20 @@ async function digestWithRetry(filePath: string): Promise<{ sha256: string | nul
   return { sha256: null, busy: true }
 }
 
-async function stageReadableCopy(source: string, destination: string): Promise<string> {
+async function stageReadableCopy(source: string, destination: string) {
   for (let attempt = 0; attempt < DIGEST_RETRY_COUNT; attempt++) {
     try {
       await fs.promises.copyFile(source, destination, fs.constants.COPYFILE_EXCL)
+      const stat = await fs.promises.lstat(destination)
+      if (!stat.isFile() || stat.nlink !== 1) throw new Error('暂存文件路径已变化。')
       await ensureWritable(destination)
-      return await fileDigest(destination)
+      const fingerprint = fileFingerprint(destination)
+      const sha256 = await fileDigest(destination)
+      if (!fingerprint || fileFingerprint(destination) !== fingerprint) throw new Error('暂存文件已变化，请重新保存。')
+      return { fingerprint, sha256 }
     } catch (error) {
-      await ensureWritable(destination)
-      await fs.promises.rm(destination, { force: true }).catch(() => {})
-      if (isBusyError(error)) {
+      // An incomplete or replaced destination remains available for review.
+      if (isBusyError(error) && !fs.existsSync(destination)) {
         if (attempt + 1 < DIGEST_RETRY_COUNT) { await sleep(DIGEST_RETRY_DELAY_MS); continue }
         throw new Error('文档占用中。请在编辑器中保存并关闭文档，再保存到项目。')
       }
@@ -197,13 +202,15 @@ export class EditSessionManager {
   private readonly debounceMs: number
   private readonly git: ManagedGit
   history: OutputHistory
+  private readonly confirmCurrent?: (version: number) => Promise<boolean>
 
   constructor(
     private service: WorkPackService,
     private readonly detector: EditorDetector,
     private readonly onChanged?: (session: EditSession) => void,
-    options: { debounceMs?: number; git?: ManagedGit } = {}
+    options: { debounceMs?: number; git?: ManagedGit; confirmCurrent?: (version: number) => Promise<boolean> } = {}
   ) {
+    this.confirmCurrent = options.confirmCurrent
     this.git = options.git ?? developmentGit()
     this.history = new OutputHistory(service, this.git)
     this.debounceMs = options.debounceMs ?? WATCH_DEBOUNCE_MS
@@ -219,6 +226,15 @@ export class EditSessionManager {
   restoreWatchers() {
     for (const session of this.service.listEditSessions()) {
       this.ensureWatcher(session)
+    }
+  }
+
+  async rebindProjectWatchers(projectId: string) {
+    const drafts = this.service.listEditSessions().filter(session => session.projectId === projectId)
+    for (const session of drafts) {
+      this.stopWatcher(session.id)
+      this.ensureWatcher(session)
+      try { await this.probe(session.id) } catch { /* The draft may have been closed during relocation. */ }
     }
   }
 
@@ -305,10 +321,11 @@ export class EditSessionManager {
     sourceKind: 'template' | 'attachment' | 'output'
     sourceId: string
     outputId?: string | null
+    baseCurrentVersionId?: string
     sourceFile: string
     fileName: string
     editorId?: string
-    cleanupItemOnFailure?: boolean
+    rollbackNewItem?: () => void
     outputTarget?: OutputFileTarget
   }): Promise<EditSession> {
     const sessionId = randomUUID()
@@ -343,6 +360,7 @@ export class EditSessionManager {
         sourceKind: params.sourceKind,
         sourceId: params.sourceId,
         outputId: params.outputId ?? null,
+        baseCurrentVersionId: params.baseCurrentVersionId,
         fileName: safeName,
         draftPath: draftRelativePath,
         editorId: editor.id,
@@ -362,7 +380,7 @@ export class EditSessionManager {
       this.extraFilesState.delete(sessionId)
       if (insertedRecord) try { this.service.deleteEditSessionRecord(sessionId) } catch { /* ignore */ }
       if (createdDir && sessionDir) await fs.promises.rm(sessionDir, { recursive: true, force: true }).catch(() => {})
-      if (params.cleanupItemOnFailure) try { this.service.deleteItem(params.itemId) } catch { /* ignore */ }
+      try { params.rollbackNewItem?.() } catch { /* Keep the original editor error. */ }
       throw error
     }
   }
@@ -381,7 +399,7 @@ export class EditSessionManager {
       sourceFile: resolved.sourceFile,
       fileName: input.fileName ?? resolved.originalFileName,
       editorId: input.editorId,
-      cleanupItemOnFailure: resolved.createdItem
+      rollbackNewItem: resolved.rollbackNewItem
     })
   }
 
@@ -411,6 +429,7 @@ export class EditSessionManager {
       sourceKind: 'output',
       sourceId: resolved.outputId,
       outputId: resolved.outputId,
+      baseCurrentVersionId: resolved.currentVersionId,
       sourceFile: resolved.sourceFile,
       fileName: resolved.originalFileName,
       editorId: input.editorId,
@@ -476,7 +495,8 @@ export class EditSessionManager {
   }
 
   async probe(sessionId: string): Promise<EditSession> {
-    const previous = this.service.getEditSession(sessionId)
+    const service = this.service
+    const previous = service.getEditSession(sessionId)
     const previousLocked = this.lockedState.get(sessionId) ?? false
     const previousExtras = this.extraFilesState.get(sessionId) ?? previous.extraFiles
     const resolved = this.resolveDraftFile(previous)
@@ -497,6 +517,8 @@ export class EditSessionManager {
       if (digest.sha256) nextSha = digest.sha256
       busy = digest.busy
     }
+    // After a workspace switch the recovered draft may have the same id and different contents.
+    if (service !== this.service) throw new Error('工作空间已切换。')
     const locked = hasLock || writeLocked || busy
     this.lockedState.set(sessionId, locked)
     this.extraFilesState.set(sessionId, extraFiles)
@@ -519,9 +541,11 @@ export class EditSessionManager {
   }
 
   async probeAll(): Promise<EditSession[]> {
-    const sessions = this.service.listEditSessions()
+    const service = this.service
+    const sessions = service.listEditSessions()
     const results: EditSession[] = []
     for (const session of sessions) {
+      if (this.service !== service) break
       try {
         this.ensureWatcher(session)
         results.push(await this.probe(session.id))
@@ -563,25 +587,27 @@ export class EditSessionManager {
       throw new Error(`草稿内容未变（${resolved.draftFile}）。请按 Ctrl+S 保存后关闭文档。${extraHint}另存到其他位置的文件可在事项中添加为附件。`)
     }
 
-    const stagingDir = inside(resolved.projectRoot, path.join('.workpack', 'editing', `.commit-${randomUUID()}`))
     const fingerprint = fileFingerprint(chosenFile)
     if (!fingerprint) throw new Error('稿件已移动，请重新选择。')
     const targetName = normalizeDraftFileName(input.targetName, chosenBaseName)
-    const stagedFile = path.join(stagingDir, targetName)
-    await fs.promises.mkdir(stagingDir, { recursive: true })
+    const size = BigInt((await fs.promises.stat(chosenFile)).size)
+    const staging = this.service.beginStagedDraft(latest.projectId, targetName)
     try {
-      const stagedSha256 = await stageReadableCopy(chosenFile, stagedFile)
+      const { sha256: stagedSha256, fingerprint: stagedFingerprint } = await withOutputSpace(staging.directory, size,
+        () => stageReadableCopy(chosenFile, staging.file))
+      this.service.markStagedDraft(staging.operation, stagedFingerprint, stagedSha256)
       if (submittingTrackedDraft && stagedSha256 === latest.initialSha256) {
         throw new Error(`草稿内容未变（${resolved.draftFile}）。请保存修改后重试。`)
       }
-      await this.history.save(stagedFile, {
+      await this.history.save(staging.file, {
         draft: { file: chosenFile, fingerprint },
         sessionId: latest.id, itemId: latest.itemId, projectId: latest.projectId, outputId: latest.outputId,
+        confirmCurrent: this.confirmCurrent,
         completePrepTask: input.completePrepTask ?? true,
         sha256: stagedSha256
       })
     } finally {
-      await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {})
+      this.service.finishStagedDraft(staging.operation)
     }
 
     this.stopWatcher(latest.id)
@@ -589,7 +615,9 @@ export class EditSessionManager {
     this.extraFilesState.delete(latest.id)
 
     if (fileFingerprint(chosenFile) === fingerprint) {
+      // The version is committed. Keep the draft if cleanup cannot be recorded.
       await this.removeHandledFileAndPruneEmpty(chosenFile, resolved.sessionDir, resolved.projectRoot)
+        .catch(error => reportOutputCleanupFailure(chosenFile, error))
     }
   }
 

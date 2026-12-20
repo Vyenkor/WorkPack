@@ -363,6 +363,36 @@ test('configures custom external editor, edits template copy in project folder, 
   const templateDirs = fs.readdirSync(templateRoot)
   const storedTemplateFile = path.join(templateRoot, templateDirs[0], '交付方案模板.docx')
   expect(fs.readFileSync(storedTemplateFile, 'utf8')).toBe('ORIGINAL-TEMPLATE-BODY')
+
+  // Two drafts opened from the same version require confirmation for the second save.
+  for (let i = 0; i < 2; i++) {
+    await outputs.locator('.document-attachment').first().getByRole('button', { name: /操作$/ }).click()
+    await page.getByRole('button', { name: '编辑新版本', exact: true }).click()
+    await expect(drawer.locator('.edit-session-banner')).toHaveCount(i + 1, { timeout: 15_000 })
+  }
+  const drafts = drawer.locator('.edit-session-banner')
+  await waitForDraftModified(drafts.nth(0))
+  await waitForDraftModified(drafts.nth(1))
+  await drafts.nth(0).getByRole('button', { name: '保存到项目' }).click()
+  await expect(drafts).toHaveCount(1)
+  await application.evaluate(({ dialog }) => {
+    Object.defineProperty(dialog, 'showMessageBox', {
+      configurable: true, value: async () => ({ response: 0, checkboxChecked: false })
+    })
+  })
+  await drafts.first().getByRole('button', { name: '保存到项目' }).click()
+  await expect(drafts.first().getByRole('button', { name: '保存到项目' })).toBeEnabled()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect((await page.evaluate(() => window.workpack.snapshot())).outputs[0].currentVersion).toBe(2)
+  await expect(drafts).toHaveCount(1)
+  await application.evaluate(({ dialog }) => {
+    Object.defineProperty(dialog, 'showMessageBox', {
+      configurable: true, value: async () => ({ response: 1, checkboxChecked: false })
+    })
+  })
+  await drafts.first().getByRole('button', { name: '保存到项目' }).click()
+  await expect(drafts).toHaveCount(0)
+  await expect(outputs.getByText('Version 3', { exact: true })).toBeVisible()
 })
 
 test('starts controlled template editing from File Library, enforces source format, protects drafts on item delete, and lists output', async () => {
@@ -442,13 +472,17 @@ test('starts controlled template editing from File Library, enforces source form
   await expect(table).toContainText('蓝海现场验收表')
   await expect(table).toContainText('内容不一致')
   await expect(table.getByRole('button', { name: '只读打开' })).toBeDisabled()
+  await table.getByRole('button', { name: /操作$/ }).click()
+  await expect(table.locator('.action-menu-panel')).toBeVisible()
+  await expect(table.locator('.action-menu-panel').getByRole('button', { name: '删除附件' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  expect(fs.readFileSync(outputPath, 'utf8')).toBe('replaced')
   await page.getByRole('tab', { name: '模板文件' }).click()
   fs.writeFileSync(outputPath, original)
   await page.getByRole('tab', { name: '产出文件' }).click()
   await expect(table.getByRole('button', { name: '只读打开' })).toBeEnabled()
 
-  // Start another edit session and verify deleting the checklist item keeps the draft file on disk
-  // and explicitly mentions draft preservation in the confirmation dialog.
+  // This item has an output. A pending draft must block reversible removal too.
   await page.getByRole('tabpanel', { name: '产出文件' }).locator('.output-library-table tbody tr').getByRole('button', { name: /操作$/ }).click()
   await page.getByRole('tabpanel', { name: '产出文件' }).locator('.action-menu-panel').getByRole('button', { name: '查看事项', exact: true }).click()
   await expect(drawer).toBeVisible()
@@ -459,15 +493,11 @@ test('starts controlled template editing from File Library, enforces source form
   const draftFile = path.join(draftDir, '验收表模板.docx')
   expect(fs.existsSync(draftFile)).toBe(true)
 
-  let confirmMessage = ''
-  page.once('dialog', dialog => {
-    confirmMessage = dialog.message()
-    void dialog.accept()
-  })
   await drawer.locator('.document-card').nth(1).getByRole('button', { name: '现场验收表操作' }).click()
-  await drawer.getByRole('button', { name: '删除文件项', exact: true }).click()
-  await expect(drawer.locator('.document-card')).toHaveCount(1)
-  expect(confirmMessage).toContain('附件和草稿文件仍保存在项目文件夹中')
+  await drawer.getByRole('button', { name: '移除文件项', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('请先保存到项目或放弃草稿')
+  await expect(drawer.locator('.document-card')).toHaveCount(2)
+  await expect(drawer.locator('.edit-session-banner')).toBeVisible()
   expect(fs.existsSync(draftFile)).toBe(true)
 
   const templateRoot = path.join(root, 'data', 'templates')
@@ -576,7 +606,7 @@ test('handles secondary Save-As selection without deleting copies, keeps same-na
   await expect(outputTable.nth(2)).toContainText('Version 1')
 })
 
-test('preserves nested subfolder Save-As files on commit and discard, and protects historical V1 via read-only preview after V2', async () => {
+test('preserves nested subfolder Save-As files on commit and discard, and protects historical V1 via read-only preview after V2', async ({}, info) => {
   const projectsDir = path.join(root, 'projects')
   fs.mkdirSync(projectsDir, { recursive: true })
   const sourceDoc = path.join(root, '协议模板.docx')
@@ -802,7 +832,27 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   expect(restored.versions.map(row => row.version)).toEqual([1, 2, 3])
   expect(fs.readFileSync(path.join(projectFolder, restored.path), 'utf8')).toBe(v1PreviewText)
   expect(restored.versions[1].sha256).not.toBe(restored.sha256)
-
+  expect(restored.versions.map(row => row.restoredFrom)).toEqual([undefined, undefined, 1])
+  const restoredRow = drawer.locator('.document-attachment', { hasText: 'Version 3' })
+  await expect(restoredRow).toContainText('从 V1 恢复')
+  await restoredRow.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: info.outputPath('restore-source-event.png'), scale: 'css' })
+  await page.reload()
+  await nav.getByRole('button', { name: '文件库' }).click()
+  await page.getByRole('tab', { name: '产出文件' }).click()
+  const panel = page.getByRole('tabpanel', { name: '产出文件' })
+  await panel.getByRole('button', { name: /版本历史/ }).click()
+  const entries = panel.getByRole('region', { name: /的版本历史/ }).locator('li')
+  await expect(entries).toHaveCount(3)
+  await expect(entries.first()).toContainText('从 V1 恢复')
+  await expect(entries.filter({ hasText: '从 V1 恢复' })).toHaveCount(1)
+  for (const [width, height] of [[1050, 700], [1280, 800], [1600, 1000]]) {
+    await application.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [width, height])
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
+    await entries.first().scrollIntoViewIfNeeded()
+    expect(await panel.locator('.table-wrap').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    await page.screenshot({ path: info.outputPath('restore-source-' + width + '.png'), scale: 'css' })
+  }
 })
 
 test('keeps unknown legacy versions pending without guessing, protects attachments via isolated preview, and allows user confirmation', async () => {
@@ -972,6 +1022,7 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   const menu = libraryRow.locator('.action-menu-panel')
   await expect(menu).toBeVisible()
   await expect(menu.getByRole('button', { name: '删除附件' })).toHaveCount(0)
+  await expect(menu.getByRole('button', { name: '移除产出', exact: true })).toBeEnabled()
   await expect(menu.locator('hr')).toHaveCount(0)
   await menu.getByRole('button', { name: '查看事项', exact: true }).click()
 
@@ -1243,6 +1294,7 @@ test('exposes and opens backup-recovered Version 1 directly by version even when
   await missingV1Row.getByRole('button', { name: /版本操作$/ }).click()
   await expect(missingV1Row.locator('.action-menu-panel').getByRole('button', { name: '重新定位', exact: true })).toBeVisible()
   await expect(missingV1Row.locator('.action-menu-panel').getByRole('button', { name: '基于 Version 1 编辑新版本', exact: true })).toHaveCount(0)
+  await expect(missingV1Row.locator('.action-menu-panel').getByRole('button', { name: '删除附件' })).toHaveCount(0)
   await page.keyboard.press('Escape')
 
   // Reopening the drawer checks its versions in the background and surfaces relocation.

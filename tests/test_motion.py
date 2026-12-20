@@ -52,6 +52,10 @@ class ReducedMotionTest(unittest.TestCase):
         media = MOTION.split("@media (prefers-reduced-motion: reduce) {", 1)[1].split("\n}\n", 1)[0]
         self.assertEqual(sorted(re.findall(r"--motion-[\w-]+: [^;]+;", media)), sorted(re.findall(r"--motion-[\w-]+: [^;]+;", self.reduce_block())))
 
+    def test_page_and_button_share_spinner_speed(self):
+        for css in (STYLE, MOTION):
+            self.assertIn("spin var(--motion-duration-spin) linear infinite", css)
+
     def test_reduced_motion_turns_every_spinner_into_a_pulse(self):
         pulse = "{ animation: wp-pulse 1.6s ease-in-out infinite; }"
         for prefix in (":root:not([data-motion])", ':root[data-motion="reduce"]'):
@@ -121,14 +125,16 @@ class NavIconMotionTest(unittest.TestCase):
 
     def test_every_main_nav_entry_uses_a_two_state_icon(self):
         nav = APP.split('<nav class="nav" aria-label="主导航">', 1)[1].split("</nav>", 1)[0]
-        for name in ("home", "projects", "pending", "library"):
+        names = ("home", "projects", "pending", "calendar", "drafts", "library", "removed")
+        self.assertEqual(nav.count("<NavIcon "), len(names))
+        for name in names:
             with self.subTest(icon=name):
                 self.assertIn(f'<NavIcon class="nav-icon" name="{name}" />', nav)
         self.assertNotIn("<UiIcon", nav)
-        self.assertEqual(self.NAV_ICON.count('class="nav-fill"'), 4)
+        self.assertEqual(self.NAV_ICON.count('class="nav-fill"'), len(names))
 
     def test_open_state_is_keyed_on_current_page(self):
-        for part in ("nav-fill", "nav-inbox-letter", "nav-cube-flap-left", "nav-cube-flap-right", "nav-clock-minute", "nav-library-line", "nav-library-pen"):
+        for part in ("nav-fill", "nav-inbox-letter", "nav-cube-flap-left", "nav-cube-flap-right", "nav-clock-minute", "nav-calendar-check", "nav-library-line", "nav-library-pen"):
             with self.subTest(part=part):
                 self.assertIn(f'class="{part}"', self.NAV_ICON)
                 self.assertRegex(MOTION, rf'\.nav button\[aria-current="page"\][^{{]*\.{part}')
@@ -143,6 +149,8 @@ class NavIconMotionTest(unittest.TestCase):
         self.assertRegex(MOTION, r'\.nav button\[aria-current="page"\] \.nav-icon :is\([^)]*\) \{\s*transition-duration: var\(--motion-duration-moderate-2\);\s*transition-timing-function: var\(--motion-ease-enter\);')
         idle = MOTION.split(".nav-icon :is(", 1)[1].split(")", 1)[0]
         self.assertNotIn("nav-clock-minute", idle)
+        self.assertIn("animation: wp-clock-sweep var(--motion-duration-slow) var(--motion-ease-standard)", MOTION)
+        self.assertRegex(MOTION, r"@keyframes wp-clock-sweep\s*\{\s*from\s*\{\s*transform: rotate\(0deg\);\s*\}\s*to\s*\{\s*transform: rotate\(360deg\);")
 
     def test_reduced_motion_keeps_only_color_and_fill_fades(self):
         self.assertIn(':root[data-motion="reduce"] .nav-icon * { transition-property: opacity, color !important; }', MOTION)
@@ -197,7 +205,10 @@ class PageAndDataMotionTest(unittest.TestCase):
         self.assertIn('class="editing-dot"', checklist)
         self.assertIn(':root:not([data-motion]) .editing-dot { animation: none; }', MOTION)
         self.assertIn(':root[data-motion="reduce"] .editing-dot { animation: none; }', MOTION)
-        self.assertIn("flipRows(document.querySelector<HTMLElement>('.document-list')", APP)
+        removal = APP.split("async function removeEntry(", 1)[1].split("async function keepFocus", 1)[0]
+        self.assertIn("kind === 'item' ? '.document-list' : 'main.view'", removal)
+        self.assertIn("flipRows(target, () => run(operation, feedback))", removal)
+        self.assertIn("flipRows(document.querySelector<HTMLElement>('.removed-list')", removal)
         self.assertIn("scrollableAncestors", self.module())
         self.assertEqual(APP.count(", modalOrigin)"), 2)
         self.assertIn('class="done-check"', check)

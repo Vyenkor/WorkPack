@@ -5,11 +5,15 @@ import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EditSessionManager, isEditorLockFileName, normalizeDraftFileName } from '../src/main/edit-session'
 import { EditorDetector } from '../src/main/editor-detector'
-import { WorkPackService } from '../src/main/service'
+import { currentSchemaVersion, WorkPackService, libraryDatabaseFile, numberedFileName } from '../src/main/service'
+import { createWorkspaceBackup, backupIndexName, backupDatabaseName } from '../src/main/workspace-backup'
+import Database from 'better-sqlite3'
 import { GitOutputStore } from '../src/main/git-output-store'
 import { developmentGit } from '../src/main/output-history'
+import { outputExportName } from '../src/main/output-export-name'
 import { fileDigest } from '../src/main/storage'
-import { formatOutputVersion } from '../src/shared/model'
+import { listRetainedCopies } from '../src/main/retained-copies'
+import { finalVersion, formatOutputVersion } from '../src/shared/model'
 
 let root: string
 let dataDir: string
@@ -60,6 +64,685 @@ function legacyManager(detector: EditorDetector) {
 
 // These scenarios launch real Git processes and Windows file-lock probes for multiple versions.
 describe('EditSessionManager', { timeout: 30_000 }, () => {
+  it('keeps export names safe, recognizable and within the Windows component limit', () => {
+    expect(outputExportName('项目甲', '交付', '客户签字稿.PDF', 2)).toBe('WP_项目甲_交付_客户签字稿_V2.PDF')
+    expect(outputExportName('项目/甲', '交付:验收', '原稿.docx', 1)).toBe('WP_项目_甲_交付_验收_原稿_V1.docx')
+    const long = outputExportName('项目'.repeat(80), '事项'.repeat(80), '中文😀'.repeat(100) + '.docx', 123)
+    expect(long.length).toBeLessThanOrEqual(247)
+    expect(long).toMatch(/_V123\.docx$/)
+    expect(long).not.toContain('\ufffd')
+    expect(long).not.toMatch(/[\uD800-\uDFFF]/u)
+    expect(numberedFileName(long, 9999).length).toBeLessThanOrEqual(255)
+  })
+  it('backs up relocated and removed workspace records, templates, drafts and verified Git history', async () => {
+    const { itemId, projectFolder, projectId, templateId } = makeFixture()
+    const relocated = path.join(root, '异地项目')
+    fs.renameSync(projectFolder, relocated)
+    service.relocateProject(projectId, relocated)
+    const templates = path.join(root, '外置模板')
+    fs.renameSync(service.templateRoot, templates)
+    service.templateRoot = templates
+    const git = developmentGit()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const source = path.join(root, '签收.docx'), signed = path.join(root, '签字.pdf')
+      fs.writeFileSync(source, 'original')
+      fs.writeFileSync(signed, 'signed')
+      await manager.history.importFile(itemId, null, source)
+      const output = service.listOutputs()[0], first = output.versions[0]
+      await manager.history.setFinal({ outputId: output.id, versionId: first.id, expectedFinalId: null })
+      await manager.history.importFile(itemId, output.id, signed)
+      const current = service.listOutputs()[0]
+      await manager.history.removeRecord({ kind: 'item', targetId: itemId })
+      const secondId = service.createLibraryEvent({ projectId, templateIds: [templateId], name: '补办' })
+      const draft = await manager.startTemplateEdit({ eventId: secondId, templateId })
+      fs.writeFileSync(path.join(path.dirname(draft.draftFullPath), '~$lock.docx'), 'ignore')
+      const extra = path.join('.workpack', 'editing', randomUUID(), '保留稿.docx')
+      fs.mkdirSync(path.dirname(path.join(relocated, extra)))
+      fs.writeFileSync(path.join(relocated, extra), 'retained')
+      fs.writeFileSync(path.join(relocated, '私人文件.txt'), 'exclude')
+      fs.writeFileSync(path.join(templates, '未登记.txt'), 'exclude')
+      fs.writeFileSync(path.join(relocated, '.workpack', 'outputs-repo', 'unrelated.txt'), 'exclude')
+      service.db.pragma('wal_autocheckpoint = 0')
+      service.saveDocumentTask({ itemId: draft.itemId, name: '最后一条待办' })
+      const backup = await createWorkspaceBackup(service, git, root)
+      expect(backup.projects).toBe(1)
+      const index = JSON.parse(fs.readFileSync(path.join(backup.folder, backupIndexName), 'utf8'))
+      expect(index.files).toHaveLength(backup.files)
+      expect(index.projects[0].id).toBe(projectId)
+      const folder = path.join(backup.folder, 'projects', projectId)
+      expect(fs.existsSync(path.join(folder, '私人文件.txt'))).toBe(false)
+      expect(fs.existsSync(path.join(folder, '.workpack', 'outputs-repo', 'unrelated.txt'))).toBe(false)
+      expect(fs.existsSync(path.join(backup.folder, 'templates', '未登记.txt'))).toBe(false)
+      expect(fs.existsSync(path.join(folder, path.dirname(draft.draftPath), '~$lock.docx'))).toBe(false)
+      expect(fs.readFileSync(path.join(folder, extra), 'utf8')).toBe('retained')
+      expect(fs.readFileSync(path.join(folder, draft.draftPath), 'utf8')).toBe('TEMPLATE-ORIGINAL-CONTENT-V1')
+      expect(fs.readFileSync(path.join(backup.folder, 'templates', templateId, '合同模板.docx'), 'utf8')).toBe('TEMPLATE-ORIGINAL-CONTENT-V1')
+      expect(fs.readFileSync(path.join(folder, current.path), 'utf8')).toBe('signed')
+      expect(fs.existsSync(path.join(backup.folder, libraryDatabaseFile))).toBe(false)
+      const saved = new Database(path.join(backup.folder, backupDatabaseName), { readonly: true })
+      try {
+        expect(saved.prepare('SELECT id FROM document_tasks WHERE name=?').get('最后一条待办')).toBeTruthy()
+        expect(saved.prepare('SELECT target_id FROM record_removals').get()).toEqual({ target_id: itemId })
+        expect(saved.prepare('SELECT version_id FROM output_final_changes').get()).toEqual({ version_id: first.id })
+        const copied = await GitOutputStore.open(git, folder, projectId, false)
+        const old = saved.prepare('SELECT git_commit AS commitId FROM output_versions WHERE id=?').get(first.id) as { commitId: string }
+        const exported = path.join(root, '还原第一版.docx')
+        await copied.export(old.commitId, { outputId: output.id, version: 1 }, exported)
+        expect(fs.readFileSync(exported, 'utf8')).toBe('original')
+      } finally { saved.close() }
+      const again = await createWorkspaceBackup(service, git, root)
+      expect(again.folder).not.toBe(backup.folder)
+      expect(fs.existsSync(path.join(backup.folder, backupIndexName))).toBe(true)
+    } finally { manager.close() }
+  })
+
+  it('blocks unsafe workspace backups and fails cleanly if a registered source changes', async () => {
+    const { projectFolder, templateAssetPath, itemId } = makeFixture()
+    const git = developmentGit()
+    for (const folder of [projectFolder, service.templateRoot, dataDir]) {
+      await expect(createWorkspaceBackup(service, git, folder)).rejects.toThrow('之外')
+    }
+    const alias = path.join(root, '项目别名')
+    fs.symlinkSync(projectFolder, alias, 'junction')
+    const nested = path.join(projectFolder, '资料')
+    fs.mkdirSync(nested)
+    const folders = vi.spyOn(service, 'projectFolders').mockReturnValueOnce([alias])
+    try { await expect(createWorkspaceBackup(service, git, nested)).rejects.toThrow('之外') }
+    finally { folders.mockRestore() }
+    await expect(createWorkspaceBackup(service, git, path.join(alias, '资料'))).rejects.toThrow('之外')
+    const destination = path.join(root, '备份')
+    fs.mkdirSync(destination)
+    fs.writeFileSync(path.join(destination, '不要覆盖'), 'keep')
+    const copy = fs.promises.copyFile
+    const spy = vi.spyOn(fs.promises, 'copyFile').mockImplementationOnce(async (from, to, flags) => {
+      await copy(from, to, flags)
+      service.saveDocumentTask({ itemId, name: '并发保存' })
+    })
+    try { await expect(createWorkspaceBackup(service, git, destination)).rejects.toThrow('工作空间有变化') }
+    finally { spy.mockRestore() }
+    const changed = vi.spyOn(fs.promises, 'copyFile').mockImplementationOnce(async (from, to, flags) => {
+      await copy(from, to, flags)
+      fs.writeFileSync(templateAssetPath, 'changed')
+    })
+    try { await expect(createWorkspaceBackup(service, git, destination)).rejects.toThrow('文件有变化') }
+    finally { changed.mockRestore() }
+    const disk = vi.spyOn(fs.promises, 'copyFile').mockRejectedValueOnce(new Error('磁盘空间不足'))
+    try { await expect(createWorkspaceBackup(service, git, destination)).rejects.toThrow('空间不足') }
+    finally { disk.mockRestore() }
+    await expect(createWorkspaceBackup(service, git, destination, progress => {
+      if (progress.phase !== 'check') return
+      const stage = fs.readdirSync(destination).find(name => name.startsWith('.workpack-backup-'))!
+      fs.writeFileSync(path.join(destination, stage, backupDatabaseName), 'damaged')
+    })).rejects.toThrow('校验失败')
+    fs.unlinkSync(templateAssetPath)
+    await expect(createWorkspaceBackup(service, git, destination)).rejects.toThrow('登记文件')
+    expect(fs.readdirSync(destination)).toEqual(['不要覆盖'])
+    expect(fs.readFileSync(path.join(destination, '不要覆盖'), 'utf8')).toBe('keep')
+    expect(service.snapshot().projects[0].events[0].items[0].tasks.some(task => task.name === '并发保存')).toBe(true)
+  })
+
+  it('completes preparation when a missing attachment makes the task pending again', async () => {
+    const { itemId, projectFolder } = makeFixture()
+    const source = path.join(root, '材料.docx')
+    fs.writeFileSync(source, '内容')
+    service.importAttachments(itemId, [source])
+    const read = () => service.snapshot().projects[0].events[0].items[0]
+    const { id, name } = read().tasks[0]
+    service.setDocumentTaskDone({ id, done: true })
+    expect(read().tasks[0].done).toBe(true)
+    fs.unlinkSync(path.join(projectFolder, read().attachments[0].path))
+    expect(read().tasks[0].done).toBe(false)
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      await manager.history.importFile(itemId, null, source, { tasks: [{ id, name }] })
+      expect(read().tasks[0].done).toBe(true)
+      expect(read().attachments.some(attachment => attachment.exists)).toBe(true)
+    } finally { manager.close() }
+  })
+  it('completes only explicitly selected item tasks with the saved upload', async () => {
+    const { itemId, eventId } = makeFixture()
+    service.saveDocumentTask({ itemId, name: '核对签字' })
+    service.saveDocumentTask({ itemId, name: '核对盖章' })
+    service.saveItem({ eventId, name: '其他文件', note: '' })
+    const items = service.snapshot().projects[0].events[0].items
+    const tasks = items.find(item => item.id === itemId)!.tasks
+    const other = items.find(item => item.id !== itemId)!.tasks[0]
+    const source = path.join(root, '交付.docx')
+    fs.writeFileSync(source, '内容')
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    const task = tasks.find(t => t.name === '核对签字')!
+    const selected = { id: task.id, name: task.name }
+    const readTasks = () => service.snapshot().projects[0].events[0].items.find(item => item.id === itemId)!.tasks
+    try {
+      await expect(manager.history.importFile(itemId, null, source, { tasks: [] })).rejects.toThrow('请至少选择')
+      await expect(manager.history.importFile(itemId, null, source, { tasks: [{ id: other.id, name: other.name }] })).rejects.toThrow('待办')
+      expect(service.listOutputs()).toHaveLength(0)
+      expect(readTasks().every(t => !t.done)).toBe(true)
+      const concurrent = await Promise.allSettled([
+        manager.history.importFile(itemId, null, source, { tasks: [selected] }),
+        manager.history.importFile(itemId, null, source, { tasks: [selected] })
+      ])
+      expect(concurrent.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+      expect(concurrent.filter(result => result.status === 'rejected')).toHaveLength(1)
+      const output = service.listOutputs()[0]
+      expect(readTasks().filter(t => t.done).map(t => t.id)).toEqual([task.id])
+      await expect(manager.history.importFile(itemId, null, source, { tasks: [selected] })).rejects.toThrow('待办')
+      const next = tasks.find(t => t.name === '核对盖章')!
+      const nextTask = { id: next.id, name: next.name }
+      service.saveDocumentTask({ ...nextTask, itemId, name: '核对签收' })
+      await expect(manager.history.importFile(itemId, output.id, source, { tasks: [nextTask], expectedCurrentVersionId: output.versions[0].id })).rejects.toThrow('待办')
+      service.saveDocumentTask({ ...nextTask, itemId })
+      await expect(manager.history.importFile(itemId, output.id, source, { tasks: [nextTask], expectedCurrentVersionId: 'stale' })).rejects.toThrow('版本')
+      service.db.exec(`CREATE TRIGGER fail_task_update BEFORE UPDATE OF done ON document_tasks
+        WHEN NEW.id='${next.id}' BEGIN SELECT RAISE(ABORT, 'test failure'); END`)
+      await expect(manager.history.importFile(itemId, output.id, source, { tasks: [nextTask], expectedCurrentVersionId: output.versions[0].id })).rejects.toThrow('test failure')
+      expect(service.listOutputs()[0].currentVersion).toBe(1)
+      expect(readTasks().find(t => t.id === next.id)!.done).toBe(false)
+      service.db.exec('DROP TRIGGER fail_task_update')
+      await manager.history.importFile(itemId, output.id, source, { tasks: [nextTask], expectedCurrentVersionId: output.versions[0].id })
+      expect(service.listOutputs()[0].currentVersion).toBe(2)
+      expect(readTasks().find(t => t.id === next.id)!.done).toBe(true)
+      expect(service.listOutputs()[0].finalVersionId).toBeFalsy()
+      expect(service.listOutputs()[0].versions.every(v => !v.stages?.length)).toBe(true)
+    } finally { manager.close() }
+  })
+  it('commits initial stages with each upload independently of task confirmation and rolls back both on failure', async () => {
+    const { itemId } = makeFixture()
+    const source = path.join(root, '验收签收.pdf')
+    fs.writeFileSync(source, '签字盖章件')
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    const prep = () => service.snapshot().projects[0].events[0].items[0].tasks[0]
+    try {
+      await manager.history.importFile(itemId, null, source, { tasks: [], stages: ['stamped', 'signed'] })
+      const output = service.listOutputs()[0]
+      const version = output.versions[0]
+      expect(version.stages).toEqual(['signed', 'stamped'])
+      expect(service.outputStageHistory(version.id)).toMatchObject([{ stages: ['signed', 'stamped'] }])
+      expect(prep().done).toBe(false)
+      const task = { id: prep().id, name: prep().name }
+      const upload = () => manager.history.importFile(itemId, output.id, source,
+        { tasks: [task], stages: ['filed'], expectedCurrentVersionId: version.id })
+      service.db.exec(`CREATE TRIGGER fail_initial_stage BEFORE INSERT ON output_stage_changes
+        BEGIN SELECT RAISE(ABORT, 'stage failure'); END`)
+      await expect(upload()).rejects.toThrow('stage failure')
+      expect(prep().done).toBe(false)
+      expect(service.listOutputs()[0].versions).toHaveLength(1)
+      service.db.exec('DROP TRIGGER fail_initial_stage')
+      service.db.exec(`CREATE TRIGGER fail_after_stage BEFORE UPDATE OF done ON document_tasks
+        WHEN NEW.done=1 BEGIN SELECT RAISE(ABORT, 'task failure'); END`)
+      await expect(upload()).rejects.toThrow('task failure')
+      expect(service.db.prepare('SELECT COUNT(*) AS n FROM output_stage_changes').get()).toEqual({ n: 1 })
+      expect(service.listOutputs()[0].versions).toHaveLength(1)
+      expect(prep().done).toBe(false)
+      service.db.exec('DROP TRIGGER fail_after_stage')
+      await upload()
+      expect(prep().done).toBe(true)
+      const saved = service.listOutputs()[0]
+      expect(saved.versions.find(row => row.version === 2)?.stages).toEqual(['filed'])
+      expect(saved.versions.find(row => row.version === 1)?.stages).toEqual(['signed', 'stamped'])
+      expect(saved.finalVersionId).toBeFalsy()
+      await expect(manager.history.importFile(itemId, saved.id, source, {
+        tasks: [], stages: ['filled'], expectedCurrentVersionId: version.id
+      })).rejects.toThrow('版本已变化')
+      expect(service.listOutputs()[0].versions).toHaveLength(2)
+    } finally { manager.close() }
+  })
+  it('exports selected current or final versions without overwriting or accepting another output version', async () => {
+    const { itemId, projectFolder } = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const source = path.join(root, '签收.docx'), signed = path.join(root, '签字.pdf')
+      fs.writeFileSync(source, 'original')
+      fs.writeFileSync(signed, 'signed')
+      await manager.history.importFile(itemId, null, source)
+      const first = service.listOutputs()[0]
+      await manager.history.setFinal({ outputId: first.id, versionId: first.versions[0].id, expectedFinalId: null })
+      await manager.history.importFile(itemId, first.id, signed)
+      await manager.history.importFile(itemId, null, source)
+      const outputs = service.listOutputs()
+      const current = outputs.find(output => output.id === first.id)!
+      const other = outputs.find(output => output.id !== first.id)!
+      const destination = path.join(root, 'exports')
+      fs.mkdirSync(destination)
+      const finalInput = { mode: 'final' as const, items: [
+        { outputId: current.id, versionId: current.versions[0].id },
+        { outputId: other.id, versionId: null },
+        { outputId: 'missing', versionId: null }
+      ] }
+      const result = await manager.history.exportBatch(finalInput, destination)
+      expect(result[0].fileName).toMatch(/测试项目A_设备交付_.*_V1\.docx$/)
+      expect(fs.readFileSync(path.join(destination, result[0].fileName!), 'utf8')).toBe('original')
+      expect(result[1].error).toContain('未指定最终版')
+      expect(result[2].error).toBeTruthy()
+      const again = await manager.history.exportBatch({ ...finalInput, items: [finalInput.items[0]] }, destination)
+      expect(again[0].fileName).toContain(' (2).docx')
+      const sameName = await manager.history.exportBatch({ mode: 'current', items: [
+        { outputId: other.id, versionId: other.versions[0].id }
+      ] }, destination)
+      expect(sameName[0].fileName).toContain(' (3).docx')
+      expect(fs.readFileSync(path.join(destination, result[0].fileName!), 'utf8')).toBe('original')
+      const latest = await manager.history.exportBatch({ mode: 'current', items: [
+        { outputId: current.id, versionId: current.versions[1].id },
+        { outputId: current.id, versionId: current.versions[0].id },
+        { outputId: other.id, versionId: current.versions[1].id }
+      ] }, destination)
+      expect(latest[0].fileName).toMatch(/_V2\.pdf$/)
+      expect(fs.readFileSync(path.join(destination, latest[0].fileName!), 'utf8')).toBe('signed')
+      expect(latest[1].error).toContain('已变更')
+      expect(latest[2].error).toContain('已变更')
+      await expect(manager.history.exportBatch(finalInput, path.join(projectFolder, '.workpack'))).rejects.toThrow(/目录/)
+      const reserved = vi.spyOn(service, 'exportPathIsReserved').mockResolvedValue(true)
+      const denied = await manager.history.exportBatch({ mode: 'current', items: [{ outputId: current.id, versionId: current.versions[1].id }] }, destination)
+      expect(denied[0].error).toContain('已登记')
+      reserved.mockRestore()
+      const verify = vi.spyOn(service, 'verifyOutputCopy').mockImplementationOnce(() => { throw new Error('文件内容与已登记记录不一致。') })
+      const tampered = await manager.history.exportBatch({ mode: 'current', items: [{ outputId: current.id, versionId: current.versions[1].id }] }, destination)
+      expect(tampered[0].error).toContain('不一致')
+      verify.mockRestore()
+      const lookup = vi.spyOn(service, 'savedOutputVersion').mockImplementationOnce(() => { throw new Error('找不到历史版本文件。') })
+      const missing = await manager.history.exportBatch({ mode: 'current', items: [{ outputId: current.id, versionId: current.versions[1].id }] }, destination)
+      expect(missing[0].error).toContain('找不到')
+      lookup.mockRestore()
+    } finally { manager.close() }
+  })
+
+  it('hides linked legacy copies while keeping ordinary files and their editing rules independent', async () => {
+    const { itemId } = makeFixture()
+    const manager = legacyManager(new EditorDetector({ openWithSystem: async () => {} }))
+    const file = path.join(root, '说明.docx')
+    const item = () => service.snapshot().projects[0].events[0].items[0]
+    try {
+      fs.writeFileSync(file, 'ordinary')
+      service.importAttachments(itemId, [file])
+      const independent = item().attachments[0]
+      fs.writeFileSync(file, 'first')
+      await manager.history.importFile(itemId, null, file)
+      const output = service.listOutputs()[0], old = output.versions[0]
+      fs.writeFileSync(file, 'second')
+      await manager.history.importFile(itemId, output.id, file)
+      const current = service.currentOutputVersion(output.id)
+      service.db.prepare("UPDATE output_versions SET source='unverified_legacy' WHERE id=?").run(old.id)
+      expect(item().attachments).toHaveLength(3)
+      expect(service.attachmentNeedsReadOnlyPreview(independent.id)).toBe(true)
+      await manager.history.removeRecord({ kind: 'output', targetId: output.id, expectedVersionId: current.id })
+      expect(item().attachments).toEqual([independent])
+      expect(service.attachmentNeedsReadOnlyPreview(independent.id)).toBe(false)
+      expect(() => service.attachmentPath(old.attachmentId!)).toThrow('记录不存在')
+      expect(() => service.removeAttachment(old.attachmentId!)).toThrow('记录不存在')
+      expect(() => service.resolveOutputVersion({ action: 'confirm', versionId: old.id })).toThrow()
+      expect(fs.readFileSync(service.attachmentPath(independent.id), 'utf8')).toBe('ordinary')
+      service.restoreRecord(service.snapshot().removed![0].id)
+      expect(item().attachments).toHaveLength(3)
+      expect(fs.readFileSync(service.attachmentPath(old.attachmentId!), 'utf8')).toBe('first')
+      expect(service.itemHasPendingOutputHistory(itemId)).toBe(true)
+    } finally { manager.close() }
+  })
+
+  it('removes just one output, protects drafts, and preserves history through rescheduling and nested removals', async () => {
+    const { projectId, eventId, itemId, projectFolder } = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    const source = path.join(root, '交付清单.docx')
+    const item = () => service.snapshot().projects[0].events[0].items[0]
+    const removed = (id: string) => service.snapshot().removed!.find(r => r.targetId === id)!
+    try {
+      fs.writeFileSync(source, 'v1')
+      await manager.history.importFile(itemId, null, source)
+      const first = service.listOutputs()[0], version = first.versions[0]
+      await manager.history.setFinal({ outputId: first.id, versionId: version.id, expectedFinalId: null })
+      service.setOutputStages({ versionId: version.id, expectedRevision: 0, stages: ['signed', 'stamped'] })
+      fs.writeFileSync(source, 'v2')
+      await manager.history.importFile(itemId, first.id, source)
+      const output = service.listOutputs()[0]
+      const target = { kind: 'output' as const, targetId: output.id, expectedVersionId: service.currentOutputVersion(output.id).id }
+      const currentPath = path.join(projectFolder, output.path)
+      const draft = await manager.startOutputEdit({ outputId: first.id })
+      await expect(manager.history.removeRecord(target)).rejects.toThrow('草稿')
+      await manager.discard(draft.id)
+      await expect(manager.history.removeRecord({ ...target, expectedVersionId: version.id })).rejects.toThrow('当前产出版本已变化')
+      const prep = item().tasks.find(task => task.position === 0)!
+      service.setDocumentTaskDone({ id: prep.id, done: true })
+      // importFile validates synchronously, stages asynchronously and only then joins the project queue.
+      const head = () => service.db.prepare('SELECT head, pending FROM output_git_heads WHERE project_id=?').get(projectId)
+      const beforeRemoval = head()
+      const lateUpload = expect(manager.history.importFile(itemId, output.id, source)).rejects.toThrow('找不到当前产出版本')
+      await manager.history.removeRecord(target)
+      await lateUpload
+      expect(head()).toEqual(beforeRemoval)
+      expect(item().attachments).toEqual([])
+      expect(item().tasks.find(task => task.id === prep.id)?.done).toBe(false)
+      expect(() => service.setDocumentTaskDone({ id: prep.id, done: true })).toThrow('请先添加文件')
+      expect(service.listOutputs()).toEqual([])
+      expect(service.listOutputs(eventId)).toEqual([])
+      expect(removed(output.id)).toMatchObject({ itemId, currentVersion: 2, name: output.name, blockedBy: null })
+      expect(fs.readFileSync(currentPath, 'utf8')).toBe('v2')
+      expect(() => service.removeAttachment(output.attachmentId!)).toThrow('记录不存在')
+      expect(() => service.updateOutputVersionLabel({ versionId: version.id, label: '更改' })).toThrow('记录不存在')
+      await expect(manager.history.importFile(itemId, output.id, source)).rejects.toThrow('记录不存在')
+      expect(() => service.deleteItem(itemId)).toThrow()
+      for (const [sourceKind, sourceId] of [['output', output.id], ['attachment', output.attachmentId!]] as const) {
+        expect(() => service.createEditSession({
+          id: randomUUID(), projectId, eventId, itemId, sourceKind, sourceId,
+          fileName: '旧窗口.docx', draftPath: 'test.docx', editorId: 'system', initialSha256: output.sha256
+        })).toThrow('草稿来源已变更')
+      }
+      const removalId = removed(output.id).id
+      service.restoreRecord(removalId)
+      expect(item().tasks.find(task => task.id === prep.id)?.done).toBe(true)
+      await manager.history.removeRecord(target)
+      expect(() => service.restoreRecord(removalId)).toThrow('移除记录已变化')
+      service.updateEvent({ id: eventId, projectId, name: '验收改期', date: '2027-01-17', owner: '' })
+      fs.writeFileSync(source, 'separate')
+      await manager.history.importFile(itemId, null, source)
+      const separate = service.listOutputs()[0]
+      expect(separate.id).not.toBe(output.id)
+      expect(item().tasks.find(task => task.id === prep.id)?.done).toBe(false)
+      expect(item().attachments.map(file => file.id)).toEqual([separate.attachmentId])
+      expect(fs.readFileSync(path.join(projectFolder, separate.path), 'utf8')).toBe('separate')
+      for (const [kind, targetId] of [['item', itemId], ['event', eventId], ['project', projectId]] as const) {
+        await manager.history.removeRecord({ kind, targetId })
+        expect(removed(output.id).blockedBy).toBe(kind)
+        expect(() => service.restoreRecord(removed(output.id).id)).toThrow('请先恢复所属')
+      }
+      for (const id of [projectId, eventId, itemId]) service.restoreRecord(removed(id).id)
+      expect(service.listOutputs().map(row => row.id)).toEqual([separate.id])
+      service.restoreRecord(removed(output.id).id)
+      const restored = service.listOutputs().find(row => row.id === output.id)!
+      expect(restored.path).not.toBe(separate.path)
+      expect(restored.path).not.toBe(output.path)
+      expect(fs.readFileSync(path.join(projectFolder, restored.path), 'utf8')).toBe('v2')
+      expect(restored.finalVersionId).toBe(version.id)
+      expect(restored.versions.find(row => row.id === version.id)?.stages).toEqual(['signed', 'stamped'])
+      const exported = path.join(root, '交付最终版.docx')
+      await manager.history.exportFinal(output.id, version.id, async () => exported)
+      expect(fs.readFileSync(exported, 'utf8')).toBe('v1')
+      service.setDocumentTaskDone({ id: prep.id, done: true })
+      await manager.history.removeRecord(target)
+      expect(item().tasks.find(task => task.id === prep.id)?.done).toBe(true)
+      await manager.history.removeRecord({ kind: 'output', targetId: separate.id, expectedVersionId: separate.versions[0].id })
+      service.importAttachments(itemId, [source])
+      expect(item().tasks.find(task => task.id === prep.id)?.done).toBe(false)
+      service.restoreRecord(removed(output.id).id)
+      expect(item().tasks.find(task => task.id === prep.id)?.done).toBe(false)
+      expect(item().attachments).toHaveLength(2)
+    } finally { manager.close() }
+  }, 60_000)
+
+  it('restores independently removed outputs and parents without rewriting files or history', async () => {
+    const { projectId, eventId, itemId, templateId, projectFolder } = makeFixture()
+    const editor = new EditorDetector({ openWithSystem: async () => {} })
+    let manager = new EditSessionManager(service, editor)
+    const project = { kind: 'project' as const, targetId: projectId }
+    const event = { kind: 'event' as const, targetId: eventId }
+    const item = { kind: 'item' as const, targetId: itemId }
+    const removed = (targetId: string) => service.snapshot().removed!.find(r => r.targetId === targetId)!
+    const head = () => service.db.prepare('SELECT head, pending FROM output_git_heads WHERE project_id=?').get(projectId)
+    try {
+      const doc = path.join(root, '签收单.docx'), pdf = path.join(root, '盖章.pdf'), file = path.join(root, '参考.docx')
+      fs.writeFileSync(doc, 'first')
+      fs.writeFileSync(pdf, 'second')
+      fs.writeFileSync(file, 'attachment')
+      service.importAttachments(itemId, [file])
+      service.saveDocumentTask({ itemId, name: '寄出原件' })
+      await manager.history.importFile(itemId, null, doc)
+      const original = service.listOutputs()[0]
+      const v1 = original.versions[0]
+      await manager.history.importFile(itemId, original.id, pdf)
+      await manager.history.setFinal({ outputId: original.id, versionId: v1.id, expectedFinalId: null })
+      service.setOutputStages({ versionId: v1.id, expectedRevision: 0, stages: ['signed'] })
+      const revision = service.outputStageHistory(v1.id)[0].revision
+      service.setOutputStages({ versionId: v1.id, expectedRevision: revision, stages: ['signed', 'stamped'] })
+      const changes = service.outputStageHistory(v1.id)
+      manager.close()
+      service.db.exec('DROP TABLE record_removals; PRAGMA user_version = 7;')
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      manager = new EditSessionManager(service, editor)
+      expect(service.db.pragma('user_version', { simple: true })).toBe(currentSchemaVersion)
+      expect(service.snapshot().removed).toEqual([])
+      expect(service.outputStageHistory(v1.id)).toEqual(changes)
+      const current = service.listOutputs()[0]
+      const currentPath = path.join(projectFolder, current.path)
+      const extra = path.join(path.dirname(currentPath), '手工复核记录.txt')
+      fs.writeFileSync(extra, 'unmanaged')
+      const before = service.snapshot()
+      const checklist = before.projects[0].events[0].items[0]
+      const task = checklist.tasks.find(t => t.name === '寄出原件')!
+      const attachment = checklist.attachments.find(a => a.name === '参考.docx')!
+      const gitState = head()
+      const session = await manager.startOutputEdit({ outputId: current.id })
+      for (const target of [item, event, project]) await expect(manager.history.removeRecord(target)).rejects.toThrow('草稿')
+      await manager.discard(session.id)
+      await manager.history.removeRecord(item)
+      const firstRemoval = removed(itemId)
+      expect(firstRemoval.templateId).toBe(templateId)
+      expect(() => service.resolveTemplateEditTarget({ eventId, templateId })).toThrow('文件项已移除')
+      expect(service.snapshot().projects[0].events[0].items).toEqual([])
+      expect(service.listOutputs(eventId)).toEqual([])
+      expect(service.listOutputs()).toEqual([])
+      expect(() => service.setDocumentTaskDone({ id: task.id, done: true })).toThrow('记录不存在')
+      expect(() => service.removeAttachment(attachment.id)).toThrow('记录不存在')
+      expect(() => service.updateOutputVersionLabel({ versionId: v1.id, label: '误改' })).toThrow('记录不存在')
+      expect(() => service.setOutputStages({ versionId: v1.id, expectedRevision: changes[0].revision, stages: [] })).toThrow('记录不存在')
+      await expect(manager.history.importFile(itemId, current.id, doc)).rejects.toThrow('记录不存在')
+      await expect(manager.history.removeRecord(item)).rejects.toThrow('记录不存在')
+      expect(() => service.deleteEvent(eventId)).toThrow()
+      expect(() => service.deleteProject(projectId)).toThrow()
+      await manager.history.removeRecord(event)
+      expect(removed(itemId).blockedBy).toBe('event')
+      expect(service.snapshot().projects[0].events).toEqual([])
+      await manager.history.removeRecord(project)
+      expect(service.snapshot().projects).toEqual([])
+      expect(service.snapshot().removed).toHaveLength(3)
+      expect(removed(eventId).blockedBy).toBe('project')
+      expect(() => service.restoreRecord(firstRemoval.id)).toThrow('先恢复所属项目')
+      expect(head()).toEqual(gitState)
+      expect(fs.readFileSync(currentPath, 'utf8')).toBe('second')
+      expect(fs.readFileSync(path.join(projectFolder, attachment.path), 'utf8')).toBe('attachment')
+      expect(fs.readFileSync(extra, 'utf8')).toBe('unmanaged')
+      manager.close()
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      manager = new EditSessionManager(service, editor)
+      expect(service.snapshot().projects).toEqual([])
+      service.restoreRecord(removed(projectId).id)
+      expect(service.snapshot().projects[0].events).toEqual([])
+      expect(() => service.restoreRecord(firstRemoval.id)).toThrow('先恢复所属事项')
+      service.restoreRecord(removed(eventId).id)
+      expect(service.snapshot().projects[0].events[0].items).toEqual([])
+      service.restoreRecord(firstRemoval.id)
+      expect(service.snapshot().removed).toEqual([])
+      expect(service.snapshot().projects[0].events[0].items[0]).toEqual(checklist)
+      expect(service.listOutputs()[0].versions).toEqual(current.versions)
+      expect(finalVersion(service.listOutputs()[0])?.id).toBe(v1.id)
+      expect(service.outputStageHistory(v1.id)).toEqual(changes)
+      await manager.history.exportVersion(v1.id, async () => path.join(root, '原件.docx'))
+      expect(fs.readFileSync(path.join(root, '原件.docx'), 'utf8')).toBe('first')
+      await manager.history.removeRecord(item)
+      expect(() => service.restoreRecord(firstRemoval.id)).toThrow('移除记录已变化')
+      service.restoreRecord(removed(itemId).id)
+      expect(head()).toEqual(gitState)
+    } finally { manager.close() }
+  })
+
+  it.each([false, true])('rolls back a new template item after parent removal unless someone edited it (%s)', async changed => {
+    const { itemId, eventId } = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = legacyManager(detector)
+    const source = path.join(root, '复核表.docx')
+    fs.writeFileSync(source, 'file')
+    await manager.history.importFile(itemId, null, source)
+    service.saveLibraryFile({ name: '复核表', purpose: '核对清单' })
+    const templateId = service.snapshot().templates.find(template => template.name === '复核表')!.id
+    service.importLibraryFile(templateId, [source])
+    const resolve = detector.resolve.bind(detector)
+    let release!: () => void, ready!: () => void, calls = 0
+    const gate = new Promise<void>(r => { release = r })
+    const preparing = new Promise<void>(r => { ready = r })
+    vi.spyOn(detector, 'resolve').mockImplementation(async (...args) => {
+      if (++calls === 2) { ready(); await gate }
+      return resolve(...args)
+    })
+    try {
+      const opening = manager.startTemplateEdit({ eventId, templateId })
+      await preparing
+      const created = service.snapshot().projects[0].events[0].items.find(item => item.templateId === templateId)!
+      if (changed) service.saveDocumentTask({ itemId: created.id, name: '补发回执' })
+      await manager.history.removeRecord({ kind: 'event', targetId: eventId })
+      release()
+      await expect(opening).rejects.toThrow('草稿所属')
+      service.restoreRecord(service.snapshot().removed![0].id)
+      const restored = service.snapshot().projects[0].events[0]
+      expect(restored.templateIds.includes(templateId)).toBe(changed)
+      expect(restored.items.some(item => item.id === created.id)).toBe(changed)
+      if (changed) expect(restored.items.find(item => item.id === created.id)?.tasks.at(-1)?.name).toBe('补发回执')
+      expect(service.listEditSessions()).toHaveLength(0)
+    } finally { release(); manager.close() }
+  })
+
+  it('leaves a hidden output intact when a legacy attachment is claimed by a visible backup', async () => {
+    const { itemId, eventId } = makeFixture()
+    const manager = legacyManager(new EditorDetector({ openWithSystem: async () => {} }))
+    const backup = path.join(root, 'before.sqlite')
+    const source = path.join(root, '交付单.docx')
+    try {
+      fs.writeFileSync(source, 'visible-v1')
+      await manager.history.importFile(itemId, null, source)
+      const visible = service.listOutputs()[0]
+      service.backupDatabase(backup)
+      fs.writeFileSync(source, 'visible-v2')
+      await manager.history.importFile(itemId, visible.id, source)
+      service.saveItem({ eventId, name: '原始归档', note: '' })
+      const other = service.snapshot().projects[0].events[0].items.find(item => item.id !== itemId)!
+      fs.writeFileSync(source, 'another-output')
+      await manager.history.importFile(other.id, null, source)
+      const hidden = service.listOutputs().find(output => output.itemId === other.id)!
+      const prior = hidden.versions[0]
+      fs.writeFileSync(source, 'updated')
+      await manager.history.importFile(other.id, hidden.id, source)
+      service.recordOutputFinal({ outputId: hidden.id, versionId: prior.id, expectedFinalId: null }, prior.sha256)
+      // Simulate a manually linked row in an older workspace with a cross-item attachment.
+      service.db.prepare('DELETE FROM output_versions WHERE id=?').run(visible.versions[0].id)
+      service.db.prepare("UPDATE output_versions SET source='user_confirmed', attachment_id=? WHERE id=?")
+        .run(visible.attachmentId, prior.id)
+      await manager.history.removeRecord({ kind: 'item', targetId: other.id })
+      const result = service.reconcileOutputHistoryFromBackup(backup)
+      expect(result.revoked).toBe(0)
+      service.restoreRecord(service.snapshot().removed![0].id)
+      const restored = service.listOutputs().find(output => output.id === hidden.id)!
+      expect(finalVersion(restored)?.id).toBe(prior.id)
+      expect(service.listOutputs().find(output => output.id === visible.id)?.pendingVersions).toContain(1)
+    } finally { manager.close() }
+  })
+
+  it('keeps the project while the first imported Git version is being published', async () => {
+    const { projectId, itemId } = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    const file = path.join(root, '首版.docx')
+    fs.writeFileSync(file, 'ready')
+    const publish = GitOutputStore.prototype.publish
+    const spy = vi.spyOn(GitOutputStore.prototype, 'publish').mockImplementationOnce(async function (this: GitOutputStore, prepared) {
+      expect(() => service.deleteProject(projectId)).toThrow('保存')
+      return publish.call(this, prepared)
+    })
+    try {
+      await manager.history.importFile(itemId, null, file)
+      expect(spy).toHaveBeenCalled()
+      expect(service.listOutputs()).toHaveLength(1)
+    } finally { spy.mockRestore(); manager.close() }
+  })
+
+  it('preserves archived item paths through rescheduling and restores offline projects by identity', async () => {
+    const { projectId, eventId, itemId, projectFolder } = makeFixture()
+    const manager = legacyManager(new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const file = path.join(root, '交接.docx')
+      fs.writeFileSync(file, 'original')
+      await manager.history.importFile(itemId, null, file)
+      const output = service.listOutputs()[0]
+      for (const remove of [() => service.deleteItem(itemId), () => service.deleteEvent(eventId), () => service.deleteProject(projectId)]) {
+        expect(remove).toThrow('已有产出')
+      }
+      await manager.history.removeRecord({ kind: 'item', targetId: itemId })
+      service.updateEvent({ id: eventId, projectId, name: '改期', date: '2027-01-18', owner: '' })
+      service.restoreRecord(service.snapshot().removed![0].id)
+      const moved = service.listOutputs()[0]
+      expect(moved.id).toBe(output.id)
+      expect(moved.path).toContain('2027-01-18')
+      expect(fs.readFileSync(path.join(projectFolder, moved.path), 'utf8')).toBe('original')
+      await manager.history.removeRecord({ kind: 'project', targetId: projectId })
+      const newLocation = path.join(projectRoot, '已移动')
+      fs.renameSync(projectFolder, newLocation)
+      service.restoreRecord(service.snapshot().removed![0].id)
+      expect(service.snapshot().projects[0].folderExists).toBe(false)
+      expect(fs.existsSync(projectFolder)).toBe(false)
+      service.relocateProject(projectId, newLocation)
+      expect(service.listOutputs()[0].exists).toBe(true)
+    } finally { manager.close() }
+  })
+
+  it('confirms stale drafts inside the project queue and preserves them on cancellation', async () => {
+    const { itemId } = makeFixture()
+    const confirm = vi.fn(async (_version: number) => false)
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }), undefined, { confirmCurrent: confirm })
+    try {
+      const first = await manager.startTemplateEdit({ itemId })
+      fs.writeFileSync(first.draftFullPath, 'V1')
+      await manager.commit({ sessionId: first.id })
+      const output = service.listOutputs()[0]
+      const a = await manager.startOutputEdit({ outputId: output.id })
+      const b = await manager.startOutputEdit({ outputId: output.id })
+      fs.writeFileSync(a.draftFullPath, 'A')
+      fs.writeFileSync(b.draftFullPath, 'B')
+      const results = await Promise.allSettled([manager.commit({ sessionId: a.id }), manager.commit({ sessionId: b.id })])
+      expect(results.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected'])
+      const remaining = results[0].status === 'rejected' ? a : b
+      const remainingText = remaining.id === a.id ? 'A' : 'B'
+      expect(confirm).toHaveBeenCalledWith(2)
+      expect(service.listOutputs()[0].currentVersion).toBe(2)
+      expect(service.getEditSession(remaining.id).fileExists).toBe(true)
+      expect(fs.readFileSync(remaining.draftFullPath, 'utf8')).toBe(remainingText)
+      confirm.mockResolvedValue(true)
+      await manager.commit({ sessionId: remaining.id })
+      expect(service.listOutputs()[0].currentVersion).toBe(3)
+      const historical = await manager.startOutputEdit({ outputId: output.id, versionId: output.versions[0].id })
+      fs.writeFileSync(historical.draftFullPath, 'historical edit')
+      await manager.commit({ sessionId: historical.id })
+      expect(service.listOutputs()[0].currentVersion).toBe(4)
+      expect(confirm).toHaveBeenCalledTimes(2)
+    } finally { manager.close() }
+  })
+  it('requires confirmation for an older persisted session and rechecks the version after confirmation', async () => {
+    const { itemId } = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    let manager = new EditSessionManager(service, detector)
+    try {
+      const first = await manager.startTemplateEdit({ itemId })
+      fs.writeFileSync(first.draftFullPath, 'V1')
+      await manager.commit({ sessionId: first.id })
+      const output = service.listOutputs()[0]
+      await manager.history.restore(output.versions[0].id)
+      const draft = await manager.startOutputEdit({ outputId: output.id })
+      fs.writeFileSync(draft.draftFullPath, 'draft')
+      service.db.exec('ALTER TABLE edit_sessions DROP COLUMN base_current_version_id')
+      manager.close()
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      const confirm = vi.fn(async (_version: number) => {
+        // Simulate a current-version change while confirmation is open.
+        service.db.prepare('UPDATE outputs SET current_version=1 WHERE id=?').run(output.id)
+        return true
+      })
+      manager = new EditSessionManager(service, detector, undefined, { confirmCurrent: confirm })
+      await expect(manager.commit({ sessionId: draft.id })).rejects.toThrow('当前版本已变化')
+      expect(confirm).toHaveBeenCalledWith(2)
+      expect(service.getEditSession(draft.id).fileExists).toBe(true)
+      service.db.prepare('UPDATE outputs SET current_version=2 WHERE id=?').run(output.id)
+      confirm.mockResolvedValue(false)
+      await expect(manager.commit({ sessionId: draft.id })).rejects.toThrow()
+      expect(service.listOutputs()[0].currentVersion).toBe(2)
+    } finally { manager.close() }
+  })
   it('creates a name-only event and edits an attachment without a template', async () => {
     const projectId = service.saveProject({ name: '收件', customer: '客户', contact: '', owner: '负责人', note: '' })
     expect(() => service.createLibraryEvent({ projectId, name: '   ' })).toThrow()
@@ -91,6 +774,171 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(fs.readFileSync(source, 'utf8')).toBe('original')
     } finally { manager.close() }
   })
+  it('tracks independent version stages and corrections without changing labels, tasks or the selected final', async () => {
+    const { itemId, eventId } = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    let manager = new EditSessionManager(service, detector)
+    try {
+      const first = path.join(root, '合同.docx')
+      const signed = path.join(root, '签字盖章.pdf')
+      fs.writeFileSync(first, 'draft contract')
+      fs.writeFileSync(signed, 'signed and stamped')
+      await manager.history.importFile(itemId, null, first)
+      const output = service.listOutputs()[0]
+      const v1 = output.versions[0]
+      const current = () => service.listOutputs(eventId)[0]
+      const mark = (stages: string[], expectedRevision = 0) => service.setOutputStages({ versionId: v1.id, stages, expectedRevision })
+      await manager.history.setFinal({ outputId: output.id, versionId: v1.id, expectedFinalId: null })
+      service.updateOutputVersionLabel({ versionId: v1.id, label: '留档原稿' })
+      manager.close()
+      service.db.exec('DROP TABLE output_stage_changes; PRAGMA user_version=6;')
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      manager = new EditSessionManager(service, detector)
+      expect(current().versions[0]).toMatchObject({ stages: [], stageRevision: 0 })
+      expect(service.outputStageHistory(v1.id)).toEqual([])
+      expect(() => mark(['invented'])).toThrow()
+      expect(() => mark(['filled', 'filled'])).toThrow()
+      mark(['filled'])
+      const revision = current().versions[0].stageRevision!
+      expect(revision).toBeGreaterThan(0)
+      expect(() => mark(['signed'])).toThrow('阶段已变更')
+      mark(['filled'], revision)
+      expect(service.outputStageHistory(v1.id)).toHaveLength(1)
+      await manager.history.importFile(itemId, output.id, signed)
+      const v2 = current().versions[1]
+      expect(v2.stages).toEqual([])
+      service.setOutputStages({ versionId: v2.id, expectedRevision: 0, stages: ['stamped', 'signed'] })
+      expect(current().versions[1].stages).toEqual(['signed', 'stamped'])
+      expect(current().versions[0].stages).toEqual(['filled'])
+      const task = service.snapshot().projects[0].events[0].items[0].tasks[0]
+      expect(task.done).toBe(false)
+      service.setDocumentTaskDone({ id: task.id, done: true })
+      service.setDocumentTaskDone({ id: task.id, done: false })
+      expect(current().versions[1].stages).toEqual(['signed', 'stamped'])
+      mark(['filed', 'filled'], revision)
+      mark([], current().versions[0].stageRevision)
+      expect(service.outputStageHistory(v1.id).map(entry => entry.stages)).toEqual([[], ['filled', 'filed'], ['filled']])
+      expect(current().versions[0]).toMatchObject({ label: '留档原稿', stages: [], sha256: v1.sha256 })
+      await manager.history.restore(v2.id)
+      expect(current().versions[2]).toMatchObject({ stages: [], restoredFrom: 2 })
+      expect(current().versions[0].restoredFrom).toBeUndefined()
+      expect(current().versions[1].restoredFrom).toBeUndefined()
+      expect(current().finalVersionId).toBe(v1.id)
+      expect(fs.readFileSync(service.outputPath(output.id), 'utf8')).toBe('signed and stamped')
+      manager.close()
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      manager = new EditSessionManager(service, detector)
+      expect(service.snapshot().outputs[0].versions[1].stages).toEqual(['signed', 'stamped'])
+      expect(service.snapshot().outputs[0].versions[2].restoredFrom).toBe(2)
+      expect(service.outputStageHistory(v1.id)).toHaveLength(3)
+      await manager.history.deleteVersion({ outputId: output.id, versionId: v2.id })
+      expect(() => service.setOutputStages({ versionId: v2.id, expectedRevision: 0, stages: ['filed'] })).toThrow('核对')
+    } finally { manager.close() }
+  }, 60_000)
+
+  it('keeps a selected final version through upload, restore, restart and project rename', async () => {
+    const { itemId, eventId, projectId } = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    let manager = new EditSessionManager(service, detector)
+    try {
+      const source = path.join(root, '签收单.docx')
+      const signed = path.join(root, '签字.pdf')
+      const stamped = path.join(root, '盖章.png')
+      fs.writeFileSync(source, 'Word')
+      fs.writeFileSync(signed, 'signed')
+      fs.writeFileSync(stamped, 'stamped')
+      await manager.history.importFile(itemId, null, source)
+      const outputId = service.listOutputs()[0].id
+      const current = () => service.listOutputs(eventId).find(o => o.id === outputId)!
+      const select = (versionId: string | null, expectedFinalId: string | null) =>
+        manager.history.setFinal({ outputId, versionId, expectedFinalId })
+      const first = current().versions[0]
+      expect(finalVersion(current())).toBeUndefined()
+      await select(first.id, null)
+      await manager.history.importFile(itemId, outputId, signed)
+      await manager.history.importFile(itemId, outputId, stamped)
+      expect(finalVersion(current())?.version).toBe(1)
+      const second = current().versions[1]
+      await expect(select(second.id, null)).rejects.toThrow('最终版已变更')
+      await select(second.id, first.id)
+      await select(second.id, second.id)
+      await manager.history.restore(first.id)
+      expect(current().currentVersion).toBe(4)
+      expect(finalVersion(current())?.version).toBe(2)
+      await manager.history.importFile(itemId, null, source)
+      const other = service.listOutputs().find(o => o.id !== outputId)!
+      await expect(select(other.versions[0].id, second.id)).rejects.toThrow('不属于')
+      expect(other.finalVersionId).toBeNull()
+      manager.close()
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      manager = new EditSessionManager(service, detector)
+      service.saveProject({ id: projectId, name: '调整后项目', customer: '客户乙', contact: '', owner: '李工', note: '' })
+      expect(finalVersion(current())?.id).toBe(second.id)
+      const destination = path.join(root, '交付.pdf')
+      await expect(manager.history.exportFinal(outputId, first.id, async () => destination)).rejects.toThrow('最终版已变更')
+      await expect(manager.history.exportFinal(outputId, second.id, async () => undefined)).resolves.toBe(false)
+      await manager.history.exportFinal(outputId, second.id, async suggested => {
+        expect(suggested).toBe('WP_调整后项目_设备交付_签字_V2.pdf')
+        return destination
+      })
+      expect(fs.readFileSync(destination, 'utf8')).toBe('signed')
+      expect(fs.readFileSync(service.outputPath(outputId), 'utf8')).toBe('Word')
+      await expect(manager.history.exportFinal(outputId, second.id, async () => destination)).rejects.toThrow(/同名/)
+      await expect(manager.history.deleteVersion({ outputId, versionId: second.id })).rejects.toThrow('最终版')
+      expect(() => service.resolveOutputVersion({ action: 'unlink', versionId: second.id })).toThrow('最终版')
+      expect(() => service.deleteItem(itemId)).toThrow('最终版')
+      expect(() => service.deleteEvent(eventId)).toThrow('最终版')
+      expect(() => service.deleteProject(projectId)).toThrow('最终版')
+      const obsolete = path.join(root, '撤销.pdf')
+      await expect(manager.history.exportFinal(outputId, second.id, async () => {
+        await select(null, second.id)
+        return obsolete
+      })).rejects.toThrow('最终版已变更')
+      expect(fs.existsSync(obsolete)).toBe(false)
+      expect(current().finalVersionId).toBeNull()
+      const changes = service.db.prepare('SELECT version, sha256 FROM output_final_changes WHERE output_id=? ORDER BY sequence').all(outputId)
+      expect(changes).toEqual([{ version: 1, sha256: first.sha256 }, { version: 2, sha256: second.sha256 }, { version: null, sha256: null }])
+      await manager.history.deleteVersion({ outputId, versionId: second.id })
+      expect(current().versions.find(v => v.id === second.id)?.status).toBe('deleted')
+    } finally { manager.close() }
+  }, 60_000)
+
+  it('migrates saved outputs without guessing a final version and verifies legacy bytes before selection', async () => {
+    const { itemId } = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    let manager = legacyManager(detector)
+    try {
+      const draft = await manager.startTemplateEdit({ itemId })
+      fs.writeFileSync(draft.draftFullPath, 'legacy')
+      await manager.commit({ sessionId: draft.id })
+      manager.close()
+      service.db.exec('DROP TABLE output_final_changes; PRAGMA user_version = 5;')
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      manager = new EditSessionManager(service, detector)
+      const output = service.snapshot().outputs[0]
+      expect(output.finalVersionId).toBeNull()
+      const version = output.versions[0]
+      const input = { outputId: output.id, versionId: version.id, expectedFinalId: null }
+      const file = service.outputPath(output.id)
+      fs.writeFileSync(file, 'external change')
+      await expect(manager.history.setFinal(input)).rejects.toThrow('不一致')
+      fs.writeFileSync(file, 'legacy')
+      service.db.prepare("UPDATE output_versions SET source='unverified_legacy' WHERE id=?").run(version.id)
+      await expect(manager.history.setFinal(input)).rejects.toThrow('核对')
+      service.resolveOutputVersion({ action: 'confirm', versionId: version.id })
+      await manager.history.setFinal(input)
+      expect(service.snapshot().outputs[0].finalVersionId).toBe(version.id)
+      fs.unlinkSync(file)
+      await expect(manager.history.exportFinal(output.id, version.id, async () => path.join(root, '缺失.docx'))).rejects.toThrow('找不到')
+      await manager.history.setFinal({ outputId: output.id, versionId: null, expectedFinalId: version.id })
+      expect(service.snapshot().outputs[0].finalVersionId).toBeNull()
+    } finally { manager.close() }
+  })
+
   it('archives signed copies across formats and counts imports separately for each output', async () => {
     const { itemId } = makeFixture()
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
@@ -120,6 +968,11 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
         const copy = path.join(root, 'export.' + ext)
         await history.exportVersion(current.versions[index].id, async name => {
           expect(path.extname(name)).toBe('.' + ext)
+          expect(name).toBe([
+            'WP_测试项目A_设备交付_合同模板_V1.docx',
+            'WP_测试项目A_设备交付_签字_V2.pdf',
+            'WP_测试项目A_设备交付_盖章_V3.png'
+          ][index])
           return copy
         })
         expect(fs.readFileSync(copy, 'utf8')).toBe(['word original', 'signed pdf', 'stamped image'][index])
@@ -375,7 +1228,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     }
   })
 
-  it('preserves draft files on disk when deleting an item that has an active edit session', async () => {
+  it('protects an item and its draft until the session is handled', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
     let manager = new EditSessionManager(service, detector)
@@ -384,16 +1237,121 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
       fs.writeFileSync(draftFullPath, Buffer.from('UNSAVED-USER-DRAFT'))
 
-      service.deleteItem(fixture.itemId)
-      manager.pruneWatchers()
-
-      expect(service.listEditSessions()).toHaveLength(0)
-      // Draft file on disk MUST remain preserved rather than silently destroyed.
+      expect(() => service.deleteItem(fixture.itemId)).toThrow('草稿')
+      expect(service.listEditSessions()).toHaveLength(1)
       expect(fs.existsSync(draftFullPath)).toBe(true)
       expect(fs.readFileSync(draftFullPath, 'utf8')).toBe('UNSAVED-USER-DRAFT')
+      await manager.discard(session.id)
+      service.deleteItem(fixture.itemId)
+      expect(service.snapshot().projects[0].events[0].items).toHaveLength(0)
     } finally {
       manager.close()
     }
+  })
+
+  it('protects project and matter drafts after restart and leaves unrelated records deletable', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    let manager = new EditSessionManager(service, detector)
+    const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+    const draft = session.draftFullPath
+    fs.writeFileSync(draft, '待恢复草稿')
+    const otherEvent = service.createLibraryEvent({ projectId: fixture.projectId, templateIds: [fixture.templateId], name: '其他事项', date: '', owner: '' })
+    manager.close()
+    service.close()
+    service = new WorkPackService(dataDir, undefined, { projectRoot })
+    manager = new EditSessionManager(service, detector)
+    try {
+      for (const remove of [
+        () => service.deleteProject(fixture.projectId),
+        () => service.deleteEvent(fixture.eventId),
+        () => service.deleteItem(fixture.itemId)
+      ]) expect(remove).toThrow('草稿')
+      expect(service.listEditSessions().map(s => s.id)).toEqual([session.id])
+      expect(fs.readFileSync(draft, 'utf8')).toBe('待恢复草稿')
+      expect(fs.existsSync(fixture.projectFolder)).toBe(true)
+      service.deleteEvent(otherEvent)
+      await manager.discard(session.id)
+      service.deleteEvent(fixture.eventId)
+      service.deleteProject(fixture.projectId)
+    } finally { manager.close() }
+  })
+
+  it('protects an output draft and its saved history from parent deletion', async () => {
+    const fixture = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const initial = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(initial.draftFullPath, '已保存版本')
+      await manager.commit({ sessionId: initial.id })
+      const output = service.listOutputs()[0]
+      const session = await manager.startOutputEdit({ outputId: output.id })
+      fs.writeFileSync(session.draftFullPath, '待保存版本')
+      expect(() => service.deleteProject(fixture.projectId)).toThrow('草稿')
+      expect(() => service.deleteEvent(fixture.eventId)).toThrow('草稿')
+      expect(() => service.deleteItem(fixture.itemId)).toThrow('草稿')
+      expect(service.listOutputs()[0].versions.map(v => v.id)).toEqual(output.versions.map(v => v.id))
+      expect(fs.readFileSync(session.draftFullPath, 'utf8')).toBe('待保存版本')
+      await manager.discard(session.id)
+      expect(() => service.deleteItem(fixture.itemId)).toThrow('已有产出')
+      await manager.history.removeRecord({ kind: 'item', targetId: fixture.itemId })
+      expect(service.listOutputs()).toHaveLength(0)
+      service.restoreRecord(service.snapshot().removed![0].id)
+      expect(service.listOutputs()[0].versions).toEqual(output.versions)
+    } finally { manager.close() }
+  })
+
+  it('rejects a draft created after its target was removed during editor preparation', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const resolve = detector.resolve.bind(detector)
+    let release!: () => void, ready!: () => void, calls = 0
+    const gate = new Promise<void>(r => { release = r })
+    const preparing = new Promise<void>(r => { ready = r })
+    vi.spyOn(detector, 'resolve').mockImplementation(async (...args) => {
+      if (++calls === 2) { ready(); await gate }
+      return resolve(...args)
+    })
+    const manager = new EditSessionManager(service, detector)
+    try {
+      const opening = manager.startTemplateEdit({ itemId: fixture.itemId })
+      await preparing
+      service.deleteItem(fixture.itemId)
+      release()
+      await expect(opening).rejects.toThrow('草稿所属')
+      expect(service.listEditSessions()).toHaveLength(0)
+      expect(fs.existsSync(fixture.templateAssetPath)).toBe(true)
+    } finally { release(); manager.close() }
+  })
+
+  it('rejects an attachment draft if its source is removed during editor preparation', async () => {
+    const fixture = makeFixture()
+    const source = path.join(root, '附件.docx')
+    fs.writeFileSync(source, '附件内容')
+    service.importAttachments(fixture.itemId, [source])
+    const attachment = service.snapshot().projects[0].events[0].items[0].attachments[0]
+    // Keep the shared file on disk while removing the source record.
+    service.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(
+      randomUUID(), fixture.itemId, attachment.name, attachment.path, new Date().toISOString()
+    )
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const resolve = detector.resolve.bind(detector)
+    let release!: () => void, ready!: () => void, calls = 0
+    const gate = new Promise<void>(r => { release = r })
+    const preparing = new Promise<void>(r => { ready = r })
+    vi.spyOn(detector, 'resolve').mockImplementation(async (...args) => {
+      if (++calls === 2) { ready(); await gate }
+      return resolve(...args)
+    })
+    const manager = new EditSessionManager(service, detector)
+    try {
+      const opening = manager.startAttachmentEdit({ attachmentId: attachment.id })
+      await preparing
+      service.removeAttachment(attachment.id)
+      release()
+      await expect(opening).rejects.toThrow('草稿来源')
+      expect(service.listEditSessions()).toHaveLength(0)
+    } finally { release(); manager.close() }
   })
 
   it('persists uncommitted edit sessions across restart and cleans deferred draft folders on recovery', async () => {
@@ -460,6 +1418,8 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(twoOutputs).toHaveLength(2)
       expect(twoOutputs.map(output => output.currentVersion)).toEqual([1, 1])
       expect(twoOutputs[0].id).not.toBe(twoOutputs[1].id)
+      expect(twoOutputs[1].versions[0].originalName).toBe(firstSession.fileName)
+      expect(twoOutputs[1].versions[0].fileName).not.toBe(firstSession.fileName)
       expect(fs.readFileSync(service.outputPath(twoOutputs[0].id), 'utf8')).toBe('OUTPUT-FIRST-V1')
       expect(fs.readFileSync(service.outputPath(twoOutputs[1].id), 'utf8')).toBe('OUTPUT-SECOND-V1')
 
@@ -618,11 +1578,16 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       fs.mkdirSync(path.dirname(nestedFileC), { recursive: true })
       fs.writeFileSync(nestedFileC, Buffer.from('SUBFOLDER-DISCARD-KEEP-C'))
 
+      const retained = async () => (await listRetainedCopies(fixture.projectFolder, service.activeEditSessionIds(fixture.projectId)))
+        .map(file => file.name).sort()
+      expect(await retained()).toEqual(['最新合同.docx', '合同模板.docx'].sort())
+
       await manager.discard(sessionC.id)
       expect(service.listEditSessions()).toHaveLength(0)
       expect(fs.existsSync(draftC)).toBe(false)
       expect(fs.existsSync(nestedFileC)).toBe(true)
       expect(fs.readFileSync(nestedFileC, 'utf8')).toBe('SUBFOLDER-DISCARD-KEEP-C')
+      expect(await retained()).toEqual(['最新合同.docx', '合同模板.docx', '放弃保留稿.docx'].sort())
     } finally {
       manager.close()
     }
@@ -766,6 +1731,79 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally { mock.mockRestore(); manager.close() }
   })
 
+  it.each(['before copying', 'partial copy', 'after switching paths'])(
+    'recovers interrupted attachment cleanup %s without losing the active version or an unrelated file',
+    async phase => {
+      const fixture = makeFixture()
+      const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+      let oldId = '', original = '', numbered = ''
+      try {
+        const draft = await manager.startTemplateEdit({ itemId: fixture.itemId })
+        fs.writeFileSync(draft.draftFullPath, 'first')
+        await manager.commit({ sessionId: draft.id, targetName: '合同.docx' })
+        const first = service.listOutputs()[0]
+        oldId = first.attachmentId!
+        original = service.outputPath(first.id)
+        numbered = path.join(path.dirname(original), '合同 (1).docx')
+        const next = await manager.startOutputEdit({ outputId: first.id })
+        fs.writeFileSync(next.draftFullPath, 'second')
+
+        // Leave the last committed database state on disk, including the cleanup journal.
+        service.db.exec(`CREATE TEMP TRIGGER interrupt_retirement BEFORE DELETE ON attachments
+          WHEN old.id='${oldId}' BEGIN SELECT RAISE(ABORT, 'interrupted'); END`)
+        const copy = fs.promises.copyFile
+        const hook = vi.spyOn(fs.promises, 'copyFile').mockImplementation(async (from, to, flags) => {
+          if (String(to) !== original || phase === 'after switching paths') return copy(from, to, flags)
+          if (phase === 'partial copy') fs.writeFileSync(original, 'unrelated bytes', { flag: 'wx' })
+          throw new Error('copy interrupted')
+        })
+        try { await manager.commit({ sessionId: next.id }) } finally { hook.mockRestore() }
+        expect(service.listOutputs()[0].currentVersion).toBe(2)
+        expect(service.db.prepare('SELECT id FROM attachments WHERE id=?').get(oldId)).toBeTruthy()
+      } finally { manager.close() }
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      const output = service.listOutputs()[0]
+      expect(service.db.prepare('SELECT id FROM attachments WHERE id=?').get(oldId)).toBeUndefined()
+      expect(service.db.prepare('SELECT * FROM pending_operations').all()).toEqual([])
+      const active = phase === 'after switching paths' ? original : numbered
+      expect(service.outputPath(output.id)).toBe(active)
+      expect(fs.readFileSync(active, 'utf8')).toBe('second')
+      if (phase === 'partial copy') expect(fs.readFileSync(original, 'utf8')).toBe('unrelated bytes')
+      const item = service.snapshot().projects[0].events[0].items[0]
+      expect(item.attachments.map(a => a.id)).toEqual([output.attachmentId])
+      const backup = await createWorkspaceBackup(service, developmentGit(), root)
+      expect(fs.readFileSync(path.join(backup.folder, 'projects', fixture.projectId, output.path), 'utf8')).toBe('second')
+      expect(output.versions[0]).toMatchObject({ version: 1, archived: true })
+    }
+  )
+
+  it('does not adopt an externally edited copy while reclaiming the original name', async () => {
+    const fixture = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const draft = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      fs.writeFileSync(draft.draftFullPath, 'first')
+      await manager.commit({ sessionId: draft.id, targetName: '合同.docx' })
+      const first = service.listOutputs()[0]
+      const original = service.outputPath(first.id)
+      const numbered = path.join(path.dirname(original), '合同 (1).docx')
+      const next = await manager.startOutputEdit({ outputId: first.id })
+      fs.writeFileSync(next.draftFullPath, 'second')
+      const copy = fs.promises.copyFile
+      const hook = vi.spyOn(fs.promises, 'copyFile').mockImplementation(async (from, to, flags) => {
+        await copy(from, to, flags)
+        if (String(to) === original) fs.writeFileSync(original, 'unrelated edit')
+      })
+      try { await manager.commit({ sessionId: next.id }) } finally { hook.mockRestore() }
+      expect(fs.readFileSync(original, 'utf8')).toBe('unrelated edit')
+      expect(service.outputPath(first.id)).toBe(numbered)
+      expect(fs.readFileSync(numbered, 'utf8')).toBe('second')
+      expect(service.db.prepare('SELECT * FROM pending_operations').all()).toEqual([])
+      expect(service.db.prepare('SELECT id FROM attachments WHERE id=?').get(first.attachmentId)).toBeUndefined()
+    } finally { manager.close() }
+  })
+
   it('blocks exports to a missing attachment in another project through a directory alias', async () => {
     const fixture = makeFixture()
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
@@ -812,7 +1850,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const head = await store.head()
       const choose = vi.fn(async (_name: string) => undefined)
       expect(await manager.history.exportVersion(v1.id, choose)).toBe(false)
-      expect(choose).toHaveBeenCalledWith('货物签收单_V1.docx')
+      expect(choose).toHaveBeenCalledWith('WP_测试项目A_设备交付_货物签收单_V1.docx')
       const copy = path.join(root, '发给客户.docx')
       expect(await manager.history.exportVersion(v1.id, async () => path.join(root, '发给客户'))).toBe(true)
       expect(fs.readFileSync(copy)).toEqual(bytes)
@@ -884,6 +1922,28 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally { manager.close() }
   })
 
+  it('rebinds open draft watchers when a missing project is relocated to a renamed directory', async () => {
+    const fixture = makeFixture()
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const first = new EditSessionManager(service, detector)
+    const draft = await first.startTemplateEdit({ itemId: fixture.itemId })
+    first.close()
+    const moved = path.join(root, '已转交的存档')
+    fs.renameSync(fixture.projectFolder, moved)
+    const manager = new EditSessionManager(service, detector, undefined, { debounceMs: 30 })
+    try {
+      manager.restoreWatchers()
+      expect(service.getEditSession(draft.id).fileExists).toBe(false)
+      service.relocateProject(fixture.projectId, moved)
+      await manager.rebindProjectWatchers(fixture.projectId)
+      const file = path.join(moved, draft.draftPath)
+      expect(service.getEditSession(draft.id).draftFullPath).toBe(file)
+      fs.writeFileSync(file, '重新定位后修改的内容')
+      await vi.waitFor(() => expect(service.getEditSession(draft.id).modified).toBe(true), { timeout: 5000 })
+      await manager.discard(draft.id)
+    } finally { manager.close() }
+  })
+
   it('restores archived bytes after restart and project rename without overwriting edits or touching the user repository', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
@@ -905,7 +1965,12 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(fs.readdirSync(path.dirname(service.outputPath(first.id)))).toEqual(['合同模板.docx'])
       manager.close()
       service.close()
+      const moved = path.join(root, '跨目录改名')
+      fs.renameSync(fixture.projectFolder, moved)
       service = new WorkPackService(dataDir, undefined, { projectRoot })
+      service.relocateProject(fixture.projectId, moved)
+      expect(fs.readFileSync(service.outputPath(first.id), 'utf8')).toBe('second')
+      expect(service.snapshot().projects[0].events[0].items[0].attachments[0].exists).toBe(true)
       service.saveProject({ id: fixture.projectId, name: '改名后 项目', customer: '甲', owner: '乙', contact: '', note: '' })
       manager = new EditSessionManager(service, detector)
       const draft = await manager.startOutputEdit({ outputId: first.id, versionId: first.versions[0].id })
@@ -922,6 +1987,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       fs.unlinkSync(service.outputPath(first.id))
       expect(await manager.history.restore(versions[2].id)).toBe(4)
       expect(fs.readFileSync(service.outputPath(first.id))).toEqual(original)
+      expect(service.listOutputs()[0].versions.map(v => v.restoredFrom)).toEqual([undefined, undefined, 1, 3])
     } finally { manager.close() }
   })
 
@@ -967,6 +2033,49 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally { manager.close() }
   })
 
+  it('shows interrupted saves only after a failed rewind and retries once without losing the draft', async () => {
+    const { itemId, projectId, projectFolder } = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    const history = manager.history
+    try {
+      const source = path.join(root, '交付.docx')
+      fs.writeFileSync(source, 'first version')
+      await history.importFile(itemId, null, source)
+      const output = service.listOutputs()[0]
+      const store = await GitOutputStore.open(developmentGit(), projectFolder, projectId, false)
+      const original = await store.head()
+      const draft = await manager.startOutputEdit({ outputId: output.id })
+      fs.writeFileSync(draft.draftFullPath, 'unsaved edits')
+      const publish = GitOutputStore.prototype.publish
+      const during = vi.spyOn(GitOutputStore.prototype, 'publish').mockImplementationOnce(async function (this: GitOutputStore, prepared) {
+        expect(history.pendingRecoveries()).toEqual([])
+        return publish.call(this, prepared)
+      })
+      vi.spyOn(service, 'recordOutput').mockImplementationOnce(() => { throw new Error('write failed') })
+      vi.spyOn(GitOutputStore.prototype, 'rollback').mockRejectedValueOnce(new Error('offline'))
+      await expect(manager.commit({ sessionId: draft.id })).rejects.toThrow('write failed')
+      expect(during).toHaveBeenCalledTimes(1)
+      expect(history.pendingRecoveries()).toEqual([{ id: projectId, name: '测试项目A', folder: projectFolder }])
+      expect(() => service.removeRecord({ kind: 'project', targetId: projectId })).toThrow('重试恢复')
+      fs.mkdirSync(path.join(root, 'backup'))
+      await expect(history.backupWorkspace(path.join(root, 'backup'), () => {})).rejects.toThrow('工作台')
+      const published = await store.head()
+      expect(published).not.toBe(original)
+      const journal = service.db.prepare('UPDATE output_git_heads SET pending=? WHERE project_id=?')
+      journal.run('f'.repeat(40), projectId)
+      await expect(history.retryRecovery(projectId)).rejects.toThrow('无法核对')
+      expect(await store.head()).toBe(published)
+      expect(history.pendingRecoveries()).toHaveLength(1)
+      journal.run(published, projectId)
+      await expect(Promise.all([history.retryRecovery(projectId), history.retryRecovery(projectId)])).resolves.toEqual([true, false])
+      expect(history.pendingRecoveries()).toEqual([])
+      expect(await store.head()).toBe(original)
+      expect(service.listOutputs()[0].versions).toHaveLength(1)
+      expect(fs.readFileSync(service.outputPath(output.id), 'utf8')).toBe('first version')
+      expect(fs.readFileSync(draft.draftFullPath, 'utf8')).toBe('unsaved edits')
+    } finally { vi.restoreAllMocks(); manager.close() }
+  })
+
   it('keeps the changed draft when an editor saves again during publication', async () => {
     const fixture = makeFixture()
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
@@ -991,7 +2100,8 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
 
   it('serializes concurrent saves, checks archive integrity and never replaces an unrelated file', async () => {
     const fixture = makeFixture()
-    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    const confirmCurrent = vi.fn(async () => true)
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }), undefined, { confirmCurrent })
     try {
       const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
       fs.writeFileSync(session.draftFullPath, 'v1')
@@ -1000,6 +2110,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const drafts = await Promise.all([1, 2].map(() => manager.startOutputEdit({ outputId: first.id })))
       drafts.forEach((d, i) => fs.writeFileSync(d.draftFullPath, 'bytes-' + i))
       await Promise.all(drafts.map(d => manager.commit({ sessionId: d.id })))
+      expect(confirmCurrent).toHaveBeenCalledWith(2)
       const versions = service.listOutputs()[0].versions
       expect(versions.map(v => v.version)).toEqual([1, 2, 3])
       const read = await Promise.all(versions.map(v => manager.openOutputVersionPreview(v.id)))
@@ -1367,6 +2478,18 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     // and confirm the true V1!
     service.resolveOutputVersion({ action: 'assign', outputId, version: 1, attachmentId: ordinaryAttachmentId })
     fs.copyFileSync(originalV1SavedCopy, wrongRelocatedFile)
+
+    // A backup cannot silently replace an explicitly selected manual version.
+    const review = new EditSessionManager(service, detector)
+    try {
+      const selected = service.listOutputs()[0].versions.find(v => v.version === 1)!
+      await review.history.setFinal({ outputId, versionId: selected.id, expectedFinalId: null })
+      const protectedReport = service.reconcileOutputHistoryFromBackup(v1BackupPath)
+      expect(protectedReport.protectedFinals).toBe(1)
+      expect(protectedReport.revoked).toBe(0)
+      expect(finalVersion(service.listOutputs()[0])?.attachmentId).toBe(ordinaryAttachmentId)
+      await review.history.setFinal({ outputId, versionId: null, expectedFinalId: selected.id })
+    } finally { review.close() }
 
     const fixedReport = service.reconcileOutputHistoryFromBackup(v1BackupPath)
     expect(fixedReport.revoked).toBe(1)
@@ -1907,6 +3030,82 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(fs.existsSync(original)).toBe(false)
       expect(service.db.prepare('SELECT id FROM attachments WHERE id=?').get(attachmentId)).toBeUndefined()
     } finally { manager.close() }
+  })
+
+  it.each(['current', 'last', 'historical'])('preserves external changes before deleting the %s output version', async scenario => {
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const manager = scenario === 'historical' ? legacyManager(detector) : new EditSessionManager(service, detector)
+    try {
+      const { outputId, original, current, v1, v2 } = await createTwoVersions(manager)
+      if (scenario === 'last') await manager.deleteOutputVersion({ outputId, versionId: v1.id })
+      const file = scenario === 'historical' ? original : current
+      const target = scenario === 'historical' ? v1 : v2
+      const before = service.listOutputs()[0]
+      // Simulate a stale drawer. No content check has been requested by the renderer.
+      fs.writeFileSync(file, 'external work not in the archive')
+      const remove = () => scenario === 'last'
+        ? manager.deleteAttachment(target.attachmentId!)
+        : manager.deleteOutputVersion({ outputId, versionId: target.id })
+      await expect(remove()).rejects.toThrow(/不一致/)
+      expect(fs.readFileSync(file, 'utf8')).toBe('external work not in the archive')
+      expect(service.listOutputs()[0].versions).toEqual(before.versions)
+      expect(service.db.prepare('SELECT * FROM pending_operations').all()).toEqual([])
+      fs.writeFileSync(file, scenario === 'historical' ? 'first' : 'second')
+      await remove()
+      if (scenario === 'last') expect(service.listOutputs()).toHaveLength(0)
+      else expect(fs.readFileSync(current, 'utf8')).toBe(scenario === 'current' ? 'first' : 'second')
+    } finally { manager.close() }
+  })
+
+  it('rolls back an externally changed output staged during deletion', async () => {
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const { outputId, current, v2 } = await createTwoVersions(manager)
+      const rename = fs.renameSync
+      const change = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        rename(from, to)
+        if (String(from) === current && path.basename(String(to)).startsWith('.workpack-delete-')) {
+          fs.writeFileSync(to, 'last external edit')
+        }
+      })
+      try {
+        await expect(manager.deleteOutputVersion({ outputId, versionId: v2.id })).rejects.toThrow(/变化|不一致/)
+      } finally { change.mockRestore() }
+      expect(fs.readFileSync(current, 'utf8')).toBe('last external edit')
+      expect(service.listOutputs()[0].currentVersion).toBe(2)
+      expect(service.db.prepare('SELECT * FROM pending_operations').all()).toEqual([])
+    } finally { manager.close() }
+  })
+
+  it('preserves a replaced staged output when cleanup resumes after restart', async () => {
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    let staged = ''
+    try {
+      const { outputId, current, v2 } = await createTwoVersions(manager)
+      const unlink = fs.unlinkSync
+      const lock = vi.spyOn(fs, 'unlinkSync').mockImplementation(file => {
+        if (path.basename(String(file)).startsWith('.workpack-delete-')) {
+          staged = String(file)
+          throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+        }
+        unlink(file)
+      })
+      try { await manager.deleteOutputVersion({ outputId, versionId: v2.id }) } finally { lock.mockRestore() }
+      expect(fs.readFileSync(current, 'utf8')).toBe('first')
+      expect(fs.readFileSync(staged, 'utf8')).toBe('second')
+    } finally { manager.close() }
+    const restart = () => {
+      service.close()
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+    }
+    fs.writeFileSync(staged, 'unsaved work')
+    restart()
+    expect(fs.readFileSync(staged, 'utf8')).toBe('unsaved work')
+    expect(service.db.prepare('SELECT * FROM pending_operations').all()).toHaveLength(1)
+    fs.writeFileSync(staged, 'second')
+    restart()
+    expect(fs.existsSync(staged)).toBe(false)
+    expect(service.db.prepare('SELECT * FROM pending_operations').all()).toEqual([])
   })
 
   it('recovers an interrupted same-name promotion without deleting an external edit', async () => {

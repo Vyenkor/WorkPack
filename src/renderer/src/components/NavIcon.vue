@@ -1,15 +1,18 @@
 <script setup lang="ts">
-defineProps<{ name: 'home' | 'projects' | 'pending' | 'library' }>()
-const icons = { home: 'inbox', projects: 'cube', pending: 'clock', library: 'library' } as const
+import { useId } from 'vue'
+
+const openingId = 'nav-inbox-opening-' + useId()
+defineProps<{ name: 'home' | 'projects' | 'pending' | 'calendar' | 'drafts' | 'library' | 'removed' }>()
+const icons = { home: 'inbox', projects: 'cube', pending: 'clock', calendar: 'event', drafts: 'edit', library: 'library', removed: 'restore' } as const
 </script>
 
 <!-- Each icon draws its closed (idle) form; the open (current page) form lives in motion.css so the two can morph. -->
 <template>
   <svg :data-icon="icons[name]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
     <template v-if="name === 'home'">
-      <clipPath id="nav-inbox-opening"><rect x="0" y="0" width="24" height="13" /></clipPath>
+      <clipPath :id="openingId"><rect x="0" y="0" width="24" height="13" /></clipPath>
       <path class="nav-fill" d="M3.5 13h4.1a1.4 1.4 0 0 1 1.3.9l.3.7a1.4 1.4 0 0 0 1.3.9h3a1.4 1.4 0 0 0 1.3-.9l.3-.7a1.4 1.4 0 0 1 1.3-.9h4.1v4.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z" />
-      <g clip-path="url(#nav-inbox-opening)"><path class="nav-inbox-letter" d="M8.5 13V8.75a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1V13M10.5 10.5h3" /></g>
+      <g :clip-path="`url(#${openingId})`"><path class="nav-inbox-letter" d="M8.5 13V8.75a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1V13M10.5 10.5h3" /></g>
       <path d="M7.4 4.5h9.2a2 2 0 0 1 1.9 1.4l2 7.1v4.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V13l2-7.1a2 2 0 0 1 1.9-1.4Z" />
       <path d="M3.5 13h4.1a1.4 1.4 0 0 1 1.3.9l.3.7a1.4 1.4 0 0 0 1.3.9h3a1.4 1.4 0 0 0 1.3-.9l.3-.7a1.4 1.4 0 0 1 1.3-.9h4.1" />
     </template>
@@ -25,6 +28,22 @@ const icons = { home: 'inbox', projects: 'cube', pending: 'clock', library: 'lib
       <circle cx="12" cy="12" r="8.25" />
       <path class="nav-clock-minute" d="M12 12V7.25" />
       <path d="m12 12 3.25 2" />
+    </template>
+    <template v-else-if="name === 'calendar'">
+      <rect class="nav-fill" x="3.5" y="5" width="17" height="15.5" rx="2" />
+      <rect x="3.5" y="5" width="17" height="15.5" rx="2" />
+      <path d="M7.5 3v4m9-4v4m-13 3h17" />
+      <path class="nav-calendar-check" pathLength="1" d="m9 15 2 2 4-4" />
+    </template>
+    <template v-else-if="name === 'drafts'">
+      <path class="nav-fill" d="M4 7h12v14H4Z" />
+      <path d="M12 21H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h7m-5 0V5a2 2 0 0 1 2-2h7" />
+      <g class="nav-library-pen"><path d="m11 14 8-8 2 2-8 8-3 1 1-3Zm6-6 2 2" /></g>
+    </template>
+    <template v-else-if="name === 'removed'">
+      <path class="nav-fill" d="M4 8h16v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" />
+      <path d="M4 8h16v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2ZM3 3.5h18V8H3Z" />
+      <path d="M8.5 13h5a2 2 0 0 1 0 4h-2M10.5 11l-2 2 2 2" />
     </template>
     <template v-else>
       <path class="nav-fill" d="M6 3.75h10a2 2 0 0 1 2 2v3.5L12.5 15l-1.6 5.25H6a2 2 0 0 1-2-2V5.75a2 2 0 0 1 2-2Z" />

@@ -1,13 +1,25 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, net, safeStorage, shell } from 'electron'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
 import { EditSessionManager } from './edit-session'
+import { LinearReader } from './linear-api'
+import { issuesInput } from './linear-issues'
+import { importHistoryRequest } from './linear-import-history'
+import { issueImportSchema } from './linear-issue-links'
+import { LinearConnection } from './linear-connection'
+import { projectImportSchema } from './linear-project-links'
 import { ManagedGit } from './git-output-store'
+import { DraftSaveCancelled } from './output-history'
 import { EditorDetector } from './editor-detector'
-import { WorkPackService } from './service'
+import { listRetainedCopies, retainedCopyFolder } from './retained-copies'
+import { outputDisplayName, stageSelection, WorkPackService } from './service'
+import { outputVersionDetails } from './output-version-details'
+import { readBackupIndex } from './workspace-restore'
+import type { WorkspaceBackupProgress, StorageLocations } from '../shared/model'
 import { StorageManager, WorkspaceMissingError, type StorageKind, type WorkspaceRecovery } from './storage'
 
+let linear: LinearConnection
 let service: WorkPackService
 let storage: StorageManager
 let editorDetector: EditorDetector
@@ -40,14 +52,27 @@ async function openWithSystem(file: string) {
 }
 
 function registerIPC() {
+  let backup: { controller: AbortController; label: string } | undefined
+  let inFlight = 0
+  // Editor discovery and content checks can outlive opening Settings. They do not write workspace data.
+  const passive = new Set(['cancelWorkspaceBackup', 'snapshot', 'pendingOutputRecoveries', 'listTemplates', 'detectEditors', 'editorPreference', 'storageLocations', 'previousWorkspace',
+    'unavailableStorage', 'checkEventOutputContents', 'checkLibraryOutputContents', 'copyPath', 'outputStageHistory'])
   function handle(channel: string, action: (value: any) => unknown) {
+    const exclusive = !passive.has(channel)
     ipcMain.handle(`workpack:${channel}`, async (event, value) => {
       if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !validRendererFrame(event.senderFrame.url)) throw new Error('请求来源无效')
+      if (backup && exclusive) {
+        return { ok: false, error: `正在${backup.label}，请稍后重试。` }
+      }
+      if (inFlight && ['createWorkspaceBackup', 'restoreWorkspaceBackup', 'switchPreviousWorkspace', 'retryOutputRecovery'].includes(channel)) {
+        return { ok: false, error: '请等待当前操作完成后再试。' }
+      }
+      if (exclusive) inFlight++
       try { return { ok: true, value: await action(value) } }
       catch (error) {
         const message = error instanceof z.ZodError ? error.issues.map(i => i.message).join('；') : error instanceof Error ? error.message : '操作失败'
         return { ok: false, error: message }
-      }
+      } finally { if (exclusive) inFlight-- }
     })
   }
   const selectFolder = async () => {
@@ -71,9 +96,53 @@ function registerIPC() {
     })
     return result.canceled ? null : result.filePaths[0]
   }
-  handle('snapshot', () => service.snapshot())
+  handle('linearStatus', () => linear.status())
+  handle('linearIssues', input => {
+    const parsed = issuesInput.safeParse(input)
+    if (!parsed.success) throw new Error('请核对本地项目及搜索内容。')
+    const source = service.linearProjectSource(parsed.data.projectId)
+    return linear.issues(service, { workspaceId: source.workspaceId, externalId: source.project.id }, parsed.data)
+  })
+  handle('closeLinearIssues', id => linear.closeIssues(z.uuid().parse(id)))
+  handle('importLinearIssues', input => {
+    const parsed = issueImportSchema.safeParse(input)
+    if (!parsed.success) throw new Error('请勾选 1 至 100 个事项，核对名称、经办人及资料截止日期。')
+    return service.importLinearIssues(parsed.data.projectId, linear.selectedIssues(service, parsed.data))
+  })
+  handle('linearImportHistory', input => {
+    const { projectId, before } = importHistoryRequest.parse(input)
+    return service.linearImportHistory(projectId, before)
+  })
+  handle('linearIssueSource', id => service.linearIssueSource(stringId.parse(id)))
+  handle('previewLinearIssueUpdate', id => linear.previewIssueUpdate(service, stringId.parse(id)))
+  handle('discardLinearIssueUpdate', id => linear.discardIssueUpdate(stringId.parse(id)))
+  handle('confirmLinearIssueUpdate', input => linear.confirmIssueUpdate(service, input))
+  handle('linearProjects', input => linear.projects(input))
+  handle('linearCustomers', input => linear.customers(input))
+  handle('cancelLinearRead', () => linear.cancel())
+  handle('importLinearProject', input => {
+    const request = projectImportSchema.safeParse(input)
+    if (!request.success) throw new Error('请核对项目名称、客户和负责人，每项最多 100 个字符。')
+    return service.importLinearProject(request.data, linear.selectedProject(request.data))
+  })
+  handle('linearProjectSource', id => service.linearProjectSource(stringId.parse(id)))
+  handle('previewLinearProjectUpdate', id => linear.previewProjectUpdate(service, stringId.parse(id)))
+  handle('linearUpdateCustomers', input => linear.updateCustomers(service, input))
+  handle('discardLinearProjectUpdate', input => linear.discardProjectUpdate(stringId.parse(input)))
+  handle('confirmLinearProjectUpdate', input => linear.confirmProjectUpdate(service, input))
+  handle('connectLinear', input => linear.connect(input))
+  handle('checkLinear', () => linear.check())
+  handle('disconnectLinear', () => linear.disconnect())
+  handle('snapshot', () => ({ ...service.snapshot(), outputRecovery: editSessions.history.pendingRecoveries() }))
+  handle('pendingOutputRecoveries', () => editSessions.history.pendingRecoveries())
+  handle('retryOutputRecovery', value => workspaceAction('核对产出版本', () => editSessions.history.retryRecovery(stringId.parse(value)))())
+  handle('listTemplates', () => service.listTemplates())
   handle('checkEventOutputContents', value => service.checkEventOutputContents(stringId.nullable().parse(value)))
-  handle('checkLibraryOutputContents', () => service.checkLibraryOutputContents())
+  handle('checkLibraryOutputContents', value => {
+    const scope = z.object({ outputIds: z.array(stringId), historyId: stringId.nullable() }).strict()
+      .refine(data => !data.historyId || data.outputIds.includes(data.historyId), '展开的产出必须在当前列表中。').parse(value)
+    return service.checkLibraryOutputContents(scope)
+  })
   handle('copyPath', value => { clipboard.writeText(z.string().min(1).max(32768).refine(text => !text.includes('\0')).parse(value)) })
   handle('openExternalLink', async value => {
     const kind = z.enum(['repo', 'releases', 'license']).parse(value)
@@ -81,9 +150,28 @@ function registerIPC() {
   })
   handle('savePendingView', value => service.savePendingView(value))
   handle('saveProject', input => service.saveProject(input))
+  handle('removeRecord', value => editSessions.history.removeRecord(value))
+  handle('restoreRecord', value => service.restoreRecord(stringId.parse(value)))
   handle('deleteProject', value => { stringId.parse(value); service.deleteProject(value); editSessions?.pruneWatchers() })
-  handle('relocateProject', async value => { stringId.parse(value); const folder = await selectFolder(); if (!folder) return false; service.relocateProject(value, folder); return true })
+  handle('relocateProject', async value => {
+    const projectId = stringId.parse(value)
+    const folder = await selectFolder()
+    if (!folder) return false
+    service.relocateProject(projectId, folder)
+    await editSessions.rebindProjectWatchers(projectId)
+    return true
+  })
   handle('openProject', value => openWithSystem(service.projectPath(stringId.parse(value))))
+  handle('listRetainedCopies', async value => {
+    const id = stringId.parse(value)
+    const copies = await listRetainedCopies(service.projectPath(id), service.activeEditSessionIds(id))
+    const active = service.activeEditSessionIds(id)
+    return copies.filter(copy => !active.has(copy.relative.split('/')[0].toLowerCase()))
+  })
+  handle('openRetainedCopyFolder', async value => {
+    const { projectId, relative } = z.object({ projectId: stringId, relative: z.string().min(1).max(4096) }).strict().parse(value)
+    await openWithSystem(retainedCopyFolder(service.projectPath(projectId), service.activeEditSessionIds(projectId), relative))
+  })
   handle('deleteLibraryFile', value => service.deleteLibraryFile(stringId.parse(value)))
   handle('importLibraryFile', async value => { stringId.parse(value); const files = await selectFiles(false); if (!files.length) return false; service.importLibraryFile(value, files); return true })
   handle('removeTemplateAsset', value => service.removeTemplateAsset(stringId.parse(value)))
@@ -108,22 +196,48 @@ function registerIPC() {
   })
   handle('openOutput', async value => { await editSessions.openOutputPreview(stringId.parse(value)) })
   handle('importOutput', async value => {
-    const { itemId, outputId, source } = z.object({
-      itemId: stringId, outputId: stringId.nullable(), source: z.string().refine(path.isAbsolute).optional()
+    const { itemId, outputId, source, confirmation } = z.object({
+      itemId: stringId, outputId: stringId.nullable(), source: z.string().refine(path.isAbsolute).optional(),
+      confirmation: z.object({
+        tasks: z.array(z.object({ id: stringId, name: z.string().min(1).max(100) }).strict()),
+        displayName: outputDisplayName.optional(),
+        details: outputVersionDetails.optional(),
+        stages: stageSelection.optional(),
+        expectedCurrentVersionId: stringId.optional()
+      }).strict()
+        .refine(data => Boolean(data.details || data.displayName) || data.tasks.length > 0 || Boolean(data.stages?.length), '请至少选择一个阶段、一项待办或填写版本信息。')
+        .refine(data => new Set(data.tasks.map(task => task.id)).size === data.tasks.length, '待办不能重复。').optional()
     }).parse(value)
+    if (outputId && confirmation?.displayName) throw new Error('只能为新增产出填写显示名称。')
     const file = source ?? (await selectFiles(false))[0]
-    return file ? editSessions.history.importFile(itemId, outputId, file) : false
+    return file ? editSessions.history.importFile(itemId, outputId, file, confirmation) : false
   })
   handle('restoreOutputVersion', value => editSessions.history.restore(stringId.parse(value)))
   handle('openOutputVersion', async value => { await editSessions.openOutputVersionPreview(stringId.parse(value)) })
-  handle('exportOutputVersion', value => editSessions.history.exportVersion(stringId.parse(value), async defaultPath => {
+  const chooseOutputFile = (title: string) => async (defaultPath: string) => {
     const extension = path.extname(defaultPath).slice(1)
     const result = await dialog.showSaveDialog(window, {
-      title: '导出此版本', defaultPath,
+      title, defaultPath,
       filters: extension ? [{ name: `${extension.toUpperCase()} 文件`, extensions: [extension] }] : undefined
     })
     return result.canceled ? undefined : result.filePath
-  }))
+  }
+  handle('exportOutputBatch', async value => {
+    const input = z.object({
+      mode: z.enum(['current', 'final']),
+      items: z.array(z.object({ outputId: stringId, versionId: stringId.nullable() }).strict()).min(1)
+    }).strict().refine(data => new Set(data.items.map(item => item.outputId)).size === data.items.length, '产出文件不能重复。').parse(value)
+    const folder = await selectFolder()
+    return folder ? editSessions.history.exportBatch(input, folder) : null
+  })
+  handle('exportOutputVersion', value => editSessions.history.exportVersion(stringId.parse(value), chooseOutputFile('导出此版本')))
+  handle('setOutputFinal', value => editSessions.history.setFinal(z.object({
+    outputId: stringId, versionId: stringId.nullable(), expectedFinalId: stringId.nullable()
+  }).strict().parse(value)))
+  handle('exportOutputFinal', value => {
+    const { outputId, versionId } = z.object({ outputId: stringId, versionId: stringId }).strict().parse(value)
+    return editSessions.history.exportFinal(outputId, versionId, chooseOutputFile('导出最终版'))
+  })
   handle('relocateAttachment', async value => { stringId.parse(value); const files = await selectFiles(false); if (!files.length) return false; service.relocateAttachment(value, files[0]); return true })
   handle('relocateOutputVersion', async value => {
     stringId.parse(value)
@@ -140,6 +254,75 @@ function registerIPC() {
   handle('saveDocumentTask', value => service.saveDocumentTask(value))
   handle('setDocumentTaskDone', value => service.setDocumentTaskDone(value))
   handle('deleteDocumentTask', value => service.deleteDocumentTask(stringId.parse(value)))
+  function workspaceAction(label: string, action: (report: (value: WorkspaceBackupProgress) => void) => Promise<unknown>) {
+    return async () => {
+      const controller = new AbortController()
+      backup = { controller, label }
+      try {
+        let lastUpdate = 0, lastPhase = ''
+        return await action(progress => {
+          if (controller.signal.aborted || window.isDestroyed()) throw new Error(label === '创建备份' ? '已取消备份。' : '已取消恢复。')
+          if (progress.phase !== lastPhase || Date.now() - lastUpdate >= 120) {
+            lastUpdate = Date.now()
+            lastPhase = progress.phase
+            window.webContents.send('workpack:backup-progress', progress)
+          }
+        })
+      } finally { backup = undefined }
+    }
+  }
+  function activateWorkspace(restored?: StorageLocations) {
+    try { storage.activateWorkspace(restored) }
+    finally {
+      service = storage.service
+      editSessions.rebindService(service)
+    }
+  }
+  handle('previousWorkspace', () => storage.previousWorkspace())
+  handle('cancelWorkspaceBackup', () => { backup?.controller.abort() })
+  handle('createWorkspaceBackup', workspaceAction('创建备份', async report => {
+    const choice = await dialog.showOpenDialog(window, {
+      title: '选择备份存放位置', buttonLabel: '在此创建备份', properties: ['openDirectory', 'createDirectory']
+    })
+    if (choice.canceled || !choice.filePaths[0]) return null
+    return editSessions.history.backupWorkspace(choice.filePaths[0], report)
+  }))
+  handle('restoreWorkspaceBackup', workspaceAction('恢复备份', async report => {
+    const source = await dialog.showOpenDialog(window, {
+      title: '选择包含 workpack-backup.json 的备份文件夹', buttonLabel: '选择备份', properties: ['openDirectory']
+    })
+    const folder = source.filePaths[0]
+    if (source.canceled || !folder) return false
+    const index = await readBackupIndex(folder)
+    const destination = await dialog.showOpenDialog(window, {
+      title: '选择恢复副本的存放位置', buttonLabel: '在此创建副本', properties: ['openDirectory', 'createDirectory']
+    })
+    const parent = destination.filePaths[0]
+    if (destination.canceled || !parent) return false
+    const confirm = await dialog.showMessageBox(window, {
+      title: '恢复工作空间', type: 'question', noLink: true, buttons: ['取消', '恢复并切换'], defaultId: 0, cancelId: 0,
+      message: `恢复 ${new Date(index.createdAt).toLocaleString('zh-CN')} 的备份并切换工作空间？`,
+      detail: `备份含 ${index.projects.length} 个项目。请确认来源可信。\n${folder}\n\n将在以下位置新建副本，保留当前数据和原备份。关闭外部编辑器后再继续。\n${parent}`
+    })
+    if (confirm.response !== 1) return false
+    const restored = await editSessions.history.restoreWorkspace(folder, parent, report, index)
+    try { activateWorkspace(restored) }
+    catch (error) {
+      throw new Error(`已创建恢复副本，但切换失败。\n${restored.workspace}\n${error instanceof Error ? error.message : ''}`, { cause: error })
+    }
+    return true
+  }))
+  handle('switchPreviousWorkspace', workspaceAction('切换工作空间', async () => {
+    const target = storage.previousWorkspace()
+    if (!target) throw new Error('没有可切换的工作空间。')
+    const confirm = await dialog.showMessageBox(window, {
+      title: '切换工作空间', type: 'question', noLink: true, buttons: ['取消', '切换'], defaultId: 0, cancelId: 0,
+      message: '切换到上一个工作空间？', detail: `两个工作空间的文件分别保留。请先关闭外部编辑器。\n${target}`
+    })
+    if (confirm.response !== 1) return false
+    activateWorkspace()
+    return true
+  }))
   handle('storageLocations', () => ({ ...storage.locations }))
   handle('unavailableStorage', () => storage.unavailable())
   handle('chooseStorageLocation', async value => {
@@ -182,14 +365,20 @@ function registerIPC() {
     selectedFile: z.string().trim().max(1024).optional(),
     targetName: z.string().trim().max(255).optional(),
     completePrepTask: z.boolean().optional()
-  }).parse(value)))
+  }).parse(value)).catch(error => {
+    if (error instanceof DraftSaveCancelled) return false
+    throw error
+  }))
   handle('discardEditSession', value => editSessions.discard(stringId.parse(value)))
   handle('resolveOutputVersion', value => service.resolveOutputVersion(value))
   handle('deleteOutputVersion', value => editSessions.deleteOutputVersion(z.object({
     outputId: stringId,
     versionId: stringId.optional()
   }).parse(value)))
+  handle('renameOutput', value => service.renameOutput(value))
   handle('updateOutputVersionLabel', value => service.updateOutputVersionLabel(value))
+  handle('setOutputStages', value => service.setOutputStages(value))
+  handle('outputStageHistory', value => service.outputStageHistory(stringId.parse(value)))
   handle('reconcileOutputHistoryFromBackup', async () => {
     const backup = await selectBackupDatabase()
     return backup ? service.reconcileOutputHistoryFromBackup(backup) : null
@@ -198,7 +387,11 @@ function registerIPC() {
 
 /** Ask before replacing a configured workspace whose database is missing. Returns null when the user quits. */
 function openStorage(): StorageManager | null {
-  const system = app.getPath('userData'), projects = path.join(app.getPath('documents'), 'WorkPack', '项目')
+  const system = app.getPath('userData')
+  // StorageManager may create the default project directory on first launch.
+  const projects = process.env.WORKPACK_TEST_DATA
+    ? path.join(system, 'projects')
+    : path.join(app.getPath('documents'), 'WorkPack', '项目')
   let recovery: WorkspaceRecovery | undefined
   for (;;) {
     try { return new StorageManager(system, projects, recovery) }
@@ -236,7 +429,19 @@ if (!hasInstanceLock) {
     editorDetector = new EditorDetector({ openWithSystem })
     editSessions = new EditSessionManager(service, editorDetector, session => {
       if (window && !window.isDestroyed()) window.webContents.send('workpack:edit-session-updated', session)
-    }, { git: app.isPackaged ? new ManagedGit(path.join(process.resourcesPath, 'mingit', 'cmd', 'git.exe')) : undefined })
+    }, {
+      git: app.isPackaged ? new ManagedGit(path.join(process.resourcesPath, 'mingit', 'cmd', 'git.exe')) : undefined,
+      confirmCurrent: async version => {
+        if (!window || window.isDestroyed()) return false
+        const result = await dialog.showMessageBox(window, {
+          type: 'question', title: '确认保存草稿',
+          message: `当前版本是 V${version}，要将这份草稿保存为新版本吗？`,
+          detail: `这份草稿可能缺少 V${version} 中的改动。保存后，草稿将成为当前版，V${version} 会保留在历史中。`,
+          buttons: ['取消', '保存为新版本'], defaultId: 0, cancelId: 0
+        })
+        return result.response === 1
+      }
+    })
     await editSessions.history.recover()
     window = new BrowserWindow({
       title: 'WorkPack', width: 1440, height: 960, minWidth: MIN_WINDOW_WIDTH, minHeight: MIN_WINDOW_HEIGHT,
@@ -261,6 +466,14 @@ if (!hasInstanceLock) {
     window.on('focus', () => {
       void editSessions.probeAll()
     })
+    linear = new LinearConnection(app.getPath('userData'), new LinearReader((url, init) => net.fetch(url, init)), async identity => {
+      const result = await dialog.showMessageBox(window, {
+        type: 'question', title: '连接 Linear', message: '连接这个 Linear 工作空间？',
+        detail: `工作空间　${identity.workspace}\n账号　${identity.account}\n\nWorkPack 仅读取你选择的数据。`,
+        buttons: ['取消', '连接'], defaultId: 0, cancelId: 0
+      })
+      return result.response === 1
+    }, process.platform === 'win32' ? safeStorage : undefined)
     registerIPC()
     editSessions.restoreWatchers()
     window.once('ready-to-show', () => window.show())
@@ -270,6 +483,7 @@ if (!hasInstanceLock) {
 }
 app.on('window-all-closed', () => app.quit())
 app.on('will-quit', () => {
+  linear?.close()
   editSessions?.close()
   service?.close()
 })

@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import { describe, expect, it } from 'vitest'
-import { WorkPackService, safeName } from '../src/main/service'
+import { WorkPackService, safeName, currentSchemaVersion } from '../src/main/service'
 
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-service-'))
@@ -22,7 +22,7 @@ describe('current service and disk boundaries', () => {
       expect(f.service.snapshot().templates).toEqual([])
       expect(fs.readFileSync(old, 'utf8')).toBe('old workspace')
       expect(fs.existsSync(path.join(f.root, 'data', 'workpack-v3.sqlite'))).toBe(true)
-      expect(f.service.db.pragma('user_version', { simple: true })).toBe(3)
+      expect(f.service.db.pragma('user_version', { simple: true })).toBe(currentSchemaVersion)
     } finally { f.close() }
   })
   it('rejects reserved names and cannot mark preparation done without a file', () => {
@@ -49,6 +49,37 @@ describe('current service and disk boundaries', () => {
       expect(fs.existsSync(copiedDiskPath)).toBe(false)
       expect(f.service.snapshot().projects[0].events[0].items[0].attachments).toEqual([])
       expect(f.service.snapshot().projects[0].events[0].items[0].tasks[0].done).toBe(false)
+    } finally { f.close() }
+  })
+  it('relocates a renamed folder by its project marker and preserves the external name on metadata edits', () => {
+    const f = fixture()
+    try {
+      const input = { name: '现场交付', customer: '客户', contact: '', owner: '经办', note: '' }
+      const id = f.service.saveProject(input)
+      const original = f.service.projectPath(id)
+      const moved = path.join(f.root, '客户存档 2026')
+      const other = f.service.saveProject({ ...input, name: '不同项目' })
+      const invalid = path.join(f.root, '标记错误')
+      fs.mkdirSync(invalid)
+      fs.renameSync(original, moved)
+      expect(() => f.service.relocateProject(id, f.service.projectPath(other))).toThrow('项目标记不匹配')
+      expect(() => f.service.relocateProject(id, invalid)).toThrow('项目标记不匹配')
+      fs.writeFileSync(path.join(invalid, '.workpack-project.json'), '{')
+      expect(() => f.service.relocateProject(id, invalid)).toThrow('项目标记不匹配')
+      expect(f.service.snapshot().projects[0]).toMatchObject({ folder: original, folderExists: false })
+      f.service.db.prepare('INSERT INTO pending_operations VALUES (?, ?, ?)').run('interrupted', 'rename-project',
+        JSON.stringify({ projectId: id, root: f.projects, from: original, to: moved }))
+      f.service.relocateProject(id, moved)
+      expect(f.service.db.prepare('SELECT * FROM pending_operations').all()).toEqual([])
+      f.service.saveProject({ ...input, id, owner: '新经办人' })
+      expect(f.service.snapshot().projects[0]).toMatchObject({ name: input.name, owner: '新经办人', folder: moved, folderExists: true })
+      const occupied = path.join(f.root, '已有资料')
+      fs.mkdirSync(occupied)
+      expect(() => f.service.saveProject({ ...input, id, name: '已有资料' })).toThrow('目标目录已存在')
+      expect(f.service.projectPath(id)).toBe(moved)
+      f.service.saveProject({ ...input, id, name: '确认改名' })
+      expect(f.service.projectPath(id)).toBe(path.join(f.root, '确认改名'))
+      expect(fs.existsSync(moved)).toBe(false)
     } finally { f.close() }
   })
   it('backs up WAL changes and rejects live database overwrites', () => {
@@ -112,12 +143,12 @@ describe('current service and disk boundaries', () => {
       initial.close()
       const database = new Database(databaseFile)
       database.pragma('journal_mode = DELETE')
-      database.pragma('user_version = 4')
+      database.pragma('user_version = ' + (currentSchemaVersion + 1))
       database.close()
       expect(() => new WorkPackService(data, undefined, { projectRoot: projects })).toThrow('数据来自更新版本')
       const untouched = new Database(databaseFile, { readonly: true })
       try {
-        expect(untouched.pragma('user_version', { simple: true })).toBe(4)
+        expect(untouched.pragma('user_version', { simple: true })).toBe(currentSchemaVersion + 1)
         expect(untouched.pragma('journal_mode', { simple: true })).toBe('delete')
       } finally { untouched.close() }
     } finally { fs.rmSync(root, { recursive: true, force: true }) }

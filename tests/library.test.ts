@@ -2,12 +2,35 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import { listRetainedCopies, retainedCopyFolder } from '../src/main/retained-copies'
 import { WorkPackService } from '../src/main/service'
-import { defaultOutputLibraryFilters, filterOutputLibrary, outputEventOptions, outputLibraryActionState, type OutputLibraryRow } from '../src/renderer/src/output-library'
+import { defaultOutputLibraryFilters, filterOutputLibrary, groupOutputLibrary, formatOutputUpdatedAt, outputLocalDay, outputDateRangeError, outputEventOptions, outputHistoryEntries, outputLibraryActionState, outputSearchMatch, type OutputLibraryRow } from '../src/renderer/src/output-library'
 import { recentActivity, summarizePending } from '../src/renderer/src/workbench'
-import { gaps, progress, type Project } from '../src/shared/model'
+import { gaps, progress, type Project, type ProjectOutput, type OutputVersion } from '../src/shared/model'
 
 describe('file library and event checklists', () => {
+  it('lists versions by number and identifies current, final, stages and available files', () => {
+    const version = (number: number, extra: Partial<OutputVersion> = {}): OutputVersion => ({
+      id: `v${number}`, outputId: 'output', version: number, attachmentId: null,
+      fileName: `stored-${number}.docx`, originalName: `original-${number}.docx`,
+      path: '', sha256: '', exists: true, contentMismatch: false, status: 'confirmed',
+      reversible: false, createdAt: '2026-12-01T00:00:00Z', ...extra
+    })
+    const output = { currentVersion: 3, finalVersionId: 'v1',
+      versions: [version(1, { stages: ['signed'] }), version(2, { status: 'missing' }), version(3), version(4, { status: 'deleted' })] } as ProjectOutput
+    const history = outputHistoryEntries(output)
+    expect(history.map(v => v.version)).toEqual([3, 2, 1])
+    expect(history[0]).toMatchObject({ current: true, final: false, canOpen: true, canExport: true, stages: [] })
+    expect(history[1]).toMatchObject({ canOpen: false, canExport: false, warning: '缺少原件', stages: undefined })
+    expect(history[2]).toMatchObject({ name: 'original-1.docx', final: true, stages: ['signed'] })
+    const current = (overrides: Partial<OutputVersion>) => outputHistoryEntries({
+      ...output, versions: [version(3, { archived: true, ...overrides })]
+    })[0]
+    expect(current({ exists: false })).toMatchObject({ canOpen: false, canExport: true, warning: '文件失效' })
+    expect(current({ contentMismatch: true })).toMatchObject({ canOpen: false, canExport: true, warning: '本地内容不一致' })
+    expect(current({ archiveMissing: true })).toMatchObject({ canOpen: true, canExport: false, warning: '版本库不可用' })
+  })
   it('counts distinct files per pending group and drops stale actions after undo or deletion', () => {
     expect(summarizePending([{ gaps: ['待审核', '待审核', '待签字'] }, { gaps: ['待签字'] }, { gaps: [] }]))
       .toEqual([{ label: '待签字', count: 2 }, { label: '待审核', count: 1 }])
@@ -198,6 +221,29 @@ describe('output file library', () => {
     expect(outputLibraryActionState({ ...first, supported: false })).toMatchObject({ canOpen: false, canEdit: false })
   })
 
+  it('filters confirmed current stages independently of earlier versions and final assignments', () => {
+    const signed: OutputLibraryRow = { ...first, stages: ['signed', 'stamped'], final: { id: 'v1', version: 1, canExport: true } }
+    const pending = { ...outputs[1], stages: [] }
+    const rows = [signed, pending, outputs[2]]
+    const filters = defaultOutputLibraryFilters()
+    expect(filterOutputLibrary(rows, filters)).toEqual(rows)
+    expect(filterOutputLibrary(rows, { ...filters, stage: 'pending' })).toEqual([pending])
+    expect(filterOutputLibrary(rows, { ...filters, stage: 'signed' })).toEqual([signed])
+    expect(filterOutputLibrary(rows, { ...filters, stage: 'stamped', finalStatus: 'assigned', keyword: '客户甲' })).toEqual([signed])
+    expect(filterOutputLibrary(rows, { ...filters, stage: 'signed', finalStatus: 'unset' })).toEqual([])
+    expect(filterOutputLibrary(rows, { ...filters, stage: 'filed' })).toEqual([])
+  })
+
+  it('filters by final selection independently of the current version and file availability', () => {
+    const assigned = { ...first, final: { id: 'v1', version: 1, canExport: false } }
+    const rows = [assigned, ...outputs.slice(1)]
+    const filters = defaultOutputLibraryFilters()
+    expect(filterOutputLibrary(rows, { ...filters, finalStatus: 'assigned' })).toEqual([assigned])
+    expect(filterOutputLibrary(rows, { ...filters, finalStatus: 'unset', projectId: first.projectId })).toEqual([outputs[1]])
+    expect(filterOutputLibrary(rows, { ...filters, finalStatus: 'assigned', keyword: '客户丙' })).toEqual([])
+    expect(filterOutputLibrary(rows, filters)).toEqual(rows)
+  })
+
   it('combines the project, customer and matter filters', () => {
     const filters = defaultOutputLibraryFilters()
     expect(filterOutputLibrary(outputs, filters)).toEqual(outputs)
@@ -208,6 +254,38 @@ describe('output file library', () => {
     expect(filterOutputLibrary(outputs, scope)).toEqual([first])
     expect(filterOutputLibrary(outputs, { ...scope, customer: '客户丙' })).toEqual([])
     expect(filterOutputLibrary([], scope)).toEqual([])
+  })
+
+  it('组合归属和原文件名搜索时，所有文件关键词须匹配同一版', () => {
+    const files = [{ version: 2, name: '已盖章.pdf' }, { version: 1, name: 'Ｄｒａｆｔ-A.docx' }]
+    const row = { ...first, files }
+    const search = (keyword: string) => filterOutputLibrary([row], { ...defaultOutputLibraryFilters(), keyword })
+    expect(search('客户甲　ＤＯＣＸ  draft 项目甲')).toEqual([{ ...row, matchedFile: files[1] }])
+    expect(search('客户甲 交付 签收')).toEqual([row])
+    expect(search('盖章 draft')).toEqual([])
+    const originalTitle = { ...row, name: 'Draft-A' }
+    expect(outputSearchMatch(originalTitle, ['draft', 'pdf']).files).toEqual([])
+    expect(outputSearchMatch({ ...originalTitle, files: [...files, { version: 3, name: '终稿.docx' }] },
+      ['项目甲', 'draft', 'docx']).files).toEqual([files[1]])
+    expect(search('客户乙 draft')).toEqual([])
+    expect(outputSearchMatch(row, ['客户甲', 'docx', 'draft']).files).toEqual([files[1]])
+    expect(outputSearchMatch(row, ['项目甲']).files).toEqual([])
+  })
+
+  it('finds one current row by a past file name and respects project, customer and matter filters', () => {
+    const files = [{ version: 2, name: '客户签字.PDF' }, { version: 1, name: 'Draft-A.docx' }]
+    const rows = [{ ...first, files }, ...outputs.slice(1)]
+    const search = (keyword: string) => filterOutputLibrary(rows, { ...defaultOutputLibraryFilters(), keyword })
+    expect(search('  DRAFT-a.  ')).toEqual([{ ...rows[0], matchedFile: files[1] }])
+    expect(filterOutputLibrary([{ ...rows[0], projectName: 'Draft 项目' }], { ...defaultOutputLibraryFilters(), keyword: 'Draft' })[0].matchedFile).toEqual(files[1])
+    expect(search('.pdf')).toEqual([{ ...rows[0], matchedFile: files[0] }])
+    expect(search('签收单')).toEqual(rows)
+    expect(search('归档')).toEqual([rows[1]])
+    expect(search('项目乙')).toEqual([rows[2]])
+    expect(search('客户丙')).toEqual([rows[3]])
+    expect(search('  ')).toEqual(rows)
+    expect(filterOutputLibrary(rows, { projectId: 'beta', customer: '', eventId: '', keyword: 'Draft' })).toEqual([])
+    expect(rows[0]).not.toHaveProperty('matchedFile')
   })
 
   it('scopes identically named matters by project and customer', () => {
@@ -283,5 +361,94 @@ describe('legacy template reference cleanup', () => {
       service.deleteLibraryFile(file.id)
       expect(service.snapshot().templates).toEqual([])
     } finally { service.close(); fs.rmSync(root, { recursive: true, force: true }) }
+  })
+})
+
+const row = (id: string, projectId: string, customer: string, eventId: string): OutputLibraryRow => ({
+  id, name: id, projectId, projectName: '同名项目', customer, eventId, eventName: '同名事项',
+  currentVersion: 3, exists: true, contentMismatch: false, archiveMissing: false, supported: true
+})
+const rows = [row('甲', 'p1', ' 客户甲 ', 'e1'), row('乙', 'p2', '客户乙', 'e2'), row('丙', 'p1', '客户甲', 'e1'), row('丁', 'p3', '', 'e3')]
+
+describe('产出分组', () => {
+  it('按项目和事项标识区分同名记录并保留当前版本', () => {
+    for (const by of ['project', 'event'] as const) {
+      const groups = groupOutputLibrary(rows, by)
+      expect(groups.map(group => group.rows.map(row => row.id))).toEqual([['甲', '丙'], ['乙'], ['丁']])
+      expect(groups[0].rows[0].currentVersion).toBe(3)
+      expect(new Set(groups.map(group => group.label)).size).toBe(3)
+      expect(groups[1].label).toBe(by === 'event' ? '同名项目 · 同名事项（2）' : '同名项目（2）')
+    }
+    expect(groupOutputLibrary(rows, 'customer').map(group => group.label)).toEqual(['客户甲', '客户乙', '未填写客户'])
+    const same = [rows[3], { ...rows[1], customer: '未填写客户' }, { ...rows[2], customer: '未填写客户（2）' }]
+    expect(new Set(groupOutputLibrary(same, 'customer').map(group => group.label)).size).toBe(3)
+  })
+  it('筛选后分组且切换分组不修改原数据', () => {
+    const filters = { projectId: 'p1', customer: '客户甲', eventId: 'e1' }
+    const filtered = filterOutputLibrary(rows, filters)
+    expect(groupOutputLibrary(filtered, 'none')[0].rows).toEqual(filtered)
+    expect(groupOutputLibrary(filtered, 'event')[0].rows).toEqual(filtered)
+    expect(filters).toEqual({ projectId: 'p1', customer: '客户甲', eventId: 'e1' })
+    expect(rows).toHaveLength(4)
+  })
+})
+
+describe('保留稿件', () => {
+  it('按项目列举非活动会话的普通文件并校验定位范围', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-retained-'))
+    try {
+      const project = path.join(root, '甲')
+      const other = path.join(root, '乙')
+      fs.mkdirSync(project)
+      fs.mkdirSync(other)
+      const id = randomUUID(), active = randomUUID()
+      const editing = path.join(project, '.workpack', 'editing')
+      expect(await listRetainedCopies(project, new Set())).toEqual([])
+      const deep = path.join(editing, id, '深层', '子目录')
+      fs.mkdirSync(deep, { recursive: true })
+      fs.writeFileSync(path.join(deep, '另存.docx'), '保留')
+      for (const name of ['~$锁.docx', '临时.tmp', '.hidden']) fs.writeFileSync(path.join(deep, name), '')
+      fs.mkdirSync(path.join(editing, active))
+      fs.writeFileSync(path.join(editing, active, '活动.docx'), '')
+      fs.mkdirSync(path.join(editing, '.commit-' + randomUUID()))
+      fs.writeFileSync(path.join(editing, '.commit-' + randomUUID()), '')
+      try { fs.symlinkSync(path.join(deep, '另存.docx'), path.join(deep, '链接.docx'), 'file') }
+      catch (error) { if (!['EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error }
+      const relative = id + '/深层/子目录/另存.docx'
+      const activeIds = new Set([active])
+      expect(await listRetainedCopies(project, activeIds)).toEqual([{ relative, name: '另存.docx', bytes: 6, modifiedAt: expect.any(Number) }])
+      expect(await listRetainedCopies(other, activeIds)).toEqual([])
+      fs.mkdirSync(path.join(other, '.workpack'))
+      fs.writeFileSync(path.join(other, '.workpack', 'editing'), '无效目录')
+      await expect(listRetainedCopies(other, activeIds)).rejects.toThrow('无法读取保留稿件目录')
+      expect(retainedCopyFolder(project, activeIds, relative)).toBe(deep)
+      expect(() => retainedCopyFolder(other, activeIds, relative)).toThrow()
+      expect(() => retainedCopyFolder(project, activeIds, active + '/活动.docx')).toThrow()
+      expect(() => retainedCopyFolder(project, activeIds, id + '/../另存.docx')).toThrow()
+      expect(() => retainedCopyFolder(project, activeIds, id + '/深层/子目录/~$锁.docx')).toThrow()
+      expect(() => retainedCopyFolder(project, activeIds, id + '/深层/子目录/链接.docx')).toThrow()
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
+  })
+})
+
+describe('产出更新时间', () => {
+  it('按本地自然日含首尾筛选并与搜索、分组组合', () => {
+    const at = (day: number, hour: number, minute: number) => new Date(2026, 11, day, hour, minute).toISOString()
+    const timed = [
+      { ...rows[0], updatedAt: at(18, 23, 59) },
+      { ...rows[1], updatedAt: at(19, 0, 0) },
+      { ...rows[2], updatedAt: at(20, 23, 59) },
+      { ...rows[3], updatedAt: at(21, 0, 0) }
+    ]
+    const filters = { ...defaultOutputLibraryFilters(), updatedFrom: '2026-12-19', updatedTo: '2026-12-20' }
+    expect(filterOutputLibrary(timed, filters).map(row => row.id)).toEqual(['乙', '丙'])
+    expect(filterOutputLibrary(timed, { ...filters, updatedFrom: '', updatedTo: '2026-12-18' }).map(row => row.id)).toEqual(['甲'])
+    expect(filterOutputLibrary(timed, { ...filters, updatedTo: '', keyword: '丙' }).map(row => row.id)).toEqual(['丙'])
+    expect(groupOutputLibrary(filterOutputLibrary(timed, filters), 'project').flatMap(group => group.rows)).toHaveLength(2)
+    expect(outputLocalDay(at(19, 0, 0))).toBe('2026-12-19')
+    expect(formatOutputUpdatedAt(at(19, 9, 5))).toBe('2026-12-19 09:05')
+    expect(formatOutputUpdatedAt('invalid')).toBe('—')
+    expect(outputDateRangeError({ ...filters, updatedFrom: '2026-12-21' })).toBe('开始日期不能晚于结束日期。')
+    expect(filterOutputLibrary(timed, { ...filters, updatedFrom: '2026-12-21' })).toEqual([])
   })
 })

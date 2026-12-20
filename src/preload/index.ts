@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
-import type { EditSession, WorkPackAPI } from '../shared/model'
+import type { EditSession, WorkPackAPI, WorkspaceBackupProgress } from '../shared/model'
 
 async function call(channel: string, input?: unknown) {
   const result = await ipcRenderer.invoke(`workpack:${channel}`, input)
@@ -7,15 +7,43 @@ async function call(channel: string, input?: unknown) {
   return result.value
 }
 const api: WorkPackAPI = {
+  linearStatus: () => call('linearStatus'),
+  linearIssues: input => call('linearIssues', input),
+  importLinearIssues: input => call('importLinearIssues', input),
+  closeLinearIssues: previewId => call('closeLinearIssues', previewId),
+  linearImportHistory: input => call('linearImportHistory', input),
+  linearIssueSource: id => call('linearIssueSource', id),
+  previewLinearIssueUpdate: id => call('previewLinearIssueUpdate', id),
+  discardLinearIssueUpdate: ticket => call('discardLinearIssueUpdate', ticket),
+  confirmLinearIssueUpdate: input => call('confirmLinearIssueUpdate', input),
+  linearProjects: input => call('linearProjects', input),
+  linearCustomers: input => call('linearCustomers', input),
+  cancelLinearRead: () => call('cancelLinearRead'),
+  importLinearProject: input => call('importLinearProject', input),
+  linearProjectSource: id => call('linearProjectSource', id),
+  previewLinearProjectUpdate: id => call('previewLinearProjectUpdate', id),
+  linearUpdateCustomers: input => call('linearUpdateCustomers', input),
+  discardLinearProjectUpdate: ticket => call('discardLinearProjectUpdate', ticket),
+  confirmLinearProjectUpdate: input => call('confirmLinearProjectUpdate', input),
+  connectLinear: input => call('connectLinear', input),
+  checkLinear: () => call('checkLinear'),
+  disconnectLinear: () => call('disconnectLinear'),
   snapshot: () => call('snapshot'),
+  pendingOutputRecoveries: () => call('pendingOutputRecoveries'),
+  retryOutputRecovery: id => call('retryOutputRecovery', id),
+  listTemplates: () => call('listTemplates'),
   checkEventOutputContents: eventId => call('checkEventOutputContents', eventId),
-  checkLibraryOutputContents: () => call('checkLibraryOutputContents'),
+  checkLibraryOutputContents: scope => call('checkLibraryOutputContents', scope),
   copyPath: value => call('copyPath', value),
   openExternalLink: kind => call('openExternalLink', kind),
   savePendingView: input => call('savePendingView', input),
   saveProject: input => call('saveProject', input),
+  removeRecord: target => call('removeRecord', target),
+  restoreRecord: id => call('restoreRecord', id),
   deleteProject: id => call('deleteProject', id),
   relocateProject: id => call('relocateProject', id),
+  listRetainedCopies: id => call('listRetainedCopies', id),
+  openRetainedCopyFolder: input => call('openRetainedCopyFolder', input),
   openProject: id => call('openProject', id),
   deleteLibraryFile: id => call('deleteLibraryFile', id),
   importLibraryFile: id => call('importLibraryFile', id),
@@ -34,11 +62,16 @@ const api: WorkPackAPI = {
   openAttachment: id => call('openAttachment', id),
   openOutput: id => call('openOutput', id),
   openOutputVersion: id => call('openOutputVersion', id),
+  exportOutputBatch: input => call('exportOutputBatch', input),
   exportOutputVersion: id => call('exportOutputVersion', id),
-  importOutput: async (itemId, outputId, file) => {
+  setOutputFinal: input => call('setOutputFinal', input),
+  setOutputStages: input => call('setOutputStages', input),
+  outputStageHistory: id => call('outputStageHistory', id),
+  exportOutputFinal: input => call('exportOutputFinal', input),
+  importOutput: async (itemId, outputId, file, confirmation) => {
     const source = file === undefined ? undefined : webUtils.getPathForFile(file)
     if (source === '') throw new Error('请拖入本机文件，或点击「添加产出文件」选择文件。')
-    return call('importOutput', { itemId, outputId, source })
+    return call('importOutput', { itemId, outputId, source, confirmation })
   },
   restoreOutputVersion: id => call('restoreOutputVersion', id),
   relocateAttachment: id => call('relocateAttachment', id),
@@ -51,6 +84,16 @@ const api: WorkPackAPI = {
   saveDocumentTask: input => call('saveDocumentTask', input),
   setDocumentTaskDone: input => call('setDocumentTaskDone', input),
   deleteDocumentTask: id => call('deleteDocumentTask', id),
+  createWorkspaceBackup: () => call('createWorkspaceBackup'),
+  restoreWorkspaceBackup: () => call('restoreWorkspaceBackup'),
+  previousWorkspace: () => call('previousWorkspace'),
+  switchPreviousWorkspace: () => call('switchPreviousWorkspace'),
+  cancelWorkspaceBackup: () => call('cancelWorkspaceBackup'),
+  onWorkspaceBackupProgress: listener => {
+    const handler = (_event: IpcRendererEvent, progress: WorkspaceBackupProgress) => listener(progress)
+    ipcRenderer.on('workpack:backup-progress', handler)
+    return () => ipcRenderer.removeListener('workpack:backup-progress', handler)
+  },
   storageLocations: () => call('storageLocations'),
   unavailableStorage: () => call('unavailableStorage'),
   chooseStorageLocation: kind => call('chooseStorageLocation', kind),
@@ -69,6 +112,7 @@ const api: WorkPackAPI = {
   discardEditSession: sessionId => call('discardEditSession', sessionId),
   resolveOutputVersion: input => call('resolveOutputVersion', input),
   deleteOutputVersion: input => call('deleteOutputVersion', input),
+  renameOutput: input => call('renameOutput', input),
   updateOutputVersionLabel: input => call('updateOutputVersionLabel', input),
   reconcileOutputHistoryFromBackup: () => call('reconcileOutputHistoryFromBackup'),
   onEditSessionChanged: listener => {

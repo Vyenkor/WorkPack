@@ -62,7 +62,8 @@ class ReadmeTest(unittest.TestCase):
         self.assertIn("docs/assets/workpack-logo-on-light.png", README)
         self.assertTrue((ROOT / "docs" / "assets" / "workpack-logo-on-light.png").is_file())
         for name in ("workbench.png", "projects.png", "pending.png", "project-drawer.png", "library.png",
-                     "output-versions.png", "output-library.png"):
+                     "output-versions.png", "output-library.png", "calendar.png", "calendar-week.png",
+                     "draft-inbox.png", "global-search.png", "linear.png", "removed.png"):
             with self.subTest(name=name):
                 self.assertIn(f"docs/assets/{name}", README)
                 png = (ROOT / "docs/assets" / name).read_bytes()
@@ -72,11 +73,22 @@ class ReadmeTest(unittest.TestCase):
         self.assertIn("实际运行截图", README)
         self.assertIn("已清理演示数据", README)
         self.assertIn("social-preview.png", GUIDE)
-        self.assertTrue((ROOT / "docs" / "assets" / "social-preview.png").is_file())
+        preview = (ROOT / "docs/assets/social-preview.png").read_bytes()
+        self.assertEqual(int.from_bytes(preview[16:20], "big"), 1280)
+        self.assertEqual(int.from_bytes(preview[20:24], "big"), 640)
         for name in ("logo.png", "logo-dark.png", "logo.svg", "logo-dark.svg"):
             with self.subTest(removed=name):
                 self.assertNotIn(f"docs/assets/{name}", README)
                 self.assertFalse((ROOT / "docs" / "assets" / name).exists())
+
+    def test_readme_screenshots_can_be_recreated(self):
+        capture = (ROOT / "scripts/capture-readme.cjs").read_text(encoding="utf-8")
+        linked = set(re.findall(r"\]\(docs/assets/([\w-]+\.png)\)", README))
+        self.assertIn("backup.png", linked)
+        self.assertEqual(linked, set(re.findall(r"await shot\('([^']+)'", capture)))
+        self.assertIn("模拟数据", README)
+        for feature in ("批量导出", "最终版", "草稿箱", "日历", "Linear", "已移除", "从备份恢复"):
+            self.assertIn(feature, README)
 
     def test_capture_fixture_is_isolated_and_cleaned(self):
         capture = (ROOT / "scripts/capture-readme.cjs").read_text(encoding="utf-8")

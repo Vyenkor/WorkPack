@@ -91,12 +91,43 @@ async function picker(file) {
   }, file)
 }
 
+// Reuse the offline test data. No Linear credentials or network requests are needed.
+async function previewLinear(page) {
+  const { identity, exampleProject, pageOf } = require('../tests/linear-fixtures.ts')
+  const customer = { id: 'school', name: '青禾培训中心', archivedAt: null }
+  const customers = pageOf([{ project: { id: exampleProject.id }, customer }])
+  await application.evaluate(({ net, dialog }, { identity, projects, customers }) => {
+    Object.defineProperty(dialog, 'showMessageBox', { configurable: true, value: async () => ({ response: 1 }) })
+    Object.defineProperty(net, 'fetch', { configurable: true, value: async (_url, init) => {
+      const { query } = JSON.parse(init.body)
+      const respond = data => Response.json({ data: { ...identity, ...data } })
+      if (query.startsWith('query WorkPackIdentity')) return respond({})
+      if (query.startsWith('query WorkPackProjects')) return respond({ projects })
+      if (query.startsWith('query WorkPackProjectCustomers')) return respond({ customerNeeds: customers })
+      throw new Error('Unexpected Linear request')
+    } })
+  }, { identity, projects: pageOf([exampleProject]), customers })
+  await page.evaluate(() => window.workpack.connectLinear({ key: 'synthetic-preview-key', remember: false }))
+  await page.getByRole('tab', { name: 'Linear' }).click()
+  await page.getByRole('button', { name: '查看项目' }).click()
+  const panel = page.getByRole('region', { name: 'Linear 项目' })
+  await panel.getByRole('button', { name: /培训室改造/ }).click()
+  await expect(panel).toContainText(customer.name)
+}
+
 async function capture() {
   for (const template of templates) writeDocument(path.join(originals, template.name + '.docx'), template)
   const env = { ...process.env, WORKPACK_TEST_DATA: path.join(fixture, 'data') }
   delete env.ELECTRON_RUN_AS_NODE
   application = await _electron.launch({ executablePath: require('electron'), args: ['.'], cwd: repo, env })
   const page = await application.firstWindow()
+  const screenshots = []
+  const shot = async (name, target = page) => {
+    await page.mouse.move(1, 1)
+    await page.evaluate(async () => { await document.fonts.ready })
+    await target.screenshot({ path: path.join(output, name), scale: 'css' })
+    screenshots.push(name)
+  }
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 900))
@@ -113,17 +144,23 @@ async function capture() {
     await picker(path.join(originals, template.name + '.docx'))
     await page.evaluate(id => window.workpack.importLibraryFile(id), id)
   }
+  // Keep the calendar on the same week as the workbench, including at month boundaries.
+  const now = new Date()
+  const day = offset => {
+    const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset)
+    return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-')
+  }
   const examples = [
-    { name: '云岚科技 · 设备交付', customer: '云岚科技', owner: '林舟', note: '设备资料已齐，等待客户签收。', event: '设备出库与交付', date: '2026-12-12', versions: 3, files: [1, 0, 4], done: [2, 3, 1] },
-    { name: '青禾实验室 · 工作站验收', customer: '青禾实验室', owner: '陈星', note: '按验收清单逐项准备现场资料。', event: '现场验收资料', date: '2026-12-13', versions: 2, files: [2, 1], done: [1, 3] },
-    { name: '启辰教育 · 培训交付', customer: '启辰教育', owner: '周宁', note: '培训及资料交接已完成。', event: '培训与归档', date: '2026-12-11', versions: 1, files: [3, 4], done: [4, 4] },
-    { name: '星河制造 · 售后维护', customer: '星河制造', owner: '林舟', note: '整理点检记录与维护交接资料。', event: '季度点检资料', date: '2026-12-10', versions: 1, files: [4, 2], done: [2, 1] }
+    { name: '云岚科技 · 设备交付', customer: '云岚科技', owner: '林舟', note: '设备资料已齐，等待客户签收。', event: '设备出库与交付', date: day(0), deadline: day(2), urgency: 'high', versions: 3, files: [1, 0, 4], done: [2, 3, 1] },
+    { name: '青禾实验室 · 工作站验收', customer: '青禾实验室', owner: '陈星', note: '按验收清单逐项准备现场资料。', event: '现场验收资料', date: day(1), deadline: day(4), versions: 2, files: [2, 1], done: [1, 3] },
+    { name: '启辰教育 · 培训交付', customer: '启辰教育', owner: '周宁', note: '培训及资料交接已完成。', event: '培训与归档', date: day(-2), versions: 1, files: [3, 4], done: [4, 4] },
+    { name: '星河制造 · 售后维护', customer: '星河制造', owner: '林舟', note: '整理点检记录与维护交接资料。', event: '季度点检资料', date: day(-1), deadline: day(1), versions: 1, files: [4, 2], done: [2, 1] }
   ]
   await page.evaluate(async ({ examples, templates }) => {
     const library = (await window.workpack.snapshot()).templates
     for (const example of examples) {
       const projectId = await window.workpack.saveProject({ name: example.name, customer: example.customer, owner: example.owner, contact: '', note: example.note })
-      const eventId = await window.workpack.createLibraryEvent({ projectId, templateIds: example.files.map(index => library.find(file => file.name === templates[index].name).id), name: example.event, date: example.date, owner: example.owner })
+      const eventId = await window.workpack.createLibraryEvent({ projectId, templateIds: example.files.map(index => library.find(file => file.name === templates[index].name).id), name: example.event, date: example.date, deadline: example.deadline, urgency: example.urgency, owner: example.owner })
       const items = (await window.workpack.snapshot()).projects.find(project => project.id === projectId).events.find(event => event.id === eventId).items
       for (const item of items) {
         for (const name of ['资料复核', '签字确认', '归档']) await window.workpack.saveDocumentTask({ itemId: item.id, name })
@@ -148,26 +185,51 @@ async function capture() {
       }
     }
   }
+  await page.evaluate(async () => {
+    const { projects, outputs } = await window.workpack.snapshot()
+    const project = projects.find(p => p.customer === '青禾实验室')
+    const item = project.events[0].items.find(i => i.name === '设备交付清单')
+    await window.workpack.startTemplateEdit({ itemId: item.id, fileName: '青禾实验室 · 设备交付清单.docx', editorId: 'system' })
+    const delivery = projects.find(p => p.customer === '云岚科技')
+    const version = outputs.find(o => o.projectId === delivery.id).versions.find(v => v.version === 2)
+    await window.workpack.setOutputStages({ versionId: version.id, expectedRevision: 0, stages: ['signed'] })
+    await window.workpack.setOutputFinal({ outputId: version.outputId, versionId: version.id, expectedFinalId: null })
+  })
   await page.reload()
   await page.evaluate(() => document.fonts.ready)
   await expect(page.locator('.home-project')).toHaveCount(examples.length)
-  await expect(page.locator('.home-project').last().locator('.progress-ring.complete')).toHaveText('100%')
+  await expect(page.locator('.home-project').filter({ hasText: '启辰教育' }).locator('.progress-ring.complete')).toHaveText('100%')
   await expect(page.locator('.activity-row')).toHaveCount(6)
   await expect(page.locator('.overview-total')).toHaveText('共 7 份待处理文件')
   await expect(page.locator('.home-project').filter({ hasText: '云岚科技' }).locator('.progress-arc')).toHaveAttribute('stroke-dashoffset', '50')
-  await expect(page.locator('.nav-count')).toBeVisible()
-  await page.screenshot({ path: path.join(output, 'workbench.png'), scale: 'css' })
+  await expect(page.locator('.nav-count').first()).toBeVisible()
+  await shot('workbench.png')
   const nav = name => page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name, exact: true })
+  await nav('日历').click()
+  await page.locator('.calendar-day[data-date="' + day(0) + '"]').click()
+  await expect(page.getByRole('complementary', { name: '日历清单' })).toContainText('设备出库与交付')
+  await shot('calendar.png')
+  await page.getByRole('button', { name: '周视图', exact: true }).click()
+  await shot('calendar-week.png')
+  await nav('草稿箱').click()
+  await expect(page.locator('.draft-row')).toHaveCount(2)
+  await shot('draft-inbox.png')
   await nav('项目').click()
   await expect(page.locator('.project-card')).toHaveCount(4)
-  await page.screenshot({ path: path.join(output, 'projects.png'), scale: 'css' })
+  await shot('projects.png')
+  await page.keyboard.press('Control+k')
+  await page.getByRole('combobox', { name: '搜索项目或任意内容' }).fill('云岚 清单')
+  await expect(page.getByRole('option').first()).toBeVisible()
+  await expect(page.getByRole('listbox', { name: '搜索结果' }).locator('mark').first()).toBeVisible()
+  await shot('global-search.png')
+  await page.getByRole('combobox', { name: '搜索项目或任意内容' }).clear()
+  await page.keyboard.press('Escape')
   await page.getByRole('button', { name: /云岚科技 · 设备交付/ }).first().click()
   await page.locator('.event-card').first().click()
   await expect(page.locator('.event-drawer .document-card')).toHaveCount(3)
   const banner = page.locator('.edit-session-banner')
   await expect(banner).toContainText('草稿已修改')
-  await page.mouse.move(1, 1)
-  await page.screenshot({ path: path.join(output, 'project-drawer.png'), scale: 'css' })
+  await shot('project-drawer.png')
   await banner.getByRole('button', { name: '保存到项目' }).click()
   await expect(banner).toHaveCount(0, { timeout: 15000 })
   await expect(page.locator('.document-attachment', { hasText: 'Version 3' })).toBeVisible()
@@ -176,24 +238,78 @@ async function capture() {
   const version = page.locator('.document-attachment', { hasText: 'Version 1' })
   await version.getByRole('button', { name: /版本操作$/ }).click()
   await expect(version.getByRole('button', { name: '导出此版本' })).toBeVisible()
-  await page.mouse.move(1, 1)
-  await page.screenshot({ path: path.join(output, 'output-versions.png'), scale: 'css' })
+  await shot('output-versions.png')
   await page.keyboard.press('Escape')
   await page.keyboard.press('Escape')
   await nav('待处理').click()
   await expect(page.locator('.pending-row')).toHaveCount(7)
-  await page.screenshot({ path: path.join(output, 'pending.png'), scale: 'css' })
+  await shot('pending.png')
   await nav('文件库').click()
   await expect(page.locator('.library-table tbody tr')).toHaveCount(5)
-  await page.screenshot({ path: path.join(output, 'library.png'), scale: 'css' })
+  await shot('library.png')
   await page.getByRole('tab', { name: '产出文件' }).click()
   await expect(page.locator('.output-library-table tbody tr')).toHaveCount(examples.length)
-  await page.locator('.output-library-table tbody tr').first().getByRole('button', { name: /操作$/ }).click()
-  await expect(page.getByRole('button', { name: '查看事项' })).toBeInViewport({ ratio: 1 })
-  await page.mouse.move(1, 1)
-  await page.screenshot({ path: path.join(output, 'output-library.png'), scale: 'css' })
+  const delivery = page.locator('.output-library-table tbody tr').filter({ hasText: '云岚科技' })
+  await delivery.getByRole('button', { name: /版本历史/ }).click()
+  await expect(page.getByRole('region', { name: /的版本历史/ })).toContainText('已签字')
+  await shot('output-library.png')
+  // Remove sample records, after all other project screenshots.
+  await page.evaluate(async () => {
+    const { projects } = await window.workpack.snapshot()
+    const training = projects.find(p => p.customer === '启辰教育')
+    const maintenance = projects.find(p => p.customer === '星河制造')
+    await window.workpack.removeRecord({ kind: 'event', targetId: training.events[0].id })
+    await window.workpack.removeRecord({ kind: 'item', targetId: maintenance.events[0].items[0].id })
+  })
+  await page.reload()
+  await nav('已移除').click()
+  await expect(page.locator('[data-removed-id]')).toHaveCount(2)
+  await shot('removed.png')
+  await page.getByRole('button', { name: '我的工作空间' }).click()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  // Capture only the backup controls so machine-specific storage paths stay private.
+  await shot('backup.png', page.getByRole('region', { name: '工作空间备份' }))
+  await previewLinear(page)
+  await shot('linear.png')
+  await socialPreview()
+  screenshots.push('social-preview.png')
   expect(errors).toEqual([])
-  return { projects: 4, events: 4, templates: 5, items: 9, screenshots: ['workbench.png', 'projects.png', 'project-drawer.png', 'output-versions.png', 'pending.png', 'library.png', 'output-library.png'] }
+  return { projects: 4, events: 4, templates: 5, items: 9, screenshots }
+}
+
+// Render a separate share card with the actual workbench, without changing the app page.
+async function socialPreview() {
+  const { pathToFileURL } = require('node:url')
+  const html = path.join(fixture, 'preview.html')
+  const logo = pathToFileURL(path.join(repo, 'src/renderer/src/assets/workpack-logo.png'))
+  const screen = pathToFileURL(path.join(output, 'workbench.png'))
+  fs.writeFileSync(html, `<!doctype html><meta charset="utf-8">
+    <style>
+      body { margin:0; width:1280px; height:640px; overflow:hidden; background:#ededee; color:#212124; filter:grayscale(1); font-family:"Microsoft YaHei",sans-serif }
+      header { height:168px; margin:0 72px; display:flex; align-items:center; justify-content:space-between }
+      header img { width:306px }
+      h1 { font-size:32px; font-weight:600; letter-spacing:1px }
+      main { margin:auto; width:1136px; border:1px solid #d6d6d8; border-radius:18px; overflow:hidden; box-shadow:0 20px 52px #0002 }
+      main img { display:block; width:100% }
+    </style>
+    <header><img src="${logo}"><h1>跟进项目排期，管理文件版本与交付</h1></header>
+    <main><img src="${screen}"></main>`)
+  const [preview] = await Promise.all([
+    application.waitForEvent('window'),
+    application.evaluate(({ BrowserWindow }, file) => {
+      const card = new BrowserWindow({ width: 1280, height: 640, useContentSize: true, frame: false, skipTaskbar: true })
+      return card.loadFile(file)
+    }, html)
+  ])
+  try {
+    await preview.evaluate(() => Promise.all(Array.from(document.images, img => img.decode())))
+    await preview.screenshot({
+      path: path.join(output, 'social-preview.png'), scale: 'css',
+      clip: { x: 0, y: 0, width: 1280, height: 640 }
+    })
+  } finally {
+    await preview.close()
+  }
 }
 
 async function main() {

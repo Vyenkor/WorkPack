@@ -536,6 +536,7 @@ export class WorkPackService {
   }
   private recover(kind: string, p: Record<string, string>): boolean {
     if (kind === 'retire-output-copy') return this.recoverRetiredCopy(p)
+    if (kind === 'staged-edit-draft') return this.recoverStagedDraft(p)
     if (!folderPresent(p.root)) return false
     if (kind === 'restore-deleted-file' || kind === 'cleanup-deleted-file') {
       const { file, staged } = this.deletionPaths(p.root, p.relative, p.token)
@@ -616,6 +617,103 @@ export class WorkPackService {
       return true
     }
     return false
+  }
+
+  private stagedDraftPaths(projectId: string, token: string, name: string) {
+    id.parse(projectId)
+    id.parse(token)
+    safeFileName(name)
+    // Recovery runs before the visibility views are installed.
+    const project = this.db.prepare('SELECT id, folder FROM projects WHERE id=?').get(projectId) as Row | undefined
+    if (!project) throw new Error('项目记录不存在。')
+    const root = this.root(project)
+    const marker = fs.lstatSync(path.join(root, '.workpack-project.json'))
+    if (!marker.isFile() || marker.nlink !== 1) throw new Error('项目标记无效。')
+    const directory = path.join(root, '.workpack', 'editing', `.commit-${token}`)
+    let current = root
+    for (const part of ['.workpack', 'editing', `.commit-${token}`]) {
+      current = path.join(current, part)
+      const stat = fs.lstatSync(current, { throwIfNoEntry: false })
+      if (stat && !stat.isDirectory()) throw new Error('暂存目录包含链接或异常路径。')
+    }
+    return { root, directory, file: path.join(directory, name) }
+  }
+
+  private stagedDirectoryIdentity(directory: string) {
+    const stat = fs.lstatSync(directory, { bigint: true, throwIfNoEntry: false })
+    return stat?.isDirectory() && stat.ino !== 0n ? `${stat.dev}:${stat.ino}` : null
+  }
+
+  beginStagedDraft(projectId: string, name: string) {
+    const token = randomUUID()
+    const paths = this.stagedDraftPaths(projectId, token, name)
+    const payload: Record<string, string> = { projectId, token, name }
+    const operation = this.beginOperation('staged-edit-draft', payload)
+    try {
+      fs.mkdirSync(paths.directory)
+      const directoryIdentity = this.stagedDirectoryIdentity(paths.directory)
+      if (directoryIdentity) {
+        payload.directoryIdentity = directoryIdentity
+        this.db.prepare('UPDATE pending_operations SET payload=? WHERE id=?').run(JSON.stringify(payload), operation)
+      }
+      return { operation, file: paths.file, directory: paths.directory }
+    } catch (error) {
+      this.finishStagedDraft(operation)
+      throw error
+    }
+  }
+
+  markStagedDraft(operation: string, fingerprint: string, sha256: string) {
+    const row = this.db.prepare("SELECT payload FROM pending_operations WHERE id=? AND kind='staged-edit-draft'").get(operation) as Row | undefined
+    if (!row) throw new Error('暂存记录已变化。')
+    const payload = JSON.parse(row.payload) as Record<string, string>
+    const { file, directory } = this.stagedDraftPaths(payload.projectId, payload.token, payload.name)
+    const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false })
+    // Filesystems without stable file identities retain the staging copy for review.
+    if (!payload.directoryIdentity || stat?.ino === 0n) return
+    if (!stat?.isFile() || stat.nlink !== 1n || !fingerprint || fileFingerprint(file) !== fingerprint ||
+      this.stagedDirectoryIdentity(directory) !== payload.directoryIdentity || !/^[a-f0-9]{64}$/.test(sha256)) {
+      throw new Error('暂存文件已变化，请重新保存。')
+    }
+    this.db.prepare('UPDATE pending_operations SET payload=? WHERE id=?')
+      .run(JSON.stringify({ ...payload, fingerprint, sha256 }), operation)
+  }
+
+  private recoverStagedDraft(payload: Record<string, string>) {
+    const { projectId, token, name, directoryIdentity, fingerprint, sha256 } = payload
+    if (!id.safeParse(projectId).success || !id.safeParse(token).success) return false
+    const project = this.db.prepare('SELECT folder FROM projects WHERE id=?').get(projectId)
+    if (!project) return true
+    const { root, directory, file } = this.stagedDraftPaths(projectId, token, name)
+    if (!directoryIdentity || this.stagedDirectoryIdentity(directory) !== directoryIdentity) return true
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+    if (stat) {
+      // An incomplete copy or a replaced file remains available for review.
+      const before = fileFingerprint(file)
+      if (!stat.isFile() || stat.nlink !== 1 || !fingerprint || !sha256 || before !== fingerprint ||
+        this.diskDigestForRelativePath(root, path.relative(root, file)) !== sha256 || fileFingerprint(file) !== before) {
+        console.warn(`保留无法核对的产出暂存文件：${file}`)
+        return true
+      }
+      this.stagedDraftPaths(projectId, token, name)
+      const final = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false })
+      if (this.stagedDirectoryIdentity(directory) !== directoryIdentity || !final?.isFile() ||
+        final.nlink !== 1n || fingerprintOf(final) !== fingerprint) return true
+      fs.unlinkSync(file)
+    }
+    // Only an empty directory owned by this operation can be removed.
+    if (this.stagedDirectoryIdentity(directory) === directoryIdentity) {
+      try { fs.rmdirSync(directory) }
+      catch (error) { if (!['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error }
+    }
+    return true
+  }
+
+  finishStagedDraft(operation: string) {
+    try {
+      const row = this.db.prepare("SELECT payload FROM pending_operations WHERE id=? AND kind='staged-edit-draft'").get(operation) as Row | undefined
+      if (row && this.recoverStagedDraft(JSON.parse(row.payload))) this.endOperation(operation)
+    } catch (error) { console.warn('产出暂存清理将在下次启动重试。', error) }
   }
   /** Items created before the file link existed are matched once by name within the matter. */
   private ensureItemTemplateLink() {

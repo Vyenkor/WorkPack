@@ -822,14 +822,16 @@ export class WorkPackService {
     }
     throw new Error('重名文件过多，请整理目标目录')
   }
-  snapshot(): Snapshot {
+  listTemplates(): Template[] {
     const assets = groupBy(this.all('assets'), 'template_id')
     const metadata = new Map(this.all('library_meta').map(m => [m.template_id, m]))
-    const templates = this.all('templates').map(t => ({ ...t, purpose: metadata.get(t.id)?.purpose ?? '', categoryId: metadata.get(t.id)?.category_id ?? null, assets: (assets.get(t.id) ?? []).map(a => {
+    return this.all('templates').map(t => ({ id: t.id, name: t.name, purpose: metadata.get(t.id)?.purpose ?? '', categoryId: metadata.get(t.id)?.category_id ?? null, assets: (assets.get(t.id) ?? []).map(a => {
       let exists = false
       try { exists = present(inside(this.templateRoot, a.path)) } catch { /* Keep unavailable assets visible. */ }
       return { id: a.id, name: a.name, path: a.path, exists }
     }) })) as Template[]
+  }
+  snapshot(): Snapshot {
     const allEvents = groupBy(this.all('active_events'), 'project_id'), allItems = groupBy(this.all('active_items'), 'event_id'), attachments = groupBy(this.all('active_attachments'), 'item_id')
     const tasks = groupBy(this.all('active_document_tasks'), 'item_id')
     // Keep recorded times for visible records, including those restored from the removal journal.
@@ -864,7 +866,7 @@ export class WorkPackService {
     for (const project of projects) for (const event of project.events) for (const item of event.items) {
       if (!item.attachments.some(a => a.exists)) for (const task of item.tasks ?? []) if (task.position === 0) task.done = false
     }
-    return { projects, removed: listRemovedRecords(this.db), templates: templates.map(template => ({ id: template.id, name: template.name, purpose: template.purpose, categoryId: template.categoryId, assets: template.assets })), categories: this.all('library_categories') as {id:string;name:string}[], pendingView: this.reconcilePendingView(), editSessions: this.listEditSessions(), outputs: this.listOutputs() }
+    return { projects, removed: listRemovedRecords(this.db), templates: this.listTemplates(), categories: this.all('library_categories') as {id:string;name:string}[], pendingView: this.reconcilePendingView(), editSessions: this.listEditSessions(), outputs: this.listOutputs() }
   }
   savePendingView(input: unknown): PendingViewState {
     const normalized = this.normalizePendingView(input)

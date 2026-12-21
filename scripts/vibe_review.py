@@ -59,6 +59,8 @@ def current(number, head):
     pr = api(f"pulls/{number}")
     if pr["state"] != "open" or (head and pr["head"]["sha"] != head):
         raise ReviewError("PR 已关闭或提交已更新，本次结果作废。")
+    if pr["base"]["ref"] != "main":
+        raise ReviewError("本工作流只审查合入 main 的 PR。")
     return pr
 
 
@@ -68,13 +70,17 @@ def bot_comment(number):
                  and item["body"].startswith(MARKER)), None)
 
 
-def receipt(head, base):
-    return f"{MARKER}\n<!-- passed {head} {base} -->\n"
+def status(head, state, title):
+    # The installation push already has the required Actions job on this SHA.
+    if os.environ["GITHUB_EVENT_NAME"] == "push":
+        return
+    url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    api(f"statuses/{head}", method="POST", context="vibe review", state=state,
+        description=title, target_url=url)
 
 
-def comment(number, head, title, details="", passed_base=None):
-    prefix = receipt(head, passed_base) if passed_base else MARKER + "\n"
-    body = f"{prefix}### vibe review · {title}\n\n提交 {head}\n\n{details}"
+def comment(number, head, title, details):
+    body = f"{MARKER}\n### vibe review · {title}\n\n提交 {head}\n\n{details}"
     item = bot_comment(number)
     if item:
         api(f"issues/comments/{item['id']}", method="PATCH", body=body)
@@ -145,7 +151,7 @@ def parse_findings(text):
             raise ValueError
         if "```" in before + after:
             if (before.count("```") != 1 or after.count("```") != 1
-                    or not re.search(r"```(?:json)?\s*$", before, re.I) or not after.lstrip().startswith("```")):
+                    or not re.search(r"```[ \t]*[\w.+-]*\s*$", before) or not after.lstrip().startswith("```")):
                 raise ValueError
     except ValueError:
         raise ReviewError("Vibe 返回内容为空或格式异常，请重新运行。") from None
@@ -189,14 +195,14 @@ def review(groups):
 
 
 def summary(findings, count, skipped):
+    if not count:
+        raise ReviewError("没有可审查的文本差异，请人工核对文件。")
     rows = sorted(findings, key=lambda row: row["level"])
     blocked = any(row["level"] in ("P0", "P1") for row in rows)
     title = "❌ 阻止合并" if blocked else "✅ 通过"
     counts = " · ".join(f"{level} × {sum(r['level'] == level for r in rows)}" for level in LEVELS)
     details = [counts, f"已审查 {count} 批，跳过 {skipped} 个图片、锁文件或无文本差异的文件。"]
-    if not count:
-        details.append("本次没有可审查的文本差异。")
-    elif not rows:
+    if not rows:
         details.append("未发现有明确证据的问题。")
     for row in rows:
         # Render model output as inert code, including Markdown and mentions.
@@ -215,21 +221,27 @@ def run(phase, folder):
     metadata = folder / "revision.json"
     inputs = folder / "groups.json"
     output = folder / "report.json"
-    if phase == "verify":
-        pr = current(number, os.environ["PR_HEAD"])
-        item = bot_comment(number)
-        if not item or not item["body"].startswith(receipt(pr["head"]["sha"], pr["base"]["sha"])):
-            raise ReviewError("请维护者从 main 手动审查此外部 PR，通过后重新运行当前任务。")
-    elif phase == "prepare":
+    if phase == "prepare":
         pr = current(number, os.getenv("PR_HEAD"))
-        if not os.getenv("PR_HEAD") and pr["head"]["repo"]["full_name"] == os.environ["GITHUB_REPOSITORY"]:
-            raise ReviewError("同仓库 PR 请在对应提交上重新运行 vibe review，确保结果用于合并检查。")
         head = pr["head"]["sha"]
         metadata.write_text(json.dumps([head, pr["base"]["sha"]]))
+        status(head, "pending", "正在审查")
+        manual = os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+        if not manual and (pr["head"]["repo"] or {}).get("full_name") != os.environ["GITHUB_REPOSITORY"]:
+            raise ReviewError("外部 PR 需要维护者从 main 手动运行 WorkPack 审查。")
         files = api(f"pulls/{number}/files?per_page=100", pages=True)
         if len(files) != pr["changed_files"]:
             raise ReviewError("GitHub 返回的文件数不完整，请拆分 PR。")
-        inputs.write_text(json.dumps(batches(files)))
+        groups, skipped = batches(files)
+        if not groups:
+            if not skipped or not manual or os.getenv("CONFIRMED_HEAD") != head:
+                raise ReviewError(f"没有可审查的文本差异。请人工核对全部 {skipped} 个文件，再从 main 手动运行并填写完整提交 SHA。")
+            result = ["success", "✅ 人工核对通过", f"维护者已确认全部 {skipped} 个文件。Vibe 未执行文本审查。"]
+            output.write_text(json.dumps(result))
+            return
+        inputs.write_text(json.dumps([groups, skipped]))
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+            stream.write("review=true\n")
     elif phase == "review":
         groups, skipped = json.loads(inputs.read_text())
         result = summary(review(groups), len(groups), skipped)
@@ -238,11 +250,10 @@ def run(phase, folder):
         if not metadata.exists():
             # The first API request may have failed before we could bind a revision.
             error = folder / "error.txt"
-            head = os.getenv("PR_HEAD")
+            head = current(number, os.getenv("PR_HEAD"))["head"]["sha"]
             message = error.read_text(encoding="utf-8") if error.exists() else "未能确认待审提交，请检查准备步骤后重试。"
-            if head:
-                current(number, head)
-                comment(number, head, "⚠️ 审查未完成", message)
+            comment(number, head, "⚠️ 审查未完成", message)
+            status(head, "error", "审查未完成")
             raise SystemExit(message)
         head, base = json.loads(metadata.read_text())
         pr = current(number, head)
@@ -254,7 +265,8 @@ def run(phase, folder):
             error = folder / "error.txt"
             state, title = "error", "⚠️ 审查未完成"
             body = error.read_text(encoding="utf-8") if error.exists() else "工作流执行失败，请检查运行日志并重试。"
-        comment(number, head, title, body, base if state == "success" else None)
+        comment(number, head, title, body)
+        status(head, state, title)
         if state != "success":
             raise SystemExit(1)
 

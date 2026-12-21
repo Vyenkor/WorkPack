@@ -14,6 +14,11 @@ def finding(level):
     return {"level": level, "file": "src/test.ts:42", "problem": "触发条件与后果", "fix": "修复建议"}
 
 
+def revision(repo="Vyenkor/WorkPack", files=1, base="base"):
+    return {"state": "open", "head": {"sha": "abc", "repo": {"full_name": repo}},
+            "base": {"ref": "main", "sha": base}, "changed_files": files}
+
+
 class VibeReviewTest(unittest.TestCase):
     def test_workflow_fetches_only_the_script_and_keeps_credentials_separate(self):
         source = Path(__file__).resolve().parents[1] / ".github/workflows/vibe-review.yml"
@@ -23,10 +28,14 @@ class VibeReviewTest(unittest.TestCase):
         blob = hashlib.sha1(f"blob {len(script)}\0".encode() + script, usedforsecurity=False).hexdigest()
         self.assertIn(f"REVIEW_BLOB: {blob}", workflow)
         self.assertIn("git/blobs/$REVIEW_BLOB", workflow)
-        self.assertNotIn("statuses: write", workflow)
-        self.assertIn("name: vibe review\n    runs-on:", workflow)
-        self.assertIn('vibe_review.py" verify', workflow)
-        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", workflow)
+        self.assertIn("statuses: write", workflow)
+        self.assertIn("  pull_request_target:\n    branches: [main]", workflow)
+        self.assertNotIn("  pull_request:", workflow)
+        self.assertIn("branches: [chore/vibe-pr-review]", workflow)
+        self.assertIn("steps.script.outcome == 'success'", workflow)
+        self.assertIn("steps.script.outcome == 'failure'", workflow)
+        self.assertIn("github.ref == 'refs/heads/main'", workflow)
+        self.assertIn("steps.prepare.outputs.review == 'true'", workflow)
         for step in workflow.split("      - name:"):
             self.assertFalse("GH_TOKEN:" in step and "MISTRAL_API_KEY:" in step)
 
@@ -35,6 +44,8 @@ class VibeReviewTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
         env = patch.dict(os.environ, PR_NUMBER="193", PR_HEAD="abc", JOB_STATUS="success",
+                         GITHUB_EVENT_NAME="pull_request_target", GITHUB_OUTPUT=str(self.folder / "output"),
+                         GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ID="123", CONFIRMED_HEAD="",
                          GITHUB_REPOSITORY="Vyenkor/WorkPack", MISTRAL_API_KEY="test")
         env.start()
         self.addCleanup(env.stop)
@@ -66,7 +77,7 @@ class VibeReviewTest(unittest.TestCase):
     def test_single_report_with_prose_preserves_blocking_findings(self):
         row = dict(finding("P1"), problem='引用 } 和 "{"')
         payload = json.dumps({"findings": [row]}, ensure_ascii=False)
-        for report in (payload, f"```JSON\n{payload}\n```"):
+        for report in (payload, f"```JSON\n{payload}\n```", f"``` json\n{payload}\n```", f"```typescript\n{payload}\n```"):
             findings = vibe.parse_findings(f"审查结果如下\n{report}\n请核对以上结果。")
             self.assertEqual(findings, [row])
             self.assertEqual(vibe.summary(findings, 1, 0)[0], "failure")
@@ -103,21 +114,25 @@ class VibeReviewTest(unittest.TestCase):
         reason = (self.folder / "error.txt").read_text(encoding="utf-8")
         self.assertIn("第 2 批", reason)
         self.assertIn("240 秒", reason)
-        with patch.dict(os.environ, JOB_STATUS="failure"), patch.object(vibe, "current", return_value={
-            "base": {"sha": "base"}
-        }), patch.object(vibe, "comment") as comment, self.assertRaises(SystemExit):
+        with patch.dict(os.environ, JOB_STATUS="failure"), patch.object(vibe, "current", return_value=revision()), \
+                patch.object(vibe, "comment") as comment, patch.object(vibe, "status") as status, self.assertRaises(SystemExit):
             vibe.main("publish", self.folder)
-        comment.assert_called_once_with("193", "abc", "⚠️ 审查未完成", reason, None)
+        comment.assert_called_once_with("193", "abc", "⚠️ 审查未完成", reason)
+        status.assert_called_once_with("abc", "error", "⚠️ 审查未完成")
 
     def test_initial_timeout_rechecks_head_before_posting(self):
-        with patch.object(vibe.subprocess, "run", side_effect=subprocess.TimeoutExpired("gh", 90)), self.assertRaises(SystemExit):
-            vibe.main("prepare", self.folder)
-        reason = (self.folder / "error.txt").read_text(encoding="utf-8")
-        self.assertIn("90 秒", reason)
-        with patch.object(vibe, "current") as current, patch.object(vibe, "comment") as comment, self.assertRaises(SystemExit):
-            vibe.main("publish", self.folder)
-        current.assert_called_once_with("193", "abc")
-        comment.assert_called_once_with("193", "abc", "⚠️ 审查未完成", reason)
+        for event, head in (("pull_request_target", "abc"), ("workflow_dispatch", "")):
+            with patch.dict(os.environ, GITHUB_EVENT_NAME=event, PR_HEAD=head), \
+                    patch.object(vibe, "comment") as comment, patch.object(vibe, "status") as status:
+                with patch.object(vibe.subprocess, "run", side_effect=subprocess.TimeoutExpired("gh", 90)), self.assertRaises(SystemExit):
+                    vibe.main("prepare", self.folder)
+                reason = (self.folder / "error.txt").read_text(encoding="utf-8")
+                self.assertIn("90 秒", reason)
+                with patch.object(vibe, "current", return_value=revision()) as current, self.assertRaises(SystemExit):
+                    vibe.main("publish", self.folder)
+                current.assert_called_once_with("193", head)
+            comment.assert_called_once_with("193", "abc", "⚠️ 审查未完成", reason)
+            status.assert_called_once_with("abc", "error", "审查未完成")
 
     def test_severity_gate_and_safe_rendering(self):
         for level in vibe.LEVELS:
@@ -138,7 +153,7 @@ class VibeReviewTest(unittest.TestCase):
 
     @patch.object(vibe, "api")
     def test_failed_batch_blocks_even_if_an_earlier_batch_passed(self, api):
-        api.return_value = {"state": "open", "head": {"sha": "abc"}, "base": {"sha": "base"}}
+        api.return_value = revision()
         (self.folder / "revision.json").write_text('["abc", "base"]')
         (self.folder / "groups.json").write_text('[["a","b"],0]')
         with patch.object(vibe.subprocess, "run", side_effect=[
@@ -148,30 +163,29 @@ class VibeReviewTest(unittest.TestCase):
         with patch.object(vibe, "comment") as comment, self.assertRaises(SystemExit):
             vibe.run("publish", self.folder)
         self.assertIn("审查未完成", comment.call_args.args[2])
-        self.assertIsNone(comment.call_args.args[-1])
+        self.assertEqual(api.call_args.kwargs["state"], "error")
 
     @patch.object(vibe, "api")
-    def test_blocking_comment_is_updated_without_a_second_check(self, api):
-        pr = {"state": "open", "head": {"sha": "abc"}, "base": {"sha": "base"}, "changed_files": 1}
+    def test_blocking_comment_and_status_target_reviewed_head(self, api):
+        pr = revision()
         fake = {"id": 1, "user": {"login": "author"}, "body": vibe.MARKER}
         bot = {"id": 2, "user": {"login": "github-actions[bot]"}, "body": vibe.MARKER}
-        api.side_effect = [pr, [{"filename": "file", "patch": "+ hello"}], pr, [fake, bot], {}]
+        api.side_effect = [pr, {}, [{"filename": "file", "patch": "+ hello"}], pr, [fake, bot], {}, {}]
         vibe.run("prepare", self.folder)
         with patch.object(vibe, "review", return_value=[finding("P2"), finding("P1")]):
             vibe.run("review", self.folder)
         with self.assertRaises(SystemExit):
             vibe.run("publish", self.folder)
         calls = api.call_args_list
-        self.assertFalse(any(c.args[0].startswith("statuses/") for c in calls))
-        self.assertEqual(calls[-1].args, ("issues/comments/2",))
-        self.assertEqual(calls[-1].kwargs["method"], "PATCH")
-        self.assertIn("阻止合并", calls[-1].kwargs["body"])
-        self.assertNotIn("<!-- passed", calls[-1].kwargs["body"])
+        self.assertEqual(calls[-2].args, ("issues/comments/2",))
+        self.assertEqual(calls[-2].kwargs["method"], "PATCH")
+        self.assertIn("阻止合并", calls[-2].kwargs["body"])
+        self.assertEqual([(c.args[0], c.kwargs["context"], c.kwargs["state"]) for c in calls if c.args[0].startswith("statuses/")],
+                         [("statuses/abc", "vibe review", "pending"), ("statuses/abc", "vibe review", "failure")])
 
     @patch.object(vibe, "api")
     def test_incomplete_files_and_base_change_fail_closed(self, api):
-        pr = {"state": "open", "head": {"sha": "abc"}, "base": {"sha": "base"}, "changed_files": 2}
-        api.side_effect = [pr, [], dict(pr, base={"sha": "updated"})]
+        api.side_effect = [revision(files=2), {}, [], revision(base="updated"), {}]
         with self.assertRaisesRegex(vibe.ReviewError, "文件数"):
             vibe.run("prepare", self.folder)
         (self.folder / "report.json").write_text(json.dumps(vibe.summary([], 1, 0)))
@@ -180,20 +194,59 @@ class VibeReviewTest(unittest.TestCase):
         self.assertIn("目标分支已更新", comment.call_args.args[3])
 
     @patch.object(vibe, "api")
-    def test_manual_fork_review_only_approves_exact_head_and_base(self, api):
-        pr = {"state": "open", "head": {"sha": "abc", "repo": {"full_name": "other/WorkPack"}},
-              "base": {"sha": "base"}, "changed_files": 1}
-        api.side_effect = [pr, [{"filename": "file", "patch": "+ hi"}], pr, [], {}]
-        with patch.dict(os.environ, PR_HEAD=""), patch.object(vibe, "review", return_value=[]):
+    def test_fork_requires_manual_review_and_ignores_old_comments(self, api):
+        pr = revision("other/WorkPack")
+        api.side_effect = [pr, {}, pr, [], {}, {}]
+        with self.assertRaisesRegex(SystemExit, "外部 PR"):
+            vibe.main("prepare", self.folder)
+        with self.assertRaises(SystemExit):
+            vibe.main("publish", self.folder)
+        self.assertFalse((self.folder / "output").exists())
+        self.assertEqual(api.call_args.kwargs["state"], "error")
+        api.side_effect = [pr, {}, [{"filename": "file", "patch": "+ hi"}], pr, [], {}, {}]
+        with patch.dict(os.environ, PR_HEAD="", GITHUB_EVENT_NAME="workflow_dispatch", CONFIRMED_HEAD="abc"), \
+                patch.object(vibe, "review", return_value=[]) as review:
             for phase in ("prepare", "review", "publish"):
                 vibe.run(phase, self.folder)
-        body = api.call_args.kwargs["body"]
-        self.assertEqual(api.call_args.args, ("issues/193/comments",))
-        bot = {"user": {"login": "github-actions[bot]"}, "body": body}
-        api.side_effect = [pr, [bot]]
-        vibe.run("verify", self.folder)
-        for invalid in (dict(bot, user={"login": "author"}), dict(bot, body=body.replace("abc", "old")),
-                        dict(bot, body=body.replace("base", "old"))):
-            api.side_effect = [pr, [invalid]]
-            with self.assertRaises(vibe.ReviewError):
-                vibe.run("verify", self.folder)
+        review.assert_called_once()
+        self.assertIn("review=true", (self.folder / "output").read_text())
+        self.assertEqual(api.call_args.args, ("statuses/abc",))
+        self.assertEqual(api.call_args.kwargs["state"], "success")
+
+    @patch.object(vibe, "api")
+    def test_excluded_files_need_explicit_confirmation_for_this_revision(self, api):
+        pr = revision(files=2)
+        files = [{"filename": "uv.lock", "patch": "+ version"}, {"filename": "preview.png"}]
+        with self.assertRaises(vibe.ReviewError):
+            vibe.summary([], 0, 2)
+        for event, confirmation in (("pull_request_target", "abc"), ("workflow_dispatch", ""),
+                                    ("workflow_dispatch", "old"), ("workflow_dispatch", "abc")):
+            api.side_effect = [pr, {}, files, pr, [], {}, {}]
+            with self.subTest(event=event, confirmation=confirmation), patch.dict(
+                    os.environ, GITHUB_EVENT_NAME=event, PR_HEAD="" if event == "workflow_dispatch" else "abc",
+                    CONFIRMED_HEAD=confirmation):
+                if event == "workflow_dispatch" and confirmation == "abc":
+                    vibe.main("prepare", self.folder)
+                    vibe.main("publish", self.folder)
+                    self.assertEqual(api.call_args.kwargs["state"], "success")
+                    self.assertIn("人工核对通过", api.call_args_list[-2].kwargs["body"])
+                else:
+                    with self.assertRaisesRegex(SystemExit, "人工核对"):
+                        vibe.main("prepare", self.folder)
+                    with self.assertRaises(SystemExit):
+                        vibe.main("publish", self.folder)
+                    self.assertEqual(api.call_args.kwargs["state"], "error")
+                self.assertFalse((self.folder / "output").exists())
+
+    @patch.object(vibe, "api")
+    def test_installation_push_runs_review_without_duplicate_status(self, api):
+        pr = revision()
+        api.side_effect = [pr, [{"filename": "file", "patch": "+ hi"}], pr, [], {}]
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="push"), patch.object(vibe, "review", return_value=[finding("P1")]) as review:
+            vibe.run("prepare", self.folder)
+            vibe.run("review", self.folder)
+            with self.assertRaises(SystemExit):
+                vibe.run("publish", self.folder)
+        review.assert_called_once()
+        self.assertFalse(any(c.args[0].startswith("statuses/") for c in api.call_args_list))
+        self.assertIn("阻止合并", api.call_args.kwargs["body"])

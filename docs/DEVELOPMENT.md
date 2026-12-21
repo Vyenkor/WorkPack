@@ -176,14 +176,15 @@ WorkPack-<版本>-Setup.exe /S /currentuser /D=C:\Apps\WorkPack
 
 ### Vibe 审查
 
-同仓库 PR 新建、重新打开或推送提交后，[WorkPack 工作流](../.github/workflows/vibe-review.yml) 自动运行 `vibe review`。这项任务是合并必检项。审查结束后，机器人会更新同一条 PR 评论，列出提交 SHA、各级问题数量和修复建议。
+合入 `main` 的 PR 必须通过 `vibe review`。新建、重新打开或推送提交时，GitHub 通过 `pull_request_target` 运行默认分支上的 [WorkPack 工作流](../.github/workflows/vibe-review.yml)。工作流从 GitHub API 读取差异，核对来源和目标提交，把审查状态写回 PR 的提交 SHA。机器人在同一条评论里更新问题数量和修复建议。
 
 - P0、P1 阻止合并。P2、P3 留在评论中，供作者处理。
 - 工作流将文本差异发送给 Mistral。仓库密钥为 `MISTRAL_API_KEY`。图片、依赖锁文件和没有文本差异的文件跳过。有效差异上限为 1 MiB，每批最多 128 KiB。
 - 每批只接受一份完整的 JSON 报告，前后可以有简短说明。多份报告、重复字段、格式错误或差异不完整都会阻止合并。
 - 审查中断时，先看 PR 评论中的失败原因。GitHub API 限流或连接中断时可以稍后重试。单批审查超过 240 秒时，评论会标出批次。若评论也未能更新，请查看 Actions 日志。
-- 同仓库 PR 需要重新审查时，请在对应提交的 Actions 页面重新运行 `vibe review`。
-- 外部 Fork 的 PR 需要维护者在 Actions 中选择「WorkPack」，从 `main` 手动运行并填写 PR 编号。通过后重新运行 PR 上的 `vibe review`，它会核对机器人评论中的来源提交和目标提交。任一提交有变化都需要重新审查。
+- 同仓库 PR 自动审查。外部 Fork 的 PR 需要维护者在 Actions 中选择「WorkPack」，从 `main` 手动运行并填写 PR 编号。审查通过后，工作流直接更新必检状态。提交变化后需重新审查。
+- 如果全部文件都被跳过，合并会暂停。维护者核对文件后，从 `main` 手动运行工作流，在 `confirmed_head` 填写刚核对的完整提交 SHA。评论会注明人工核对。只要有可审查的文本，仍须通过 Vibe。
+- 首次安装时，`main` 尚无这套工作流。安装分支 `chore/vibe-pr-review` 的推送任务只审查 #193 的当前提交，由任务本身报告结果。#193 关闭后，该入口无法为其他 PR 放行。
 - 修改审查脚本时，核对改动后执行 `git hash-object scripts/vibe_review.py`，用结果更新工作流中的 `REVIEW_BLOB`。工作流只读取该固定版本。
 
 ### 自动构建

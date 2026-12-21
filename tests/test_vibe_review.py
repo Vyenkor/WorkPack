@@ -87,6 +87,34 @@ class VibeReviewTest(unittest.TestCase):
             with self.subTest(ambiguous=ambiguous), self.assertRaises(vibe.ReviewError):
                 vibe.parse_findings(ambiguous)
 
+    @patch.object(vibe.subprocess, "run")
+    def test_api_sends_status_and_comment_fields_as_json_on_stdin(self, run):
+        run.return_value.stdout = b'{"id":42}'
+        for method, endpoint, fields in (
+            ("POST", "statuses/abc", {"context": "vibe review", "state": "failure", "description": "阻止合并"}),
+            ("POST", "issues/193/comments", {"body": "审查完成\n第一批"}),
+            ("PATCH", "issues/comments/42", {"body": '更新 "vibe review" ✅'}),
+        ):
+            with self.subTest(method=method, endpoint=endpoint):
+                self.assertEqual(vibe.api(endpoint, method=method, **fields), {"id": 42})
+                self.assertEqual(run.call_args.args[0], [
+                    "gh", "api", f"repos/Vyenkor/WorkPack/{endpoint}", "-X", method, "--input", "-"
+                ])
+                payload = run.call_args.kwargs["input"]
+                self.assertIsInstance(payload, bytes)
+                self.assertEqual(json.loads(payload), fields)
+
+    @patch.object(vibe.subprocess, "run")
+    def test_api_pagination_keeps_request_fields_and_flattens_pages(self, run):
+        run.return_value.stdout = b'[[{"id":1}],[{"id":2}]]'
+        result = vibe.api("issues/193/comments", pages=True, per_page=1)
+        self.assertEqual(result, [{"id": 1}, {"id": 2}])
+        self.assertEqual(run.call_args.args[0], [
+            "gh", "api", "repos/Vyenkor/WorkPack/issues/193/comments", "-X", "GET",
+            "--paginate", "--slurp", "--input", "-"
+        ])
+        self.assertEqual(json.loads(run.call_args.kwargs["input"]), {"per_page": 1})
+
     def test_api_failures_explain_the_cause_without_leaking_raw_output(self):
         for cause, expected in (
             (subprocess.TimeoutExpired("gh", 90), "90 秒"),
@@ -141,6 +169,19 @@ class VibeReviewTest(unittest.TestCase):
         self.assertEqual(vibe.summary([], 1, 0)[0], "success")
         row = dict(finding("P1"), problem="line\n@person")
         self.assertIn("\n    @person", vibe.summary([row], 1, 0)[2])
+
+    @patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", PR_HEAD="")
+    @patch.object(vibe, "api")
+    def test_manual_review_rejects_non_main_before_reading_files_or_publishing(self, api):
+        pr = revision()
+        pr["base"]["ref"] = "develop"
+        api.return_value = pr
+        for phase in ("prepare", "publish"):
+            api.reset_mock()
+            with self.subTest(phase=phase), self.assertRaisesRegex(vibe.ReviewError, "只审查合入 main 的 PR"):
+                vibe.run(phase, self.folder)
+            api.assert_called_once_with("pulls/193")
+        self.assertFalse((self.folder / "revision.json").exists())
 
     @patch.object(vibe, "api")
     def test_new_revision_does_not_receive_an_old_verdict(self, api):

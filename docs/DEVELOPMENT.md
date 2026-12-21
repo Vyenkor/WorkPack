@@ -174,6 +174,17 @@ WorkPack-<版本>-Setup.exe /S /currentuser /D=C:\Apps\WorkPack
 
 ## CI 与发布
 
+### Vibe 审查
+
+同仓库 PR 新建、重新打开或推送提交后，[Vibe 工作流](../.github/workflows/vibe-review.yml) 会更新一条 PR 评论。评论列出提交 SHA、各级问题数量和修复建议。合并前核对最新提交的 `Vibe review` 状态。
+
+- P0、P1 阻止合并。P2、P3 留在评论中，供作者处理。
+- 工作流将文本差异发送给 Mistral。仓库密钥为 `MISTRAL_API_KEY`。图片、依赖锁文件和没有文本差异的文件跳过。有效差异上限为 1 MiB，每批最多 128 KiB。
+- 任一批失败、返回格式异常或差异不完整时，审查无法通过。修复问题后推送新提交，或在 Actions 中重新运行失败的工作流。
+- 外部 Fork 的 PR 需要维护者手动发起审查。在 Actions 中选择「WorkPack Vibe 审查」，从 `main` 运行并填写 PR 编号。手动审查也会把结果写到该 PR 的最新提交。
+
+### 自动构建
+
 [CI 工作流](../.github/workflows/ci.yml) 在 PR 和 main 推送时运行。Linux 检查类型与单元测试；Windows 运行界面回归、构建安装包，再执行 `scripts/installer-smoke.ps1` 完成安装、启动、重启及卸载检查。运行截图保存为 `WorkPack-UI-evidence`，安装包保存为 `WorkPack-Setup`。
 
 [发布工作流](../.github/workflows/release.yml) 由版本标签触发：

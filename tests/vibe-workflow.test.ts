@@ -1,4 +1,6 @@
+import { execFileSync, spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { data, Evaluator, Lexer, Parser } from '@actions/expressions'
 import { expect, test } from 'vitest'
 import { parse } from 'yaml'
@@ -22,4 +24,47 @@ test.each([
   const context = JSON.parse(JSON.stringify({ github }), data.reviver)
   const result = new Evaluator(condition, context).evaluate()
   expect(result).toEqual(new data.BooleanData(expected))
+})
+
+function runStep(id: string, env: Record<string, string>) {
+  const step = workflow.jobs.review.steps.find((item: { id: string }) => item.id === id)
+  expect(step.shell).toBe('bash')
+  const bash = process.platform === 'win32'
+    ? resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true }).trim(), '../../../bin/bash.exe')
+    : 'bash'
+  const mock = `
+    gh() {
+      case "$2" in
+        */pulls/193) echo abc ;;
+        */statuses/abc) echo status >&2; return 1 ;;
+        */comments'?'*) echo 42 ;;
+        */issues/comments/42) echo update >&2 ;;
+        *) exit 12 ;;
+      esac
+    }
+  `
+  return spawnSync(bash, ['--noprofile', '--norc', '-eo', 'pipefail'], {
+    input: mock + step.run, encoding: 'utf8', windowsHide: true,
+    env: { ...process.env, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REPOSITORY: 'example/demo', ...env }
+  })
+}
+
+test('invalid PR numbers fail before the script download', () => {
+  expect(workflow.on.workflow_dispatch.inputs.pr_number.type).toBe('number')
+  for (const number of ['0', '1.5', 'bad']) {
+    const result = runStep('validate', { PR_NUMBER: number })
+    expect(result.status).toBe(1)
+    expect(result.stdout).toContain('::error::')
+  }
+})
+
+test('script download failure reports on the current PR and never writes to a newer revision', () => {
+  const stale = runStep('report_failure', { PR_NUMBER: '193', PR_HEAD: 'old' })
+  expect(stale.status).toBe(1)
+  expect(stale.stdout).toContain('::error::')
+  expect(stale.stderr).toBe('')
+  const current = runStep('report_failure', { PR_NUMBER: '193', PR_HEAD: '' })
+  expect(current.status).toBe(0)
+  expect(current.stdout).toContain('::warning::')
+  expect(current.stderr.trim().split(/\r?\n/)).toEqual(['status', 'update'])
 })

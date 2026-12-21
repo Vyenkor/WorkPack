@@ -13,9 +13,9 @@ on:
       pr_number:
         description: 需要审查的 PR 编号
         required: true
-        type: string
+        type: number
       confirmed_head:
-        description: 仅当所有文件均被跳过时，人工核对后填写该提交的完整 SHA
+        description: 全部文件被跳过或部分文件缺少差异时，人工核对后填写完整提交 SHA
         type: string
 
 concurrency:
@@ -40,34 +40,46 @@ jobs:
       PR_NUMBER: ${{ github.event_name == 'push' && '193' || github.event.pull_request.number || inputs.pr_number }}
       PR_HEAD: ${{ github.event.pull_request.head.sha || (github.event_name == 'push' && github.sha) || '' }}
     steps:
+      - name: 校验 PR 编号
+        id: validate
+        shell: bash
+        run: |
+          if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::请填写正整数 PR 编号。未向任何 PR 发布结果。"
+            exit 1
+          fi
+
       - name: 读取固定版本的审查脚本
         id: script
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           # git hash-object scripts/vibe_review.py
-          REVIEW_BLOB: 31f08fc7be3c5f26e2277137464f0405343c64f5
+          REVIEW_BLOB: fb9057130d5f189b625df515f2e7c89620d96f65
         run: |
-          set -eo pipefail
-          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
           gh api "repos/$GITHUB_REPOSITORY/git/blobs/$REVIEW_BLOB" --jq '.content' \
             | base64 --decode > "$RUNNER_TEMP/reviewer.tmp"
           test "$(git hash-object "$RUNNER_TEMP/reviewer.tmp")" = "$REVIEW_BLOB"
           mv "$RUNNER_TEMP/reviewer.tmp" "$RUNNER_TEMP/vibe_review.py"
 
       - name: 报告脚本加载失败
+        id: report_failure
         if: failure() && steps.script.outcome == 'failure'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
           repo="repos/$GITHUB_REPOSITORY"
           head=$(gh api "$repo/pulls/$PR_NUMBER" --jq 'select(.state == "open" and .base.ref == "main") | .head.sha')
-          [[ -n "$head" && "$head" == "${PR_HEAD:-$head}" ]]
+          if [[ -z "$head" || "$head" != "${PR_HEAD:-$head}" ]]; then
+            echo "::error::PR 已关闭、目标分支不是 main 或提交已变化。未更新评论和提交状态。"
+            exit 1
+          fi
           if [[ "$GITHUB_EVENT_NAME" != push ]]; then
-            gh api "$repo/statuses/$head" -f context='vibe review' -f state=error -f description='审查脚本加载失败' --silent
+            gh api "$repo/statuses/$head" -f context='vibe review' -f state=error -f description='审查脚本加载失败' --silent \
+              || echo "::warning::无法写入提交状态，继续更新 PR 评论。"
           fi
           body=$(printf '<!-- workpack-vibe-review -->\n### vibe review · ⚠️ 审查未完成\n\n提交 %s\n\n审查脚本下载或校验失败，请检查 Actions 日志。' "$head")
-          set -o pipefail
           id=$(gh api "$repo/issues/$PR_NUMBER/comments?per_page=100" --paginate --jq '.[] | select(.user.login=="github-actions[bot]" and (.body | startswith("<!-- workpack-vibe-review -->"))) | .id' | sed -n '1p')
           if [[ -n "$id" ]]; then
             gh api "$repo/issues/comments/$id" -X PATCH -f body="$body" --silent

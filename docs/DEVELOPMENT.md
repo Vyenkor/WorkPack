@@ -180,7 +180,8 @@ WorkPack-<版本>-Setup.exe /S /currentuser /D=C:\Apps\WorkPack
 
 - P0、P1 阻止合并。P2、P3 留在评论中，供作者处理。
 - 工作流将文本差异发送给 Mistral。仓库密钥为 `MISTRAL_API_KEY`。图片、依赖锁文件和没有文本差异的文件跳过。有效差异上限为 1 MiB，每批最多 128 KiB。
-- 任一批失败、返回格式异常或差异不完整时，审查无法通过。修复问题后推送新提交，或在 Actions 中重新运行失败的工作流。
+- 每批只接受一份完整的 JSON 报告，前后可以有简短说明。多份报告、重复字段、格式错误或差异不完整都会阻止合并。
+- 审查中断时，先看 PR 评论中的失败原因。GitHub API 限流或连接中断时可以稍后重试。单批审查超过 240 秒时，评论会标出批次。若评论也未能更新，请查看 Actions 日志。
 - 同仓库 PR 需要重新审查时，请在对应提交的 Actions 页面重新运行 `vibe review`。
 - 外部 Fork 的 PR 需要维护者在 Actions 中选择「WorkPack」，从 `main` 手动运行并填写 PR 编号。通过后重新运行 PR 上的 `vibe review`，它会核对机器人评论中的来源提交和目标提交。任一提交有变化都需要重新审查。
 - 修改审查脚本时，核对改动后执行 `git hash-object scripts/vibe_review.py`，用结果更新工作流中的 `REVIEW_BLOB`。工作流只读取该固定版本。

@@ -32,7 +32,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           # git hash-object scripts/vibe_review.py
-          REVIEW_BLOB: c1cca6bfb26ee4ef024e37a112c53440dadef834
+          REVIEW_BLOB: 453ba758b1e852e7cb67c01d9bd73e2432c13790
         run: |
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" != refs/heads/main ]]; then
             echo '请从 main 发起手动审查。'

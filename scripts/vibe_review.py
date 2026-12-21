@@ -33,8 +33,25 @@ def api(endpoint, *, method="GET", pages=False, **fields):
     if fields:
         cmd += ["--input", "-"]
         data = json.dumps(fields).encode()
-    result = subprocess.run(cmd, input=data, capture_output=True, timeout=90, check=True)
-    response = json.loads(result.stdout)
+    try:
+        result = subprocess.run(cmd, input=data, capture_output=True, timeout=90, check=True)
+        response = json.loads(result.stdout)
+    except subprocess.TimeoutExpired:
+        raise ReviewError("GitHub API 请求超过 90 秒，请检查网络后重试。") from None
+    except subprocess.CalledProcessError as error:
+        # Never include the raw response or command arguments in a public comment.
+        detail = (error.stderr or b"").lower()
+        if b"rate limit" in detail or b"http 429" in detail:
+            raise ReviewError("GitHub API 已限流，请稍后重试。") from None
+        if b"timeout" in detail or b"connection" in detail or b"no such host" in detail:
+            raise ReviewError("无法连接 GitHub API，请检查网络后重试。") from None
+        raise ReviewError(f"GitHub API 请求失败（gh 退出码 {error.returncode}），请检查访问权限后重试。") from None
+    except OSError:
+        raise ReviewError("无法启动 GitHub CLI，请检查运行环境。") from None
+    except ValueError:
+        raise ReviewError("GitHub API 返回了无效的 JSON，请重新运行。") from None
+    if pages and (not isinstance(response, list) or not all(isinstance(page, list) for page in response)):
+        raise ReviewError("GitHub API 分页结果异常，请重新运行。")
     return [item for page in response for item in page] if pages else response
 
 
@@ -108,11 +125,28 @@ def batches(files):
     return groups, skipped
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate field")
+    return fields
+
+
 def parse_findings(text):
-    text = text.strip()
-    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.S | re.I)
+    # Allow prose around a single report. Never select a clean example from
+    # multiple reports or an object nested inside a malformed response.
+    start = text.find("{")
     try:
-        report = json.loads(fenced.group(1) if fenced else text)
+        if start < 0:
+            raise ValueError
+        report, end = json.JSONDecoder(object_pairs_hook=unique_fields).raw_decode(text, start)
+        before, after = text[:start], text[end:]
+        if re.search(r"[{}\[\]]", before + after):
+            raise ValueError
+        if "```" in before + after:
+            if (before.count("```") != 1 or after.count("```") != 1
+                    or not re.search(r"```(?:json)?\s*$", before, re.I) or not after.lstrip().startswith("```")):
+                raise ValueError
     except ValueError:
         raise ReviewError("Vibe 返回内容为空或格式异常，请重新运行。") from None
     if not isinstance(report, dict) or set(report) != {"findings"} or not isinstance(report["findings"], list):
@@ -135,14 +169,22 @@ def review(groups):
             prompt = Path(directory) / "review.txt"
             prompt.write_text(PROMPT + group, encoding="utf-8")
             # A fresh working directory keeps repository settings out of Vibe.
-            result = subprocess.run([
-                "uvx", "--python", "3.14", "--from", "mistral-vibe==3.2.7",
-                "vibe", "--prompt-file", str(prompt), "--disabled-tools", "*",
-                "--max-turns", "3", "--output", "text",
-            ], cwd=directory, capture_output=True, timeout=240)
+            try:
+                result = subprocess.run([
+                    "uvx", "--python", "3.14", "--from", "mistral-vibe==3.2.7",
+                    "vibe", "--prompt-file", str(prompt), "--disabled-tools", "*",
+                    "--max-turns", "3", "--output", "text",
+                ], cwd=directory, capture_output=True, timeout=240)
+            except subprocess.TimeoutExpired:
+                raise ReviewError(f"第 {index} 批 Vibe 审查超过 240 秒，请重新运行。") from None
+            except OSError:
+                raise ReviewError(f"第 {index} 批无法启动 uvx，请检查运行环境。") from None
             if result.returncode:
                 raise ReviewError(f"第 {index} 批调用 Vibe 失败（退出码 {result.returncode}），请检查 API 配额和密钥后重试。")
-            findings.extend(parse_findings(result.stdout.decode()))
+            try:
+                findings.extend(parse_findings(result.stdout.decode()))
+            except UnicodeDecodeError:
+                raise ReviewError(f"第 {index} 批 Vibe 返回内容编码异常，请重新运行。") from None
     return findings
 
 
@@ -193,6 +235,15 @@ def run(phase, folder):
         result = summary(review(groups), len(groups), skipped)
         output.write_text(json.dumps(result))
     elif phase == "publish":
+        if not metadata.exists():
+            # The first API request may have failed before we could bind a revision.
+            error = folder / "error.txt"
+            head = os.getenv("PR_HEAD")
+            message = error.read_text(encoding="utf-8") if error.exists() else "未能确认待审提交，请检查准备步骤后重试。"
+            if head:
+                current(number, head)
+                comment(number, head, "⚠️ 审查未完成", message)
+            raise SystemExit(message)
         head, base = json.loads(metadata.read_text())
         pr = current(number, head)
         if pr["base"]["sha"] != base:
@@ -202,17 +253,20 @@ def run(phase, folder):
         else:
             error = folder / "error.txt"
             state, title = "error", "⚠️ 审查未完成"
-            body = error.read_text() if error.exists() else "工作流执行失败，请检查运行日志并重试。"
+            body = error.read_text(encoding="utf-8") if error.exists() else "工作流执行失败，请检查运行日志并重试。"
         comment(number, head, title, body, base if state == "success" else None)
         if state != "success":
             raise SystemExit(1)
 
 
-if __name__ == "__main__":
-    work = Path(os.environ["RUNNER_TEMP"]) / "vibe-review"
+def main(phase, work):
     work.mkdir(exist_ok=True)
     try:
-        run(sys.argv[1], work)
+        run(phase, work)
     except ReviewError as error:
         (work / "error.txt").write_text(str(error), encoding="utf-8")
         raise SystemExit(str(error)) from None
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], Path(os.environ["RUNNER_TEMP"]) / "vibe-review")

@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -61,6 +62,62 @@ class VibeReviewTest(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(vibe.ReviewError):
                 vibe.parse_findings(text)
         self.assertEqual(vibe.parse_findings('```json\n{"findings":[]}\n```'), [])
+
+    def test_single_report_with_prose_preserves_blocking_findings(self):
+        row = dict(finding("P1"), problem='引用 } 和 "{"')
+        payload = json.dumps({"findings": [row]}, ensure_ascii=False)
+        for report in (payload, f"```JSON\n{payload}\n```"):
+            findings = vibe.parse_findings(f"审查结果如下\n{report}\n请核对以上结果。")
+            self.assertEqual(findings, [row])
+            self.assertEqual(vibe.summary(findings, 1, 0)[0], "failure")
+        clean = '{"findings":[]}'
+        self.assertEqual(vibe.parse_findings(f"本次结果\n{clean}\n审查结束。"), [])
+        for ambiguous in (clean + payload, f"[{clean}]", f"```json\n{clean}", f'{{"wrapper":{clean}}}',
+                          '{"findings":[{}],"findings":[]}', payload.replace('"P1"', '"P1","level":"P3"')):
+            with self.subTest(ambiguous=ambiguous), self.assertRaises(vibe.ReviewError):
+                vibe.parse_findings(ambiguous)
+
+    def test_api_failures_explain_the_cause_without_leaking_raw_output(self):
+        for cause, expected in (
+            (subprocess.TimeoutExpired("gh", 90), "90 秒"),
+            (subprocess.CalledProcessError(1, "gh", stderr=b"rate limit secret"), "限流"),
+            (subprocess.CalledProcessError(1, "gh", stderr=b"connection reset secret"), "连接"),
+            (subprocess.CalledProcessError(1, "gh", stderr=b"secret"), "退出码 1"),
+            (FileNotFoundError("secret"), "GitHub CLI"),
+        ):
+            with self.subTest(cause=cause), patch.object(vibe.subprocess, "run", side_effect=cause):
+                with self.assertRaisesRegex(vibe.ReviewError, expected) as caught:
+                    vibe.api("pulls/193")
+                self.assertNotIn("secret", str(caught.exception))
+        with patch.object(vibe.subprocess, "run", return_value=Mock(stdout=b"invalid response")):
+            with self.assertRaisesRegex(vibe.ReviewError, "JSON"):
+                vibe.api("pulls/193")
+
+    def test_timeout_in_second_batch_reaches_failure_comment(self):
+        (self.folder / "revision.json").write_text('["abc","base"]')
+        (self.folder / "groups.json").write_text('[["a","b"],0]')
+        with patch.object(vibe.subprocess, "run", side_effect=[
+            Mock(returncode=0, stdout=b'{"findings":[]}'), subprocess.TimeoutExpired("uvx", 240)
+        ]), self.assertRaises(SystemExit):
+            vibe.main("review", self.folder)
+        reason = (self.folder / "error.txt").read_text(encoding="utf-8")
+        self.assertIn("第 2 批", reason)
+        self.assertIn("240 秒", reason)
+        with patch.dict(os.environ, JOB_STATUS="failure"), patch.object(vibe, "current", return_value={
+            "base": {"sha": "base"}
+        }), patch.object(vibe, "comment") as comment, self.assertRaises(SystemExit):
+            vibe.main("publish", self.folder)
+        comment.assert_called_once_with("193", "abc", "⚠️ 审查未完成", reason, None)
+
+    def test_initial_timeout_rechecks_head_before_posting(self):
+        with patch.object(vibe.subprocess, "run", side_effect=subprocess.TimeoutExpired("gh", 90)), self.assertRaises(SystemExit):
+            vibe.main("prepare", self.folder)
+        reason = (self.folder / "error.txt").read_text(encoding="utf-8")
+        self.assertIn("90 秒", reason)
+        with patch.object(vibe, "current") as current, patch.object(vibe, "comment") as comment, self.assertRaises(SystemExit):
+            vibe.main("publish", self.folder)
+        current.assert_called_once_with("193", "abc")
+        comment.assert_called_once_with("193", "abc", "⚠️ 审查未完成", reason)
 
     def test_severity_gate_and_safe_rendering(self):
         for level in vibe.LEVELS:

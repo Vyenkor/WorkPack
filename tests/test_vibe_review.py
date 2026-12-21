@@ -13,6 +13,15 @@ def finding(level):
 
 
 class VibeReviewTest(unittest.TestCase):
+    def test_workflow_fetches_only_the_script_and_keeps_credentials_separate(self):
+        source = Path(__file__).resolve().parents[1] / ".github/workflows/vibe-review.yml"
+        workflow = source.read_text(encoding="utf-8")
+        self.assertNotIn("actions/checkout", workflow)
+        self.assertIn("contents/scripts/vibe_review.py?ref=${PR_HEAD:-$GITHUB_SHA}", workflow)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", workflow)
+        for step in workflow.split("      - name:"):
+            self.assertFalse("GH_TOKEN:" in step and "MISTRAL_API_KEY:" in step)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

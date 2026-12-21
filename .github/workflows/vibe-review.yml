@@ -30,7 +30,10 @@ permissions:
 jobs:
   review:
     name: vibe review
-    if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && !github.event.deleted)
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/chore/vibe-pr-review' && !github.event.deleted)
     runs-on: ubuntu-latest
     timeout-minutes: 80
     env:

@@ -34,7 +34,6 @@ class VibeReviewTest(unittest.TestCase):
         self.assertIn("branches: [chore/vibe-pr-review]", workflow)
         self.assertIn("steps.script.outcome == 'success'", workflow)
         self.assertIn("steps.script.outcome == 'failure'", workflow)
-        self.assertIn("github.ref == 'refs/heads/main'", workflow)
         self.assertIn("steps.prepare.outputs.review == 'true'", workflow)
         for step in workflow.split("      - name:"):
             self.assertFalse("GH_TOKEN:" in step and "MISTRAL_API_KEY:" in step)

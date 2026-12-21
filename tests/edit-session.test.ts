@@ -1111,6 +1111,9 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
 
       const lockedProbe = await manager.probe(session.id)
       expect(lockedProbe.locked).toBe(true)
+      expect(manager.snapshot().editSessions.find(row => row.id === session.id)?.locked).toBe(true)
+      await manager.rebindService(service)
+      expect(manager.snapshot().editSessions.find(row => row.id === session.id)?.locked).toBe(true)
       expect(lockedProbe.modified).toBe(true)
 
       // Attempting to commit while document is locked MUST fail and keep draft/session/task intact.
@@ -1506,6 +1509,14 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       previewFile = await manager.openOutputPreview(output.id)
       expect(openedPaths.at(-1)).toBe(previewFile)
       expect(previewFile).not.toBe(registeredPath)
+      await manager.rebindService(service)
+      const other = new WorkPackService(path.join(root, 'other'), undefined, { projectRoot })
+      try {
+        await manager.rebindService(other)
+        expect(manager.snapshot().editSessions).toHaveLength(0)
+        expect(fs.existsSync(previewFile)).toBe(true)
+        await manager.rebindService(service)
+      } finally { other.close() }
       expect(fs.readFileSync(previewFile, 'utf8')).toBe('REGISTERED-V1-BYTES')
 
       // Even if a viewer forces a write on the preview copy, the registered output stays untouched.

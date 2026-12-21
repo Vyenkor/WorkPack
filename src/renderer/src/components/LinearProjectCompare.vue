@@ -17,6 +17,9 @@ const follow = ref(suggestedProjectFields(props.draft))
 const form = ref<HTMLFormElement>()
 const choices = ref<LinearCustomer[]>([])
 const customerId = ref('')
+const initialFields = [...follow.value].sort().join(',')
+const dirty = computed(() => Boolean(customerId.value) || [...follow.value].sort().join(',') !== initialFields)
+defineExpose({ dirty })
 const selectedCustomer = computed(() => choices.value.find(row => row.id === customerId.value))
 const current = computed(() => {
   const customer = selectedCustomer.value
@@ -99,7 +102,7 @@ onMounted(() => form.value?.focus())
                 <option v-for="row in choices" :key="row.id" :value="row.id">{{ row.name }} · {{ row.id.slice(-8) }}</option>
               </select>
               <small v-if="selectedCustomer">确认后关联此客户</small>
-              <span v-if="reading" role="status">正在读取客户…</span>
+              <span v-if="reading" role="status" class="inline-loading">正在读取客户…</span>
               <button v-else-if="!customersRead || after" ref="firstPage" type="button" class="link" :disabled="busy" @click="loadCustomers">
                 {{ failed ? '重试读取客户' : after ? '加载更多客户' : '选择关联客户' }}
               </button>
@@ -118,9 +121,9 @@ onMounted(() => form.value?.focus())
       <p class="description">{{ draft.next.project.description || '说明已清空' }}</p>
     </details>
     <p v-if="dateConflict" role="alert">目标完成日期不能早于计划开始日期。请核对两个日期的选择。</p>
-    <div class="inline-actions">
-      <button type="submit" class="button primary" :disabled="busy || Boolean(dateConflict)">确认更新</button>
-      <button type="button" class="button secondary" :disabled="busy" @click="emit('cancel')">取消</button>
+    <div class="inline-actions compare-actions">
+      <button type="button" class="button secondary" :disabled="busy" @click="emit('cancel')"><span>取消</span></button>
+      <button type="submit" :class="{ 'is-busy': busy }" class="button primary" :disabled="busy || Boolean(dateConflict)"><span :key="String(busy)" class="button-label">{{ busy ? '正在更新…' : '确认更新' }}</span></button>
     </div>
   </form>
 </template>

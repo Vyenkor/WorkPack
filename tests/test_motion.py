@@ -112,7 +112,11 @@ class OverlayMotionTest(unittest.TestCase):
         self.assertIn("display var(--motion-exit-popover) allow-discrete", MOTION)
 
     def test_busy_submit_buttons_show_spinner(self):
-        self.assertEqual(APP.count(":class=\"{ 'is-busy': busy }\""), 4)
+        submits = re.findall(r'<button type="submit"[^>]*>.*?</button>', APP, re.S)
+        self.assertGreaterEqual(len(submits), 10)
+        for button in submits:
+            self.assertIn("is-busy", button)
+            self.assertIn("button-label", button)
         self.assertIn(".button.is-busy::before", MOTION)
 
     def test_press_keeps_the_button_hit_area(self):
@@ -193,12 +197,12 @@ class PageAndDataMotionTest(unittest.TestCase):
         self.assertIn("--motion-highlight: 1200ms;", ROOT)
         self.assertEqual(MOTION.count("--motion-highlight: 120ms;"), 2)
         self.assertNotRegex(MOTION, r"\.(?:project-card|event-card):hover\s*\{[^}]*transform")
-        self.assertIn(".project-card:hover, .event-card:hover { box-shadow: var(--workspace-card-shadow-hover); }", MOTION)
+        self.assertIn(".project-card:hover, .event-card:hover, .home-project:hover { box-shadow: var(--workspace-card-shadow-hover); }", MOTION)
 
     def test_feedback_copy_news_and_blocked_close(self):
         checklist = (RENDERER / "components" / "ItemChecklist.vue").read_text(encoding="utf-8")
         check = (RENDERER / "components" / "DoneCheck.vue").read_text(encoding="utf-8")
-        self.assertIn(".news-release::details-content", MOTION)
+        self.assertIn("details::details-content", MOTION)
         self.assertIn('class="icon-swap"', APP)
         self.assertIn("nudge(modalCard.value)", APP)
         self.assertIn("nudge(modal.value ? modalCard.value : drawerCard.value)", APP)
@@ -210,7 +214,11 @@ class PageAndDataMotionTest(unittest.TestCase):
         self.assertIn("flipRows(target, () => run(operation, feedback))", removal)
         self.assertIn("flipRows(document.querySelector<HTMLElement>('.removed-list')", removal)
         self.assertIn("scrollableAncestors", self.module())
-        self.assertEqual(APP.count(", modalOrigin)"), 2)
+        self.assertIn("highlightAddedRows(container, () => run(() => window.workpack.saveDocumentTask", APP)
+        for component, key in [("RemovedRecords", "record.id"), ("DraftInbox", "row.session.id"), ("OutputLibraryPanel", "row.id")]:
+            source = (RENDERER / "components" / f"{component}.vue").read_text(encoding="utf-8")
+            self.assertIn(f':data-flip-key="{key}"', source)
+            self.assertIn("v-fade-on-change", source)
         self.assertIn('class="done-check"', check)
         self.assertIn('aria-label="界面动效"', APP)
         self.assertIn("localStorage.getItem(preferenceKey)", self.module())

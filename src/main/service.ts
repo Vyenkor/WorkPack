@@ -966,7 +966,13 @@ export class WorkPackService {
     for (const project of projects) for (const event of project.events) for (const item of event.items) {
       if (!item.attachments.some(a => a.exists)) for (const task of item.tasks ?? []) if (task.position === 0) task.done = false
     }
-    return { projects, removed: listRemovedRecords(this.db), templates: this.listTemplates(), categories: this.all('library_categories') as {id:string;name:string}[], pendingView: this.reconcilePendingView(), editSessions: this.listEditSessions(), outputs: this.listOutputs() }
+    const removed = listRemovedRecords(this.db).map(record => {
+      const project = links.get(record.projectId)
+      const source = record.kind === 'project' ? project : record.kind === 'event' ? issueLinks.get(record.targetId) : undefined
+      if (project && source) record.linear = { workspaceId: project.workspaceId, externalId: source.externalId }
+      return record
+    })
+    return { projects, removed, templates: this.listTemplates(), categories: this.all('library_categories') as {id:string;name:string}[], pendingView: this.reconcilePendingView(), editSessions: this.listEditSessions(), outputs: this.listOutputs() }
   }
   savePendingView(input: unknown): PendingViewState {
     const normalized = this.normalizePendingView(input)
@@ -1057,12 +1063,21 @@ export class WorkPackService {
 
   // SQLite NOCASE only folds ASCII. Match the Linear preview without changing stored names.
   hasLinearProjectNameConflict(name: string, exceptId?: string) {
+    return this.linearProjectNameConflict(name, exceptId) !== undefined
+  }
+
+  private linearProjectNameConflict(name: string, exceptId?: string) {
     const key = normalizeSearchText(name.trim())
     const projects = this.db.prepare<[], { id: string; name: string }>('SELECT id, name FROM projects')
     for (const row of projects.iterate()) {
-      if (row.id !== exceptId && normalizeSearchText(row.name) === key) return true
+      if (row.id !== exceptId && normalizeSearchText(row.name) === key) return row.id
     }
-    return false
+  }
+
+  private checkRemovedProject(id: string) {
+    if (!this.db.prepare('SELECT 1 FROM active_projects WHERE id=?').get(id)) {
+      throw new Error('同名项目在「已移除」中。请恢复该项目，或更换项目名称。')
+    }
   }
 
   importLinearProject(request: LinearProjectImport, source: LinearProjectSource) {
@@ -1077,7 +1092,9 @@ export class WorkPackService {
       return request.localId
     }
     const projectName = safeName(request.values.name)
-    if (this.hasLinearProjectNameConflict(projectName)) {
+    const conflict = this.linearProjectNameConflict(projectName)
+    if (conflict) {
+      this.checkRemovedProject(conflict)
       throw new Error('本地已有同名项目，请选择关联已有项目，或填写其他名称。')
     }
     return this.saveProject({ ...request.values, contact: '', note: '' }, source)
@@ -1091,7 +1108,20 @@ export class WorkPackService {
       if (!folderPresent(projectParent)) throw new Error('项目存储位置当前不可用，请连接所在磁盘或在设置中重新选择')
       const root = path.join(directory(projectParent), projectName), projectId = randomUUID()
       this.atomic((files, dirs) => {
-        fs.mkdirSync(root); dirs.push(root)
+        // A missing folder still belongs to its project, including a recoverable one.
+        const key = pathKey(root)
+        const folders = this.db.prepare<[], { id: string; folder: string }>('SELECT id, folder FROM projects')
+        for (const row of folders.iterate()) {
+          if (pathKey(row.folder) !== key) continue
+          this.checkRemovedProject(row.id)
+          throw new Error('本地已有同名项目，请更换项目名称。')
+        }
+        try { fs.mkdirSync(root) }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+          throw new Error('项目目录下已有同名文件或文件夹，请更换项目名称。')
+        }
+        dirs.push(root)
         const marker = path.join(root, '.workpack-project.json')
         fs.writeFileSync(marker, JSON.stringify({ id: projectId, version: 1 }), { flag: 'wx' }); files.push(marker)
         this.db.prepare('INSERT INTO projects (id,name,customer,contact,owner,note,folder,template_ids,planned_start,target_date,urgency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(projectId, projectName, data.customer, data.contact, data.owner, data.note, root, '[]', data.plannedStart ?? '', data.targetDate ?? '', data.urgency ?? 'none')

@@ -48,7 +48,7 @@ export function setMotionPreference(value: MotionPreference) {
 export function nudge(element: Element | null | undefined) {
   const shift = token('--motion-shift-sm')
   if (!enabled.value || !element || !shift) return
-  element.animate({ transform: ['none', `translateX(${shift}px)`, `translateX(${-shift / 2}px)`, 'none'] }, { duration: token('--motion-duration-moderate-1'), easing: easeStandard, composite: 'add' })
+  element.animate({ transform: ['none', `translateX(${shift}px)`, `translateX(${-shift / 2}px)`, 'none'] }, { duration: token('--motion-duration-moderate-1'), easing: motionEase('standard'), composite: 'add' })
 }
 
 export function inertOnLeave(element: Element) { (element as HTMLElement).inert = true }
@@ -97,14 +97,15 @@ export const vSlideIndicator: ObjectDirective<HTMLElement> = {
 }
 
 export function token(name: string) { return parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || 0 }
-const easeEnter = 'cubic-bezier(0.23, 1, 0.32, 1)'
-const easeStandard = 'cubic-bezier(0.2, 0, 0, 1)'
+export function motionEase(kind: 'enter' | 'standard') {
+  return getComputedStyle(document.documentElement).getPropertyValue('--motion-ease-' + kind).trim()
+}
 
 /** Fades the element in again whenever the bound key changes, e.g. a list after its tab or filter changed. */
 export const vFadeOnChange: ObjectDirective<HTMLElement, unknown> = {
   updated(element, { value, oldValue }) {
     if (!pointerMotion() || Object.is(value, oldValue)) return
-    element.animate({ opacity: [0, 1] }, { duration: token('--motion-duration-fast-2'), easing: easeEnter })
+    element.animate({ opacity: [0, 1] }, { duration: token('--motion-duration-fast-2'), easing: motionEase('enter') })
   }
 }
 
@@ -116,13 +117,15 @@ export async function flipRows<T>(container: HTMLElement | null, update: () => T
   await nextTick()
   if (!before.size || !enabled.value || reduced.value || !container?.isConnected) return result
   const duration = token('--motion-duration-flip')
+  const enter = motionEase('enter')
+  const move = motionEase('standard')
   for (const row of rows()) {
     const previous = before.get(row.dataset.flipKey)
-    if (!previous) { row.animate({ opacity: [0, 1] }, { duration, easing: easeEnter }); continue }
+    if (!previous) { row.animate({ opacity: [0, 1] }, { duration, easing: enter }); continue }
     const next = row.getBoundingClientRect()
     const dx = previous.left - next.left
     const dy = previous.top - next.top
-    if (Math.hypot(dx, dy) > 0.5) row.animate({ transform: [`translate(${dx}px, ${dy}px)`, 'none'] }, { duration, easing: easeStandard })
+    if (Math.hypot(dx, dy) > 0.5) row.animate({ transform: [`translate(${dx}px, ${dy}px)`, 'none'] }, { duration, easing: move })
   }
   return result
 }
@@ -173,7 +176,7 @@ export async function highlightAddedRows<T>(container: HTMLElement | null, updat
       { opacity: 1, backgroundColor: tint, offset: 0.15 },
       { backgroundColor: tint, offset: 0.5 },
       {}
-    ], { duration: token('--motion-highlight'), easing: 'ease-out' })
+    ], { duration: token('--motion-highlight'), easing: motionEase('enter') })
   }
   return result
 }

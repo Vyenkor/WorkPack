@@ -64,7 +64,7 @@ function registerIPC() {
       if (backup && exclusive) {
         return { ok: false, error: `正在${backup.label}，请稍后重试。` }
       }
-      if (inFlight && ['createWorkspaceBackup', 'restoreWorkspaceBackup', 'switchPreviousWorkspace', 'retryOutputRecovery'].includes(channel)) {
+      if (inFlight && ['createWorkspaceBackup', 'restoreWorkspaceBackup', 'switchPreviousWorkspace', 'retryOutputRecovery', 'chooseStorageLocation'].includes(channel)) {
         return { ok: false, error: '请等待当前操作完成后再试。' }
       }
       if (exclusive) inFlight++
@@ -133,7 +133,7 @@ function registerIPC() {
   handle('connectLinear', input => linear.connect(input))
   handle('checkLinear', () => linear.check())
   handle('disconnectLinear', () => linear.disconnect())
-  handle('snapshot', () => ({ ...service.snapshot(), outputRecovery: editSessions.history.pendingRecoveries() }))
+  handle('snapshot', () => editSessions.snapshot())
   handle('pendingOutputRecoveries', () => editSessions.history.pendingRecoveries())
   handle('retryOutputRecovery', value => workspaceAction('核对产出版本', () => editSessions.history.retryRecovery(stringId.parse(value)))())
   handle('listTemplates', () => service.listTemplates())
@@ -271,11 +271,11 @@ function registerIPC() {
       } finally { backup = undefined }
     }
   }
-  function activateWorkspace(restored?: StorageLocations) {
+  async function activateWorkspace(restored?: StorageLocations) {
     try { storage.activateWorkspace(restored) }
     finally {
       service = storage.service
-      editSessions.rebindService(service)
+      await editSessions.rebindService(service)
     }
   }
   handle('previousWorkspace', () => storage.previousWorkspace())
@@ -306,7 +306,7 @@ function registerIPC() {
     })
     if (confirm.response !== 1) return false
     const restored = await editSessions.history.restoreWorkspace(folder, parent, report, index)
-    try { activateWorkspace(restored) }
+    try { await activateWorkspace(restored) }
     catch (error) {
       throw new Error(`已创建恢复副本，但切换失败。\n${restored.workspace}\n${error instanceof Error ? error.message : ''}`, { cause: error })
     }
@@ -320,20 +320,22 @@ function registerIPC() {
       message: '切换到上一个工作空间？', detail: `两个工作空间的文件分别保留。请先关闭外部编辑器。\n${target}`
     })
     if (confirm.response !== 1) return false
-    activateWorkspace()
+    await activateWorkspace()
     return true
   }))
   handle('storageLocations', () => ({ ...storage.locations }))
   handle('unavailableStorage', () => storage.unavailable())
   handle('chooseStorageLocation', async value => {
     const kind = z.enum(['project', 'template', 'workspace']).parse(value) as StorageKind
-    const folder = await selectFolder()
-    if (!folder) return null
-    try { return await storage.change(kind, folder) }
-    finally {
-      service = storage.service
-      editSessions?.rebindService(service)
-    }
+    return workspaceAction('更改存储位置', async () => {
+      const folder = await selectFolder()
+      if (!folder) return null
+      try { return await storage.change(kind, folder) }
+      finally {
+        service = storage.service
+        await editSessions.rebindService(service)
+      }
+    })()
   })
   handle('detectEditors', () => editorDetector.detect(service.editorPreference()))
   handle('editorPreference', () => service.editorPreference())

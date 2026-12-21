@@ -216,11 +216,22 @@ export class EditSessionManager {
     this.debounceMs = options.debounceMs ?? WATCH_DEBOUNCE_MS
   }
 
-  rebindService(nextService: WorkPackService) {
-    this.close()
+  async rebindService(nextService: WorkPackService) {
+    if (nextService === this.service) return
+    // A reader may still have a preview open. Its lifetime belongs to the app.
+    this.resetWatchers()
     this.service = nextService
     this.history = new OutputHistory(nextService, this.git)
-    this.restoreWatchers()
+    await this.history.recover()
+    await this.probeAll()
+  }
+
+  snapshot() {
+    const snapshot = this.service.snapshot()
+    for (const session of snapshot.editSessions) {
+      session.locked = this.lockedState.get(session.id) ?? session.locked
+    }
+    return { ...snapshot, outputRecovery: this.history.pendingRecoveries() }
   }
 
   restoreWatchers() {
@@ -653,10 +664,14 @@ export class EditSessionManager {
     }
   }
 
-  close() {
+  private resetWatchers() {
     for (const id of [...this.watchers.keys()]) this.stopWatcher(id)
     this.lockedState.clear()
     this.extraFilesState.clear()
+  }
+
+  close() {
+    this.resetWatchers()
     for (const dir of [...this.previewDirs]) {
       removePreviewDirectory(dir)
       this.previewDirs.delete(dir)

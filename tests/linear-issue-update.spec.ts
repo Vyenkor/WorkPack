@@ -21,7 +21,11 @@ test('更新来源事项，保留本地业务日期、模板、待办和产出�
         project: { id: project.id, name: project.name }, assignee: { id: 'engineer3', displayName: '宋工' } }
       const batch = (nodes: unknown[]) => ({ nodes, pageInfo: { hasNextPage: false, endCursor: null } })
       const reply = (extra: object) => Response.json({ data: { ...identity, ...extra } })
-      Object.defineProperty(dialog, 'showMessageBox', { configurable: true, value: async () => ({ response: 1 }) })
+      const show = dialog.showMessageBox
+      Object.defineProperty(dialog, 'showMessageBox', { configurable: true, value: async () => {
+        Object.defineProperty(dialog, 'showMessageBox', { configurable: true, value: show })
+        return { response: 1 }
+      } })
       Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: false, filePaths: [outputFile] }) })
       Object.defineProperty(net, 'fetch', { configurable: true, value: async (_url: string, init: RequestInit) => {
         const { query, variables } = JSON.parse(String(init.body))
@@ -105,6 +109,9 @@ test('更新来源事项，保留本地业务日期、模板、待办和产出�
     expect((await snapshot()).projects[0].events[0]).toEqual({ ...local, name: '签收文件复核', deadline: '2028-02-29', urgency: 'inherit' })
     await read.click()
     await follow('经办人').check()
+    page.once('dialog', dialog => dialog.dismiss())
+    await page.keyboard.press('Escape')
+    await expect(follow('经办人')).toBeChecked()
     await update.click()
     await expect(panel.getByRole('status')).toContainText('更新 1 项')
     const kept = await snapshot()

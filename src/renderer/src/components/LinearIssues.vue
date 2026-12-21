@@ -3,10 +3,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import LinearIssueReview from './LinearIssueReview.vue'
 import { linearDateLabel } from '../../../shared/linear'
 import { linearIssueFields, type LinearIssue, type LinearIssueSelection } from '../../../shared/linear-issues'
-import { urgencyLabels, type Project } from '../../../shared/model'
+import { urgencyLabels, type Project, type RemovedRecord } from '../../../shared/model'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{
+  removed: RemovedRecord[]
   project: Project
   busy: boolean
   refresh: () => Promise<void>
@@ -18,7 +19,11 @@ const dirty = defineModel<boolean>('dirty', { required: true })
 const previewId = ref('')
 const chosen = ref(new Map<string, LinearIssueSelection & { identifier: string }>())
 const reviewing = ref(false)
-const alreadyImported = computed(() => new Set(props.project.events.flatMap(event => event.linear ? [event.linear.externalId] : [])))
+const removedIssues = computed(() => new Set(props.removed.flatMap(row =>
+  row.kind === 'event' && row.linear && row.linear.workspaceId === props.project.linear?.workspaceId ? [row.linear.externalId] : [])))
+const alreadyImported = computed(() => new Set([
+  ...removedIssues.value, ...props.project.events.flatMap(event => event.linear ? [event.linear.externalId] : [])
+]))
 const choices = computed(() => [...chosen.value.values()])
 const reviewButton = ref<HTMLButtonElement>()
 let scrollPosition = 0
@@ -125,12 +130,12 @@ onBeforeUnmount(() => {
       <span v-if="rows.length">已读取 {{ rows.length }} 项</span>
     </div>
     <LinearIssueReview v-if="reviewing" :project-id="project.id" :preview-id="previewId" :choices="choices"
-      :busy="busy" :run="run" :refresh="refresh" @back="back" @close="$emit('close')" @saved="dirty = false" />
+      :busy="busy" :run="run" :refresh="refresh" @back="back" @close="$emit('close')" @reviewed="dirty = false" />
     <template v-else>
       <form class="issue-search" role="search" @submit.prevent="read()">
-        <input ref="field" v-model="search" aria-label="搜索 Linear 事项" type="search" placeholder="搜索事项标题"
-          :disabled="busy" maxlength="200">
-        <button class="button secondary" type="submit" :disabled="busy">搜索</button>
+        <label class="filter-search"><UiIcon name="search" /><input ref="field" v-model="search" aria-label="搜索 Linear 事项" type="search" placeholder="搜索事项标题"
+          :disabled="busy" maxlength="200"></label>
+        <button class="button secondary" type="submit" :disabled="busy"><span>搜索</span></button>
       </form>
       <ul v-if="rows.length" ref="list" class="issue-list">
         <li v-for="issue in rows" :key="issue.id" class="issue">
@@ -142,7 +147,7 @@ onBeforeUnmount(() => {
               @click="expanded = expanded === issue.id ? '' : issue.id">
               <span>{{ issue.identifier }}</span>
               <strong>{{ issue.title }}</strong>
-              <span>{{ alreadyImported.has(issue.id) ? '已导入' : issue.state.name }}</span>
+              <span>{{ removedIssues.has(issue.id) ? '已移除，请先恢复' : alreadyImported.has(issue.id) ? '已导入' : issue.state.name }}</span>
               <span class="issue-deadline">{{ issue.dueDate ? linearDateLabel(issue.dueDate, null) : '未设截止' }}</span>
             </button>
           </div>
@@ -156,20 +161,20 @@ onBeforeUnmount(() => {
         </li>
       </ul>
       <div v-if="reading" class="inline-actions">
-        <span role="status">正在读取事项…</span>
+        <span role="status" class="inline-loading">正在读取事项…</span>
         <button type="button" class="link" :disabled="cancelling" @click="cancelRead">取消读取</button>
       </div>
       <div v-else-if="error" class="inline-actions">
         <p role="alert">{{ error }}</p>
         <button ref="retry" type="button" class="link" :disabled="busy" @click="read(Boolean(after))">重试</button>
       </div>
-      <button v-else-if="after" type="button" class="button secondary more" :disabled="busy" @click="read(true)">加载更多事项</button>
-      <p v-else-if="!rows.length" role="status">{{ submitted ? '没有匹配的事项' : '当前项目没有可读取的事项' }}</p>
+      <button v-else-if="after" type="button" class="button secondary more" :disabled="busy" @click="read(true)"><span>加载更多事项</span></button>
+      <div v-else-if="!rows.length" role="status" class="empty compact"><UiIcon name="search" class="empty-icon" /><h3>{{ submitted ? '没有匹配的事项' : '当前项目没有可读取的事项' }}</h3></div>
       <p v-if="changed" role="status">部分已勾选的事项有变化，请重新核对并勾选。</p>
       <div v-if="rows.length" class="issue-actions">
         <span>{{ chosen.size === 100 ? '已选满 100 项，请分批导入' : '已选 ' + chosen.size + ' 项' }}</span>
         <button ref="reviewButton" type="button" class="button primary" :disabled="busy || !chosen.size"
-          @click="review">核对并导入</button>
+          @click="review"><span>核对并导入</span></button>
       </div>
     </template>
   </section>

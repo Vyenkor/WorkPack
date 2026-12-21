@@ -177,6 +177,7 @@ it('rejects mismatched projects, separates workspaces, and leaves transferred or
   service.recordOutput(file, { projectId, itemId, version: 1, outputId: randomUUID(),
     imported: true, sha256: createHash('sha256').update('signed').digest('hex') })
   service.removeRecord({ kind: 'event', targetId: eventId })
+  expect(service.snapshot().removed![0].linear).toEqual({ workspaceId, externalId: one.id })
   expect(save([one])[0]).toMatchObject({ status: 'skipped', message: expect.stringContaining('已移除') })
   expect(service.linearImportHistory(otherId, null).batches[0].records[0]).toMatchObject({ reason: 'transferred' })
   expect(service.linearImportHistory(projectId, null).batches[0].records[0]).toMatchObject({ reason: 'removed' })

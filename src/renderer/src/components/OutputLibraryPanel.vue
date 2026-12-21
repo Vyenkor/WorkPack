@@ -3,7 +3,8 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { searchTerms } from '../../../shared/search-text'
 import VersionDetails from './VersionDetails.vue'
 import VersionTechnicalInfo from './VersionTechnicalInfo.vue'
-import { flipRows, vSlideIndicator } from '../motion'
+import { sortedProjectOptions } from '../project-filter-options'
+import { motionEnabled, inertOnLeave, flipRows, vFadeOnChange, vSlideIndicator } from '../motion'
 import { formatOutputVersion, outputStages, outputStageLabels, outputStageText, type LibraryContentScope, type Project } from '../../../shared/model'
 import ActionMenu from './ActionMenu.vue'
 import UiIcon from './UiIcon.vue'
@@ -13,6 +14,7 @@ import {
   filterOutputLibrary,
   formatOutputUpdatedAt,
   outputDateRangeError,
+  outputDeleteLabel,
   outputDisplayBatch,
   groupOutputLibrary,
   type OutputGroupBy,
@@ -44,8 +46,13 @@ const displayLimit = defineModel<number>('displayLimit', { required: true })
 const selectedIds = defineModel<Set<string>>('selectedIds', { required: true })
 const groupOptions: { value: OutputGroupBy; label: string }[] = [{ value: 'none', label: '不分组' }, { value: 'project', label: '项目' }, { value: 'customer', label: '客户' }, { value: 'event', label: '事项' }]
 const filters = defineModel<OutputLibraryFilters>({ required: true })
-const customers = computed(() => [...new Set(props.projects.map(project => project.customer.trim()).filter(Boolean))])
+const projectOptions = computed(() => sortedProjectOptions(props.projects))
+const customers = computed(() => [...new Set(props.projects.map(project => project.customer.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN')))
 const events = computed(() => outputEventOptions(props.projects, filters.value))
+const filterKey = computed(() => {
+  const { keyword, ...criteria } = filters.value
+  return JSON.stringify(criteria)
+})
 const visibleRows = computed(() => filterOutputLibrary(props.rows, filters.value))
 const groups = computed(() => groupOutputLibrary(visibleRows.value, groupBy.value))
 const displayedGroups = computed(() => displayOutputGroups(groups.value, displayLimit.value))
@@ -139,7 +146,7 @@ function restoreFocus(target: OutputListFocus | null) {
   const control = controls?.[target.control] ?? controls?.[0]
   control?.focus({ preventScroll: true })
 }
-defineExpose({ restoreFocus, contentScope })
+defineExpose({ restoreFocus, contentScope, outputTable })
 async function showMore(event: MouseEvent) {
   const first = displayedCount.value
   const button = event.currentTarget as HTMLButtonElement
@@ -166,7 +173,7 @@ function clearFilters() {
     </label>
     <select v-model="selectedProject" aria-label="项目">
       <option value="">全部项目</option>
-      <option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option>
+      <option v-for="project in projectOptions" :key="project.id" :value="project.id">{{ project.label }}</option>
     </select>
     <select v-model="selectedCustomer" aria-label="客户">
       <option value="">全部客户</option>
@@ -181,9 +188,9 @@ function clearFilters() {
 
   <details ref="advancedFilters" class="output-advanced-filters" @toggle="keepDateErrorVisible">
     <summary @click="dateError && advancedFilters?.open && $event.preventDefault()">更多筛选
-      <span v-if="dateFilterActive" class="tag">日期筛选</span>
-      <span v-if="stageLabel" class="tag">{{ stageLabel }}</span>
-      <span v-if="finalStatus" class="tag">{{ finalStatus === 'assigned' ? '已指定最终版' : '未指定最终版' }}</span>
+      <span v-if="dateFilterActive" class="tag neutral">日期筛选</span>
+      <span v-if="stageLabel" class="tag neutral">{{ stageLabel }}</span>
+      <span v-if="finalStatus" class="tag neutral">{{ finalStatus === 'assigned' ? '已指定最终版' : '未指定最终版' }}</span>
     </summary>
     <div class="output-date-filters">
       <label>更新开始日期<input v-model="updatedFrom" type="date" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined"></label>
@@ -213,9 +220,9 @@ function clearFilters() {
       全选当前结果{{ visibleRows.length > outputDisplayBatch ? '（共 ' + visibleRows.length + ' 份）' : '' }}
     </label>
     <span aria-live="polite">已选 {{ selectedRows.length }} 份</span>
-    <button type="button" class="button secondary small" :disabled="busy || !selectedRows.length" @click="emit('batchExport', selectedRows)">批量导出</button>
+    <button type="button" class="button secondary small" :disabled="busy || !selectedRows.length" @click="emit('batchExport', selectedRows)"><span>批量导出</span></button>
   </div>
-  <div v-if="visibleRows.length" ref="outputTable" class="table-wrap">
+  <div v-if="visibleRows.length" ref="outputTable" v-fade-on-change="filterKey" class="table-wrap">
     <table class="library-table output-library-table" aria-label="产出文件列表">
       <thead><tr><th scope="col">产出名称</th><th scope="col">项目</th><th scope="col">客户</th><th scope="col">事项</th><th scope="col">当前版本</th><th scope="col">当前阶段</th><th scope="col">更新时间</th><th scope="col">操作</th></tr></thead>
       <tbody v-for="group in displayedGroups" :key="group.key">
@@ -264,7 +271,7 @@ function clearFilters() {
           <td><time v-if="formattedTimes.get(row.id) !== '—'" :datetime="row.updatedAt">{{ formattedTimes.get(row.id) }}</time><span v-else>—</span></td>
           <td>
             <div class="inline-actions">
-              <button type="button" class="button secondary small" title="打开只读副本" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)">只读打开</button>
+              <button type="button" class="button secondary small" title="打开只读副本" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)"><span>只读打开</span></button>
               <ActionMenu :label="`${row.name}操作`" :disabled="busy">
                 <button @click="emit('renameOutput', row)"><UiIcon name="edit" />修改显示名称</button>
                 <button :disabled="busy || !outputLibraryActionState(row).canEdit" :title="outputLibraryActionState(row).warning || '基于当前版本编辑新版本'" @click="emit('editNewVersion', row)"><UiIcon name="edit" />编辑新版本</button>
@@ -273,46 +280,48 @@ function clearFilters() {
                 <button @click="emit('locate', row)"><UiIcon name="event" />查看事项</button>
                 <button @click="emit('removeOutput', row.id)">移除产出</button>
                 <hr v-if="row.canDelete">
-                <button v-if="row.canDelete" class="danger" @click="emit('delete', row)">删除附件</button>
+                <button v-if="row.canDelete" class="danger" @click="emit('delete', row)">{{ outputDeleteLabel(row.visibleVersionCount ?? 1, true) }}</button>
               </ActionMenu>
             </div>
           </td>
         </tr>
-        <tr v-if="expandedId === row.id" :id="'output-history-' + row.id" class="output-library-history-row">
-          <td colspan="8">
-            <section :aria-label="`${row.name} 的版本历史`" class="output-history">
-              <h3>版本历史</h3>
-              <ol>
-                <li v-for="version in row.history" :key="version.id" :class="{ 'history-match': matchingVersions.has(version.version) }">
-                  <div class="history-info">
-                    <div class="history-heading">
-                      <strong>V{{ version.version }}</strong>
-                      <span v-if="version.label && version.label !== `Version ${version.version}`">{{ version.label }}</span>
-                      <span v-if="version.current" class="tag green">当前版</span>
-                      <span v-if="version.final" class="tag">最终版</span>
-                      <span v-if="matchingVersions.has(version.version)" class="tag">搜索匹配</span>
+        <Transition name="wp-history" :css="motionEnabled" @before-leave="inertOnLeave">
+          <tr v-if="expandedId === row.id" :id="'output-history-' + row.id" class="output-library-history-row">
+            <td colspan="8">
+              <section :aria-label="`${row.name} 的版本历史`" class="output-history">
+                <h3>版本历史</h3>
+                <ol>
+                  <li v-for="version in row.history" :key="version.id" :class="{ 'history-match': matchingVersions.has(version.version) }">
+                    <div class="history-info">
+                      <div class="history-heading">
+                        <strong>V{{ version.version }}</strong>
+                        <span v-if="version.label && version.label !== `Version ${version.version}`">{{ version.label }}</span>
+                        <span v-if="version.current" class="tag green">当前版</span>
+                        <span v-if="version.final" class="tag final-version">最终版</span>
+                        <span v-if="matchingVersions.has(version.version)" class="tag green">搜索匹配</span>
+                      </div>
+                      <div class="history-name">{{ version.name }}</div>
+                      <div class="history-meta">
+                        <time :datetime="version.createdAt">{{ formatOutputUpdatedAt(version.createdAt) }}</time>
+                        <span v-if="version.restoredFrom">从 V{{ version.restoredFrom }} 恢复</span>
+                        <span v-if="version.stages">{{ outputStageText(version.stages) }}</span>
+                        <span v-if="version.warning" class="history-warning">{{ version.warning }}</span>
+                      </div>
+                      <VersionDetails v-if="version.details" :details="version.details" />
+                      <VersionTechnicalInfo :version="version.technical" />
                     </div>
-                    <div class="history-name">{{ version.name }}</div>
-                    <div class="history-meta">
-                      <time :datetime="version.createdAt">{{ formatOutputUpdatedAt(version.createdAt) }}</time>
-                      <span v-if="version.restoredFrom">从 V{{ version.restoredFrom }} 恢复</span>
-                      <span v-if="version.stages">{{ outputStageText(version.stages) }}</span>
-                      <span v-if="version.warning" class="history-warning">{{ version.warning }}</span>
+                    <div class="inline-actions">
+                      <button type="button" class="button secondary small" :disabled="busy || !version.canOpen"
+                        :aria-label="`只读打开 V${version.version} ${version.name}`" @click="emit('openVersion', version.id)"><span>只读打开</span></button>
+                      <button type="button" class="button secondary small" :disabled="busy || !version.canExport"
+                        :aria-label="`导出 V${version.version} ${version.name}`" @click="emit('exportCurrent', version.id)"><span>导出</span></button>
                     </div>
-                    <VersionDetails v-if="version.details" :details="version.details" />
-                    <VersionTechnicalInfo :version="version.technical" />
-                  </div>
-                  <div class="inline-actions">
-                    <button type="button" class="button secondary small" :disabled="busy || !version.canOpen"
-                      :aria-label="`只读打开 V${version.version} ${version.name}`" @click="emit('openVersion', version.id)">只读打开</button>
-                    <button type="button" class="button secondary small" :disabled="busy || !version.canExport"
-                      :aria-label="`导出 V${version.version} ${version.name}`" @click="emit('exportCurrent', version.id)">导出</button>
-                  </div>
-                </li>
-              </ol>
-            </section>
-          </td>
-        </tr>
+                  </li>
+                </ol>
+              </section>
+            </td>
+          </tr>
+        </Transition>
         </template>
       </tbody>
     </table>
@@ -322,6 +331,6 @@ function clearFilters() {
     <h3>{{ rows.length ? '没有符合条件的产出文件' : '暂无产出文件' }}</h3>
   </div>
   <div v-if="displayedCount < visibleRows.length" class="output-list-more">
-    <button ref="moreButton" type="button" class="button secondary small" @focus="emit('focusTarget', { more: true })" @click="showMore">显示更多（剩余 {{ visibleRows.length - displayedCount }} 份）</button>
+    <button ref="moreButton" type="button" class="button secondary small" @focus="emit('focusTarget', { more: true })" @click="showMore"><span>显示更多（剩余 {{ visibleRows.length - displayedCount }} 份）</span></button>
   </div>
 </template>

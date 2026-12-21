@@ -53,7 +53,7 @@ test('end-to-end runs settle motion immediately by default', async () => {
   const duration = await page.evaluate(() => getComputedStyle(document.querySelector('.button, .workspace-switch')!).transitionDuration)
   expect(duration.split(',').every(value => Number.parseFloat(value) === 0)).toBe(true)
   await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '待处理' }).click()
-  await expect(page.locator('.nav-clock-minute')).toHaveCSS('animation-name', 'none')
+  await expect(page.locator('.nav .nav-clock-minute')).toHaveCSS('animation-name', 'none')
 })
 
 test('menus, modals, drawer and toast animate in and out with motion on', async () => {

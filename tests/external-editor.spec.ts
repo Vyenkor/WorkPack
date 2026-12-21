@@ -315,6 +315,10 @@ test('configures custom external editor, edits template copy in project folder, 
 
   await versionTagBtn.click()
   await versionInput.fill('初审定稿')
+  page.once('dialog', dialog => dialog.dismiss())
+  await versionInput.press('Escape')
+  await expect(versionInput).toHaveValue('初审定稿')
+  await expect(drawer).toBeVisible()
   await versionInput.press('Enter')
   await expect(versionTagBtn).toContainText('初审定稿')
   await page.screenshot({ path: info.outputPath('drawer-custom-version-tag.png'), scale: 'css' })
@@ -474,7 +478,7 @@ test('starts controlled template editing from File Library, enforces source form
   await expect(table.getByRole('button', { name: '只读打开' })).toBeDisabled()
   await table.getByRole('button', { name: /操作$/ }).click()
   await expect(table.locator('.action-menu-panel')).toBeVisible()
-  await expect(table.locator('.action-menu-panel').getByRole('button', { name: '删除附件' })).toHaveCount(0)
+  await expect(table.locator('.action-menu-panel').getByRole('button', { name: /^删除(附件|产出文件|当前版本|历史版本)$/ })).toHaveCount(0)
   await page.keyboard.press('Escape')
   expect(fs.readFileSync(outputPath, 'utf8')).toBe('replaced')
   await page.getByRole('tab', { name: '模板文件' }).click()
@@ -997,7 +1001,7 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   const wrongLinkedRow = reopenedDrawer.locator('.document-attachment', { hasText: 'Version 1' })
   await wrongLinkedRow.getByRole('button', { name: /附件操作$/ }).click()
   await expect(wrongLinkedRow.locator('.action-menu-panel')).toBeVisible()
-  await expect(wrongLinkedRow.getByRole('button', { name: '删除附件' })).toHaveCount(0)
+  await expect(wrongLinkedRow.getByRole('button', { name: /^删除(附件|产出文件|当前版本|历史版本)$/ })).toHaveCount(0)
   const unlink = wrongLinkedRow.getByRole('button', { name: '撤回历史版本关联', exact: true })
   await expect(unlink).toBeInViewport({ ratio: 1 })
   await unlink.click()
@@ -1010,7 +1014,7 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
     await row.getByRole('button', { name: /附件操作$/ }).click()
     const menu = row.locator('.action-menu-panel')
     await expect(menu).toBeVisible()
-    await expect(menu.getByRole('button', { name: '删除附件' })).toHaveCount(0)
+    await expect(menu.getByRole('button', { name: /^删除(附件|产出文件|当前版本|历史版本)$/ })).toHaveCount(0)
     await expect(menu.locator('hr:last-child')).toHaveCount(0)
     await page.keyboard.press('Escape')
   }
@@ -1021,7 +1025,7 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   await libraryRow.getByRole('button', { name: /操作$/ }).click()
   const menu = libraryRow.locator('.action-menu-panel')
   await expect(menu).toBeVisible()
-  await expect(menu.getByRole('button', { name: '删除附件' })).toHaveCount(0)
+  await expect(menu.getByRole('button', { name: /^删除(附件|产出文件|当前版本|历史版本)$/ })).toHaveCount(0)
   await expect(menu.getByRole('button', { name: '移除产出', exact: true })).toBeEnabled()
   await expect(menu.locator('hr')).toHaveCount(0)
   await menu.getByRole('button', { name: '查看事项', exact: true }).click()
@@ -1032,7 +1036,7 @@ test('keeps unknown legacy versions pending without guessing, protects attachmen
   await expect(historyBanner).toHaveCount(0)
   await expect(reopenedDrawer.locator('.document-attachment', { hasText: 'Version 1' })).toContainText(v1AttName)
   await currentRow.getByRole('button', { name: /附件操作$/ }).click()
-  await expect(currentRow.getByRole('button', { name: '删除附件' })).toBeVisible()
+  await expect(currentRow.getByRole('button', { name: '删除当前版本' })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(reopenedDrawer.locator('.document-attachment', { hasText: 'Version 2' })).toHaveCount(1)
 })
@@ -1294,7 +1298,7 @@ test('exposes and opens backup-recovered Version 1 directly by version even when
   await missingV1Row.getByRole('button', { name: /版本操作$/ }).click()
   await expect(missingV1Row.locator('.action-menu-panel').getByRole('button', { name: '重新定位', exact: true })).toBeVisible()
   await expect(missingV1Row.locator('.action-menu-panel').getByRole('button', { name: '基于 Version 1 编辑新版本', exact: true })).toHaveCount(0)
-  await expect(missingV1Row.locator('.action-menu-panel').getByRole('button', { name: '删除附件' })).toHaveCount(0)
+  await expect(missingV1Row.locator('.action-menu-panel').getByRole('button', { name: /^删除(附件|产出文件|当前版本|历史版本)$/ })).toHaveCount(0)
   await page.keyboard.press('Escape')
 
   // Reopening the drawer checks its versions in the background and surfaces relocation.
@@ -1461,13 +1465,13 @@ test('supports 用模板编辑 per template on multi-template events and 删除�
 
   // Delete archived historical V1 -> V1 disappears while V2 remains in Drawer and File Library.
   await archivedV1Row.getByRole('button', { name: /版本操作$/ }).click()
-  await expect(archivedV1Row.locator('.action-menu-panel').getByRole('button', { name: '删除附件', exact: true })).toBeVisible()
+  await expect(archivedV1Row.locator('.action-menu-panel').getByRole('button', { name: '删除历史版本', exact: true })).toBeVisible()
   let historicalPrompt = ''
   page.once('dialog', d => {
     historicalPrompt = d.message()
     void d.accept()
   })
-  await archivedV1Row.locator('.action-menu-panel').getByRole('button', { name: '删除附件', exact: true }).click()
+  await archivedV1Row.locator('.action-menu-panel').getByRole('button', { name: '删除历史版本', exact: true }).click()
   expect(historicalPrompt).toContain('历史版本')
   expect(historicalPrompt).toContain('本地文件')
   await expect(archivedV1Row).toHaveCount(0)
@@ -1483,7 +1487,7 @@ test('supports 用模板编辑 per template on multi-template events and 删除�
   const outputLibRow = page.locator('.output-library-table tbody tr')
   await expect(outputLibRow.getByRole('button', { name: '只读打开', exact: true })).toBeVisible()
   await outputLibRow.getByRole('button', { name: /操作$/ }).click()
-  await expect(outputLibRow.locator('.action-menu-panel').getByRole('button', { name: '删除附件', exact: true })).toBeVisible()
+  await expect(outputLibRow.locator('.action-menu-panel').getByRole('button', { name: '删除产出文件', exact: true })).toBeVisible()
   await outputLibRow.locator('.action-menu-panel').getByRole('button', { name: '查看事项', exact: true }).click()
   await expect(drawer).toBeVisible()
   const v2DiskPath = path.join(
@@ -1496,7 +1500,7 @@ test('supports 用模板编辑 per template on multi-template events and 删除�
   const remainingV2Row = cardBReopenedOutputs.locator('.document-attachment', { hasText: 'Version 2' })
   await remainingV2Row.getByRole('button', { name: /附件操作$/ }).click()
   page.once('dialog', d => { void d.dismiss() })
-  await remainingV2Row.locator('.action-menu-panel').getByRole('button', { name: '删除附件', exact: true }).click()
+  await remainingV2Row.locator('.action-menu-panel').getByRole('button', { name: '删除产出文件', exact: true }).click()
   await expect(remainingV2Row).toBeVisible()
   expect(fs.existsSync(v2DiskPath)).toBe(true)
 
@@ -1506,7 +1510,7 @@ test('supports 用模板编辑 per template on multi-template events and 删除�
 
   await outputLibRow.getByRole('button', { name: /操作$/ }).click()
   page.once('dialog', d => { void d.dismiss() })
-  await outputLibRow.locator('.action-menu-panel').getByRole('button', { name: '删除附件', exact: true }).click()
+  await outputLibRow.locator('.action-menu-panel').getByRole('button', { name: '删除产出文件', exact: true }).click()
   await expect(outputLibRow).toHaveCount(1)
   expect(fs.existsSync(v2DiskPath)).toBe(true)
 
@@ -1516,10 +1520,10 @@ test('supports 用模板编辑 per template on multi-template events and 删除�
     completePrompt = d.message()
     void d.accept()
   })
-  await outputLibRow.locator('.action-menu-panel').getByRole('button', { name: '删除附件', exact: true }).click()
+  await outputLibRow.locator('.action-menu-panel').getByRole('button', { name: '删除产出文件', exact: true }).click()
   expect(completePrompt).toContain('产出文件和事项中都不再显示')
   expect(completePrompt).toContain('Git 历史会保留')
-  await expect(page.getByRole('status')).toContainText('已删除附件')
+  await expect(page.getByRole('status')).toContainText('已删除产出文件')
   await expect(page.getByRole('heading', { name: '暂无产出文件' })).toBeVisible()
   expect(fs.existsSync(v2DiskPath)).toBe(false)
 

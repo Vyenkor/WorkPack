@@ -1,4 +1,5 @@
-import { matchesPendingDeadline, type BusinessEvent, type Project, type Snapshot } from '../../shared/model'
+import { formatDate } from './date-format'
+import { localDateInput, matchesPendingDeadline, type BusinessEvent, type Project, type Snapshot } from '../../shared/model'
 
 export function overduePendingCount(rows: readonly { event: BusinessEvent; gaps: string[] }[], today: string) {
   return rows.filter(row => matchesPendingDeadline(row.event.deadline, row.gaps.length > 0, 'overdue', today)).length
@@ -73,5 +74,5 @@ export function activityTime(at: number, now: number) {
   if (date.toDateString() === today.toDateString()) return Math.floor(minutes / 60) + ' 小时前'
   today.setDate(today.getDate() - 1)
   if (date.toDateString() === today.toDateString()) return '昨天'
-  return date.toLocaleDateString('zh-CN')
+  return formatDate(localDateInput(date))
 }

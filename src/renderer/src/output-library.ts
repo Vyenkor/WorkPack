@@ -3,6 +3,14 @@ import { isSupportedDocumentName, localDateInput } from '../../shared/model'
 import type { OutputStage, OutputVersion, Project, ProjectOutput } from '../../shared/model'
 import type { VersionTechnical } from './version-technical'
 
+export function visibleVersionCount(output: ProjectOutput) {
+  return Math.max(1, output.versions.filter(v => v.status !== 'missing' && v.status !== 'deleted').length)
+}
+
+export function outputDeleteLabel(count: number, current: boolean) {
+  return count <= 1 ? '删除产出文件' : current ? '删除当前版本' : '删除历史版本'
+}
+
 export function canDeleteOutputVersion(output: ProjectOutput, version: OutputVersion | undefined) {
   if (output.finalVersionId && output.finalVersionId === version?.id) return false
   if (version && (version.status !== 'confirmed' || version.contentMismatch)) return false
@@ -82,6 +90,7 @@ export interface OutputLibraryRow {
   history?: readonly OutputHistoryEntry[]
   matchedFile?: OutputFileName
   canDelete?: boolean
+  visibleVersionCount?: number
   exists: boolean
   contentMismatch: boolean
   archiveMissing: boolean
@@ -144,12 +153,7 @@ export function outputLocalDay(timestamp?: string) {
   return Number.isNaN(date.getTime()) ? '' : localDateInput(date)
 }
 
-export function formatOutputUpdatedAt(timestamp?: string) {
-  if (!timestamp) return '—'
-  const date = new Date(timestamp)
-  if (Number.isNaN(date.getTime())) return '—'
-  return `${localDateInput(date)} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
-}
+export { formatTimestamp as formatOutputUpdatedAt } from './date-format'
 
 export function outputSearchMatch(row: OutputLibraryRow, terms: readonly string[]) {
   if (!terms.length) return { matchesRow: true, files: [] }

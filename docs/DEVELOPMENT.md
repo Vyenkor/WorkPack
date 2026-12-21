@@ -180,7 +180,8 @@ WorkPack-<版本>-Setup.exe /S /currentuser /D=C:\Apps\WorkPack
 
 - P0、P1 阻止合并。P2、P3 留在评论中，供作者处理。
 - 工作流跳过图片，将文本差异发送给 Mistral。根目录和子目录的依赖锁文件都参与审查，包含下载地址和完整性哈希的变化。有效差异上限为 1 MiB，每批最多 128 KiB。
-- 工作流先校验 `scripts/vibe-requirements.txt`，再按清单中的版本和 SHA-256 安装 Vibe 及其依赖。只接受预编译的 wheel 包。只有审查步骤能读取仓库密钥 `MISTRAL_API_KEY`。
+- 工作流只指定安装 `mistral-vibe==3.2.7`。uv 从 PyPI 解析它声明的依赖，用 `scripts/vibe-requirements.txt` 限定版本和 SHA-256。清单里多出的包不会安装，所需的 wheel 缺少哈希或校验失败时，安装会中止。只有审查步骤能读取仓库密钥 `MISTRAL_API_KEY`。
+- [Vibe 3.2.7 的发布元数据](https://pypi.org/pypi/mistral-vibe/3.2.7/json) 中，`info.requires_dist` 同时列出了 `httpx`、`httpcore`、`httpx2` 和 `httpcore2`，也指定了 `certifi` 和 `rpds-py` 的日期版本。核对依赖时可在各包的 PyPI 发布记录中查找对应 wheel 的 `digests.sha256`。
 - 每批只接受一份完整的 JSON 报告，前后可以有简短说明。多份报告、重复字段、格式错误或 GitHub 返回的文件数不完整都会阻止合并。
 - 每批审查最多 6 轮，限时 240 秒。[Vibe 退出码 3](https://github.com/mistralai/mistral-vibe/blob/v3.2.7/docs/programmatic-mode.md#exit-codes) 表示提前停止。工作流从临时报告读取停止原因，在 PR 评论中标出批次和原因。若评论未能更新，请查看 Actions 日志。GitHub API 限流或连接中断时可以稍后重试。
 - 同仓库 PR 自动审查。外部 Fork 的 PR 需要维护者在 Actions 中选择「WorkPack」，从 `main` 手动运行并填写 PR 编号。审查通过后，工作流直接更新必检状态。提交变化后需重新审查。

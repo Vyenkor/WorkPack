@@ -1,4 +1,8 @@
 # CPython 3.14, x86_64-manylinux_2_28. See docs/DEVELOPMENT.md.
+# Sole install target: mistral-vibe==3.2.7. These constraints pin its dependency graph.
+# https://pypi.org/pypi/mistral-vibe/3.2.7/json (info.requires_dist) pins both HTTP stacks:
+# httpcore==1.0.9, httpx==0.28.1, httpcore2==2.16.0 (Linux), httpx2==2.16.0.
+# The same metadata pins certifi==2026.10.19 and rpds-py==2026.9.1.
 agent-client-protocol==1.0.0 --hash=sha256:179c14266997841438ee15245a2668d31b2c695c13bff87d01c36e016185ddd0
 annotated-types==0.7.0 --hash=sha256:1f02e8b43a8fbbc3f3e0d4f0f4bfc8131bcb4eebe8849b8e5c773f3a1c582a53
 anyio==4.15.1 --hash=sha256:6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101

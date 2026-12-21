@@ -21,7 +21,9 @@ test('the reviewer installs hash-checked wheels before receiving the API key', (
   expect(install.if).toBe(review.if)
   expect(install.env).toBeUndefined()
   expect(install.run).toContain('--only-binary :all: --require-hashes')
-  expect(install.run).toContain('-r "$RUNNER_TEMP/vibe-requirements.txt"')
+  expect(install.run).toContain('--default-index https://pypi.org/simple')
+  expect(install.run).toContain('--constraint "$RUNNER_TEMP/vibe-requirements.txt" mistral-vibe==3.2.7')
+  expect(install.run).not.toMatch(/\s(?:-r|--requirement)(?:\s|=)/)
   expect(steps.filter((step: { env?: Record<string, string> }) => step.env?.MISTRAL_API_KEY)).toEqual([review])
 })
 

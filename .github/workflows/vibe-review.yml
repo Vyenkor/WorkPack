@@ -101,7 +101,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           # git hash-object scripts/vibe-requirements.txt
-          REQUIREMENTS_BLOB: f76692ac3d7814006257bd50327938454539816d
+          REQUIREMENTS_BLOB: d55efc4457b2fb2b0e48aaef10002f33f70c9780
         run: |
           gh api "repos/$GITHUB_REPOSITORY/git/blobs/$REQUIREMENTS_BLOB" --jq '.content' \
             | base64 --decode > "$RUNNER_TEMP/vibe-requirements.txt"
@@ -121,9 +121,11 @@ jobs:
         shell: bash
         run: |
           uv venv --no-config --python 3.14 "$RUNNER_TEMP/vibe-env"
+          # Install only the graph declared by Vibe. Extra constraints cannot add packages.
           uv pip install --no-config --no-cache --python "$RUNNER_TEMP/vibe-env/bin/python" \
+            --default-index https://pypi.org/simple \
             --python-platform x86_64-manylinux_2_28 --only-binary :all: --require-hashes \
-            -r "$RUNNER_TEMP/vibe-requirements.txt"
+            --constraint "$RUNNER_TEMP/vibe-requirements.txt" mistral-vibe==3.2.7
           test -x "$RUNNER_TEMP/vibe-env/bin/vibe"
 
       - name: 分批审查

@@ -26,6 +26,26 @@ test.each([
   expect(result).toEqual(new data.BooleanData(expected))
 })
 
+test.each([
+  ['success', 'success'],
+  ['success', 'failure'],
+  ['success', 'skipped'],
+  ['failure', 'skipped']
+])('publish receives prepare=%s and review=%s from the actual workflow steps', (prepare, review) => {
+  const phase = (name: string) => workflow.jobs.review.steps.find(
+    (step: { run?: string }) => step.run?.trim().endsWith(`vibe_review.py" ${name}`)
+  )
+  const steps = { [phase('prepare').id]: { outcome: prepare }, [phase('review').id]: { outcome: review } }
+  const context = JSON.parse(JSON.stringify({ steps }), data.reviver)
+  const binding = (name: string) => {
+    const expression = phase('publish').env[name].match(/^\$\{\{(.+)\}\}$/)[1].trim()
+    const parsed = new Parser(new Lexer(expression).lex().tokens, ['steps'], []).parse()
+    return new Evaluator(parsed, context).evaluate().coerceString()
+  }
+  expect(binding('PREPARE_OUTCOME')).toBe(prepare)
+  expect(binding('REVIEW_OUTCOME')).toBe(review)
+})
+
 function runStep(id: string, env: Record<string, string>) {
   const step = workflow.jobs.review.steps.find((item: { id: string }) => item.id === id)
   expect(step.shell).toBe('bash')

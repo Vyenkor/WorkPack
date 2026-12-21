@@ -179,7 +179,7 @@ WorkPack-<版本>-Setup.exe /S /currentuser /D=C:\Apps\WorkPack
 合入 `main` 的 PR 必须通过 `vibe review`。新建、重新打开或推送提交时，GitHub 通过 `pull_request_target` 运行默认分支上的 [WorkPack 工作流](../.github/workflows/vibe-review.yml)。工作流从 GitHub API 读取差异，核对来源和目标提交，把审查状态写回 PR 的提交 SHA。机器人在同一条评论里更新问题数量和修复建议。
 
 - P0、P1 阻止合并。P2、P3 留在评论中，供作者处理。
-- 工作流将文本差异发送给 Mistral。仓库密钥为 `MISTRAL_API_KEY`。图片和依赖锁文件跳过正文审查。工作流会告诉 Vibe 本次改动涉及哪些根目录锁文件。有效差异上限为 1 MiB，每批最多 128 KiB。
+- 工作流将文本差异发送给 Mistral。仓库密钥为 `MISTRAL_API_KEY`。图片和根目录的依赖锁文件跳过正文审查。工作流会告诉 Vibe 哪些根目录锁文件有改动，子目录的锁文件按普通文本审查。有效差异上限为 1 MiB，每批最多 128 KiB。
 - 每批只接受一份完整的 JSON 报告，前后可以有简短说明。多份报告、重复字段、格式错误或 GitHub 返回的文件数不完整都会阻止合并。
 - 审查中断时，先看 PR 评论中的批次和失败原因。GitHub API 限流或连接中断时可以稍后重试。单批超过 240 秒会超时。[Vibe 退出码 3](https://github.com/mistralai/mistral-vibe/blob/v3.2.7/docs/programmatic-mode.md#exit-codes) 表示提前停止。工作流从临时报告读取停止原因，评论只显示预设提示。若评论未能更新，请查看 Actions 日志。
 - 同仓库 PR 自动审查。外部 Fork 的 PR 需要维护者在 Actions 中选择「WorkPack」，从 `main` 手动运行并填写 PR 编号。审查通过后，工作流直接更新必检状态。提交变化后需重新审查。

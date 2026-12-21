@@ -42,7 +42,7 @@ class VibeReviewTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
-        env = patch.dict(os.environ, PR_NUMBER="193", PR_HEAD="abc", JOB_STATUS="success",
+        env = patch.dict(os.environ, PR_NUMBER="193", PR_HEAD="abc", PREPARE_OUTCOME="success", REVIEW_OUTCOME="success",
                          GITHUB_EVENT_NAME="pull_request_target", GITHUB_OUTPUT=str(self.folder / "output"),
                          GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ID="123", CONFIRMED_HEAD="",
                          GITHUB_REPOSITORY="Vyenkor/WorkPack", MISTRAL_API_KEY="test")
@@ -173,7 +173,7 @@ class VibeReviewTest(unittest.TestCase):
         reason = (self.folder / "error.txt").read_text(encoding="utf-8")
         self.assertIn("第 2 批", reason)
         self.assertIn("240 秒", reason)
-        with patch.dict(os.environ, JOB_STATUS="failure"), patch.object(vibe, "current", return_value=revision()), \
+        with patch.dict(os.environ, REVIEW_OUTCOME="failure"), patch.object(vibe, "current", return_value=revision()), \
                 patch.object(vibe, "comment") as comment, patch.object(vibe, "status") as status, self.assertRaises(SystemExit):
             vibe.main("publish", self.folder)
         comment.assert_called_once_with("193", "abc", "⚠️ 审查未完成", reason)
@@ -214,6 +214,25 @@ class VibeReviewTest(unittest.TestCase):
                 vibe.run(phase, self.folder)
             api.assert_called_once_with("pulls/193")
         self.assertFalse((self.folder / "revision.json").exists())
+
+    @patch.object(vibe, "api")
+    def test_publish_only_accepts_a_model_report_after_both_steps_succeed(self, api):
+        self.prepare_two_batches()
+        (self.folder / "report.json").write_text(json.dumps(vibe.summary([], 2, 0)))
+        for prepare, review in (("success", "success"), ("failure", "success"), ("", "success"),
+                                ("failure", "skipped"), ("success", "skipped"), ("success", "cancelled"),
+                                ("success", "failure"), ("success", "")):
+            api.side_effect = [revision(), [], {}, {}]
+            with self.subTest(prepare=prepare, review=review), patch.dict(
+                    os.environ, PREPARE_OUTCOME=prepare, REVIEW_OUTCOME=review, GITHUB_EVENT_NAME="workflow_dispatch"):
+                if prepare == review == "success":
+                    vibe.run("publish", self.folder)
+                    self.assertEqual(api.call_args.kwargs["state"], "success")
+                else:
+                    with self.assertRaises(SystemExit):
+                        vibe.run("publish", self.folder)
+                    self.assertEqual(api.call_args.kwargs["state"], "error")
+                    self.assertIn("审查未完成", api.call_args_list[-2].kwargs["body"])
 
     @patch.object(vibe, "api")
     def test_new_revision_does_not_receive_an_old_verdict(self, api):
@@ -311,15 +330,17 @@ class VibeReviewTest(unittest.TestCase):
                 self.assertIn("2 个变更文件", api.call_args_list[-2].kwargs["body"])
 
     @patch.object(vibe, "api")
-    def test_review_mentions_changed_lockfile_without_sending_its_contents(self, api):
+    def test_review_lists_root_lockfile_and_reviews_nested_lockfile_contents(self, api):
         files = [{"filename": "package.json", "patch": "+ dependency"},
-                 {"filename": "package-lock.json", "patch": "+ excluded-lock-content"}]
-        api.side_effect = [revision(files=2), {}, files]
+                 {"filename": "package-lock.json", "patch": "+ excluded-lock-content"},
+                 {"filename": "sub/package-lock.json", "patch": "+ nested-lock-content"}]
+        api.side_effect = [revision(files=len(files)), {}, files]
         vibe.run("prepare", self.folder)
 
         def check_prompt(command, **kwargs):
             prompt = Path(command[command.index("--prompt-file") + 1]).read_text(encoding="utf-8")
-            self.assertIn("package-lock.json", prompt)
+            self.assertIn("根目录锁文件：package-lock.json。", prompt)
+            self.assertIn('文件 "sub/package-lock.json"\n+ nested-lock-content', prompt)
             self.assertIn("+ dependency", prompt)
             self.assertNotIn("excluded-lock-content", prompt)
             return Mock(returncode=0, stdout=b'{"findings":[]}')
@@ -335,13 +356,13 @@ class VibeReviewTest(unittest.TestCase):
                  {"filename": "report.pdf", "changes": 1}]
         pr = revision(files=len(files))
         with self.assertRaises(vibe.ReviewError):
-            vibe.summary([], 0, 2)
+            vibe.summary([], 0, len(files))
         for event, confirmation in (("pull_request_target", "abc"), ("workflow_dispatch", ""),
                                     ("workflow_dispatch", "old"), ("workflow_dispatch", "abc")):
             api.side_effect = [pr, {}, files, pr, [], {}, {}]
             with self.subTest(event=event, confirmation=confirmation), patch.dict(
                     os.environ, GITHUB_EVENT_NAME=event, PR_HEAD="" if event == "workflow_dispatch" else "abc",
-                    CONFIRMED_HEAD=confirmation):
+                    CONFIRMED_HEAD=confirmation, REVIEW_OUTCOME="skipped"):
                 if event == "workflow_dispatch" and confirmation == "abc":
                     vibe.main("prepare", self.folder)
                     vibe.main("publish", self.folder)

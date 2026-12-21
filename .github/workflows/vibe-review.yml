@@ -55,7 +55,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           # git hash-object scripts/vibe_review.py
-          REVIEW_BLOB: f0bf42c72bb7f701bbf0986473fdf4bf6096d949
+          REVIEW_BLOB: a745779b5a1f5f3cf38721fecc6f3ea4eaadbd06
         run: |
           gh api "repos/$GITHUB_REPOSITORY/git/blobs/$REVIEW_BLOB" --jq '.content' \
             | base64 --decode > "$RUNNER_TEMP/reviewer.tmp"
@@ -101,6 +101,7 @@ jobs:
           enable-cache: false
 
       - name: 分批审查
+        id: review
         if: steps.prepare.outputs.review == 'true'
         timeout-minutes: 75
         env:
@@ -108,8 +109,10 @@ jobs:
         run: python3 "$RUNNER_TEMP/vibe_review.py" review
 
       - name: 更新 PR 评论并决定是否允许合并
+        id: publish
         if: ${{ !cancelled() && steps.script.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          JOB_STATUS: ${{ job.status }}
+          PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
+          REVIEW_OUTCOME: ${{ steps.review.outcome }}
         run: python3 "$RUNNER_TEMP/vibe_review.py" publish

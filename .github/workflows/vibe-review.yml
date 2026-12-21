@@ -1,0 +1,146 @@
+name: WorkPack
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+  # The default branch has no reviewer until #193 lands. Only a push to
+  # the installation branch can test the gate on that PR's exact commit.
+  push:
+    branches: [chore/vibe-pr-review]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 需要审查的 PR 编号
+        required: true
+        type: number
+      confirmed_head:
+        description: 全部文件被跳过或部分文件缺少差异时，人工核对后填写完整提交 SHA
+        type: string
+
+concurrency:
+  group: vibe-review-${{ github.event_name == 'push' && '193' || github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+
+jobs:
+  review:
+    name: vibe review
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/chore/vibe-pr-review' && !github.event.deleted)
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    env:
+      PR_NUMBER: ${{ github.event_name == 'push' && '193' || github.event.pull_request.number || inputs.pr_number }}
+      PR_HEAD: ${{ github.event.pull_request.head.sha || (github.event_name == 'push' && github.sha) || '' }}
+    steps:
+      - name: 校验 PR 编号
+        id: validate
+        shell: bash
+        run: |
+          if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::请填写正整数 PR 编号。未向任何 PR 发布结果。"
+            exit 1
+          fi
+
+      - name: 读取固定版本的审查脚本
+        id: script
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # git hash-object scripts/vibe_review.py
+          REVIEW_BLOB: b38de0261fa012e8f1469f5bbcdbcad825462d5b
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/$REVIEW_BLOB" --jq '.content' \
+            | base64 --decode > "$RUNNER_TEMP/reviewer.tmp"
+          test "$(git hash-object "$RUNNER_TEMP/reviewer.tmp")" = "$REVIEW_BLOB"
+          mv "$RUNNER_TEMP/reviewer.tmp" "$RUNNER_TEMP/vibe_review.py"
+
+      - name: 报告脚本加载失败
+        id: report_failure
+        if: failure() && steps.script.outcome == 'failure'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          head=$(gh api "$repo/pulls/$PR_NUMBER" --jq 'select(.state == "open" and .base.ref == "main") | .head.sha')
+          if [[ -z "$head" || "$head" != "${PR_HEAD:-$head}" ]]; then
+            echo "::error::PR 已关闭、目标分支不是 main 或提交已变化。未更新评论和提交状态。"
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" != push ]]; then
+            gh api "$repo/statuses/$head" -f context='vibe review' -f state=error -f description='审查脚本加载失败' --silent \
+              || echo "::warning::无法写入提交状态，继续更新 PR 评论。"
+          fi
+          body=$(printf '<!-- workpack-vibe-review -->\n### vibe review · ⚠️ 审查未完成\n\n提交 %s\n\n审查脚本下载或校验失败，请检查 Actions 日志。' "$head")
+          id=$(gh api "$repo/issues/$PR_NUMBER/comments?per_page=100" --paginate --jq '.[] | select(.user.login=="github-actions[bot]" and (.body | startswith("<!-- workpack-vibe-review -->"))) | .id' | sed -n '1p')
+          if [[ -n "$id" ]]; then
+            gh api "$repo/issues/comments/$id" -X PATCH -f body="$body" --silent
+          else
+            gh api "$repo/issues/$PR_NUMBER/comments" -f body="$body" --silent
+          fi
+
+      - name: 读取 PR 改动
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFIRMED_HEAD: ${{ inputs.confirmed_head }}
+        run: python3 "$RUNNER_TEMP/vibe_review.py" prepare
+
+      - name: 读取并校验固定版本的依赖清单
+        id: requirements
+        if: steps.prepare.outputs.review == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # git hash-object scripts/vibe-requirements.txt
+          REQUIREMENTS_BLOB: d55efc4457b2fb2b0e48aaef10002f33f70c9780
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/$REQUIREMENTS_BLOB" --jq '.content' \
+            | base64 --decode > "$RUNNER_TEMP/vibe-requirements.txt"
+          test "$(git hash-object "$RUNNER_TEMP/vibe-requirements.txt")" = "$REQUIREMENTS_BLOB"
+
+      - name: 安装 uv
+        if: steps.prepare.outputs.review == 'true'
+        uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39
+        with:
+          version: '0.14.0'
+          checksum: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
+          enable-cache: false
+
+      - name: 校验并安装 Vibe 及其依赖
+        id: install
+        if: steps.prepare.outputs.review == 'true'
+        shell: bash
+        run: |
+          uv venv --no-config --python 3.14 "$RUNNER_TEMP/vibe-env"
+          # Install only the graph declared by Vibe. Extra constraints cannot add packages.
+          uv pip install --no-config --no-cache --python "$RUNNER_TEMP/vibe-env/bin/python" \
+            --default-index https://pypi.org/simple \
+            --python-platform x86_64-manylinux_2_28 --only-binary :all: --require-hashes \
+            --constraint "$RUNNER_TEMP/vibe-requirements.txt" mistral-vibe==3.2.7
+          test -x "$RUNNER_TEMP/vibe-env/bin/vibe"
+
+      - name: 分批审查
+        id: review
+        if: steps.prepare.outputs.review == 'true'
+        timeout-minutes: 75
+        env:
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+        run: python3 "$RUNNER_TEMP/vibe_review.py" review
+
+      - name: 更新 PR 评论并决定是否允许合并
+        id: publish
+        if: ${{ !cancelled() && steps.script.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
+          REVIEW_OUTCOME: ${{ steps.review.outcome }}
+        run: python3 "$RUNNER_TEMP/vibe_review.py" publish

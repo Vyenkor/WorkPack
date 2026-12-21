@@ -1,10 +1,13 @@
 import { _electron, expect, test } from '@playwright/test'
 import fs from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import os from 'node:os'
 import path from 'node:path'
 import { exampleIssue, exampleProject, identity } from './linear-fixtures'
 
-test('勾选跨页的 Linear 事项，核对日期和默认值，失败后重试并在日历与离线清单中查看', async ({}, info) => {
+for (const partial of [true, false]) test(partial
+  ? 'Linear 部分导入失败时保护未保存的修改，明确完成后直接关闭'
+  : '勾选跨页的 Linear 事项，核对日期和默认值，失败后重试并在日历与离线清单中查看', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-import-issues-'))
   const app = await _electron.launch({ executablePath: require('electron'), args: ['.'],
     env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') } })
@@ -89,6 +92,25 @@ test('勾选跨页的 Linear 事项，核对日期和默认值，失败后重试
     await expect(review).toBeFocused()
     await review.click()
     await expect(one.getByLabel('经办人')).toHaveValue('现场经办')
+    if (partial) {
+      const db = new DatabaseSync(path.join(root, 'data', 'workpack-v3.sqlite'))
+      try {
+        db.exec(`CREATE TRIGGER reject_later BEFORE INSERT ON linear_issue_links
+          WHEN NEW.external_id = 'later' BEGIN SELECT RAISE(ABORT, 'test failure'); END`)
+      } finally { db.close() }
+      await panel.getByRole('button', { name: '确认导入' }).click()
+      await expect(panel.getByRole('status')).toHaveText('新增 1 项，跳过 0 项，失败 1 项')
+      await expect(panel.getByText(/失败项的修改不会保留/)).toBeVisible()
+      await expect(panel.getByRole('button', { name: '重试失败项' })).toBeEnabled()
+      const prompts: string[] = []
+      page.on('dialog', async dialog => { prompts.push(dialog.message()); await dialog.dismiss() })
+      await page.keyboard.press('Escape')
+      await expect.poll(() => prompts).toEqual(['有未保存修改，关闭？'])
+      await panel.getByRole('button', { name: '完成', exact: true }).click()
+      await expect(panel).toHaveCount(0)
+      expect(prompts).toHaveLength(1)
+      return
+    }
     for (const [width, height] of [[1050, 700], [1280, 800], [1600, 1000]]) {
       await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [width, height])
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)

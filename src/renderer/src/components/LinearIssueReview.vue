@@ -11,7 +11,7 @@ const props = defineProps<{
   run: (action: () => Promise<void>) => Promise<void>
   refresh: () => Promise<void>
 }>()
-const emit = defineEmits<{ back: []; close: []; reviewed: [] }>()
+const emit = defineEmits<{ back: []; finish: []; saved: [] }>()
 const form = ref<HTMLFormElement>()
 const summary = ref<HTMLElement>()
 const error = ref('')
@@ -36,7 +36,7 @@ async function save() {
       })
       const byId = new Map(updates.map(row => [row.externalId, row]))
       results.value = results.value.length ? results.value.map(row => byId.get(row.externalId) ?? row) : updates
-      emit('reviewed')
+      if (!failures.value.length) emit('saved')
       await props.refresh()
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : '导入失败，请重试。'
@@ -83,10 +83,11 @@ onMounted(() => form.value?.querySelector('input')?.focus())
         <span :class="{ failed: result.status === 'failed' }">{{ result.status === 'created' ? '已导入' : result.message }}</span>
       </li>
     </ul>
+    <p v-if="failures.length">点击「完成」将结束导入，失败项的修改不会保留。</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <div class="issue-actions">
       <button v-if="failures.length" type="button" :class="{ 'is-busy': busy }" class="button secondary" :disabled="busy" @click="save"><span :key="String(busy)" class="button-label">{{ busy ? '正在重试…' : '重试失败项' }}</span></button>
-      <button type="button" class="button primary" :disabled="busy" @click="$emit('close')"><span>完成</span></button>
+      <button type="button" class="button primary" :disabled="busy" @click="$emit('finish')"><span>完成</span></button>
     </div>
   </div>
 </template>

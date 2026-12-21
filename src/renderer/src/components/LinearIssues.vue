@@ -13,9 +13,13 @@ const props = defineProps<{
   refresh: () => Promise<void>
   run: (action: () => Promise<void>) => Promise<void>
 }>()
-defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: [] }>()
 
 const dirty = defineModel<boolean>('dirty', { required: true })
+function finish() {
+  dirty.value = false
+  emit('close')
+}
 const previewId = ref('')
 const chosen = ref(new Map<string, LinearIssueSelection & { identifier: string }>())
 const reviewing = ref(false)
@@ -130,7 +134,7 @@ onBeforeUnmount(() => {
       <span v-if="rows.length">已读取 {{ rows.length }} 项</span>
     </div>
     <LinearIssueReview v-if="reviewing" :project-id="project.id" :preview-id="previewId" :choices="choices"
-      :busy="busy" :run="run" :refresh="refresh" @back="back" @close="$emit('close')" @reviewed="dirty = false" />
+      :busy="busy" :run="run" :refresh="refresh" @back="back" @finish="finish" @saved="dirty = false" />
     <template v-else>
       <form class="issue-search" role="search" @submit.prevent="read()">
         <label class="filter-search"><UiIcon name="search" /><input ref="field" v-model="search" aria-label="搜索 Linear 事项" type="search" placeholder="搜索事项标题"

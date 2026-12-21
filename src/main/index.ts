@@ -51,7 +51,7 @@ async function openWithSystem(file: string) {
   if (error) throw new Error(`无法打开：${error}`)
 }
 
-function registerIPC() {
+function registerIPC(editSessions: EditSessionManager) {
   let backup: { controller: AbortController; label: string } | undefined
   let inFlight = 0
   // Editor discovery and content checks can outlive opening Settings. They do not write workspace data.
@@ -476,7 +476,7 @@ if (!hasInstanceLock) {
       })
       return result.response === 1
     }, process.platform === 'win32' ? safeStorage : undefined)
-    registerIPC()
+    registerIPC(editSessions)
     editSessions.restoreWatchers()
     window.once('ready-to-show', () => window.show())
     if (devURL) window.loadURL(devURL)

@@ -1349,6 +1349,39 @@ test('exposes and opens backup-recovered Version 1 directly by version even when
   expect(fs.readFileSync(openedAfterMismatchRecovery[0], 'utf8')).toBe(expectedV1Content)
 })
 
+test('产出库删除当前版本只移除 V2 并恢复 V1 的原件', async () => {
+  const itemId = await page.evaluate(async () => {
+    const api = window.workpack
+    const projectId = await api.saveProject({ name: '签收项目', customer: '客户', owner: '张工', contact: '', note: '' })
+    const eventId = await api.createLibraryEvent({ projectId, name: '交付', date: '2026-12-19' })
+    await api.saveItem({ eventId, name: '签收单', note: '' })
+    return (await api.snapshot()).projects[0].events[0].items[0].id
+  })
+  const source = path.join(root, '签收单.docx')
+  fs.writeFileSync(source, 'original-v1')
+  await mockPicker(source)
+  await page.evaluate(id => window.workpack.importOutput(id, null), itemId)
+  const first = (await page.evaluate(() => window.workpack.snapshot())).outputs[0]
+  fs.writeFileSync(source, 'signed-v2')
+  await page.evaluate(output => window.workpack.importOutput(output.itemId, output.id), first)
+  await page.reload()
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '文件库' }).click()
+  await page.getByRole('tab', { name: '产出文件' }).click()
+  const row = page.locator('.output-library-table tbody tr')
+  await expect(row).toContainText('添加文件2')
+  await row.getByRole('button', { name: /操作$/ }).click()
+  let prompt = ''
+  page.once('dialog', d => { prompt = d.message(); void d.accept() })
+  await row.getByRole('button', { name: '删除当前版本', exact: true }).click()
+  await expect(row).toContainText('添加文件1')
+  expect(prompt).toContain('自动恢复上一版本')
+  const snapshot = await page.evaluate(() => window.workpack.snapshot())
+  expect(snapshot.outputs).toHaveLength(1)
+  const output = snapshot.outputs[0]
+  expect(output).toMatchObject({ id: first.id, currentVersion: 1, sha256: first.sha256 })
+  expect(fs.readFileSync(path.join(snapshot.projects[0].folder, output.path), 'utf8')).toBe('original-v1')
+})
+
 test('supports 用模板编辑 per template on multi-template events and 删除附件 with confirmation across Drawer and File Library', async () => {
   const projectsDir = path.join(root, 'projects')
   fs.mkdirSync(projectsDir, { recursive: true })

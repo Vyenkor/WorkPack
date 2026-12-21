@@ -223,6 +223,7 @@ export class EditSessionManager {
     this.service = nextService
     this.history = new OutputHistory(nextService, this.git)
     await this.history.recover()
+    // probeAll attaches each watcher before reading its draft, including after a workspace switch.
     await this.probeAll()
   }
 

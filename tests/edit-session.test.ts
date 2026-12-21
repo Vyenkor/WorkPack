@@ -1933,6 +1933,28 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally { manager.close() }
   })
 
+  it('detects external draft writes after switching back without a focus or manual refresh', async () => {
+    const fixture = makeFixture()
+    const other = new WorkPackService(path.join(root, 'other'), undefined, { projectRoot })
+    const changed = vi.fn()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }),
+      changed, { debounceMs: 30 })
+    try {
+      const draft = await manager.startTemplateEdit({ itemId: fixture.itemId })
+      await manager.rebindService(other)
+      await manager.rebindService(service)
+      changed.mockClear()
+      fs.writeFileSync(path.join(fixture.projectFolder, draft.draftPath), '切回后保存')
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(
+        expect.objectContaining({ id: draft.id, modified: true })
+      ), { timeout: 5000 })
+      expect(service.getEditSession(draft.id).modified).toBe(true)
+    } finally {
+      manager.close()
+      other.close()
+    }
+  })
+
   it('rebinds open draft watchers when a missing project is relocated to a renamed directory', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })

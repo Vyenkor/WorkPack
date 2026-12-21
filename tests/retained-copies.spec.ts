@@ -46,8 +46,21 @@ test('重启后按项目查看保留稿件并定位和反馈错误', async ({}, 
     await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).click()
     await page.getByRole('button', { name: /甲项目/ }).first().click()
     await page.getByRole('button', { name: '项目操作' }).click()
-    await page.getByRole('button', { name: '查看保留稿件' }).click()
+    // Start both actions in one render cycle, before the menu can react to busy.
+    await app.evaluate(({ shell }) => {
+      Object.defineProperty(shell, 'openPath', { configurable: true, value: () => new Promise<string>(resolve => {
+        Object.assign(globalThis, { finishOpenFolder: () => resolve('') })
+      }) })
+    })
+    await page.getByRole('button', { name: '查看保留稿件' }).evaluate(button => {
+      document.querySelector<HTMLButtonElement>('.project-folder')!.click()
+      if (button instanceof HTMLButtonElement) button.click()
+    })
     const dialog = page.getByRole('dialog', { name: '保留稿件' })
+    await expect(dialog.getByRole('button', { name: '刷新' })).toBeDisabled()
+    await expect(dialog.getByText('暂无保留稿件')).toHaveCount(0)
+    await expect.poll(() => app.evaluate(() => 'finishOpenFolder' in globalThis)).toBe(true)
+    await app.evaluate(() => (globalThis as typeof globalThis & { finishOpenFolder: () => void }).finishOpenFolder())
     await expect(dialog.getByText('另存.docx')).toBeVisible()
     await expect(dialog).toContainText('6 字节 · 深层')
     const list = await dialog.locator('.retained-copy-list').elementHandle()

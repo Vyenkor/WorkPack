@@ -109,6 +109,14 @@ test('更新来源事项，保留本地业务日期、模板、待办和产出�
     expect((await snapshot()).projects[0].events[0]).toEqual({ ...local, name: '签收文件复核', deadline: '2028-02-29', urgency: 'inherit' })
     await read.click()
     await follow('经办人').check()
+    await page.keyboard.press('Alt+ArrowLeft')
+    await expect(follow('经办人')).toBeChecked()
+    // Trigger navigation directly, even though the drawer makes the top bar inert.
+    const prompts: string[] = []
+    page.once('dialog', async dialog => { prompts.push(dialog.message()); await dialog.dismiss() })
+    await page.locator('.breadcrumb-link').dispatchEvent('click')
+    expect(prompts).toEqual(['有未保存修改，关闭？'])
+    await expect(follow('经办人')).toBeChecked()
     page.once('dialog', dialog => dialog.dismiss())
     await page.keyboard.press('Escape')
     await expect(follow('经办人')).toBeChecked()

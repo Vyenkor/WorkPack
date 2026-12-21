@@ -271,12 +271,32 @@ function registerIPC(editSessions: EditSessionManager) {
       } finally { backup = undefined }
     }
   }
+  window.on('focus', () => {
+    if (backup) return
+    if (editSessions.needsRebind) {
+      if (inFlight) return
+      void workspaceAction('恢复工作空间', () => editSessions.rebindService(service))()
+        .catch(error => console.warn('工作空间恢复重试失败', error))
+    } else {
+      void editSessions.probeAll().catch(error => console.warn('草稿状态刷新失败', error))
+    }
+  })
+  async function syncStorageService() {
+    service = storage.service
+    try { await editSessions.rebindService(service) }
+    catch (error) {
+      // The storage transaction has finished. Let the renderer switch to the actual workspace.
+      if (!editSessions.needsRebind) throw error
+      console.warn('工作空间状态刷新失败', error)
+      await dialog.showMessageBox(window, {
+        type: 'warning', title: 'WorkPack', message: '草稿或产出版本状态尚未刷新',
+        detail: '请切换到其他窗口再返回 WorkPack，应用会自动重试。'
+      })
+    }
+  }
   async function activateWorkspace(restored?: StorageLocations) {
     try { storage.activateWorkspace(restored) }
-    finally {
-      service = storage.service
-      await editSessions.rebindService(service)
-    }
+    finally { await syncStorageService() }
   }
   handle('previousWorkspace', () => storage.previousWorkspace())
   handle('cancelWorkspaceBackup', () => { backup?.controller.abort() })
@@ -331,10 +351,7 @@ function registerIPC(editSessions: EditSessionManager) {
       const folder = await selectFolder()
       if (!folder) return null
       try { return await storage.change(kind, folder) }
-      finally {
-        service = storage.service
-        await editSessions.rebindService(service)
-      }
+      finally { await syncStorageService() }
     })()
   })
   handle('detectEditors', () => editorDetector.detect(service.editorPreference()))
@@ -465,9 +482,6 @@ if (!hasInstanceLock) {
     window.webContents.on('will-navigate', event => event.preventDefault())
     window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     window.webContents.session.setPermissionCheckHandler(() => false)
-    window.on('focus', () => {
-      void editSessions.probeAll()
-    })
     linear = new LinearConnection(app.getPath('userData'), new LinearReader((url, init) => net.fetch(url, init)), async identity => {
       const result = await dialog.showMessageBox(window, {
         type: 'question', title: '连接 Linear', message: '连接这个 Linear 工作空间？',

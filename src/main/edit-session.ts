@@ -199,6 +199,7 @@ export class EditSessionManager {
   private readonly lockedState = new Map<string, boolean>()
   private readonly extraFilesState = new Map<string, string[]>()
   private readonly previewDirs = new Set<string>()
+  private rebindFailed = false
   private readonly debounceMs: number
   private readonly git: ManagedGit
   history: OutputHistory
@@ -216,15 +217,24 @@ export class EditSessionManager {
     this.debounceMs = options.debounceMs ?? WATCH_DEBOUNCE_MS
   }
 
+  get needsRebind() { return this.rebindFailed }
+
   async rebindService(nextService: WorkPackService) {
-    if (nextService === this.service) return
-    // A reader may still have a preview open. Its lifetime belongs to the app.
-    this.resetWatchers()
-    this.service = nextService
-    this.history = new OutputHistory(nextService, this.git)
-    await this.history.recover()
-    // probeAll attaches each watcher before reading its draft, including after a workspace switch.
-    await this.probeAll()
+    if (nextService !== this.service) {
+      // Storage has already closed the previous database. Keep previews alive across the switch.
+      this.resetWatchers()
+      this.service = nextService
+      this.history = new OutputHistory(nextService, this.git)
+    } else if (!this.rebindFailed) return
+
+    try {
+      // probeAll reattaches draft watchers even if output recovery failed.
+      await this.history.recover().finally(() => this.probeAll())
+      this.rebindFailed = false
+    } catch (error) {
+      this.rebindFailed = true
+      throw error
+    }
   }
 
   snapshot() {

@@ -83,8 +83,8 @@ async function save() {
       <p v-if="customersIncomplete" class="full-width form-help">部分客户尚未读取。可返回预览继续读取。</p>
       <template v-if="action === 'create'">
         <label class="full-width">项目名称<input v-model="fields.name" required maxlength="100"></label>
-        <p v-if="removedDuplicate" class="full-width" role="alert">同名项目在「已移除」中。请先恢复该项目再关联，或更换名称。</p>
-        <p v-else-if="duplicate" class="full-width" role="alert">本地已有同名项目，请更改名称或关联已有项目。</p>
+        <p v-if="duplicate" class="full-width" role="alert">本地已有同名项目，请更改名称或关联已有项目。</p>
+        <p v-else-if="removedDuplicate" class="full-width" role="alert">同名项目在「已移除」中。请先恢复该项目再关联，或更换名称。</p>
         <label>本地客户<input v-model="fields.customer" required maxlength="100"></label>
         <label>负责人<input v-model="fields.owner" required maxlength="100"></label>
         <label>计划开始日期

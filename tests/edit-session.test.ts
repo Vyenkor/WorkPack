@@ -9,7 +9,7 @@ import { currentSchemaVersion, WorkPackService, libraryDatabaseFile, numberedFil
 import { createWorkspaceBackup, backupIndexName, backupDatabaseName } from '../src/main/workspace-backup'
 import Database from 'better-sqlite3'
 import { GitOutputStore } from '../src/main/git-output-store'
-import { developmentGit } from '../src/main/output-history'
+import { developmentGit, OutputHistory } from '../src/main/output-history'
 import { outputExportName } from '../src/main/output-export-name'
 import { fileDigest } from '../src/main/storage'
 import { listRetainedCopies } from '../src/main/retained-copies'
@@ -1931,6 +1931,31 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(choose).toHaveBeenCalledTimes(1)
       expect(fs.existsSync(invalid)).toBe(false)
     } finally { manager.close() }
+  })
+
+  it.each(['recover', 'probeAll'] as const)('retries a failed %s on the same workspace without resetting a healthy binding', async step => {
+    const other = new WorkPackService(path.join(root, 'other'), undefined, { projectRoot })
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    const recovery = vi.spyOn(OutputHistory.prototype, 'recover')
+    const probe = vi.spyOn(manager, 'probeAll')
+    try {
+      const failure = new Error('temporary read failure')
+      if (step === 'recover') recovery.mockRejectedValueOnce(failure)
+      else probe.mockRejectedValueOnce(failure)
+      await expect(manager.rebindService(other)).rejects.toThrow(failure)
+      expect(manager.needsRebind).toBe(true)
+      expect(probe).toHaveBeenCalledTimes(1)
+      await manager.rebindService(other)
+      expect(manager.needsRebind).toBe(false)
+      await manager.rebindService(other)
+      expect(recovery).toHaveBeenCalledTimes(2)
+      expect(probe).toHaveBeenCalledTimes(2)
+    } finally {
+      recovery.mockRestore()
+      probe.mockRestore()
+      manager.close()
+      other.close()
+    }
   })
 
   it('detects external draft writes after switching back without a focus or manual refresh', async () => {

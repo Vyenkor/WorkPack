@@ -608,10 +608,8 @@ const nextPageIndex = computed(() => availablePageIndex(1))
 async function travelPage(direction: -1 | 1) {
   if (modal.value || drawerOpen.value || busy.value || loading.value) return
   const index = direction === -1 ? previousPageIndex.value : nextPageIndex.value
-  if (index < 0 || !canLeaveProject(pageLocations.value[index].projectId)) return
-  clearToast()
+  if (index < 0 || !leavePage(pageLocations.value[index].projectId)) return
   workspaceMenu.value = false
-  closeDrawer()
   capturePageScroll(pageLocations.value[pageLocationIndex.value])
   await playPage(() => {
     restoringPage = true
@@ -790,10 +788,13 @@ function closeDrawer(restoreFocus = false) {
   drawerProjectId.value = null
   if (restoreFocus) restoreDrawerFocus(origin)
 }
+function canLeaveDrawer() {
+  return !drawerOpen.value || !issueSource.value?.dirty || confirmDiscardUnsaved()
+}
 function requestCloseDrawer() {
   if (busy.value) { nudge(modal.value ? modalCard.value : drawerCard.value); return }
   if (modal.value) { requestCloseModal(); return }
-  if (issueSource.value?.dirty && !confirmDiscardUnsaved()) return
+  if (!canLeaveDrawer()) return
   clearToast()
   closeDrawer(true)
 }
@@ -968,12 +969,16 @@ function openUnplanned() {
   calendarView.value = { ...initialCalendarView(), undated: true, onlyPending: true }
   go('calendar')
 }
-function go(next: MainView) {
-  if (!canLeaveProject()) return false
+function leavePage(nextProjectId: string | null = null) {
+  if (!canLeaveDrawer() || !canLeaveProject(nextProjectId)) return false
   clearToast()
+  closeDrawer()
+  return true
+}
+function go(next: MainView) {
+  if (!leavePage()) return false
   if (next === 'pending') shortcut.value = null
   workspaceMenu.value = false
-  closeDrawer()
   const update = () => {
     view.value = next
     if (next !== 'project') activeProjectId.value = null
@@ -982,9 +987,7 @@ function go(next: MainView) {
   return true
 }
 function openProject(project: Project) {
-  if (!canLeaveProject(project.id)) return
-  clearToast()
-  closeDrawer()
+  if (!leavePage(project.id)) return
   const update = () => {
     activeProjectId.value = project.id
     view.value = 'project'
@@ -1280,7 +1283,7 @@ async function removeEntry(kind: Exclude<RemovalKind, 'output'>, entry: Project 
     return
   }
   if (kind === 'project' && entry.id === activeProjectId.value && !canLeaveProject()) return
-  if (kind === 'event' && entry.id === activeEventId.value && issueSource.value?.dirty && !confirmDiscardUnsaved()) return
+  if (kind === 'event' && entry.id === activeEventId.value && !canLeaveDrawer()) return
   const retain = retainedOwners.value[kind].has(entry.id)
   const message = retain
     ? `移除${removalLabels[kind]}「${entry.name}」？文件、待办、版本历史和最终版选择都会保留。可在左侧「已移除」中恢复。`

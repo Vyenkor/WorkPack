@@ -1068,7 +1068,10 @@ export class WorkPackService {
 
   private linearProjectNameConflict(name: string, exceptId?: string) {
     const key = normalizeSearchText(name.trim())
-    const projects = this.db.prepare<[], { id: string; name: string }>('SELECT id, name FROM projects')
+    const projects = this.db.prepare<[], { id: string; name: string }>(`
+      SELECT p.id, p.name FROM projects p LEFT JOIN active_projects a ON a.id = p.id
+      ORDER BY a.id IS NULL, p.id
+    `)
     for (const row of projects.iterate()) {
       if (row.id !== exceptId && normalizeSearchText(row.name) === key) return row.id
     }

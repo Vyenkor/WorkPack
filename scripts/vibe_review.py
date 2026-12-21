@@ -7,7 +7,6 @@ import subprocess
 import sys
 import tempfile
 
-CONTEXT = "Vibe review"
 MARKER = "<!-- workpack-vibe-review -->"
 BATCH = 128 * 1024
 LIMIT = 1024 * 1024
@@ -46,20 +45,24 @@ def current(number, head):
     return pr
 
 
-def status(head, state, message):
-    url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
-    api(f"statuses/{head}", method="POST", context=CONTEXT, state=state,
-        description=message, target_url=url)
-
-
-def comment(number, head, title, details=""):
-    body = f"{MARKER}\n### Vibe 审查 · {title}\n\n提交 {head}\n\n{details}"
+def bot_comment(number):
     comments = api(f"issues/{number}/comments?per_page=100", pages=True)
-    for item in comments:
-        if item["user"]["login"] == "github-actions[bot]" and item["body"].startswith(MARKER):
-            api(f"issues/comments/{item['id']}", method="PATCH", body=body)
-            return
-    api(f"issues/{number}/comments", method="POST", body=body)
+    return next((item for item in comments if item["user"]["login"] == "github-actions[bot]"
+                 and item["body"].startswith(MARKER)), None)
+
+
+def receipt(head, base):
+    return f"{MARKER}\n<!-- passed {head} {base} -->\n"
+
+
+def comment(number, head, title, details="", passed_base=None):
+    prefix = receipt(head, passed_base) if passed_base else MARKER + "\n"
+    body = f"{prefix}### vibe review · {title}\n\n提交 {head}\n\n{details}"
+    item = bot_comment(number)
+    if item:
+        api(f"issues/comments/{item['id']}", method="PATCH", body=body)
+    else:
+        api(f"issues/{number}/comments", method="POST", body=body)
 
 
 def batches(files):
@@ -127,7 +130,7 @@ def review(groups):
         raise ReviewError("缺少 MISTRAL_API_KEY，请检查仓库密钥。")
     findings = []
     for index, group in enumerate(groups, 1):
-        print(f"审查第 {index} 批，共 {len(groups)} 批", flush=True)
+        print(f"Vibe batch {index}/{len(groups)}", flush=True)
         with tempfile.TemporaryDirectory() as directory:
             prompt = Path(directory) / "review.txt"
             prompt.write_text(PROMPT + group, encoding="utf-8")
@@ -170,12 +173,17 @@ def run(phase, folder):
     metadata = folder / "revision.json"
     inputs = folder / "groups.json"
     output = folder / "report.json"
-    if phase == "prepare":
+    if phase == "verify":
+        pr = current(number, os.environ["PR_HEAD"])
+        item = bot_comment(number)
+        if not item or not item["body"].startswith(receipt(pr["head"]["sha"], pr["base"]["sha"])):
+            raise ReviewError("请维护者从 main 手动审查此外部 PR，通过后重新运行当前任务。")
+    elif phase == "prepare":
         pr = current(number, os.getenv("PR_HEAD"))
+        if not os.getenv("PR_HEAD") and pr["head"]["repo"]["full_name"] == os.environ["GITHUB_REPOSITORY"]:
+            raise ReviewError("同仓库 PR 请在对应提交上重新运行 vibe review，确保结果用于合并检查。")
         head = pr["head"]["sha"]
         metadata.write_text(json.dumps([head, pr["base"]["sha"]]))
-        status(head, "pending", "Vibe 正在审查")
-        comment(number, head, "🔄 审查中")
         files = api(f"pulls/{number}/files?per_page=100", pages=True)
         if len(files) != pr["changed_files"]:
             raise ReviewError("GitHub 返回的文件数不完整，请拆分 PR。")
@@ -195,8 +203,7 @@ def run(phase, folder):
             error = folder / "error.txt"
             state, title = "error", "⚠️ 审查未完成"
             body = error.read_text() if error.exists() else "工作流执行失败，请检查运行日志并重试。"
-        comment(number, head, title, body)
-        status(head, state, title)
+        comment(number, head, title, body, base if state == "success" else None)
         if state != "success":
             raise SystemExit(1)
 

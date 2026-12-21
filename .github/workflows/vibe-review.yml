@@ -1,4 +1,4 @@
-name: WorkPack Vibe 审查
+name: WorkPack
 
 on:
   pull_request:
@@ -6,62 +6,71 @@ on:
   workflow_dispatch:
     inputs:
       pr_number:
-        description: PR 编号
+        description: 外部 Fork 的 PR 编号。同仓库 PR 请直接重新运行对应的 vibe review 任务。
         required: true
         type: string
 
 concurrency:
-  group: vibe-review-${{ github.event.pull_request.number || inputs.pr_number }}
+  group: vibe-review-${{ github.event_name }}-${{ github.event.pull_request.number || inputs.pr_number }}
   cancel-in-progress: true
 
 permissions:
   contents: read
   pull-requests: write
-  statuses: write
 
 jobs:
   review:
-    name: Run Vibe
-    # Forks need an explicit run from main. Only the status on the PR head is required.
-    if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    name: vibe review
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 80
     env:
       PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
       PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      AUTO_REVIEW: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
-      - name: 读取本次提交的审查脚本
+      - name: 读取固定版本的审查脚本
         env:
           GH_TOKEN: ${{ github.token }}
+          # git hash-object scripts/vibe_review.py
+          REVIEW_BLOB: c1cca6bfb26ee4ef024e37a112c53440dadef834
         run: |
-          gh api -H 'Accept: application/vnd.github.raw+json' \
-            "repos/$GITHUB_REPOSITORY/contents/scripts/vibe_review.py?ref=${PR_HEAD:-$GITHUB_SHA}" \
-            > "$RUNNER_TEMP/vibe_review.py"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" != refs/heads/main ]]; then
+            echo '请从 main 发起手动审查。'
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/$REVIEW_BLOB" --jq '.content' \
+            | base64 --decode > "$RUNNER_TEMP/vibe_review.py"
+          test "$(git hash-object "$RUNNER_TEMP/vibe_review.py")" = "$REVIEW_BLOB"
 
-      - name: 标记审查中并读取 PR 改动
+      # A skipped required job counts as success. Verify the trusted review instead.
+      - name: 核对外部 PR 的手动审查结果
+        if: github.event_name == 'pull_request' && env.AUTO_REVIEW != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 "$RUNNER_TEMP/vibe_review.py" verify
+
+      - name: 读取 PR 改动
+        if: github.event_name == 'workflow_dispatch' || env.AUTO_REVIEW == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 "$RUNNER_TEMP/vibe_review.py" prepare
 
       - name: 安装 uv
+        if: github.event_name == 'workflow_dispatch' || env.AUTO_REVIEW == 'true'
         uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39
         with:
           enable-cache: false
 
       - name: 分批审查
-        timeout-minutes: 24
+        if: github.event_name == 'workflow_dispatch' || env.AUTO_REVIEW == 'true'
+        timeout-minutes: 75
         env:
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
         run: python3 "$RUNNER_TEMP/vibe_review.py" review
 
-      - name: 更新 PR 评论和提交状态
-        if: always() && !cancelled()
+      - name: 更新 PR 评论并决定是否允许合并
+        if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || env.AUTO_REVIEW == 'true') }}
         env:
           GH_TOKEN: ${{ github.token }}
           JOB_STATUS: ${{ job.status }}
-        run: |
-          if [[ -f "$RUNNER_TEMP/vibe-review/revision.json" ]]; then
-            python3 "$RUNNER_TEMP/vibe_review.py" publish
-          fi
+        run: python3 "$RUNNER_TEMP/vibe_review.py" publish

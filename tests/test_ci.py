@@ -22,6 +22,9 @@ class CiWorkflowTest(unittest.TestCase):
         text = WORKFLOW.read_text(encoding="utf-8")
 
         self.assertIn("pull_request:", text)
+        self.assertNotIn("pull_request_target:", text)
+        self.assertIn("name: typecheck and test", text)
+        self.assertIn("contents: read", text)
         self.assertIn("push:", text)
         self.assertIn("- main", text)
         self.assertIn("runs-on: ubuntu-latest", text)

@@ -74,6 +74,8 @@ test('pending filters match the custom checklist model', async () => {
     await expect(page.getByRole('combobox', { name: '缺口' })).toHaveCount(0)
     await nav.getByRole('button', { name: '工作台' }).click()
     await expect(page.locator('.overview-total')).toHaveText('共 1 份待处理文件')
+    await expect(page.locator('.page-heading .count-badge .motion-number')).toHaveText('1')
+    await expect(page.locator('.overview-row', { hasText: '待准备文件' }).locator('strong .motion-number')).toHaveText('1')
     await page.locator('.activity-row').filter({ hasText: '新建事项' }).click()
     await expect(page.locator('#event-drawer-title')).toHaveText('第一批')
     await page.keyboard.press('Escape')

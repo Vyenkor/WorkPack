@@ -11,11 +11,12 @@ const props = defineProps<{
   run: (action: () => Promise<void>) => Promise<void>
   refresh: () => Promise<void>
 }>()
-const emit = defineEmits<{ back: []; close: []; saved: [] }>()
+const emit = defineEmits<{ back: []; finish: []; saved: [] }>()
 const form = ref<HTMLFormElement>()
 const summary = ref<HTMLElement>()
 const error = ref('')
 const results = ref<LinearIssueResult[]>([])
+const names = computed(() => new Map(props.choices.map(row => [row.externalId, row.values.name])))
 const failures = computed(() => results.value.filter(row => row.status === 'failed'))
 const created = computed(() => results.value.filter(row => row.status === 'created').length)
 const invalid = computed(() => props.choices.find(({ values }) => !values.name.trim() ||
@@ -68,8 +69,8 @@ onMounted(() => form.value?.querySelector('input')?.focus())
     <p v-if="invalid" role="alert">请核对 {{ invalid.identifier }} 的事项名称和经办人，名称必填，每项最多 100 个字符。</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <div class="issue-actions">
-      <button type="button" class="button secondary" :disabled="busy" @click="$emit('back')">返回选择</button>
-      <button type="submit" class="button primary" :disabled="busy || !!invalid">确认导入</button>
+      <button type="button" class="button secondary" :disabled="busy" @click="$emit('back')"><span>返回选择</span></button>
+      <button type="submit" :class="{ 'is-busy': busy }" class="button primary" :disabled="busy || !!invalid"><span :key="String(busy)" class="button-label">{{ busy ? '正在导入…' : '确认导入' }}</span></button>
     </div>
   </form>
   <div v-else class="issue-review">
@@ -77,15 +78,16 @@ onMounted(() => form.value?.querySelector('input')?.focus())
       新增 {{ created }} 项，跳过 {{ results.length - created - failures.length }} 项，失败 {{ failures.length }} 项
     </p>
     <ul class="review-list">
-      <li v-for="(result, index) in results" :key="result.externalId">
-        <span>{{ result.identifier }}</span><strong>{{ choices[index].values.name }}</strong>
+      <li v-for="result in results" :key="result.externalId">
+        <span>{{ result.identifier }}</span><strong>{{ names.get(result.externalId) ?? result.identifier }}</strong>
         <span :class="{ failed: result.status === 'failed' }">{{ result.status === 'created' ? '已导入' : result.message }}</span>
       </li>
     </ul>
+    <p v-if="failures.length">点击「完成」将结束导入，失败项的修改不会保留。</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <div class="issue-actions">
-      <button v-if="failures.length" type="button" class="button secondary" :disabled="busy" @click="save">重试失败项</button>
-      <button type="button" class="button primary" :disabled="busy" @click="$emit('close')">完成</button>
+      <button v-if="failures.length" type="button" :class="{ 'is-busy': busy }" class="button secondary" :disabled="busy" @click="save"><span :key="String(busy)" class="button-label">{{ busy ? '正在重试…' : '重试失败项' }}</span></button>
+      <button type="button" class="button primary" :disabled="busy" @click="$emit('finish')"><span>完成</span></button>
     </div>
   </div>
 </template>

@@ -60,6 +60,29 @@ it('Linear 导入按规范化名称查重，保留本地原名且不自动关联
   expect(service.hasLinearProjectNameConflict('vip客户', id)).toBe(false)
 })
 
+function addOutput(projectId: string, file: string) {
+  const eventId = service.createLibraryEvent({ projectId, name: '设备交付' })
+  service.saveItem({ eventId, name: '签收单', note: '' })
+  const itemId = service.snapshot().projects.find(p => p.id === projectId)!.events[0].items[0].id
+  service.recordOutput(file, { projectId, itemId, version: 1, outputId: randomUUID(),
+    imported: true, sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex') })
+}
+
+it('Linear 同名项目同时存在时优先提示关联可用项目，只剩已移除项目时提示恢复', () => {
+  const fields = { owner: '甲', customer: '客户', contact: '', note: '' }
+  const removed = service.saveProject({ ...fields, name: 'Ｖｉｐ客户' })
+  const file = path.join(service.snapshot().projects[0].folder, '保留.pdf')
+  fs.writeFileSync(file, 'local')
+  addOutput(removed, file)
+  service.removeRecord({ kind: 'project', targetId: removed })
+  const active = service.saveProject({ ...fields, name: 'VIP客户' })
+  const create = () => service.importLinearProject({ ...request, values: { ...request.values, name: 'vip客户' } }, source)
+  expect(create).toThrow('关联已有项目')
+  expect(service.hasLinearProjectNameConflict('vip客户', active)).toBe(true)
+  service.deleteProject(active)
+  expect(create).toThrow('已移除')
+})
+
 it('never matches by name and links existing local records without changing their folders, files or metadata', () => {
   const localId = service.saveProject({ name: project.name, owner: '甲', customer: '自有客户', contact: '本地联系人', note: '现场记录' })
   const before = service.snapshot().projects[0]
@@ -74,12 +97,16 @@ it('never matches by name and links existing local records without changing thei
   const two = { ...source, project: { ...project, id: 'other' } }
   expect(() => service.importLinearProject({ ...link, externalId: 'other' }, two)).toThrow('已关联')
   expect(service.linearProjectSource(localId).localFields).toContain('customer')
-  const eventId = service.createLibraryEvent({ projectId: localId, name: '设备交付' })
-  service.saveItem({ eventId, name: '签收单', note: '' })
-  const itemId = service.snapshot().projects[0].events[0].items[0].id
-  service.recordOutput(file, { projectId: localId, itemId, version: 1, outputId: randomUUID(),
-    imported: true, sha256: createHash('sha256').update('local').digest('hex') })
+  addOutput(localId, file)
   service.removeRecord({ kind: 'project', targetId: localId })
+  expect(service.snapshot().removed![0].linear).toEqual({ workspaceId: source.workspaceId, externalId: project.id })
+  const createAgain = () => service.saveProject({ name: project.name, owner: '甲', customer: '客户', contact: '', note: '' })
+  expect(createAgain).toThrow('已移除')
+  expect(() => service.importLinearProject({ ...request, externalId: 'other' }, two)).toThrow('已移除')
+  fs.renameSync(before.folder, before.folder + '-offline')
+  expect(createAgain).toThrow('已移除')
+  expect(fs.existsSync(before.folder)).toBe(false)
+  fs.renameSync(before.folder + '-offline', before.folder)
   expect(() => service.importLinearProject(request, source)).toThrow('已移除')
   expect(() => service.linearProjectSource(localId)).toThrow('没有找到')
   service.restoreRecord(service.snapshot().removed![0].id)

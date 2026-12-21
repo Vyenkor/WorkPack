@@ -73,10 +73,10 @@ async function cancel() {
   <section class="news-card backup-panel" aria-label="工作空间备份">
     <div class="backup-actions">
       <h3>工作空间备份</h3>
-      <button v-if="progress" type="button" class="button secondary" :disabled="cancelling" @click="cancel">取消{{ operation }}</button>
+      <button v-if="progress" type="button" class="button secondary" :disabled="cancelling" @click="cancel"><span>取消{{ operation }}</span></button>
       <div v-else class="backup-actions">
-        <button type="button" class="button secondary" :disabled="busy" @click="transfer(true)">从备份恢复</button>
-        <button type="button" class="button secondary" :disabled="busy" @click="transfer(false)">创建备份</button>
+        <button type="button" class="button secondary" :disabled="busy" @click="transfer(true)"><span>从备份恢复</span></button>
+        <button type="button" class="button secondary" :disabled="busy" @click="transfer(false)"><span>创建备份</span></button>
       </div>
     </div>
     <p>保存数据库、模板、已登记的项目文件、草稿和版本历史，含已移除记录。其他文件请另行备份。备份未加密，请选择可信位置。</p>
@@ -87,13 +87,13 @@ async function cancel() {
       <div class="path-field">
         <span :title="last.folder">{{ last.folder }}</span>
         <button type="button" class="icon-button" :disabled="busy" aria-label="复制备份路径" @click="$emit('copy', last.folder)">
-          <UiIcon class="icon-swap" :name="copied === last.folder ? 'check' : 'copy'" />
+          <UiIcon :key="String(copied === last.folder)" class="icon-swap" :name="copied === last.folder ? 'check' : 'copy'" />
         </button>
       </div>
     </div>
     <div v-if="previous && !progress" class="backup-previous">
       <div><h3>上一个工作空间</h3><p>{{ previous }}</p></div>
-      <button type="button" class="button secondary" :disabled="busy" @click="switchBack">切换回去</button>
+      <button type="button" class="button secondary" :disabled="busy" @click="switchBack"><span>切换回去</span></button>
     </div>
   </section>
 </template>

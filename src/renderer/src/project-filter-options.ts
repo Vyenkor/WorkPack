@@ -13,3 +13,7 @@ export function projectFilterOptions(projects: readonly Project[]) {
     id, label: labels.find(label => counts.get(label) === 1) ?? base + ' · ' + id
   }))
 }
+
+export function sortedProjectOptions(projects: readonly Project[]) {
+  return projectFilterOptions(projects).sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
+}

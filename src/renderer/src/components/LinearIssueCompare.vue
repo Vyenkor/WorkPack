@@ -15,6 +15,9 @@ const props = defineProps<{
 const emit = defineEmits<{ cancel: []; apply: [fields: LinearIssueField[]] }>()
 const form = ref<HTMLFormElement>()
 const follow = ref(suggestedIssueFields(props.draft))
+const initialFields = [...follow.value].sort().join(',')
+const dirty = computed(() => [...follow.value].sort().join(',') !== initialFields)
+defineExpose({ dirty })
 const incoming = computed(() => linearIssueFields(props.draft.next))
 
 function format(fields: LinearIssueFields, key: LinearIssueField) {
@@ -53,9 +56,9 @@ onMounted(() => form.value?.focus())
       <summary>来源说明有更新</summary>
       <p class="description">{{ draft.next.description || '说明已清空' }}</p>
     </details>
-    <div class="inline-actions">
-      <button type="submit" class="button primary" :disabled="busy">确认更新</button>
-      <button type="button" class="button secondary" :disabled="busy" @click="emit('cancel')">取消</button>
+    <div class="inline-actions compare-actions">
+      <button type="button" class="button secondary" :disabled="busy" @click="emit('cancel')"><span>取消</span></button>
+      <button type="submit" :class="{ 'is-busy': busy }" class="button primary" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '正在更新…' : '确认更新' }}</span></button>
     </div>
   </form>
 </template>

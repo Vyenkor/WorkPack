@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { normalizeSearchText } from '../../../shared/search-text'
-import { urgencyLabels, urgencyLevels, type Project } from '../../../shared/model'
+import { urgencyLabels, urgencyLevels, type Project, type RemovedRecord } from '../../../shared/model'
 import { linearDateLabel, linearProjectFields, type LinearCustomer, type LinearProject } from '../../../shared/linear'
 
 const props = defineProps<{
+  removed: RemovedRecord[]
   project: LinearProject
   projects: Project[]
   workspaceId: string
@@ -24,13 +25,15 @@ const error = ref('')
 const mode = ref<HTMLSelectElement>()
 const candidates = computed(() => props.projects.filter(project => !project.linear))
 const local = computed(() => candidates.value.find(row => row.id === localId.value))
+const removedDuplicate = computed(() => action.value === 'create' && props.removed.some(row =>
+  normalizeSearchText(row.name) === normalizeSearchText(fields.name.trim())))
 const duplicate = computed(() => {
   if (action.value !== 'create') return false
   const name = normalizeSearchText(fields.name.trim())
   return props.projects.some(row => normalizeSearchText(row.name) === name)
 })
 const missing = computed(() => action.value === 'link' ? !local.value :
-  !fields.name.trim() || !fields.owner.trim() || !fields.customer.trim() || duplicate.value)
+  !fields.name.trim() || !fields.owner.trim() || !fields.customer.trim() || duplicate.value || removedDuplicate.value)
 const changed = computed(() => Boolean(localId.value || customerId.value || JSON.stringify(fields) !== JSON.stringify(initial)))
 watch(changed, value => emit('dirty', value))
 onMounted(() => mode.value?.focus())
@@ -81,6 +84,7 @@ async function save() {
       <template v-if="action === 'create'">
         <label class="full-width">项目名称<input v-model="fields.name" required maxlength="100"></label>
         <p v-if="duplicate" class="full-width" role="alert">本地已有同名项目，请更改名称或关联已有项目。</p>
+        <p v-else-if="removedDuplicate" class="full-width" role="alert">同名项目在「已移除」中。请先恢复该项目再关联，或更换名称。</p>
         <label>本地客户<input v-model="fields.customer" required maxlength="100"></label>
         <label>负责人<input v-model="fields.owner" required maxlength="100"></label>
         <label>计划开始日期
@@ -107,8 +111,8 @@ async function save() {
       </template>
       <p v-if="error" class="full-width" role="alert">{{ error }}</p>
       <div class="full-width linear-actions">
-        <button type="button" class="button secondary" @click="emit('cancel')">取消</button>
-        <button type="submit" class="button primary" :disabled="busy || missing">{{ action === 'create' ? '创建并关联' : '确认关联' }}</button>
+        <button type="button" class="button secondary" @click="emit('cancel')"><span>取消</span></button>
+        <button type="submit" :class="{ 'is-busy': busy }" class="button primary" :disabled="busy || missing"><span :key="String(busy)" class="button-label">{{ busy ? '正在关联…' : action === 'create' ? '创建并关联' : '确认关联' }}</span></button>
       </div>
     </fieldset>
   </form>

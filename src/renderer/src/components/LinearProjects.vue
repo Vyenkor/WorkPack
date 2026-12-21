@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { linearDateLabel, type LinearCustomer, type LinearProject } from '../../../shared/linear'
-import { urgencyLabels, type Project } from '../../../shared/model'
+import { urgencyLabels, type Project, type RemovedRecord } from '../../../shared/model'
 import UiIcon from './UiIcon.vue'
 import LinearProjectImport from './LinearProjectImport.vue'
 
 const props = defineProps<{
+  removed: RemovedRecord[]
   workspace: string; workspaceId: string; localProjects: Project[]; busy: boolean
   openLocal: (id: string) => Promise<void>
   run: (action: () => Promise<void>) => Promise<void>
@@ -23,6 +24,9 @@ const projects = ref<LinearProject[]>([])
 const customers = ref<LinearCustomer[]>([])
 const selected = ref<LinearProject>()
 const linked = computed(() => props.localProjects.find(row =>
+  row.linear?.workspaceId === props.workspaceId && row.linear.externalId === selected.value?.id))
+const removedProjects = computed(() => props.removed.filter(row => row.kind === 'project'))
+const removedLink = computed(() => removedProjects.value.find(row =>
   row.linear?.workspaceId === props.workspaceId && row.linear.externalId === selected.value?.id))
 const nextProject = ref<string | null>(null)
 const nextCustomer = ref<string | null>(null)
@@ -132,9 +136,9 @@ onMounted(() => read('search'))
     </div>
     <template v-if="!selected">
       <div class="linear-tools">
-        <input ref="searchField" v-model="term" type="search" aria-label="搜索 Linear 项目" placeholder="搜索项目名称"
-          maxlength="200" :disabled="busy" @keydown.enter.prevent="read('search')">
-        <button type="button" class="button secondary" :disabled="busy" @click="read('search')">搜索</button>
+        <label class="filter-search"><UiIcon name="search" /><input ref="searchField" v-model="term" type="search" aria-label="搜索 Linear 项目" placeholder="搜索项目名称"
+          maxlength="200" :disabled="busy" @keydown.enter.prevent="read('search')"></label>
+        <button type="button" class="button secondary" :disabled="busy" @click="read('search')"><span>搜索</span></button>
       </div>
       <div v-if="projects.length" class="news-card">
         <button v-for="project in projects" :key="project.id" type="button" class="linear-project-row"
@@ -144,17 +148,18 @@ onMounted(() => read('search'))
           <span>{{ project.targetDate ? linearDateLabel(project.targetDate, project.targetDateResolution) : '未设目标日期' }}</span>
         </button>
       </div>
-      <p v-else-if="!loading && !error" role="status">{{ search ? '没有找到匹配的项目' : '没有可读取的项目' }}</p>
-      <button v-if="nextProject && !loading && !failed" type="button" class="button secondary" :disabled="busy" @click="read('more')">加载更多项目</button>
+      <div v-else-if="!loading && !error" role="status" class="empty compact"><UiIcon name="search" class="empty-icon" /><h3>{{ search ? '没有找到匹配的项目' : '没有可读取的项目' }}</h3></div>
+      <button v-if="nextProject && !loading && !failed" type="button" class="button secondary" :disabled="busy" @click="read('more')"><span>加载更多项目</span></button>
     </template>
-    <LinearProjectImport v-else-if="importing" :project="selected" :workspace-id="workspaceId" :projects="localProjects"
+    <LinearProjectImport :removed="removedProjects" v-else-if="importing" :project="selected" :workspace-id="workspaceId" :projects="localProjects"
       :customers="customers" :customers-incomplete="Boolean(nextCustomer || failed === 'customers')" :busy="busy" :run="run" :open-local="openLocal" @cancel="cancelImport" @dirty="dirty = $event" />
     <div v-else class="news-card linear-preview">
       <div class="news-section-head linear-tools">
         <h3>{{ selected.name }}</h3>
         <button v-if="linked" type="button" class="button secondary" :disabled="busy"
-          @click="run(() => openLocal(linked!.id))">查看本地项目</button>
-        <button v-else ref="importButton" type="button" class="button primary" :disabled="busy" @click="importing = true">导入项目</button>
+          @click="run(() => openLocal(linked!.id))"><span>查看本地项目</span></button>
+        <span v-else-if="removedLink" role="status">已关联「{{ removedLink.name }}」，请先从「已移除」恢复。</span>
+        <button v-else ref="importButton" type="button" class="button primary" :disabled="busy" @click="importing = true"><span>导入项目</span></button>
       </div>
       <dl>
         <dt>来源状态</dt><dd>{{ selected.status.name }}</dd>
@@ -172,7 +177,7 @@ onMounted(() => read('search'))
       </dl>
     </div>
     <div v-if="loading" class="linear-tools">
-      <p role="status">{{ loading === 'customers' ? '正在读取客户关联…' : '正在读取项目…' }}</p>
+      <p role="status" class="inline-loading">{{ loading === 'customers' ? '正在读取客户关联…' : '正在读取项目…' }}</p>
       <button type="button" class="link" :disabled="cancelling" @click="cancel">取消读取</button>
     </div>
     <div v-else-if="!importing && error && failed" class="linear-tools">

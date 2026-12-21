@@ -20,7 +20,7 @@ async function copy(value: string, label: string) {
     feedback.value = '复制失败，请重试'
   }
   clearTimeout(timer)
-  timer = setTimeout(() => { copied.value = ''; feedback.value = '' }, 1800)
+  timer = setTimeout(() => { copied.value = ''; feedback.value = '' }, 1500)
 }
 onBeforeUnmount(() => clearTimeout(timer))
 </script>
@@ -32,11 +32,11 @@ onBeforeUnmount(() => clearTimeout(timer))
       <div><dt>原文件名</dt><dd>{{ fields.name }}</dd></div>
       <div v-if="fields.storedName"><dt>保存文件名</dt><dd>{{ fields.storedName }}</dd></div>
       <div><dt>Git 提交 ID</dt><dd>
-        <template v-if="fields.commit"><code>{{ fields.commit }}</code><button type="button" class="icon-button" aria-label="复制 Git 提交 ID" @click="copy(fields.commit, 'Git 提交 ID')"><UiIcon :name="copied === 'Git 提交 ID' ? 'check' : 'copy'" /></button></template>
+        <template v-if="fields.commit"><code>{{ fields.commit }}</code><button type="button" class="icon-button" aria-label="复制 Git 提交 ID" @click="copy(fields.commit, 'Git 提交 ID')"><UiIcon class="icon-swap" :key="String(copied === 'Git 提交 ID')" :name="copied === 'Git 提交 ID' ? 'check' : 'copy'" /></button></template>
         <span v-else>{{ fields.commitStatus }}</span>
       </dd></div>
       <div><dt>SHA-256</dt><dd>
-        <template v-if="fields.digest"><code>{{ fields.digest }}</code><button type="button" class="icon-button" aria-label="复制 SHA-256" @click="copy(fields.digest, 'SHA-256')"><UiIcon :name="copied === 'SHA-256' ? 'check' : 'copy'" /></button></template>
+        <template v-if="fields.digest"><code>{{ fields.digest }}</code><button type="button" class="icon-button" aria-label="复制 SHA-256" @click="copy(fields.digest, 'SHA-256')"><UiIcon class="icon-swap" :key="String(copied === 'SHA-256')" :name="copied === 'SHA-256' ? 'check' : 'copy'" /></button></template>
         <span v-else>{{ fields.digestStatus }}</span>
       </dd></div>
     </dl>

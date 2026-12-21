@@ -303,7 +303,7 @@ function shortDate(day: string) {
         </h1>
         <button type="button" class="icon-button" :aria-label="weekly ? '上一周' : '上个月'" :disabled="!previousPeriod" @click="chooseDay(previousPeriod)"><UiIcon name="back" /></button>
         <button type="button" class="icon-button" :aria-label="weekly ? '下一周' : '下个月'" :disabled="!nextPeriod" @click="chooseDay(nextPeriod)"><UiIcon name="forward" /></button>
-        <button type="button" class="button secondary calendar-today" @click="update({ day: '', undated: false, selectedForScheduling: today })">今天</button>
+        <button type="button" class="button secondary calendar-today" @click="update({ day: '', undated: false, selectedForScheduling: today })"><span>今天</span></button>
         <div class="segmented calendar-mode" v-slide-indicator role="group" aria-label="日历视图">
           <button type="button" aria-label="月视图" :aria-pressed="view.mode === 'month'" :class="{ active: view.mode === 'month' }" @click="update({ mode: 'month' })">月</button>
           <button type="button" aria-label="周视图" :aria-pressed="weekly" :class="{ active: weekly }" @click="update({ mode: 'week' })">周</button>
@@ -317,9 +317,9 @@ function shortDate(day: string) {
         </select>
         <label><input type="checkbox" :checked="onlyPending" @change="update({ onlyPending: !onlyPending })">只看未完成</label>
         <button v-if="projects.length" type="button" class="button primary" @click="emit('createEvent', view.undated ? '' : selected, projectId)">
-          <UiIcon name="plus" />新建事项
-        </button>
-        <button v-else type="button" class="button primary" @click="emit('createProject')"><UiIcon name="plus" />新建项目</button>
+          <UiIcon name="plus" /><span>新建事项
+        </span></button>
+        <button v-else type="button" class="button primary" @click="emit('createProject')"><UiIcon name="plus" /><span>新建项目</span></button>
       </div>
     </div>
     <div class="calendar-search-bar">
@@ -343,7 +343,7 @@ function shortDate(day: string) {
     </div>
     <div class="calendar-body">
       <div class="calendar-month-panel">
-        <div v-if="listMode" ref="grid" class="calendar-month-list" role="group" :aria-label="yearMonth + '安排列表'">
+        <div v-if="listMode" ref="grid" class="calendar-month-list" v-fade-on-change="[month, projectId, onlyPending, view.kind].join('|')" role="group" :aria-label="yearMonth + '安排列表'">
           <button v-for="group in monthAgenda" :key="group.day" type="button" class="calendar-list-day" :title="dayTitle(group.day)"
             :data-date="group.day" :class="{ selected: group.day === selected && !view.undated }"
             :aria-pressed="group.day === selected && !view.undated" :aria-current="group.day === today ? 'date' : undefined"
@@ -366,7 +366,8 @@ function shortDate(day: string) {
             </span>
             <span class="calendar-list-count">{{ group.count }} 项</span>
           </button>
-          <div v-if="!monthAgenda.length" class="calendar-empty">
+          <div v-if="!monthAgenda.length" class="calendar-empty empty compact">
+            <UiIcon name="event" class="empty-icon" />
             <p>{{ searching ? '本月没有匹配的安排' : '本月暂无此类型的安排' }}</p>
             <button v-if="searching" type="button" class="link" @click="clearSearch">清除搜索</button>
             <button v-if="view.kind !== 'all'" type="button" class="link" @click="changeKind('all')">查看全部日期类型</button>
@@ -454,8 +455,8 @@ function shortDate(day: string) {
             </button>
             <button v-if="view.undated && entry.event" type="button" class="button secondary small calendar-schedule"
               :aria-label="`安排日期：${entry.name}`" @click="emit('schedule', entry.project, entry.event, view.selectedForScheduling === selected ? selected : '')">
-              <UiIcon name="event" />安排日期
-            </button>
+              <UiIcon name="event" /><span>安排日期
+            </span></button>
             <div v-if="entry.event && (entry.kinds.includes('deadline') || entry.kinds.includes('business'))" class="calendar-date-actions">
               <button v-if="entry.kinds.includes('deadline') && (view.kind === 'all' || view.kind === 'deadline')" type="button" data-field="deadline"
                 :aria-label="`调整资料截止日期：${entry.name}`" :disabled="busy" @click="emit('reschedule', entry.project, entry.event, 'deadline')">调整截止</button>
@@ -464,7 +465,7 @@ function shortDate(day: string) {
             </div>
             <template v-for="row in visibleFiles(entry)" :key="row.item.id">
               <p v-if="row.section" class="calendar-file-section">{{ row.section === 'matched' ? '匹配文件项' : '其他文件项' }}</p>
-              <div class="calendar-file-tasks" role="group" :aria-label="row.item.name">
+              <div class="calendar-file-tasks" :data-flip-key="row.item.id" role="group" :aria-label="row.item.name">
                 <div class="calendar-file-heading">
                   <button type="button" class="calendar-file-name" :data-item-id="row.item.id" :aria-label="`定位文件项 ${row.index + 1}：${row.item.name}`"
                     @click="entry.event && emit('locate', entry.project, entry.event, row.item.id)">
@@ -481,15 +482,15 @@ function shortDate(day: string) {
               </div>
             </template>
             <button v-if="(fileRows.get(entry.id)?.length ?? 0) > fileLimit(entry.id)" type="button"
-              class="button secondary small calendar-more" @click="moreFiles(entry)">显示更多文件项</button>
+              class="button secondary small calendar-more" @click="moreFiles(entry)"><span>显示更多文件项</span></button>
             <div v-if="entry.event && !entry.event.items.length" class="calendar-no-files">
               <span>{{ calendarChecklistHint(entry, today) }}</span>
               <button type="button" class="button secondary small calendar-add-item" :disabled="busy"
-                :aria-label="`添加文件项：${entry.name}`" @click="emit('addItem', entry.event!)"><UiIcon name="plus" />添加文件项</button>
+                :aria-label="`添加文件项：${entry.name}`" @click="emit('addItem', entry.event!)"><UiIcon name="plus" /><span>添加文件项</span></button>
             </div>
           </div>
-          <button v-if="renderedEntries.length < entries.length" type="button" class="button secondary small calendar-more" @click="moreAgenda">显示更多（剩余 {{ entries.length - renderedEntries.length }} 项）</button>
-          <p v-if="!entries.length" class="calendar-empty">{{ searching ? '当前范围没有匹配的安排' : view.undated ? '暂无未排期事项' : '当天暂无安排' }}</p>
+          <button v-if="renderedEntries.length < entries.length" type="button" class="button secondary small calendar-more" @click="moreAgenda"><span>显示更多（剩余 {{ entries.length - renderedEntries.length }} 项）</span></button>
+          <div v-if="!entries.length" class="calendar-empty empty compact"><UiIcon name="event" class="empty-icon" /><p>{{ searching ? '当前范围没有匹配的安排' : view.undated ? '暂无未排期事项' : '当天暂无安排' }}</p></div>
         </div>
         <div v-if="(!view.undated || searching) && (previous || next)" class="calendar-adjacent">
           <button v-if="previous" type="button" class="link" aria-label="上一日程" :title="dayTitle(previous)" @click="chooseDay(previous, previous === index.dates[0])"><UiIcon name="back" />{{ shortDate(previous) }}</button>

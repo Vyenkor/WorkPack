@@ -48,7 +48,7 @@
   grid-template-rows: var(--control-height) repeat(6, minmax(0, 1fr));
   border-radius: var(--radius-lg);
   overflow: hidden;
-  border: 1px solid var(--color-nav-selected);
+  border: 1px solid var(--color-hairline-strong);
   background: var(--color-surface-raised);
 }
 .calendar-week, .calendar-weekdays { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
@@ -90,7 +90,7 @@
 .calendar-key { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-md); margin-top: var(--spacing-sm); font-size: var(--font-caption); color: var(--color-ink-muted); }
 .calendar-key span { display: inline-flex; align-items: center; gap: var(--spacing-xxs); }
 .calendar-key span::before { content: ''; width: 7px; height: 7px; background: var(--mark); border-radius: 50%; }
-.calendar-agenda { padding-left: var(--spacing-md); border-left: 1px solid var(--color-nav-selected); }
+.calendar-agenda { padding-left: var(--spacing-md); border-left: 1px solid var(--color-hairline-strong); }
 .calendar-agenda .segmented { display: flex; }
 .calendar-agenda .segmented button { flex: 1; }
 .calendar-agenda-heading { display: flex; justify-content: space-between; align-items: center; padding: var(--spacing-md) 0 var(--spacing-sm); gap: var(--spacing-xs); }
@@ -113,7 +113,7 @@
 }
 .calendar-entry + .calendar-entry { position: relative; }
 .calendar-entry + .calendar-entry::before {
-  content: ''; position: absolute; inset: 0 var(--spacing-xs) auto; height: 1px; background: var(--color-nav-selected);
+  content: ''; position: absolute; inset: 0 var(--spacing-xs) auto; height: 1px; background: var(--color-hairline-strong);
 }
 .calendar-entry-open { display: flex; flex-direction: column; align-items: stretch; gap: var(--spacing-xxs); width: 100%; text-align: left; border-radius: var(--radius-md); }
 .calendar-entry-open:hover { background: var(--color-surface-hover); }
@@ -220,7 +220,7 @@
 
 .calendar-month-list {
   flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable;
-  border: 1px solid var(--color-nav-selected); border-radius: var(--radius-lg); background: var(--color-surface-raised);
+  border: 1px solid var(--color-hairline-strong); border-radius: var(--radius-lg); background: var(--color-surface-raised);
 }
 .calendar-list-day {
   display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; align-items: start;

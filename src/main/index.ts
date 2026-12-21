@@ -51,7 +51,7 @@ async function openWithSystem(file: string) {
   if (error) throw new Error(`无法打开：${error}`)
 }
 
-function registerIPC() {
+function registerIPC(editSessions: EditSessionManager) {
   let backup: { controller: AbortController; label: string } | undefined
   let inFlight = 0
   // Editor discovery and content checks can outlive opening Settings. They do not write workspace data.
@@ -64,7 +64,7 @@ function registerIPC() {
       if (backup && exclusive) {
         return { ok: false, error: `正在${backup.label}，请稍后重试。` }
       }
-      if (inFlight && ['createWorkspaceBackup', 'restoreWorkspaceBackup', 'switchPreviousWorkspace', 'retryOutputRecovery'].includes(channel)) {
+      if (inFlight && ['createWorkspaceBackup', 'restoreWorkspaceBackup', 'switchPreviousWorkspace', 'retryOutputRecovery', 'chooseStorageLocation'].includes(channel)) {
         return { ok: false, error: '请等待当前操作完成后再试。' }
       }
       if (exclusive) inFlight++
@@ -133,7 +133,7 @@ function registerIPC() {
   handle('connectLinear', input => linear.connect(input))
   handle('checkLinear', () => linear.check())
   handle('disconnectLinear', () => linear.disconnect())
-  handle('snapshot', () => ({ ...service.snapshot(), outputRecovery: editSessions.history.pendingRecoveries() }))
+  handle('snapshot', () => editSessions.snapshot())
   handle('pendingOutputRecoveries', () => editSessions.history.pendingRecoveries())
   handle('retryOutputRecovery', value => workspaceAction('核对产出版本', () => editSessions.history.retryRecovery(stringId.parse(value)))())
   handle('listTemplates', () => service.listTemplates())
@@ -271,12 +271,32 @@ function registerIPC() {
       } finally { backup = undefined }
     }
   }
-  function activateWorkspace(restored?: StorageLocations) {
-    try { storage.activateWorkspace(restored) }
-    finally {
-      service = storage.service
-      editSessions.rebindService(service)
+  window.on('focus', () => {
+    if (backup) return
+    if (editSessions.needsRebind) {
+      if (inFlight) return
+      void workspaceAction('恢复工作空间', () => editSessions.rebindService(service))()
+        .catch(error => console.warn('工作空间恢复重试失败', error))
+    } else {
+      void editSessions.probeAll().catch(error => console.warn('草稿状态刷新失败', error))
     }
+  })
+  async function syncStorageService() {
+    service = storage.service
+    try { await editSessions.rebindService(service) }
+    catch (error) {
+      // The storage transaction has finished. Let the renderer switch to the actual workspace.
+      if (!editSessions.needsRebind) throw error
+      console.warn('工作空间状态刷新失败', error)
+      await dialog.showMessageBox(window, {
+        type: 'warning', title: 'WorkPack', message: '草稿或产出版本状态尚未刷新',
+        detail: '请切换到其他窗口再返回 WorkPack，应用会自动重试。'
+      })
+    }
+  }
+  async function activateWorkspace(restored?: StorageLocations) {
+    try { storage.activateWorkspace(restored) }
+    finally { await syncStorageService() }
   }
   handle('previousWorkspace', () => storage.previousWorkspace())
   handle('cancelWorkspaceBackup', () => { backup?.controller.abort() })
@@ -306,7 +326,7 @@ function registerIPC() {
     })
     if (confirm.response !== 1) return false
     const restored = await editSessions.history.restoreWorkspace(folder, parent, report, index)
-    try { activateWorkspace(restored) }
+    try { await activateWorkspace(restored) }
     catch (error) {
       throw new Error(`已创建恢复副本，但切换失败。\n${restored.workspace}\n${error instanceof Error ? error.message : ''}`, { cause: error })
     }
@@ -320,20 +340,19 @@ function registerIPC() {
       message: '切换到上一个工作空间？', detail: `两个工作空间的文件分别保留。请先关闭外部编辑器。\n${target}`
     })
     if (confirm.response !== 1) return false
-    activateWorkspace()
+    await activateWorkspace()
     return true
   }))
   handle('storageLocations', () => ({ ...storage.locations }))
   handle('unavailableStorage', () => storage.unavailable())
   handle('chooseStorageLocation', async value => {
     const kind = z.enum(['project', 'template', 'workspace']).parse(value) as StorageKind
-    const folder = await selectFolder()
-    if (!folder) return null
-    try { return await storage.change(kind, folder) }
-    finally {
-      service = storage.service
-      editSessions?.rebindService(service)
-    }
+    return workspaceAction('更改存储位置', async () => {
+      const folder = await selectFolder()
+      if (!folder) return null
+      try { return await storage.change(kind, folder) }
+      finally { await syncStorageService() }
+    })()
   })
   handle('detectEditors', () => editorDetector.detect(service.editorPreference()))
   handle('editorPreference', () => service.editorPreference())
@@ -463,9 +482,6 @@ if (!hasInstanceLock) {
     window.webContents.on('will-navigate', event => event.preventDefault())
     window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     window.webContents.session.setPermissionCheckHandler(() => false)
-    window.on('focus', () => {
-      void editSessions.probeAll()
-    })
     linear = new LinearConnection(app.getPath('userData'), new LinearReader((url, init) => net.fetch(url, init)), async identity => {
       const result = await dialog.showMessageBox(window, {
         type: 'question', title: '连接 Linear', message: '连接这个 Linear 工作空间？',
@@ -474,7 +490,7 @@ if (!hasInstanceLock) {
       })
       return result.response === 1
     }, process.platform === 'win32' ? safeStorage : undefined)
-    registerIPC()
+    registerIPC(editSessions)
     editSessions.restoreWatchers()
     window.once('ready-to-show', () => window.show())
     if (devURL) window.loadURL(devURL)

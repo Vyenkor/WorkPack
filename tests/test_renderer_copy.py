@@ -46,7 +46,9 @@ class RendererCopyTest(unittest.TestCase):
 
     def test_error_toast_clears_on_the_next_action(self):
         self.assertIn("function clearToast()", APP)
-        self.assertIn("function go(next: MainView) {\n  clearToast()", APP)
+        leave = APP.split("function leavePage(", 1)[1].split("function go(", 1)[0]
+        self.assertLess(leave.index("canLeaveDrawer()"), leave.index("clearToast()"))
+        self.assertIn("if (!leavePage()) return false", APP.split("function go(next: MainView) {", 1)[1].split("function openProject(", 1)[0])
         self.assertIn('@click="requestCloseModal"', APP)
         self.assertNotIn('@click="modal = null"', APP)
         self.assertIn('aria-label="关闭错误提示" @click="dismissError"', APP)

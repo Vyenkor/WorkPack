@@ -27,8 +27,8 @@ const stages = defineModel<OutputStage[]>({ required: true })
       </ol>
     </details>
     <div class="modal-actions">
-      <button type="button" class="button secondary" :disabled="busy" @click="emit('close')">取消</button>
-      <button type="submit" class="button primary" :disabled="busy || !dirty">保存</button>
+      <button type="button" class="button secondary" :disabled="busy" @click="emit('close')"><span>取消</span></button>
+      <button type="submit" :class="{ 'is-busy': busy }" class="button primary" :disabled="busy || !dirty"><span :key="String(busy)" class="button-label">{{ busy ? '保存中…' : '保存' }}</span></button>
     </div>
   </form>
 </template>

@@ -15,7 +15,11 @@ test('手动预览 Linear 字段、保留本地值并恢复跟随，来源不可
     await app.evaluate(({ net, dialog, BrowserWindow }, { projects, project, identity }) => {
       BrowserWindow.getAllWindows()[0].setContentSize(1050, 700)
       Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: false, filePaths: [projects] }) })
-      Object.defineProperty(dialog, 'showMessageBox', { configurable: true, value: async () => ({ response: 1 }) })
+      const show = dialog.showMessageBox
+      Object.defineProperty(dialog, 'showMessageBox', { configurable: true, value: async () => {
+        Object.defineProperty(dialog, 'showMessageBox', { configurable: true, value: show })
+        return { response: 1 }
+      } })
       const batch = (nodes: unknown[]) => ({ nodes, pageInfo: { hasNextPage: false, endCursor: null } })
       const next = { ...project, name: '新项目名称', description: '保留两份原件', archivedAt: null, trashed: false,
         priority: 1, lead: { id: 'new-lead', displayName: '宋工' }, updatedAt: '2026-12-03T00:00:00.000Z',
@@ -81,6 +85,12 @@ test('手动预览 Linear 字段、保留本地值并恢复跟随，来源不可
     await expect(follow('负责人')).not.toBeChecked()
     await follow('负责人').check()
     await follow('项目名称').check()
+    page.once('dialog', dialog => dialog.dismiss())
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '工作台', exact: true }).click()
+    await expect(follow('项目名称')).toBeChecked()
+    page.once('dialog', dialog => dialog.dismiss())
+    await page.keyboard.press('Alt+ArrowLeft')
+    await expect(follow('负责人')).toBeChecked()
     await form.getByRole('button', { name: '选择关联客户' }).click()
     await form.getByRole('combobox', { name: '选择关联客户' }).selectOption('c2')
     await expect(follow('客户')).toBeChecked()

@@ -7,10 +7,10 @@ const shown = ref(props.value)
 const rolled = ref(false)
 let frame = 0
 
-watch([() => props.value, motionEnabled, reducedMotion], ([to, enabled, reduced]) => {
+watch([() => props.value, motionEnabled, reducedMotion], ([to, enabled, reduced], [previous]) => {
   cancelAnimationFrame(frame)
-  rolled.value = enabled && props.mode === 'roll'
-  if (!enabled || reduced || props.mode === 'roll') { shown.value = to; return }
+  rolled.value = enabled && !reduced && to !== previous && props.mode === 'roll'
+  if (to === previous || !enabled || reduced || props.mode === 'roll') { shown.value = to; return }
   const from = shown.value, start = performance.now(), duration = token('--motion-duration-data')
   const tick = (now: number) => {
     const progress = duration ? Math.min(1, Math.max(0, now - start) / duration) : 1

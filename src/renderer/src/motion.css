@@ -84,7 +84,7 @@
   --motion-drawer-offset: 0px;
   --motion-drawer-from-opacity: 0;
 }
-:root[data-motion="off"] *, :root[data-motion="off"] *::before, :root[data-motion="off"] *::after, :root[data-motion="off"] select::picker(select), :root[data-motion="off"] .news-release::details-content {
+:root[data-motion="off"] *, :root[data-motion="off"] *::before, :root[data-motion="off"] *::after, :root[data-motion="off"] select::picker(select), :root[data-motion="off"] details::details-content {
   transition-duration: 0s !important;
   transition-delay: 0s !important;
   animation-duration: 0s !important;
@@ -170,7 +170,7 @@ select:open::picker(select) {
 .wp-toast-leave-to { opacity: 0; transform: translateY(var(--motion-shift-md)); }
 
 /* Loading appears only when it lasts long enough to be noticed. */
-.loading-state { animation: wp-fade-in var(--motion-duration-fast-2) var(--motion-ease-enter) var(--motion-loading-delay) both; }
+.loading-state, .inline-loading { animation: wp-fade-in var(--motion-duration-fast-2) var(--motion-ease-enter) var(--motion-loading-delay) both; }
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-motion]) .spinner,
   :root:not([data-motion]) .button.is-busy::before { animation: wp-pulse 1.6s ease-in-out infinite; }
@@ -207,12 +207,12 @@ select:open::picker(select) {
 .motion-number { display: inline-block; }
 .motion-number.is-rolled { animation: wp-number-roll var(--motion-duration-moderate-1) var(--motion-ease-enter); }
 .tag, .availability, .availability i { transition: color var(--motion-duration-moderate-1) var(--motion-ease-standard), background-color var(--motion-duration-moderate-1) var(--motion-ease-standard); }
-.project-card, .event-card { transition: background-color var(--motion-duration-moderate-1) var(--motion-ease-hover), box-shadow var(--motion-duration-moderate-1) var(--motion-ease-hover); }
-.project-card:hover, .event-card:hover { box-shadow: var(--workspace-card-shadow-hover); }
+.project-card, .event-card, .home-project { transition: background-color var(--motion-duration-moderate-1) var(--motion-ease-hover), box-shadow var(--motion-duration-moderate-1) var(--motion-ease-hover); }
+.project-card:hover, .event-card:hover, .home-project:hover { box-shadow: var(--workspace-card-shadow-hover); }
 
 /* Lists: on page entry the first rows arrive one after another. */
 @keyframes wp-row-in { from { opacity: 0; transform: translateY(var(--motion-shift-sm)); } }
-.view.is-entering :is(.project-card, .pending-row, .event-card, .library-table tbody tr):nth-child(-n+10) {
+.view.is-entering :is(.project-card, .pending-row, .event-card, .library-table tbody tr, .draft-row, .removed-list li, .calendar-entry, .calendar-list-day, .calendar-week-entry):nth-child(-n+10) {
   animation: wp-row-in var(--motion-duration-moderate-2) var(--motion-ease-enter) both;
   animation-delay: calc(var(--motion-stagger) * min(sibling-index() - 1, 9));
 }
@@ -221,12 +221,12 @@ select:open::picker(select) {
 
 /* Feedback: banners and in-dialog notices open to their height. */
 @keyframes wp-expand { from { opacity: 0; height: 0; padding-block: 0; margin-block: 0; overflow: clip; } }
-:is(.warning-banner, .edit-session-banner, .output-history-banner, .modal-feedback .toast) { interpolate-size: allow-keywords; animation: wp-expand var(--motion-duration-moderate-2) var(--motion-ease-enter); }
+:is(.warning-banner, .edit-session-banner, .output-history-banner, .modal-feedback .toast, .modal-card [role="alert"]:not(.toast), .output-advanced-filters [role="alert"], .source-panel [role="alert"]) { interpolate-size: allow-keywords; animation: wp-expand var(--motion-duration-moderate-2) var(--motion-ease-enter); }
 .modal-feedback .wp-toast-enter-from { transform: none; }
 .icon-swap { animation: wp-icon-in var(--motion-duration-fast-2) var(--motion-ease-enter); }
-.news-release { interpolate-size: allow-keywords; }
-.news-release::details-content { height: 0; overflow: clip; transition: height var(--motion-exit-modal) var(--motion-ease-standard), content-visibility var(--motion-exit-modal) allow-discrete; }
-.news-release[open]::details-content { height: auto; transition-duration: var(--motion-duration-moderate-2); }
+details { interpolate-size: allow-keywords; }
+details::details-content { height: 0; overflow: clip; transition: height var(--motion-exit-modal) var(--motion-ease-standard), content-visibility var(--motion-exit-modal) allow-discrete; }
+details[open]::details-content { height: auto; transition-duration: var(--motion-duration-moderate-2); }
 
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-motion]) .document-card-body {
@@ -271,12 +271,13 @@ select:open::picker(select) {
 .nav-icon { color: var(--color-ink-muted); transition: color var(--motion-duration-fast-2) var(--motion-ease-hover); }
 .nav button:hover .nav-icon { color: var(--color-ink-secondary); }
 .nav button[aria-current="page"] .nav-icon { color: var(--color-primary); }
-.nav-icon .nav-fill { fill: currentColor; stroke: none; opacity: 0; transition: opacity var(--motion-duration-moderate-1) var(--motion-ease-standard); }
+.nav-fill { stroke: none; }
+.nav-icon .nav-fill { fill: currentColor; opacity: 0; transition: opacity var(--motion-duration-moderate-1) var(--motion-ease-standard); }
 .nav button[aria-current="page"] .nav-fill { opacity: .18; transition-duration: var(--motion-duration-fast-2); }
-.nav-icon :is(.nav-inbox-letter, .nav-cube-flap-left, .nav-cube-flap-right, .nav-library-pen, .nav-library-line) {
+.nav-icon :is(.nav-inbox-letter, .nav-cube-flap-left, .nav-cube-flap-right, .nav-library-pen, .nav-library-line, .nav-calendar-check) {
   transition: d var(--motion-duration-moderate-1) var(--motion-ease-standard), transform var(--motion-duration-moderate-1) var(--motion-ease-standard), stroke-dashoffset var(--motion-duration-moderate-1) var(--motion-ease-standard);
 }
-.nav button[aria-current="page"] .nav-icon :is(.nav-inbox-letter, .nav-cube-flap-left, .nav-cube-flap-right, .nav-library-pen, .nav-library-line) {
+.nav button[aria-current="page"] .nav-icon :is(.nav-inbox-letter, .nav-cube-flap-left, .nav-cube-flap-right, .nav-library-pen, .nav-library-line, .nav-calendar-check) {
   transition-duration: var(--motion-duration-moderate-2);
   transition-timing-function: var(--motion-ease-enter);
 }
@@ -297,11 +298,6 @@ select:open::picker(select) {
 .nav-library-line { stroke-dasharray: 1; stroke-dashoffset: 1; }
 .nav-calendar-check { stroke-dasharray: 1; stroke-dashoffset: 1; }
 .nav button[aria-current="page"] .nav-calendar-check { stroke-dashoffset: 0; }
-@media (prefers-reduced-motion: no-preference) {
-  :root[data-motion-input="pointer"]:not([data-motion]) .nav-calendar-check {
-    transition: stroke-dashoffset var(--motion-duration-moderate-1) var(--motion-ease-standard);
-  }
-}
 .nav button[aria-current="page"] .nav-library-line { stroke-dashoffset: 0; }
 .nav button[aria-current="page"] .nav-library-pen { transform: translate(-1.5px, 1.5px); }
 @media (prefers-reduced-motion: reduce) {
@@ -309,18 +305,34 @@ select:open::picker(select) {
 }
 :root[data-motion="reduce"] .nav-icon * { transition-property: opacity, color !important; }
 
+:root[data-motion-input="keyboard"] .nav-icon * { transition: none; }
+
 /* Keep the final geometry when motion is reduced, including native details panels. */
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-motion]) :is(.status-tabs, .segmented)[data-indicator]::after,
   :root:not([data-motion]) .progress-track > i,
   :root:not([data-motion]) .progress-arc,
-  :root:not([data-motion]) .news-release::details-content,
+  :root:not([data-motion]) details::details-content,
   :root:not([data-motion]) .news-release-chevron { transition: none; }
-  :root:not([data-motion]) :is(.warning-banner, .edit-session-banner, .output-history-banner, .modal-feedback .toast) { animation-name: wp-fade-in; }
+  :root:not([data-motion]) :is(.warning-banner, .edit-session-banner, .output-history-banner, .modal-feedback .toast, .modal-card [role="alert"]:not(.toast), .output-advanced-filters [role="alert"], .source-panel [role="alert"]) { animation-name: wp-fade-in; }
 }
 :root[data-motion="reduce"] :is(.status-tabs, .segmented)[data-indicator]::after,
 :root[data-motion="reduce"] .progress-track > i,
 :root[data-motion="reduce"] .progress-arc,
-:root[data-motion="reduce"] .news-release::details-content,
+:root[data-motion="reduce"] details::details-content,
 :root[data-motion="reduce"] .news-release-chevron { transition: none; }
-:root[data-motion="reduce"] :is(.warning-banner, .edit-session-banner, .output-history-banner, .modal-feedback .toast) { animation-name: wp-fade-in; }
+:root[data-motion="reduce"] :is(.warning-banner, .edit-session-banner, .output-history-banner, .modal-feedback .toast, .modal-card [role="alert"]:not(.toast), .output-advanced-filters [role="alert"], .source-panel [role="alert"]) { animation-name: wp-fade-in; }
+
+.wp-history-enter-active, .wp-history-leave-active {
+  transition: opacity var(--motion-duration-moderate-1) var(--motion-ease-standard);
+}
+.wp-history-enter-from, .wp-history-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion]) :is(.wp-history-enter-active, .wp-history-leave-active) .output-history {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    height: auto;
+    transition: height var(--motion-duration-moderate-1) var(--motion-ease-standard);
+  }
+  :root:not([data-motion]) :is(.wp-history-enter-from, .wp-history-leave-to) .output-history { height: 0; }
+}

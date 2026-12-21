@@ -199,6 +199,7 @@ export class EditSessionManager {
   private readonly lockedState = new Map<string, boolean>()
   private readonly extraFilesState = new Map<string, string[]>()
   private readonly previewDirs = new Set<string>()
+  private rebindFailed = false
   private readonly debounceMs: number
   private readonly git: ManagedGit
   history: OutputHistory
@@ -216,11 +217,32 @@ export class EditSessionManager {
     this.debounceMs = options.debounceMs ?? WATCH_DEBOUNCE_MS
   }
 
-  rebindService(nextService: WorkPackService) {
-    this.close()
-    this.service = nextService
-    this.history = new OutputHistory(nextService, this.git)
-    this.restoreWatchers()
+  get needsRebind() { return this.rebindFailed }
+
+  async rebindService(nextService: WorkPackService) {
+    if (nextService !== this.service) {
+      // Storage has already closed the previous database. Keep previews alive across the switch.
+      this.resetWatchers()
+      this.service = nextService
+      this.history = new OutputHistory(nextService, this.git)
+    } else if (!this.rebindFailed) return
+
+    try {
+      // probeAll reattaches draft watchers even if output recovery failed.
+      await this.history.recover().finally(() => this.probeAll())
+      this.rebindFailed = false
+    } catch (error) {
+      this.rebindFailed = true
+      throw error
+    }
+  }
+
+  snapshot() {
+    const snapshot = this.service.snapshot()
+    for (const session of snapshot.editSessions) {
+      session.locked = this.lockedState.get(session.id) ?? session.locked
+    }
+    return { ...snapshot, outputRecovery: this.history.pendingRecoveries() }
   }
 
   restoreWatchers() {
@@ -653,10 +675,14 @@ export class EditSessionManager {
     }
   }
 
-  close() {
+  private resetWatchers() {
     for (const id of [...this.watchers.keys()]) this.stopWatcher(id)
     this.lockedState.clear()
     this.extraFilesState.clear()
+  }
+
+  close() {
+    this.resetWatchers()
     for (const dir of [...this.previewDirs]) {
       removePreviewDirectory(dir)
       this.previewDirs.delete(dir)

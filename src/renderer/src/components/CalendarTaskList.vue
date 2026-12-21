@@ -42,7 +42,7 @@ async function more() {
 
 <template>
   <div ref="list" class="calendar-checklist">
-    <label v-for="task in visible" :key="task.id" class="document-task calendar-task-control"
+    <label v-for="task in visible" :key="task.id" class="document-task calendar-task-control" :data-flip-key="task.id"
       :title="task.position === 0 && !hasFile ? '请先添加文件' : undefined">
       <input type="checkbox" :aria-label="`${item.name} · ${task.name}`" :checked="task.done && (task.position !== 0 || hasFile)"
         :disabled="busy || (task.position === 0 && !hasFile)"

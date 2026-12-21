@@ -103,6 +103,7 @@ export type RemovalTarget =
   | { kind: Exclude<RemovalKind, 'output'>; targetId: string }
   | { kind: 'output'; targetId: string; expectedVersionId: string | null }
 export interface RemovedRecord {
+  linear?: { workspaceId: string; externalId: string }
   kind: RemovalKind; targetId: string; itemId: string | null; itemName: string | null
   currentVersion: number | null; fileName: string | null
   id: string; name: string; projectId: string; projectName: string; eventId: string | null; eventName: string | null

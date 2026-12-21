@@ -1,5 +1,6 @@
 import { _electron, expect, test } from '@playwright/test'
 import fs from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -33,7 +34,17 @@ test('选择可信备份恢复到新目录，取消保留原数据，可切回�
       await api.createLibraryEvent({ projectId, name: '设备交付', date: '2026-12-19' })
       const result = await api.createWorkspaceBackup()
       await api.createLibraryEvent({ projectId, name: '备份后新增事项' })
-      return { locations: await api.storageLocations(), folder: result!.folder }
+      return { locations: await api.storageLocations(), folder: result!.folder, projectId }
+    })
+    const doc = path.join(root, '交付单.docx')
+    fs.writeFileSync(doc, 'version one')
+    await dialogs([doc], 0)
+    await page.evaluate(async () => {
+      const api = window.workpack
+      const event = (await api.snapshot()).projects[0].events[0]
+      await api.saveItem({ eventId: event.id, name: '交付单', note: '' })
+      const item = (await api.snapshot()).projects[0].events.find(row => row.id === event.id)!.items[0]
+      await api.importOutput(item.id, null)
     })
     const settings = async () => {
       await page.getByRole('button', { name: '我的工作空间' }).click()
@@ -73,6 +84,12 @@ test('选择可信备份恢复到新目录，取消保留原数据，可切回�
       const id = (await api.snapshot()).projects[0].id
       await api.createLibraryEvent({ projectId: id, name: '仅副本可见' })
     })
+    // Only the inactive original database is modified. Its Git head still points at the saved version.
+    const db = new DatabaseSync(path.join(data, 'workpack-v3.sqlite'))
+    try {
+      expect(db.prepare('UPDATE output_git_heads SET pending=? WHERE project_id=?')
+        .run('e'.repeat(40), original.projectId).changes).toBe(1)
+    } finally { db.close() }
     await settings()
     await expect(panel).toContainText(original.locations.workspace)
     await panel.scrollIntoViewIfNeeded()
@@ -90,6 +107,7 @@ test('选择可信备份恢复到新目录，取消保留原数据，可切回�
     expect(await page.evaluate(() => window.workpack.storageLocations())).toEqual(original.locations)
     expect(await page.evaluate(() => window.workpack.previousWorkspace())).toBe(restored.locations.workspace)
     const events = await page.evaluate(async () => (await window.workpack.snapshot()).projects[0].events.map(row => row.name))
+    expect(await page.evaluate(async () => (await window.workpack.snapshot()).outputRecovery)).toEqual([])
     expect(events).toContain('备份后新增事项')
     expect(events).not.toContain('仅副本可见')
   } finally {

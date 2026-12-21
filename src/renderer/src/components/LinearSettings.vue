@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref } from 'vue'
 import type { LinearStatus } from '../../../shared/linear'
-import type { Project } from '../../../shared/model'
+import type { Project, RemovedRecord } from '../../../shared/model'
 import LinearProjects from './LinearProjects.vue'
 
 const props = defineProps<{
+  removed: RemovedRecord[]
   projects: Project[]; busy: boolean; run: (action: () => Promise<void>) => Promise<void>
   openLocal: (id: string) => Promise<void>
 }>()
@@ -64,7 +65,7 @@ onMounted(load)
 </script>
 
 <template>
-  <LinearProjects v-if="browsing && status?.state === 'connected'" :workspace="status.identity.workspace" :workspace-id="status.identity.workspaceId"
+  <LinearProjects :removed="removed" v-if="browsing && status?.state === 'connected'" :workspace="status.identity.workspace" :workspace-id="status.identity.workspaceId"
     v-model:dirty="dirty" :local-projects="projects" :open-local="openLocal"
     :busy="busy" :run="run" @back="backToConnection" />
   <section v-else class="news-section" aria-label="Linear 连接">
@@ -77,11 +78,11 @@ onMounted(load)
         </dl>
         <p>{{ status.remembered ? '已在这台电脑上记住连接。' : '本次连接将在退出 WorkPack 时断开。' }}</p>
         <div class="linear-actions">
-          <button ref="browseButton" type="button" class="button primary" :disabled="busy" @click="browsing = true">查看项目</button>
-          <button ref="checkButton" type="button" class="button secondary" :disabled="busy" @click="perform('check')">
-            {{ operation === 'check' ? '正在检查…' : '检查连接' }}
+          <button ref="browseButton" type="button" class="button primary" :disabled="busy" @click="browsing = true"><span>查看项目</span></button>
+          <button ref="checkButton" type="button" :class="{ 'is-busy': operation === 'check' }" class="button secondary" :disabled="busy" @click="perform('check')">
+            <span :key="String(operation === 'check')" class="button-label">{{ operation === 'check' ? '正在检查…' : '检查连接' }}</span>
           </button>
-          <button type="button" class="button secondary" :disabled="busy" @click="perform('disconnect')">断开连接</button>
+          <button type="button" :class="{ 'is-busy': operation === 'disconnect' }" class="button secondary" :disabled="busy" @click="perform('disconnect')"><span :key="String(operation === 'disconnect')" class="button-label">{{ operation === 'disconnect' ? '正在断开…' : '断开连接' }}</span></button>
         </div>
       </template>
       <template v-else-if="status?.state === 'idle'">
@@ -89,8 +90,8 @@ onMounted(load)
         <div class="linear-actions">
           <input ref="keyField" type="password" aria-label="个人 API 密钥" placeholder="个人 API 密钥" autocomplete="off"
             spellcheck="false" :disabled="busy" @keydown.enter.prevent="perform('connect')">
-          <button type="button" class="button primary" :disabled="busy" @click="perform('connect')">
-            {{ operation === 'connect' ? '正在连接…' : '连接 Linear' }}
+          <button type="button" :class="{ 'is-busy': operation === 'connect' }" class="button primary" :disabled="busy" @click="perform('connect')">
+            <span :key="String(operation === 'connect')" class="button-label">{{ operation === 'connect' ? '正在连接…' : '连接 Linear' }}</span>
           </button>
         </div>
         <label v-if="status.canRemember"><input v-model="remember" type="checkbox" :disabled="busy">在此电脑上记住连接</label>
@@ -99,12 +100,12 @@ onMounted(load)
       <template v-else-if="status?.state === 'unreadable'">
         <p>无法解密这台电脑上保存的连接。断开后可重新连接，本地资料会保留。</p>
         <div class="linear-actions">
-          <button type="button" class="button secondary" :disabled="busy" @click="load">重试</button>
-          <button type="button" class="button secondary" :disabled="busy" @click="perform('disconnect')">断开连接</button>
+          <button type="button" class="button secondary" :disabled="busy" @click="load"><span>重试</span></button>
+          <button type="button" :class="{ 'is-busy': operation === 'disconnect' }" class="button secondary" :disabled="busy" @click="perform('disconnect')"><span :key="String(operation === 'disconnect')" class="button-label">{{ operation === 'disconnect' ? '正在断开…' : '断开连接' }}</span></button>
         </div>
       </template>
-      <button v-else-if="error" type="button" class="button secondary" @click="load">重试</button>
-      <p v-else role="status">正在读取本机连接…</p>
+      <button v-else-if="error" type="button" class="button secondary" @click="load"><span>重试</span></button>
+      <p v-else role="status" class="inline-loading">正在读取本机连接…</p>
       <p v-if="message" role="status">{{ message }}</p>
       <p v-if="error" role="alert">{{ error }}</p>
     </div>

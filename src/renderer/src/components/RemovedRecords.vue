@@ -3,9 +3,10 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { matchesSearchTerms, searchTerms } from '../../../shared/search-text'
 import { removalLabels, removalContextText, type RemovedRecord } from '../../../shared/model'
 import { formatOutputUpdatedAt } from '../output-library'
+import { vFadeOnChange } from '../motion'
 import UiIcon from './UiIcon.vue'
 
-const props = defineProps<{ entries: RemovedRecord[]; busy: boolean }>()
+const props = defineProps<{ entries: RemovedRecord[]; busy: boolean; restoringId: string }>()
 const emit = defineEmits<{ restore: [record: RemovedRecord] }>()
 const query = ref('')
 const kind = ref('')
@@ -66,7 +67,7 @@ watch(() => focused.value, record => {
 <template>
   <section class="page-section removed-records">
     <div class="page-heading"><div class="title-with-count"><h1 ref="heading" tabindex="-1">{{ focused ? '所属' + removalLabels[focused.kind] : '已移除' }}</h1><span v-if="!focused">{{ visible.length }} 项</span></div></div>
-    <button v-if="focused" type="button" class="button secondary small removed-back" @click="back"><UiIcon name="back" />{{ trail.length > 1 ? '返回上一级' : '返回已移除列表' }}</button>
+    <button v-if="focused" type="button" class="button secondary small removed-back" @click="back"><UiIcon name="back" /><span>{{ trail.length > 1 ? '返回上一级' : '返回已移除列表' }}</span></button>
     <div v-else class="filter-bar">
       <label class="filter-search"><UiIcon name="search" /><input v-model="query" type="search" aria-label="搜索已移除记录" placeholder="搜索项目、事项、文件项或产出"></label>
       <select v-model="kind" aria-label="记录类型">
@@ -79,8 +80,8 @@ watch(() => focused.value, record => {
       <UiIcon name="restore" class="empty-icon" />
       <h3>{{ entries.length ? '没有符合条件的记录' : '暂无已移除记录' }}</h3>
     </div>
-    <ul v-else class="removed-list">
-      <li v-for="record in visible" :key="record.id" :data-removed-id="record.id" tabindex="-1">
+    <ul v-else v-fade-on-change="kind" class="removed-list">
+      <li v-for="record in visible" :key="record.id" :data-flip-key="record.id" :data-removed-id="record.id" tabindex="-1">
         <div>
           <span class="tag neutral">{{ removalLabels[record.kind] }}</span>
           <strong>{{ record.name }}</strong>
@@ -91,10 +92,10 @@ watch(() => focused.value, record => {
         <div v-if="record.blockedBy" class="removed-actions">
           <span class="blocked">请先恢复所属{{ removalLabels[record.blockedBy] }}</span>
           <button v-for="parent in parents(record)" :key="parent.id" type="button" class="button secondary small"
-            :data-parent-id="parent.id" @click="locate(record, parent)">查看所属{{ removalLabels[parent.kind] }}</button>
+            :data-parent-id="parent.id" @click="locate(record, parent)"><span>查看所属{{ removalLabels[parent.kind] }}</span></button>
         </div>
-        <button v-else type="button" class="button secondary small" :disabled="busy"
-          :aria-label="`恢复${removalLabels[record.kind]}「${record.name}」`" @click="emit('restore', record)">恢复</button>
+        <button v-else type="button" :class="{ 'is-busy': restoringId === record.id }" class="button secondary small" :disabled="busy"
+          :aria-label="`恢复${removalLabels[record.kind]}「${record.name}」`" @click="emit('restore', record)"><span :key="String(restoringId === record.id)" class="button-label">{{ restoringId === record.id ? '正在恢复…' : '恢复' }}</span></button>
       </li>
     </ul>
   </section>
@@ -102,7 +103,8 @@ watch(() => focused.value, record => {
 
 <style scoped>
 .removed-list { padding: 0; margin: 0; list-style: none; font-size: var(--font-body-sm); }
-.removed-list li { display: flex; justify-content: space-between; align-items: center; gap: var(--spacing-md); padding: var(--spacing-sm) 0; border-bottom: 1px solid var(--color-hairline); }
+.removed-list li { display: flex; justify-content: space-between; align-items: center; gap: var(--spacing-md); padding: var(--spacing-sm); border-radius: var(--radius-md); }
+.removed-list li:hover { background: var(--color-surface-hover); }
 .removed-list li > div { min-width: 0; overflow-wrap: anywhere; }
 .removed-list strong { font-weight: 500; margin-left: var(--spacing-xs); }
 .removed-list p { color: var(--color-ink-secondary); margin-top: var(--spacing-xxs); }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { inertOnLeave, motionEnabled } from '../motion'
 import { computed, nextTick, ref, watch } from 'vue'
 import { createGlobalSearchIndex, type GlobalSearchResult } from '../../../shared/global-search'
 import type { Project, ProjectOutput } from '../../../shared/model'
@@ -108,19 +109,21 @@ watch(visible, (shown, _, onCleanup) => {
         @compositionend="composing = false; open = true">
       <kbd>Ctrl K</kbd>
     </label>
-    <div v-if="visible" class="search-results">
-      <div class="search-results-heading" aria-live="polite">{{ results.length ? `找到 ${results.length} 条结果` : '没有匹配结果' }}</div>
-      <div id="global-search-results" ref="list" role="listbox" aria-label="搜索结果" class="search-results-list" @scroll="expandList">
-        <div v-for="{ result, index } in rows" :id="`global-search-option-${index}`" :key="result.key"
-          role="option" :aria-posinset="index + 1" :aria-setsize="results.length" :aria-selected="index === active" class="search-result"
-          @pointermove="($event.movementX || $event.movementY) && (active = index)" @mousedown.prevent @click="choose(result)">
-          <div class="search-result-title"><span class="search-result-kind">{{ kindLabels[result.kind] }}</span><strong><SearchHighlight :text="result.title" :terms="terms" /></strong></div>
-          <div v-if="result.context" class="search-result-context"><SearchHighlight :text="result.context" :terms="terms" /></div>
-          <div v-if="result.matchedText !== result.title" class="search-result-match">匹配{{ result.matchedField }} · <SearchHighlight :text="result.matchedText" :terms="terms" /></div>
+    <Transition name="wp-popover" :css="motionEnabled" @before-leave="inertOnLeave">
+      <div v-if="visible" class="search-results">
+        <div class="search-results-heading" aria-live="polite">{{ results.length ? `找到 ${results.length} 条结果` : '没有匹配结果' }}</div>
+        <div id="global-search-results" ref="list" role="listbox" aria-label="搜索结果" class="search-results-list" @scroll="expandList">
+          <div v-for="{ result, index } in rows" :id="`global-search-option-${index}`" :key="result.key"
+            role="option" :aria-posinset="index + 1" :aria-setsize="results.length" :aria-selected="index === active" class="search-result"
+            @pointermove="($event.movementX || $event.movementY) && (active = index)" @mousedown.prevent @click="choose(result)">
+            <div class="search-result-title"><span class="search-result-kind">{{ kindLabels[result.kind] }}</span><strong><SearchHighlight :text="result.title" :terms="terms" /></strong></div>
+            <div v-if="result.context" class="search-result-context"><SearchHighlight :text="result.context" :terms="terms" /></div>
+            <div v-if="result.matchedText !== result.title" class="search-result-match">匹配{{ result.matchedField }} · <SearchHighlight :text="result.matchedText" :terms="terms" /></div>
+          </div>
         </div>
+        <p v-if="!results.length" class="search-results-empty">试试项目、事项、文件、待办或经办人。</p>
       </div>
-      <p v-if="!results.length" class="search-results-empty">试试项目、事项、文件、待办或经办人。</p>
-    </div>
+    </Transition>
   </div>
 </template>
 

@@ -168,6 +168,31 @@ def parse_findings(text):
     return report["findings"]
 
 
+def failure_reason(directory, code):
+    # Only publish fixed messages. The export and stderr can contain PR data.
+    try:
+        report = json.loads((directory / "export.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        report = None
+    outcome = report.get("outcome") if isinstance(report, dict) else None
+    reasons = {
+        "usage_error": "请检查 Vibe 命令参数。",
+        "config_error": "请检查 Vibe 配置。",
+        "infrastructure_failure": "模型服务或运行环境出错，请稍后重试。",
+        "turn_limit": "已达到审查轮数上限，请拆小改动后重试。",
+        "token_limit": "已达到令牌预算上限，请拆小改动后重试。",
+        "price_limit": "已达到本次运行的费用上限。",
+        "deadline": "已达到 Vibe 运行时限。",
+        "terminated": "Vibe 进程收到终止信号。",
+        "length": "上下文或回答达到长度上限，请拆小改动后重试。",
+        "refusal": "模型拒绝回答，未生成完整报告。",
+        "aborted": "审查服务中止了本次运行。",
+    }
+    if isinstance(outcome, str) and outcome in reasons:
+        return reasons[outcome]
+    return "Vibe 提前停止，未提供具体原因。" if code == 3 else "未取得完整报告，请检查运行环境。"
+
+
 def review(groups, lockfiles):
     if groups and not os.environ.get("MISTRAL_API_KEY"):
         raise ReviewError("缺少 MISTRAL_API_KEY，请检查仓库密钥。")
@@ -176,6 +201,7 @@ def review(groups, lockfiles):
         print(f"Vibe batch {index}/{len(groups)}", flush=True)
         with tempfile.TemporaryDirectory() as directory:
             prompt = Path(directory) / "review.txt"
+            export = Path(directory) / "result"
             context = f"本 PR 涉及的根目录锁文件：{', '.join(lockfiles)}。\n" if lockfiles else ""
             prompt.write_text(PROMPT + context + group, encoding="utf-8")
             # A fresh working directory keeps repository settings out of Vibe.
@@ -183,14 +209,15 @@ def review(groups, lockfiles):
                 result = subprocess.run([
                     "uvx", "--python", "3.14", "--from", "mistral-vibe==3.2.7",
                     "vibe", "--prompt-file", str(prompt), "--disabled-tools", "*",
-                    "--max-turns", "3", "--output", "text",
+                    "--max-turns", "3", "--output", "text", "--output-dir", str(export),
                 ], cwd=directory, capture_output=True, timeout=240)
             except subprocess.TimeoutExpired:
                 raise ReviewError(f"第 {index} 批 Vibe 审查超过 240 秒，请重新运行。") from None
             except OSError:
                 raise ReviewError(f"第 {index} 批无法启动 uvx，请检查运行环境。") from None
             if result.returncode:
-                raise ReviewError(f"第 {index} 批调用 Vibe 失败（退出码 {result.returncode}），请检查 API 配额和密钥后重试。")
+                reason = failure_reason(export, result.returncode)
+                raise ReviewError(f"第 {index} 批 Vibe 审查未完成（退出码 {result.returncode}）。{reason}")
             try:
                 findings.extend(parse_findings(result.stdout.decode()))
             except UnicodeDecodeError:

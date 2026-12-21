@@ -137,6 +137,33 @@ class VibeReviewTest(unittest.TestCase):
             "groups": ["a", "b"], "skipped": 0, "unavailable": 0, "confirmed": False, "lockfiles": [],
         }))
 
+    def test_early_stop_reports_only_known_outcomes_and_rejects_partial_results(self):
+        for outcome, expected in (("turn_limit", "轮数"), ("token_limit", "令牌"),
+                                  ("price_limit", "费用"), ("deadline", "时限"),
+                                  ("terminated", "终止"), ("length", "长度"), ("refusal", "拒绝"),
+                                  ("secret", "提前停止"), (["secret"], "提前停止")):
+            def stop(command, **kwargs):
+                export = Path(command[command.index("--output-dir") + 1])
+                export.mkdir()
+                (export / "export.json").write_text(json.dumps({"outcome": outcome, "error": "secret"}))
+                return Mock(returncode=3, stdout=b'{"findings":[]}', stderr=b"secret")
+
+            with self.subTest(outcome=outcome), patch.object(vibe.subprocess, "run", side_effect=stop), \
+                    self.assertRaisesRegex(vibe.ReviewError, expected) as caught:
+                vibe.review(["diff"], [])
+            message = str(caught.exception)
+            self.assertIn("第 1 批", message)
+            self.assertIn("退出码 3", message)
+            self.assertNotIn("secret", message)
+            self.assertNotIn("密钥", message)
+
+    def test_unavailable_or_invalid_export_does_not_hide_the_exit_code(self):
+        for content in (None, b"not JSON", b"\xff", b'{"outcome":"finished"}'):
+            if content is not None:
+                (self.folder / "export.json").write_bytes(content)
+            self.assertIn("提前停止", vibe.failure_reason(self.folder, 3))
+            self.assertIn("未取得完整报告", vibe.failure_reason(self.folder, 1))
+
     def test_timeout_in_second_batch_reaches_failure_comment(self):
         self.prepare_two_batches()
         with patch.object(vibe.subprocess, "run", side_effect=[

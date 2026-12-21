@@ -55,7 +55,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           # git hash-object scripts/vibe_review.py
-          REVIEW_BLOB: a745779b5a1f5f3cf38721fecc6f3ea4eaadbd06
+          REVIEW_BLOB: b4a8d10a6adb368ae0bdce0c5966ee0b34e57d00
         run: |
           gh api "repos/$GITHUB_REPOSITORY/git/blobs/$REVIEW_BLOB" --jq '.content' \
             | base64 --decode > "$RUNNER_TEMP/reviewer.tmp"

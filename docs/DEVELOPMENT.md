@@ -181,7 +181,7 @@ WorkPack-<版本>-Setup.exe /S /currentuser /D=C:\Apps\WorkPack
 - P0、P1 阻止合并。P2、P3 留在评论中，供作者处理。
 - 工作流将文本差异发送给 Mistral。仓库密钥为 `MISTRAL_API_KEY`。图片和根目录的依赖锁文件跳过正文审查。工作流会告诉 Vibe 哪些根目录锁文件有改动，子目录的锁文件按普通文本审查。有效差异上限为 1 MiB，每批最多 128 KiB。
 - 每批只接受一份完整的 JSON 报告，前后可以有简短说明。多份报告、重复字段、格式错误或 GitHub 返回的文件数不完整都会阻止合并。
-- 审查中断时，先看 PR 评论中的批次和失败原因。GitHub API 限流或连接中断时可以稍后重试。单批超过 240 秒会超时。[Vibe 退出码 3](https://github.com/mistralai/mistral-vibe/blob/v3.2.7/docs/programmatic-mode.md#exit-codes) 表示提前停止。工作流从临时报告读取停止原因，评论只显示预设提示。若评论未能更新，请查看 Actions 日志。
+- 每批审查最多 6 轮，限时 240 秒。[Vibe 退出码 3](https://github.com/mistralai/mistral-vibe/blob/v3.2.7/docs/programmatic-mode.md#exit-codes) 表示提前停止。工作流从临时报告读取停止原因，在 PR 评论中标出批次和原因。若评论未能更新，请查看 Actions 日志。GitHub API 限流或连接中断时可以稍后重试。
 - 同仓库 PR 自动审查。外部 Fork 的 PR 需要维护者在 Actions 中选择「WorkPack」，从 `main` 手动运行并填写 PR 编号。审查通过后，工作流直接更新必检状态。提交变化后需重新审查。
 - 如果全部文件都被跳过，维护者需核对全部文件。若 GitHub 记录了文件的行数变化却未提供差异，例如某些二进制文件或过大的文本文件，维护者需核对这些文件。其余文本照常交给 Vibe 审查。
 - 人工核对后，从 `main` 手动运行工作流，在 `confirmed_head` 填写刚核对的完整提交 SHA。确认只对该提交有效。Vibe 发现的 P0、P1 仍会阻止合并。

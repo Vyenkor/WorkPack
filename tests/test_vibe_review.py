@@ -137,8 +137,19 @@ class VibeReviewTest(unittest.TestCase):
             "groups": ["a", "b"], "skipped": 0, "unavailable": 0, "confirmed": False, "lockfiles": [],
         }))
 
+    @patch.object(vibe.subprocess, "run")
+    def test_each_batch_has_six_turns_with_tools_disabled_and_a_time_limit(self, run):
+        run.return_value = Mock(returncode=0, stdout=b'{"findings":[]}')
+        self.assertEqual(vibe.review(["first", "second"], []), [])
+        self.assertEqual(run.call_count, 2)
+        for call in run.call_args_list:
+            command = call.args[0]
+            self.assertEqual(command[command.index("--max-turns") + 1], "6")
+            self.assertEqual(command[command.index("--disabled-tools") + 1], "*")
+            self.assertEqual(call.kwargs["timeout"], 240)
+
     def test_early_stop_reports_only_known_outcomes_and_rejects_partial_results(self):
-        for outcome, expected in (("turn_limit", "轮数"), ("token_limit", "令牌"),
+        for outcome, expected in (("turn_limit", "6 轮"), ("token_limit", "令牌"),
                                   ("price_limit", "费用"), ("deadline", "时限"),
                                   ("terminated", "终止"), ("length", "长度"), ("refusal", "拒绝"),
                                   ("secret", "提前停止"), (["secret"], "提前停止")):

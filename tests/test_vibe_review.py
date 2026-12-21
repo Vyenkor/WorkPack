@@ -20,14 +20,21 @@ def revision(repo="Vyenkor/WorkPack", files=1, base="base"):
 
 
 class VibeReviewTest(unittest.TestCase):
-    def test_workflow_fetches_only_the_script_and_keeps_credentials_separate(self):
+    def test_workflow_fetches_pinned_inputs_and_keeps_credentials_separate(self):
         source = Path(__file__).resolve().parents[1] / ".github/workflows/vibe-review.yml"
         workflow = source.read_text(encoding="utf-8")
         self.assertNotIn("actions/checkout", workflow)
-        script = Path(vibe.__file__).read_bytes().replace(b"\r\n", b"\n")
-        blob = hashlib.sha1(f"blob {len(script)}\0".encode() + script, usedforsecurity=False).hexdigest()
-        self.assertIn(f"REVIEW_BLOB: {blob}", workflow)
-        self.assertIn("git/blobs/$REVIEW_BLOB", workflow)
+        script = Path(vibe.__file__)
+        requirements = script.with_name("vibe-requirements.txt")
+        for name, path in (("REVIEW_BLOB", script), ("REQUIREMENTS_BLOB", requirements)):
+            content = path.read_bytes().replace(b"\r\n", b"\n")
+            blob = hashlib.sha1(f"blob {len(content)}\0".encode() + content, usedforsecurity=False).hexdigest()
+            self.assertIn(f"{name}: {blob}", workflow)
+            self.assertIn(f"git/blobs/${name}", workflow)
+        packages = [line for line in requirements.read_text(encoding="ascii").splitlines() if not line.startswith("#")]
+        self.assertTrue(any(line.startswith("mistral-vibe==3.2.7 ") for line in packages))
+        for line in packages:
+            self.assertRegex(line, r"^[\w.-]+==[\w.+-]+( --hash=sha256:[0-9a-f]{64})+$")
         self.assertIn("statuses: write", workflow)
         self.assertIn("  pull_request_target:\n    branches: [main]", workflow)
         self.assertNotIn("  pull_request:", workflow)
@@ -42,7 +49,8 @@ class VibeReviewTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
-        env = patch.dict(os.environ, PR_NUMBER="193", PR_HEAD="abc", PREPARE_OUTCOME="success", REVIEW_OUTCOME="success",
+        env = patch.dict(os.environ, RUNNER_TEMP=str(self.folder), PR_NUMBER="193", PR_HEAD="abc",
+                         PREPARE_OUTCOME="success", REVIEW_OUTCOME="success",
                          GITHUB_EVENT_NAME="pull_request_target", GITHUB_OUTPUT=str(self.folder / "output"),
                          GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ID="123", CONFIRMED_HEAD="",
                          GITHUB_REPOSITORY="Vyenkor/WorkPack", MISTRAL_API_KEY="test")
@@ -52,7 +60,7 @@ class VibeReviewTest(unittest.TestCase):
     def test_limit_applies_after_exclusions_and_large_files_keep_all_lines(self):
         content = "+中文一行\n" * 40000
         files = [{"filename": "src/file.ts", "patch": content},
-                 {"filename": "package-lock.json", "patch": "x" * (vibe.LIMIT + 1)},
+                 {"filename": "banner.png", "patch": "x" * (vibe.LIMIT + 1)},
                  {"filename": "doc/image.png"}, {"filename": "binary", "changes": 0}]
         groups, skipped, unavailable = vibe.batches(files)
         self.assertEqual(skipped, 3)
@@ -134,16 +142,17 @@ class VibeReviewTest(unittest.TestCase):
     def prepare_two_batches(self):
         (self.folder / "revision.json").write_text('["abc","base"]')
         (self.folder / "groups.json").write_text(json.dumps({
-            "groups": ["a", "b"], "skipped": 0, "unavailable": 0, "confirmed": False, "lockfiles": [],
+            "groups": ["a", "b"], "skipped": 0, "unavailable": 0, "confirmed": False,
         }))
 
     @patch.object(vibe.subprocess, "run")
     def test_each_batch_has_six_turns_with_tools_disabled_and_a_time_limit(self, run):
         run.return_value = Mock(returncode=0, stdout=b'{"findings":[]}')
-        self.assertEqual(vibe.review(["first", "second"], []), [])
+        self.assertEqual(vibe.review(["first", "second"]), [])
         self.assertEqual(run.call_count, 2)
         for call in run.call_args_list:
             command = call.args[0]
+            self.assertEqual(Path(command[0]), self.folder / "vibe-env" / "bin" / "vibe")
             self.assertEqual(command[command.index("--max-turns") + 1], "6")
             self.assertEqual(command[command.index("--disabled-tools") + 1], "*")
             self.assertEqual(call.kwargs["timeout"], 240)
@@ -161,7 +170,7 @@ class VibeReviewTest(unittest.TestCase):
 
             with self.subTest(outcome=outcome), patch.object(vibe.subprocess, "run", side_effect=stop), \
                     self.assertRaisesRegex(vibe.ReviewError, expected) as caught:
-                vibe.review(["diff"], [])
+                vibe.review(["diff"])
             message = str(caught.exception)
             self.assertIn("第 1 批", message)
             self.assertIn("退出码 3", message)
@@ -178,7 +187,7 @@ class VibeReviewTest(unittest.TestCase):
     def test_timeout_in_second_batch_reaches_failure_comment(self):
         self.prepare_two_batches()
         with patch.object(vibe.subprocess, "run", side_effect=[
-            Mock(returncode=0, stdout=b'{"findings":[]}'), subprocess.TimeoutExpired("uvx", 240)
+            Mock(returncode=0, stdout=b'{"findings":[]}'), subprocess.TimeoutExpired("vibe", 240)
         ]), self.assertRaises(SystemExit):
             vibe.main("review", self.folder)
         reason = (self.folder / "error.txt").read_text(encoding="utf-8")
@@ -317,7 +326,7 @@ class VibeReviewTest(unittest.TestCase):
     @patch.object(vibe, "api")
     def test_mixed_pr_reviews_text_and_requires_confirmation_for_missing_patches(self, api):
         files = [{"filename": "src/app.ts", "patch": "+ const count = 1"},
-                 {"filename": "report.pdf", "changes": 3}, {"filename": "missing.ts", "changes": 20}]
+                 {"filename": "package-lock.json", "changes": 0}, {"filename": "missing.ts", "changes": 20}]
         pr = revision(files=len(files))
         for event, confirmation, findings, expected in (
             ("pull_request_target", "abc", [], "failure"),
@@ -331,7 +340,7 @@ class VibeReviewTest(unittest.TestCase):
                     CONFIRMED_HEAD=confirmation), patch.object(vibe, "review", return_value=findings) as review:
                 vibe.run("prepare", self.folder)
                 vibe.run("review", self.folder)
-                review.assert_called_once_with(['\n文件 "src/app.ts"\n+ const count = 1'], [])
+                review.assert_called_once_with(['\n文件 "src/app.ts"\n+ const count = 1'])
                 if expected == "success":
                     vibe.run("publish", self.folder)
                 else:
@@ -340,30 +349,39 @@ class VibeReviewTest(unittest.TestCase):
                 self.assertEqual(api.call_args.kwargs["state"], expected)
                 self.assertIn("2 个变更文件", api.call_args_list[-2].kwargs["body"])
 
+    def test_lockfile_only_patches_are_reviewed_and_count_toward_the_limit(self):
+        for name in vibe.LOCKFILES:
+            with self.subTest(name=name):
+                self.assertEqual(vibe.batches([{"filename": name, "patch": "+ version"}]),
+                                 ([f'\n文件 "{name}"\n+ version'], 0, 0))
+                self.assertEqual(vibe.batches([{"filename": name, "changes": 1}]), ([], 1, 1))
+        with self.assertRaisesRegex(vibe.ReviewError, "1 MiB"):
+            vibe.batches([{"filename": "package-lock.json", "patch": "x" * (vibe.LIMIT + 1)}])
+
     @patch.object(vibe, "api")
-    def test_review_lists_root_lockfile_and_reviews_nested_lockfile_contents(self, api):
+    def test_mixed_pr_reviews_root_and_nested_lockfiles_and_blocks_p1(self, api):
         files = [{"filename": "package.json", "patch": "+ dependency"},
-                 {"filename": "package-lock.json", "patch": "+ excluded-lock-content"},
+                 {"filename": "package-lock.json", "patch": '+ "resolved": "https://example.org"\n+ "integrity": "abc"'},
                  {"filename": "sub/package-lock.json", "patch": "+ nested-lock-content"}]
         api.side_effect = [revision(files=len(files)), {}, files]
         vibe.run("prepare", self.folder)
 
         def check_prompt(command, **kwargs):
             prompt = Path(command[command.index("--prompt-file") + 1]).read_text(encoding="utf-8")
-            self.assertIn("根目录锁文件：package-lock.json。", prompt)
+            self.assertIn('文件 "package-lock.json"\n' + files[1]["patch"], prompt)
             self.assertIn('文件 "sub/package-lock.json"\n+ nested-lock-content', prompt)
             self.assertIn("+ dependency", prompt)
-            self.assertNotIn("excluded-lock-content", prompt)
-            return Mock(returncode=0, stdout=b'{"findings":[]}')
+            issue = {**finding("P1"), "file": "package-lock.json:12"}
+            return Mock(returncode=0, stdout=json.dumps({"findings": [issue]}).encode())
 
         with patch.object(vibe.subprocess, "run", side_effect=check_prompt) as run:
             vibe.run("review", self.folder)
         run.assert_called_once()
-        self.assertEqual(json.loads((self.folder / "report.json").read_text())[0], "success")
+        self.assertEqual(json.loads((self.folder / "report.json").read_text())[0], "failure")
 
     @patch.object(vibe, "api")
     def test_excluded_files_need_explicit_confirmation_for_this_revision(self, api):
-        files = [{"filename": "uv.lock", "patch": "+ version"}, {"filename": "preview.png"},
+        files = [{"filename": "uv.lock", "changes": 2}, {"filename": "preview.png"},
                  {"filename": "report.pdf", "changes": 1}]
         pr = revision(files=len(files))
         with self.assertRaises(vibe.ReviewError):

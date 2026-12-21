@@ -9,6 +9,22 @@ const workflow = parse(readFileSync('.github/workflows/vibe-review.yml', 'utf8')
 const { tokens } = new Lexer(workflow.jobs.review.if).lex()
 const condition = new Parser(tokens, ['github'], []).parse()
 
+test('the reviewer installs hash-checked wheels before receiving the API key', () => {
+  const steps = workflow.jobs.review.steps
+  const ids = steps.map((step: { id?: string }) => step.id)
+  const requirements = steps[ids.indexOf('requirements')]
+  const install = steps[ids.indexOf('install')]
+  const review = steps[ids.indexOf('review')]
+  expect(steps.indexOf(requirements)).toBeLessThan(steps.indexOf(install))
+  expect(steps.indexOf(install)).toBeLessThan(steps.indexOf(review))
+  expect(requirements.run).toContain('test "$(git hash-object "$RUNNER_TEMP/vibe-requirements.txt")" = "$REQUIREMENTS_BLOB"')
+  expect(install.if).toBe(review.if)
+  expect(install.env).toBeUndefined()
+  expect(install.run).toContain('--only-binary :all: --require-hashes')
+  expect(install.run).toContain('-r "$RUNNER_TEMP/vibe-requirements.txt"')
+  expect(steps.filter((step: { env?: Record<string, string> }) => step.env?.MISTRAL_API_KEY)).toEqual([review])
+})
+
 test.each([
   ['pull_request_target', 'refs/heads/main', false, true],
   ['pull_request_target', 'refs/pull/123/merge', false, true],

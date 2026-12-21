@@ -55,7 +55,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           # git hash-object scripts/vibe_review.py
-          REVIEW_BLOB: b4a8d10a6adb368ae0bdce0c5966ee0b34e57d00
+          REVIEW_BLOB: b38de0261fa012e8f1469f5bbcdbcad825462d5b
         run: |
           gh api "repos/$GITHUB_REPOSITORY/git/blobs/$REVIEW_BLOB" --jq '.content' \
             | base64 --decode > "$RUNNER_TEMP/reviewer.tmp"
@@ -94,11 +94,37 @@ jobs:
           CONFIRMED_HEAD: ${{ inputs.confirmed_head }}
         run: python3 "$RUNNER_TEMP/vibe_review.py" prepare
 
+      - name: 读取并校验固定版本的依赖清单
+        id: requirements
+        if: steps.prepare.outputs.review == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # git hash-object scripts/vibe-requirements.txt
+          REQUIREMENTS_BLOB: f76692ac3d7814006257bd50327938454539816d
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/$REQUIREMENTS_BLOB" --jq '.content' \
+            | base64 --decode > "$RUNNER_TEMP/vibe-requirements.txt"
+          test "$(git hash-object "$RUNNER_TEMP/vibe-requirements.txt")" = "$REQUIREMENTS_BLOB"
+
       - name: 安装 uv
         if: steps.prepare.outputs.review == 'true'
         uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39
         with:
+          version: '0.14.0'
+          checksum: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
           enable-cache: false
+
+      - name: 校验并安装 Vibe 及其依赖
+        id: install
+        if: steps.prepare.outputs.review == 'true'
+        shell: bash
+        run: |
+          uv venv --no-config --python 3.14 "$RUNNER_TEMP/vibe-env"
+          uv pip install --no-config --no-cache --python "$RUNNER_TEMP/vibe-env/bin/python" \
+            --python-platform x86_64-manylinux_2_28 --only-binary :all: --require-hashes \
+            -r "$RUNNER_TEMP/vibe-requirements.txt"
+          test -x "$RUNNER_TEMP/vibe-env/bin/vibe"
 
       - name: 分批审查
         id: review

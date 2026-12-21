@@ -27,7 +27,6 @@
     "zod": "^4.0.0"
   },
   "devDependencies": {
-    "@actions/expressions": "0.3.62",
     "@playwright/test": "^1.55.0",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^24.0.0",
@@ -39,8 +38,7 @@
     "vite": "^7.3.8",
     "vitest": "^5.1.0",
     "vue": "^3.5.0",
-    "vue-tsc": "^3.0.0",
-    "yaml": "2.9.1"
+    "vue-tsc": "^3.0.0"
   },
   "build": {
     "appId": "com.workpack.desktop",

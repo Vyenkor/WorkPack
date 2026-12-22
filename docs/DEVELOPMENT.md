@@ -47,7 +47,9 @@ Vue 3 与 TypeScript 负责界面，Electron 主进程通过固定 IPC 接口操
 
 ## 依赖与审计
 
-WorkPack 通过 GitHub Release 分发安装包。保留 `build.publish: null`，防止 electron-builder 27 从 Git 远端推断自动更新源并生成 `app-update.yml`。`--publish never` 只控制上传。
+Windows 安装版使用 `electron-updater`，从 `Vyenkor/WorkPack` 的 GitHub Releases 获取更新。应用启动后检查稳定版，用户可选择接收预发布版。开发环境及设置了 `WORKPACK_TEST_DATA` 的隔离测试环境不发起更新请求。偏好保存在 Electron 用户数据目录的 `software-update.json`，切换工作空间时保持不变。
+
+本地构建保留 `--publish never`。构建生成安装包、差分块映射和更新清单。应用内置的 Ed25519 公钥来自 `build.updateManifest.publicKey`。更新器先验签，差分下载不可用时回退到完整安装包。主进程在安装前再次核对 SHA-512。清单签名与 Windows Authenticode 分开管理，当前安装包没有 Windows 发布者证书。
 
 `electron-builder` 固定为 `27.0.0-alpha.17`，以使用修复了已知漏洞的 `tar 8`、`minimatch 11` 和 `@electron/asar 4` 依赖线；配置已迁移到 v27 的 `fileOptions` 和 `asar.unpack`，并明确保留 `win.sign: false`。每次升级都必须通过 Windows 安装、启动和卸载检查。
 
@@ -186,7 +188,9 @@ git tag v0.6.0 -a -m "WorkPack v0.6.0"
 git push origin v0.6.0
 ```
 
-流水线核对标签与包版本，完成 Windows 测试、构建和安装检查后创建 GitHub Release，上传安装包。发布记录使用实际完成的功能和验证结果。
+工作流核对标签与包版本，完成 Windows 测试和安装检查，再签名并验签。安装包、同名 `.blockmap` 和 `latest.yml` 一起上传到草稿，上传成功才发布。预发布标签使用相应的通道清单，并标记为预发布。
+
+仅签名步骤读取 GitHub Actions Secret `WORKPACK_UPDATE_SIGN_KEY`，值为 PKCS#8 PEM 私钥的单行 Base64 编码。维护者需长期保留同一把密钥。本机备份采用 Windows DPAPI 当前用户加密，恢复需要原机的原 Windows 账户。恢复时先从私钥派生公钥，与仓库中的公钥比对一致后，再通过标准输入写回 Secret。更换密钥前，先用旧密钥发布同时信任新旧公钥的过渡版本。
 
 ## 工作台安排
 

@@ -96,7 +96,7 @@ class InstallerConfigTest(unittest.TestCase):
 
     def test_package_only_ships_what_the_installed_app_needs(self):
         package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
-        self.assertEqual(sorted(package["dependencies"]), ["better-sqlite3", "zod"],
+        self.assertEqual(sorted(package["dependencies"]), ["better-sqlite3", "electron-updater", "zod"],
                          "渲染进程依赖由 Vite 打包，放进 dependencies 会被重复装进 app.asar")
         for name in ["vue"]:
             with self.subTest(name=name):
@@ -127,9 +127,9 @@ class InstallerConfigTest(unittest.TestCase):
                 self.assertIn(size, sizes)
 
     def test_packaging_never_publishes(self):
-        # v27 infers an update feed from git even with --publish never unless explicitly null.
-        self.assertIsNone(BUILD["publish"])
-        self.assertNotEqual(BUILD["win"].get("verifyUpdateCodeSignature"), False)
+        self.assertEqual(BUILD["publish"], {"provider": "github", "owner": "Vyenkor", "repo": "WorkPack"})
+        self.assertRegex(BUILD["updateManifest"]["publicKey"], r"^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$")
+        self.assertEqual(set(BUILD["updateManifest"]), {"publicKey"})
         for script in ["pack", "dist"]:
             with self.subTest(script=script):
                 self.assertIn("--publish never", SCRIPTS[script])

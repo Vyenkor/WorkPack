@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { EditSession, WorkPackAPI, WorkspaceBackupProgress } from '../shared/model'
+import type { UpdateState } from '../shared/software-update'
 
 async function call(channel: string, input?: unknown) {
   const result = await ipcRenderer.invoke(`workpack:${channel}`, input)
@@ -7,6 +8,21 @@ async function call(channel: string, input?: unknown) {
   return result.value
 }
 const api: WorkPackAPI = {
+  updateState: () => call('updateState'),
+  saveUpdatePreferences: value => call('saveUpdatePreferences', value),
+  checkForUpdates: () => call('checkForUpdates'),
+  downloadUpdate: () => call('downloadUpdate'),
+  installUpdate: restart => call('installUpdate', restart),
+  onUpdateState: listener => {
+    const handler = (_event: IpcRendererEvent, state: UpdateState) => listener(state)
+    ipcRenderer.on('workpack:update-state', handler)
+    return () => ipcRenderer.removeListener('workpack:update-state', handler)
+  },
+  onUpdateQuit: listener => {
+    const handler = () => listener()
+    ipcRenderer.on('workpack:update-quit', handler)
+    return () => ipcRenderer.removeListener('workpack:update-quit', handler)
+  },
   linearStatus: () => call('linearStatus'),
   linearIssues: input => call('linearIssues', input),
   importLinearIssues: input => call('importLinearIssues', input),

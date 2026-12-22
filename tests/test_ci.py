@@ -64,10 +64,14 @@ class CiWorkflowTest(unittest.TestCase):
         self.assertIn("- 'v*'", text)
         self.assertIn("contents: write", text)
         self.assertIn("runs-on: windows-latest", text)
-        steps = ["package.json", "npm ci", "npm test", "npm run dist", "scripts/installer-smoke.ps1", "gh release create"]
+        steps = ["package.json", "npm ci", "npm test", "npm run dist", "scripts/installer-smoke.ps1",
+                 "secrets.WORKPACK_UPDATE_SIGN_KEY", "sign-update-manifest", "--verify", "gh release create", "gh release edit"]
         positions = [text.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
         self.assertIn("--verify-tag", text)
+        self.assertEqual(text.count("secrets.WORKPACK_UPDATE_SIGN_KEY"), 1)
+        self.assertIn("$installer.FullName $blockmap.FullName $env:UPDATE_MANIFEST", text)
+        self.assertIn("--prerelease", text)
 
     def test_readme_documents_the_ci_gate_and_leaves_e2e_local(self):
         self.assertIn("docs/DEVELOPMENT.md", README)

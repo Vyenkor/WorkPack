@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { localDateInput } from '../src/shared/model'
+import { recordMessageBoxes } from './native-dialog'
 
 test('日历为空事项添加首个文件项并继续添加待办', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-calendar-first-'))
@@ -56,9 +57,10 @@ test('日历为空事项添加首个文件项并继续添加待办', async ({}, 
     const dialog = page.getByRole('dialog', { name: '添加文件项' })
     await expect(dialog).toBeVisible()
     await dialog.getByLabel('文件名称').fill('未保存')
-    await page.once('dialog', d => d.accept())
+    const dialogs = await recordMessageBoxes(app, [1])
     await page.keyboard.press('Escape')
     await expect(add(ids.scheduled)).toBeFocused()
+    expect((await dialogs.unsaved()).map(prompt => prompt.response)).toEqual([1])
     await page.keyboard.press('Space')
     await dialog.getByLabel('文件名称').fill('首份文件')
     await dialog.getByRole('button', { name: '保存' }).click()

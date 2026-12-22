@@ -56,7 +56,7 @@ function registerIPC(editSessions: EditSessionManager) {
   let inFlight = 0
   // Editor discovery and content checks can outlive opening Settings. They do not write workspace data.
   const passive = new Set(['cancelWorkspaceBackup', 'snapshot', 'pendingOutputRecoveries', 'listTemplates', 'detectEditors', 'editorPreference', 'storageLocations', 'previousWorkspace',
-    'unavailableStorage', 'checkEventOutputContents', 'checkLibraryOutputContents', 'copyPath', 'outputStageHistory'])
+    'unavailableStorage', 'checkEventOutputContents', 'checkLibraryOutputContents', 'copyPath', 'outputStageHistory', 'confirmUnsavedChanges'])
   function handle(channel: string, action: (value: any) => unknown) {
     const exclusive = !passive.has(channel)
     ipcMain.handle(`workpack:${channel}`, async (event, value) => {
@@ -144,6 +144,18 @@ function registerIPC(editSessions: EditSessionManager) {
     return service.checkLibraryOutputContents(scope)
   })
   handle('copyPath', value => { clipboard.writeText(z.string().min(1).max(32768).refine(text => !text.includes('\0')).parse(value)) })
+  // Non-blocking native confirmation for unsaved edits: the renderer stays responsive while the dialog is open.
+  // The safe action stays the default, so Escape and closing the dialog both keep the changes.
+  handle('confirmUnsavedChanges', async value => {
+    const details = z.object({ details: z.array(z.string().trim().min(1).max(200)).min(1).max(8) }).strict().parse(value).details
+    const result = await dialog.showMessageBox(window, {
+      type: 'warning', title: '有未保存的修改', noLink: true,
+      message: '放弃这些修改？放弃后无法恢复。',
+      detail: details.map(line => `· ${line}`).join('\n'),
+      buttons: ['继续编辑', '放弃修改'], defaultId: 0, cancelId: 0
+    })
+    return result.response === 1
+  })
   handle('openExternalLink', async value => {
     const kind = z.enum(['repo', 'releases', 'license']).parse(value)
     await shell.openExternal(EXTERNAL_LINKS[kind])

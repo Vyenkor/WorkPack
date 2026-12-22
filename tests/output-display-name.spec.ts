@@ -2,6 +2,7 @@ import { _electron, expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { recordMessageBoxes } from './native-dialog'
 
 test('产出显示名称可从文件库及事项修改并保留原件', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-display-ui-'))
@@ -52,9 +53,10 @@ test('产出显示名称可从文件库及事项修改并保留原件', async ({
     await field.fill('  ')
     await expect(dialog.getByRole('button', { name: '保存' })).toBeDisabled()
     await field.fill('临时名称')
-    page.once('dialog', d => d.accept())
+    const dialogs = await recordMessageBoxes(app, [1])
     await dialog.getByRole('button', { name: '取消' }).click()
     await expect(dialog).toBeHidden()
+    expect((await dialogs.unsaved()).map(prompt => prompt.response)).toEqual([1])
     await panel.getByRole('button', { name: '原稿操作' }).click()
     await panel.getByRole('button', { name: '修改显示名称' }).click()
     await expect(field).toHaveValue('原稿')

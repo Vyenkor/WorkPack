@@ -124,6 +124,10 @@ export interface ProjectInput { urgency?: Urgency; plannedStart?: string; target
 export interface EventInput { urgency?: EventUrgency; deadline?: string; projectId: string; templateIds?: string[]; name: string; date?: string; owner?: string }
 export interface EventUpdateInput { urgency?: EventUrgency; deadline?: string; id: string; projectId: string; name: string; date: string; owner: string; addTemplateIds?: string[] }
 export interface ItemInput { id?: string; eventId: string; name: string; note: string }
+
+/** Renderer-side list of concrete unsaved edits; the main process renders the native confirmation. */
+export interface UnsavedChangesPrompt { details: string[] }
+
 export interface WorkPackAPI {
   linearStatus(): Promise<LinearStatus>
   linearIssues(input: import('./linear-issues').LinearIssuesInput): Promise<import('./linear-issues').LinearIssuePage>
@@ -156,6 +160,7 @@ export interface WorkPackAPI {
   checkLibraryOutputContents(scope: LibraryContentScope): Promise<ProjectOutput[]>
   copyPath(value: string): Promise<void>
   openExternalLink(kind: ExternalLinkKind): Promise<void>
+  confirmUnsavedChanges(input: UnsavedChangesPrompt): Promise<boolean>
   savePendingView(input: PendingViewState): Promise<PendingViewState>
   saveProject(input: ProjectInput): Promise<string>
   removeRecord(input: RemovalTarget): Promise<void>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmUnsaved } from '../confirm-unsaved'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { linearDateLabel, type LinearCustomer, type LinearProject } from '../../../shared/linear'
 import { urgencyLabels, type Project, type RemovedRecord } from '../../../shared/model'
@@ -102,7 +103,7 @@ async function preview(project: LinearProject) {
 }
 
 async function cancelImport() {
-  if (dirty.value && !window.confirm('有未保存修改，关闭？')) return
+  if (dirty.value && !await confirmUnsaved(['Linear 项目导入的勾选与填写'], message => { error.value = message })) return
   dirty.value = false
   importing.value = false
   await nextTick()

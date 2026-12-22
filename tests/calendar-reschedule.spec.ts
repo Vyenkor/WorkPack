@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { localDateInput } from '../src/shared/model'
 import { offsetDay } from '../src/renderer/src/calendar'
+import { recordMessageBoxes } from './native-dialog'
 
 test('日历调整单个日期并保留筛选、文件和焦点', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-reschedule-'))
@@ -55,12 +56,12 @@ test('日历调整单个日期并保留筛选、文件和焦点', async ({}, inf
     const modal = page.getByRole('dialog', { name: '调整资料截止日期' })
     await expect(modal.getByLabel('资料截止日期')).toHaveValue(today)
     await modal.getByLabel('资料截止日期').fill(deadline)
-    page.once('dialog', dialog => dialog.dismiss())
+    const dialogs = await recordMessageBoxes(app, [0, 1])
     await page.keyboard.press('Escape')
     await expect(modal).toBeVisible()
-    page.once('dialog', dialog => dialog.accept())
     await modal.getByRole('button', { name: '取消' }).click()
     await expect(adjustDeadline).toBeFocused()
+    expect((await dialogs.unsaved()).map(prompt => prompt.response)).toEqual([0, 1])
     const checkCreate = async () => {
       await page.getByRole('button', { name: '新建事项' }).click()
       const title = page.getByRole('dialog').getByRole('heading').first()

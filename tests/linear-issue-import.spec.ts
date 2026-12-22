@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import os from 'node:os'
 import path from 'node:path'
 import { exampleIssue, exampleProject, identity } from './linear-fixtures'
+import { recordMessageBoxes } from './native-dialog'
 
 for (const partial of [true, false]) test(partial
   ? 'Linear 部分导入失败时保护未保存的修改，明确完成后直接关闭'
@@ -21,11 +22,6 @@ for (const partial of [true, false]) test(partial
       BrowserWindow.getAllWindows()[0].setContentSize(1050, 700)
       const batch = (nodes: unknown[], next: string | null = null) => ({ nodes, pageInfo: { hasNextPage: !!next, endCursor: next } })
       const respond = (extra: object) => Response.json({ data: { ...identity, ...extra } })
-      const show = dialog.showMessageBox
-      Object.defineProperty(dialog, 'showMessageBox', { configurable: true, value: async () => {
-        Object.defineProperty(dialog, 'showMessageBox', { configurable: true, value: show })
-        return { response: 1 }
-      } })
       Object.defineProperty(net, 'fetch', { configurable: true, value: async (_url: string, init: RequestInit) => {
         const { query, variables } = JSON.parse(String(init.body))
         if (query.startsWith('query WorkPackIdentity')) return respond({})
@@ -41,6 +37,7 @@ for (const partial of [true, false]) test(partial
       } })
     }, { project: exampleProject, issue: exampleIssue, identity, today })
     await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
+    const dialogs = await recordMessageBoxes(app)
     const project = await page.evaluate(async () => {
       const api = window.workpack
       await api.connectLinear({ key: 'synthetic-readonly-key', remember: false })
@@ -68,12 +65,12 @@ for (const partial of [true, false]) test(partial
     const review = panel.getByRole('button', { name: '核对并导入' })
     await expect(review).toBeDisabled()
     await first.check()
-    page.once('dialog', dialog => dialog.dismiss())
     await page.keyboard.press('Escape')
     await expect(first).toBeChecked()
-    page.once('dialog', dialog => dialog.dismiss())
     await panel.getByRole('button', { name: '搜索', exact: true }).click()
     await expect(first).toBeChecked()
+    await expect.poll(() => dialogs.unsaved()).toHaveLength(2)
+    expect((await dialogs.unsaved())[1].detail).toContain('已勾选')
     await panel.getByRole('button', { name: '加载更多事项' }).click()
     await later.check()
     await expect(first).toBeChecked()
@@ -102,13 +99,14 @@ for (const partial of [true, false]) test(partial
       await expect(panel.getByRole('status')).toHaveText('新增 1 项，跳过 0 项，失败 1 项')
       await expect(panel.getByText(/失败项的修改不会保留/)).toBeVisible()
       await expect(panel.getByRole('button', { name: '重试失败项' })).toBeEnabled()
-      const prompts: string[] = []
-      page.on('dialog', async dialog => { prompts.push(dialog.message()); await dialog.dismiss() })
       await page.keyboard.press('Escape')
-      await expect.poll(() => prompts).toEqual(['有未保存修改，关闭？'])
+      await expect.poll(() => dialogs.unsaved()).toHaveLength(3)
+      expect((await dialogs.unsaved())[2].detail).toContain('Linear 事项导入')
+      expect((await dialogs.unsaved())[2].response).toBe(0)
+      await expect(panel).toBeVisible()
       await panel.getByRole('button', { name: '完成', exact: true }).click()
       await expect(panel).toHaveCount(0)
-      expect(prompts).toHaveLength(1)
+      expect(await dialogs.unsaved()).toHaveLength(3)
       return
     }
     for (const [width, height] of [[1050, 700], [1280, 800], [1600, 1000]]) {

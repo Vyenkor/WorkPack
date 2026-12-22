@@ -15,9 +15,11 @@ const props = defineProps<{
 const emit = defineEmits<{ cancel: []; apply: [fields: LinearIssueField[]] }>()
 const form = ref<HTMLFormElement>()
 const follow = ref(suggestedIssueFields(props.draft))
-const initialFields = [...follow.value].sort().join(',')
-const dirty = computed(() => [...follow.value].sort().join(',') !== initialFields)
-defineExpose({ dirty })
+const initialFollow = new Set(follow.value)
+const dirtyFields = computed(() => issueFields.filter(key => follow.value.includes(key) !== initialFollow.has(key)))
+const dirty = computed(() => dirtyFields.value.length > 0)
+const dirtyFieldLabels = computed(() => dirtyFields.value.map(key => props.labels[key]))
+defineExpose({ dirty, dirtyFieldLabels })
 const incoming = computed(() => linearIssueFields(props.draft.next))
 
 function format(fields: LinearIssueFields, key: LinearIssueField) {

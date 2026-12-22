@@ -36,6 +36,7 @@ const api: WorkPackAPI = {
   checkLibraryOutputContents: scope => call('checkLibraryOutputContents', scope),
   copyPath: value => call('copyPath', value),
   openExternalLink: kind => call('openExternalLink', kind),
+  confirmUnsavedChanges: input => call('confirmUnsavedChanges', input),
   savePendingView: input => call('savePendingView', input),
   saveProject: input => call('saveProject', input),
   removeRecord: target => call('removeRecord', target),

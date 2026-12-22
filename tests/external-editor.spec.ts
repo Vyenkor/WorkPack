@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { recordMessageBoxes } from './native-dialog'
 
 const electronExecutable = require('electron') as string
 let application: ElectronApplication
@@ -315,10 +316,21 @@ test('configures custom external editor, edits template copy in project folder, 
 
   await versionTagBtn.click()
   await versionInput.fill('初审定稿')
-  page.once('dialog', dialog => dialog.dismiss())
-  await versionInput.press('Escape')
+  const dialogs = await recordMessageBoxes(application, [0, 1])
+  // A native modal can blur the input before the IPC response arrives.
+  await versionInput.evaluate(input => {
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    input.blur()
+  })
+  await expect.poll(() => dialogs.unsaved()).toHaveLength(1)
   await expect(versionInput).toHaveValue('初审定稿')
+  await expect(versionInput).toBeFocused()
   await expect(drawer).toBeVisible()
+  await versionInput.press('Escape')
+  await expect(versionInput).toHaveCount(0)
+  await expect(versionTagBtn).toContainText('Version 1')
+  await versionTagBtn.click()
+  await versionInput.fill('初审定稿')
   await versionInput.press('Enter')
   await expect(versionTagBtn).toContainText('初审定稿')
   await page.screenshot({ path: info.outputPath('drawer-custom-version-tag.png'), scale: 'css' })
@@ -397,6 +409,73 @@ test('configures custom external editor, edits template copy in project folder, 
   await drafts.first().getByRole('button', { name: '保存到项目' }).click()
   await expect(drafts).toHaveCount(0)
   await expect(outputs.getByText('Version 3', { exact: true })).toBeVisible()
+})
+
+const scannedEditors = [
+  { id: 'system', kind: 'system', name: '系统默认程序', executablePath: null, available: true, source: 'system' },
+  { id: 'word', kind: 'word', name: 'Microsoft Word', executablePath: 'C:\\Program Files\\Microsoft Office\\WINWORD.EXE', available: true, source: 'registry' }
+]
+const lateScannedEditors = [
+  ...scannedEditors,
+  { id: 'late-scan', kind: 'word', name: '延迟检测编辑器', executablePath: 'C:\\late-scan.exe', available: true, source: 'path' }
+]
+
+test('选择自定义编辑器后，较早发起的检测不能覆盖新选择', async () => {
+  await page.getByRole('button', { name: '我的工作空间' }).click()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.getByRole('tab', { name: '文档编辑器' }).click()
+  await expect(page.locator('.editor-list .editor-option').first()).toBeVisible()
+  await application.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('workpack:detectEditors')
+    let first = true
+    ipcMain.handle('workpack:detectEditors', () => {
+      if (!first) return { ok: true, value: [{ id: 'custom', kind: 'custom', name: '自定义编辑器', executablePath: 'C:\\\\custom-editor.exe', available: true, source: 'custom' }] }
+      first = false
+      return new Promise(resolve => {
+        Object.assign(globalThis, {
+          finishOldDetection: () => resolve({ ok: true, value: [{ id: 'stale-scan', kind: 'word', name: '过期检测编辑器', executablePath: 'C:\\\\stale-scan.exe', available: true, source: 'path' }] })
+        })
+      })
+    })
+  })
+  await page.getByRole('button', { name: '重新检测' }).click()
+  await expect.poll(() => application.evaluate(() => 'finishOldDetection' in globalThis)).toBe(true)
+  await mockPicker(mockEditorPath)
+  await page.getByRole('button', { name: '选择程序' }).click()
+  await expect(page.locator('.editor-custom-row')).toContainText(mockEditorPath)
+  await expect(page.locator('.editor-list')).toContainText('自定义编辑器')
+  await application.evaluate(() => (globalThis as unknown as { finishOldDetection(): void }).finishOldDetection())
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  await expect(page.locator('.editor-custom-row')).toContainText(mockEditorPath)
+  await expect(page.locator('.editor-list')).toContainText('自定义编辑器')
+  await expect(page.locator('.editor-list')).not.toContainText('过期检测编辑器')
+})
+
+test('检测期间改选默认编辑器后，扫描结果仍会更新列表', async () => {
+  await page.getByRole('button', { name: '我的工作空间' }).click()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.getByRole('tab', { name: '文档编辑器' }).click()
+  await application.evaluate(({ ipcMain }, payload) => {
+    ipcMain.removeHandler('workpack:detectEditors')
+    let calls = 0
+    ipcMain.handle('workpack:detectEditors', () => {
+      calls += 1
+      if (calls === 1) return { ok: true, value: payload.initial }
+      return new Promise(resolve => {
+        Object.assign(globalThis, { finishLateDetection: () => resolve({ ok: true, value: payload.late }) })
+      })
+    })
+  }, { initial: scannedEditors, late: lateScannedEditors })
+  await page.getByRole('button', { name: '重新检测' }).click()
+  await expect(page.locator('.editor-list')).toContainText('Microsoft Word')
+  await page.getByRole('button', { name: '重新检测' }).click()
+  await expect.poll(() => application.evaluate(() => 'finishLateDetection' in globalThis)).toBe(true)
+  await page.locator('.editor-option', { hasText: 'Microsoft Word' }).getByRole('radio').check()
+  await expect(page.locator('.editor-option', { hasText: 'Microsoft Word' }).getByRole('radio')).toBeChecked()
+  await application.evaluate(() => (globalThis as unknown as { finishLateDetection(): void }).finishLateDetection())
+  await expect(page.getByRole('status')).toContainText('编辑器列表已更新')
+  await expect(page.locator('.editor-list')).toContainText('延迟检测编辑器')
+  await expect(page.locator('.editor-option', { hasText: 'Microsoft Word' }).getByRole('radio')).toBeChecked()
 })
 
 test('starts controlled template editing from File Library, enforces source format, protects drafts on item delete, and lists output', async () => {

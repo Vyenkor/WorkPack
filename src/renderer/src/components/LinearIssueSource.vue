@@ -23,7 +23,10 @@ function confirm(follow: LinearIssueField[]) {
   })
 }
 const comparison = useTemplateRef<InstanceType<typeof LinearIssueCompare>>('comparison')
-defineExpose({ dirty: computed(() => comparison.value?.dirty ?? false) })
+defineExpose({
+  dirty: computed(() => comparison.value?.dirty ?? false),
+  dirtyFields: computed(() => comparison.value?.dirtyFieldLabels ?? [])
+})
 </script>
 
 <template>

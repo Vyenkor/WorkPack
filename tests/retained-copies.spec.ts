@@ -92,6 +92,10 @@ test('重启后按项目查看保留稿件并定位和反馈错误', async ({}, 
     await page.getByRole('button', { name: '查看保留稿件' }).click()
     await expect(dialog.getByText('乙文件.docx')).toBeVisible()
     await expect(dialog.getByRole('alert')).toHaveCount(0)
+    // Simulate an external navigation while the modal makes the breadcrumb inert.
+    await page.locator('.breadcrumb-link').dispatchEvent('click')
+    await expect(page.locator('.modal-backdrop')).toHaveCount(0)
+    await expect(page.locator('main.view')).not.toHaveAttribute('inert')
   } finally {
     await app.close().catch(() => {})
     fs.rmSync(root, { recursive: true, force: true })

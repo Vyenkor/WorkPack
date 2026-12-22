@@ -2,16 +2,19 @@ import { _electron, expect, test, type ElectronApplication, type Page } from '@p
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { recordMessageBoxes, type RecordedPrompt } from './native-dialog'
 
 const electronExecutable = require('electron') as string
 let application: ElectronApplication
 let page: Page
 let root: string
+let dialogs: { prompts: () => Promise<RecordedPrompt[]>; unsaved: () => Promise<RecordedPrompt[]>; push: (...values: number[]) => Promise<void> }
 
 test.beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-ui-'))
   application = await _electron.launch({ executablePath: electronExecutable, args: ['.'], env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') } })
   page = await application.firstWindow()
+  dialogs = await recordMessageBoxes(application)
   await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
 })
 test.afterEach(async () => {
@@ -124,9 +127,9 @@ test('逐版确认和更正阶段，文件库仅按当前版本筛选', async ({
   await expect(save).toBeDisabled()
   await editor.getByRole('checkbox', { name: '已盖章' }).check()
   await editor.getByRole('checkbox', { name: '已签字' }).check()
-  page.once('dialog', dialog => void dialog.dismiss())
   await page.keyboard.press('Escape')
   await expect(editor).toBeVisible()
+  expect((await dialogs.unsaved()).map(prompt => prompt.response)).toEqual([0])
   await save.click()
   await expect(stage).toHaveText('已签字、已盖章')
   await stage.click()
@@ -803,7 +806,7 @@ test('日历按选中日期新建事项，保留手填经办人和未排期状�
   await expect(owner).toHaveValue('李工')
   await expect(date).toHaveValue('2028-03-02')
   await name.fill('取消创建')
-  page.once('dialog', dialog => dialog.accept())
+  await dialogs.push(1)
   await page.keyboard.press('Escape')
   await expect(modal).toHaveCount(0)
   await expect(agenda).toContainText('当天暂无安排')

@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { isolateClipboard } from './clipboard'
+import { recordMessageBoxes } from './native-dialog'
 
 let app: ElectronApplication
 let page: Page
@@ -218,8 +219,12 @@ test('unsafe markup stays text, cancellation preserves data, and long content st
   await expect(page.locator('.project-note')).toHaveText('<img src=x onerror="window.hacked=1">')
   await page.getByRole('button', { name: '编辑项目', exact: true }).click()
   await page.getByRole('textbox', { name: '负责人' }).fill('未保存')
-  page.once('dialog', dialog => dialog.dismiss()); await page.keyboard.press('Escape'); await expect(page.locator('.modal-card')).toBeVisible()
-  page.once('dialog', dialog => dialog.accept()); await page.keyboard.press('Escape'); await expect(page.locator('.modal-card')).toHaveCount(0)
+  const dialogs = await recordMessageBoxes(app, [0, 1])
+  await page.keyboard.press('Escape'); await expect(page.locator('.modal-card')).toBeVisible()
+  await page.keyboard.press('Escape'); await expect(page.locator('.modal-card')).toHaveCount(0)
+  const unsaved = await dialogs.unsaved()
+  expect(unsaved.map(prompt => prompt.response)).toEqual([0, 1])
+  expect(unsaved[0].detail).toContain('负责人')
   await expect(page.locator('.project-metadata')).not.toContainText('未保存')
   await page.getByRole('button', { name: '项目操作', exact: true }).click()
   page.once('dialog', dialog => dialog.dismiss()); await page.getByRole('button', { name: '删除项目', exact: true }).click()

@@ -18,6 +18,7 @@ class WhatsNewTest(unittest.TestCase):
         self.assertIn(f"v{version} · ", current)
         history = APP.split('const releaseHistory = [', 1)[1].split('] as const', 1)[0]
         self.assertNotIn(f"version: 'v{version}'", history)
+        self.assertEqual(history.count("version: 'v0.7.0'"), 1)
         self.assertEqual(history.count("version: 'v0.6.0'"), 1)
         self.assertEqual(history.count("version: 'v0.5.0'"), 1)
         self.assertEqual(history.count("version: 'v0.4.0'"), 1)
@@ -40,7 +41,7 @@ class WhatsNewTest(unittest.TestCase):
         self.assertIn("https://github.com/Vyenkor/WorkPack/releases/latest", news_modal)
         self.assertIn("本次更新", news_modal)
         whats_new = news_modal.split('class="news-section whats-new"', 1)[1].split('</section>', 1)[0]
-        self.assertEqual(whats_new.count("<li>"), 5)
+        self.assertEqual(whats_new.count("<li>"), 3)
         self.assertIn("历史版本", news_modal)
         self.assertIn("news-release", news_modal)
         self.assertIn("releaseHistory", news_modal)

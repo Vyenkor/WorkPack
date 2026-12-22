@@ -1632,16 +1632,24 @@ async function navigateSettingsTabs(event: KeyboardEvent) {
   tablist.querySelector<HTMLButtonElement>(`#settings-tab-${settingsTab.value}`)?.focus()
 }
 
+let editorScan = 0
+
+function sameEditorPreference(left: EditorPreference, right: EditorPreference) {
+  return left.preferredEditorId === right.preferredEditorId && left.customEditorPath === right.customEditorPath
+}
+
 async function loadEditors(announce = false) {
-  const initialPreference = editorPreference.value
+  const scan = ++editorScan
+  const initialPreference = { ...editorPreference.value }
   try {
     const [pref, detected] = await Promise.all([window.workpack.editorPreference(), window.workpack.detectEditors()])
-    // A user selection can finish while the startup or manual scan is still running.
-    if (editorPreference.value !== initialPreference) return
-    editorPreference.value = pref
+    // A newer scan owns the list. A preference change during this scan keeps the new selection.
+    if (scan !== editorScan) return
+    if (sameEditorPreference(editorPreference.value, initialPreference)) editorPreference.value = pref
     editors.value = detected
     if (announce) showToast('编辑器列表已更新')
   } catch (error) {
+    if (scan !== editorScan) return
     if (announce) showToast(error instanceof Error ? error.message : '无法检测编辑器', 'error')
   }
 }
@@ -1662,7 +1670,10 @@ async function chooseCustomEditor() {
       const selected = await window.workpack.chooseCustomEditor()
       if (!selected) return
       editorPreference.value = await window.workpack.saveEditorPreference({ preferredEditorId: 'custom', customEditorPath: selected })
-      editors.value = await window.workpack.detectEditors()
+      const scan = ++editorScan
+      const detected = await window.workpack.detectEditors()
+      if (scan !== editorScan) return
+      editors.value = detected
       showToast('已设置自定义编辑器')
     } catch (error) {
       showToast(error instanceof Error ? error.message : '无法设置自定义编辑器', 'error')
@@ -1676,7 +1687,10 @@ async function clearCustomEditor() {
     try {
       const nextPreferred = editorPreference.value.preferredEditorId === 'custom' ? 'system' : editorPreference.value.preferredEditorId
       editorPreference.value = await window.workpack.saveEditorPreference({ preferredEditorId: nextPreferred, customEditorPath: '' })
-      editors.value = await window.workpack.detectEditors()
+      const scan = ++editorScan
+      const detected = await window.workpack.detectEditors()
+      if (scan !== editorScan) return
+      editors.value = detected
       showToast('已移除自定义编辑器')
     } catch (error) {
       showToast(error instanceof Error ? error.message : '无法移除自定义编辑器', 'error')

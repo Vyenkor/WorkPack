@@ -411,6 +411,15 @@ test('configures custom external editor, edits template copy in project folder, 
   await expect(outputs.getByText('Version 3', { exact: true })).toBeVisible()
 })
 
+const scannedEditors = [
+  { id: 'system', kind: 'system', name: '系统默认程序', executablePath: null, available: true, source: 'system' },
+  { id: 'word', kind: 'word', name: 'Microsoft Word', executablePath: 'C:\\Program Files\\Microsoft Office\\WINWORD.EXE', available: true, source: 'registry' }
+]
+const lateScannedEditors = [
+  ...scannedEditors,
+  { id: 'late-scan', kind: 'word', name: '延迟检测编辑器', executablePath: 'C:\\late-scan.exe', available: true, source: 'path' }
+]
+
 test('选择自定义编辑器后，较早发起的检测不能覆盖新选择', async () => {
   await page.getByRole('button', { name: '我的工作空间' }).click()
   await page.getByRole('button', { name: '设置', exact: true }).click()
@@ -420,10 +429,12 @@ test('选择自定义编辑器后，较早发起的检测不能覆盖新选择',
     ipcMain.removeHandler('workpack:detectEditors')
     let first = true
     ipcMain.handle('workpack:detectEditors', () => {
-      if (!first) return { ok: true, value: [] }
+      if (!first) return { ok: true, value: [{ id: 'custom', kind: 'custom', name: '自定义编辑器', executablePath: 'C:\\\\custom-editor.exe', available: true, source: 'custom' }] }
       first = false
       return new Promise(resolve => {
-        Object.assign(globalThis, { finishOldDetection: () => resolve({ ok: true, value: [] }) })
+        Object.assign(globalThis, {
+          finishOldDetection: () => resolve({ ok: true, value: [{ id: 'stale-scan', kind: 'word', name: '过期检测编辑器', executablePath: 'C:\\\\stale-scan.exe', available: true, source: 'path' }] })
+        })
       })
     })
   })
@@ -432,9 +443,39 @@ test('选择自定义编辑器后，较早发起的检测不能覆盖新选择',
   await mockPicker(mockEditorPath)
   await page.getByRole('button', { name: '选择程序' }).click()
   await expect(page.locator('.editor-custom-row')).toContainText(mockEditorPath)
+  await expect(page.locator('.editor-list')).toContainText('自定义编辑器')
   await application.evaluate(() => (globalThis as unknown as { finishOldDetection(): void }).finishOldDetection())
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
   await expect(page.locator('.editor-custom-row')).toContainText(mockEditorPath)
+  await expect(page.locator('.editor-list')).toContainText('自定义编辑器')
+  await expect(page.locator('.editor-list')).not.toContainText('过期检测编辑器')
+})
+
+test('检测期间改选默认编辑器后，扫描结果仍会更新列表', async () => {
+  await page.getByRole('button', { name: '我的工作空间' }).click()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.getByRole('tab', { name: '文档编辑器' }).click()
+  await application.evaluate(({ ipcMain }, payload) => {
+    ipcMain.removeHandler('workpack:detectEditors')
+    let calls = 0
+    ipcMain.handle('workpack:detectEditors', () => {
+      calls += 1
+      if (calls === 1) return { ok: true, value: payload.initial }
+      return new Promise(resolve => {
+        Object.assign(globalThis, { finishLateDetection: () => resolve({ ok: true, value: payload.late }) })
+      })
+    })
+  }, { initial: scannedEditors, late: lateScannedEditors })
+  await page.getByRole('button', { name: '重新检测' }).click()
+  await expect(page.locator('.editor-list')).toContainText('Microsoft Word')
+  await page.getByRole('button', { name: '重新检测' }).click()
+  await expect.poll(() => application.evaluate(() => 'finishLateDetection' in globalThis)).toBe(true)
+  await page.locator('.editor-option', { hasText: 'Microsoft Word' }).getByRole('radio').check()
+  await expect(page.locator('.editor-option', { hasText: 'Microsoft Word' }).getByRole('radio')).toBeChecked()
+  await application.evaluate(() => (globalThis as unknown as { finishLateDetection(): void }).finishLateDetection())
+  await expect(page.getByRole('status')).toContainText('编辑器列表已更新')
+  await expect(page.locator('.editor-list')).toContainText('延迟检测编辑器')
+  await expect(page.locator('.editor-option', { hasText: 'Microsoft Word' }).getByRole('radio')).toBeChecked()
 })
 
 test('starts controlled template editing from File Library, enforces source format, protects drafts on item delete, and lists output', async () => {

@@ -1633,8 +1633,11 @@ async function navigateSettingsTabs(event: KeyboardEvent) {
 }
 
 async function loadEditors(announce = false) {
+  const initialPreference = editorPreference.value
   try {
     const [pref, detected] = await Promise.all([window.workpack.editorPreference(), window.workpack.detectEditors()])
+    // A user selection can finish while the startup or manual scan is still running.
+    if (editorPreference.value !== initialPreference) return
     editorPreference.value = pref
     editors.value = detected
     if (announce) showToast('编辑器列表已更新')

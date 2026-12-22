@@ -411,6 +411,32 @@ test('configures custom external editor, edits template copy in project folder, 
   await expect(outputs.getByText('Version 3', { exact: true })).toBeVisible()
 })
 
+test('选择自定义编辑器后，较早发起的检测不能覆盖新选择', async () => {
+  await page.getByRole('button', { name: '我的工作空间' }).click()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.getByRole('tab', { name: '文档编辑器' }).click()
+  await expect(page.locator('.editor-list .editor-option').first()).toBeVisible()
+  await application.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('workpack:detectEditors')
+    let first = true
+    ipcMain.handle('workpack:detectEditors', () => {
+      if (!first) return { ok: true, value: [] }
+      first = false
+      return new Promise(resolve => {
+        Object.assign(globalThis, { finishOldDetection: () => resolve({ ok: true, value: [] }) })
+      })
+    })
+  })
+  await page.getByRole('button', { name: '重新检测' }).click()
+  await expect.poll(() => application.evaluate(() => 'finishOldDetection' in globalThis)).toBe(true)
+  await mockPicker(mockEditorPath)
+  await page.getByRole('button', { name: '选择程序' }).click()
+  await expect(page.locator('.editor-custom-row')).toContainText(mockEditorPath)
+  await application.evaluate(() => (globalThis as unknown as { finishOldDetection(): void }).finishOldDetection())
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  await expect(page.locator('.editor-custom-row')).toContainText(mockEditorPath)
+})
+
 test('starts controlled template editing from File Library, enforces source format, protects drafts on item delete, and lists output', async () => {
   const projectsDir = path.join(root, 'projects')
   fs.mkdirSync(projectsDir, { recursive: true })

@@ -29,7 +29,10 @@ function confirm(follow: LinearProjectField[], customerId?: string) {
   })
 }
 const comparison = useTemplateRef<InstanceType<typeof LinearProjectCompare>>('comparison')
-defineExpose({ dirty: computed(() => comparison.value?.dirty ?? false) })
+defineExpose({
+  dirty: computed(() => comparison.value?.dirty ?? false),
+  dirtyFields: computed(() => comparison.value?.dirtyFieldLabels ?? [])
+})
 </script>
 
 <template>

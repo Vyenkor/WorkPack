@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { recordMessageBoxes } from './native-dialog'
 
 const electronExecutable = require('electron') as string
 let application: ElectronApplication
@@ -315,10 +316,21 @@ test('configures custom external editor, edits template copy in project folder, 
 
   await versionTagBtn.click()
   await versionInput.fill('初审定稿')
-  page.once('dialog', dialog => dialog.dismiss())
-  await versionInput.press('Escape')
+  const dialogs = await recordMessageBoxes(application, [0, 1])
+  // A native modal can blur the input before the IPC response arrives.
+  await versionInput.evaluate(input => {
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    input.blur()
+  })
+  await expect.poll(() => dialogs.unsaved()).toHaveLength(1)
   await expect(versionInput).toHaveValue('初审定稿')
+  await expect(versionInput).toBeFocused()
   await expect(drawer).toBeVisible()
+  await versionInput.press('Escape')
+  await expect(versionInput).toHaveCount(0)
+  await expect(versionTagBtn).toContainText('Version 1')
+  await versionTagBtn.click()
+  await versionInput.fill('初审定稿')
   await versionInput.press('Enter')
   await expect(versionTagBtn).toContainText('初审定稿')
   await page.screenshot({ path: info.outputPath('drawer-custom-version-tag.png'), scale: 'css' })

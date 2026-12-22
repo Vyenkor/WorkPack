@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmUnsaved } from '../confirm-unsaved'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import LinearIssueReview from './LinearIssueReview.vue'
 import { linearDateLabel } from '../../../shared/linear'
@@ -65,7 +66,7 @@ const list = ref<HTMLElement>()
 
 async function read(more = false) {
   if (props.busy || reading.value) return
-  if (!more && chosen.value.size && !window.confirm('重新搜索会清空已勾选的事项和已填字段，继续？')) return
+  if (!more && chosen.value.size && !await confirmUnsaved([`已勾选的 ${chosen.value.size} 个事项及已填字段`], message => { error.value = message })) return
   reading.value = true
   error.value = ''
   if (!more) {

@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { exampleProject, identity } from './linear-fixtures'
+import { recordMessageBoxes } from './native-dialog'
 
 test('导入或关联 Linear 项目，保留来源精度和本地字段，可离线查看', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-project-import-'))
@@ -32,6 +33,8 @@ test('导入或关联 Linear 项目，保留来源精度和本地字段，可离
       } })
     }, { folder: projects, project: exampleProject, identity })
     await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
+    // Records native dialogs instead of popping them; the first unsaved confirm cancels, the second discards.
+    const dialogs = await recordMessageBoxes(app, [0, 1])
     const saved = await page.evaluate(async () => {
       const api = window.workpack
       await api.chooseStorageLocation('project')
@@ -62,17 +65,14 @@ test('导入或关联 Linear 项目，保留来源精度和本地字段，可离
     await expect(confirm).toBeDisabled()
     await form.getByLabel('关联客户').selectOption('c2')
     await expect(form.getByLabel('本地客户')).toHaveValue('教务处')
-    await page.evaluate(() => {
-      const answers = [false, true]
-      window.confirm = message => {
-        if (message !== '有未保存修改，关闭？' || !answers.length) throw new Error('Unexpected confirmation')
-        return answers.shift()!
-      }
-    })
     await page.getByRole('tab', { name: '存储' }).click()
+    await expect.poll(() => dialogs.unsaved()).toHaveLength(1)
+    expect((await dialogs.unsaved())[0].detail).toContain('Linear')
     await expect(form).toBeVisible()
     await expect(form.getByLabel('本地客户')).toHaveValue('教务处')
     await form.getByRole('button', { name: '取消' }).click()
+    await expect.poll(() => dialogs.unsaved()).toHaveLength(2)
+    expect((await dialogs.unsaved())[1].detail).toContain('导入')
     await expect(start).toBeFocused()
     expect(fs.readdirSync(projects)).toEqual(['Vip已有同名项目'])
     await start.click()

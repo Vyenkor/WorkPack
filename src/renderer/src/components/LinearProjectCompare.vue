@@ -17,9 +17,15 @@ const follow = ref(suggestedProjectFields(props.draft))
 const form = ref<HTMLFormElement>()
 const choices = ref<LinearCustomer[]>([])
 const customerId = ref('')
-const initialFields = [...follow.value].sort().join(',')
-const dirty = computed(() => Boolean(customerId.value) || [...follow.value].sort().join(',') !== initialFields)
-defineExpose({ dirty })
+const initialFollow = new Set(follow.value)
+const dirtyFields = computed(() => {
+  const fields = projectFields.filter(key => follow.value.includes(key) !== initialFollow.has(key))
+  if (customerId.value && !fields.includes('customer')) fields.push('customer')
+  return fields
+})
+const dirty = computed(() => dirtyFields.value.length > 0)
+const dirtyFieldLabels = computed(() => dirtyFields.value.map(key => props.labels[key]))
+defineExpose({ dirty, dirtyFieldLabels })
 const selectedCustomer = computed(() => choices.value.find(row => row.id === customerId.value))
 const current = computed(() => {
   const customer = selectedCustomer.value

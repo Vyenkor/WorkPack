@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmUnsaved } from '../confirm-unsaved'
 import VersionDetails from './VersionDetails.vue'
 import VersionTechnicalInfo from './VersionTechnicalInfo.vue'
 import { computed, nextTick, reactive, ref } from 'vue'
@@ -119,6 +120,7 @@ const editingVersionId = ref<string | null>(null)
 const editingVersionDraft = ref('')
 const versionInputRef = ref<HTMLInputElement | HTMLInputElement[] | null>(null)
 let cancelingVersionEdit = false
+let confirmingVersionEdit = false
 
 function itemTemplate(item: Item) {
   return props.templates.find(template => template.id === item.templateId)
@@ -402,6 +404,7 @@ function startVersionLabelEdit(row: ChecklistFileRow) {
 }
 
 function commitVersionLabelEdit(row: ChecklistFileRow, restoreFocus = false) {
+  if (confirmingVersionEdit) return
   if (cancelingVersionEdit || !row.info?.hasVersionRecord || editingVersionId.value !== row.info.version.id) {
     cancelingVersionEdit = false
     return
@@ -426,9 +429,21 @@ function submitVersionLabelEdit(event: KeyboardEvent, row: ChecklistFileRow) {
   commitVersionLabelEdit(row, true)
 }
 
-function cancelVersionLabelEdit(version: OutputVersion) {
+async function cancelVersionLabelEdit(version: OutputVersion) {
+  if (confirmingVersionEdit) return
   const initial = version.label?.trim() || formatOutputVersion(version.version)
-  if (editingVersionDraft.value.trim() !== initial && !window.confirm('放弃对版本标签的修改？')) return
+  if (editingVersionDraft.value.trim() !== initial) {
+    // Opening the native dialog can blur the input. Never save a label while asking to discard it.
+    confirmingVersionEdit = true
+    const discard = await confirmUnsaved([`版本「${initial}」的标签修改`], message => emit('dropError', message))
+    confirmingVersionEdit = false
+    if (editingVersionId.value !== version.id) return
+    if (!discard) {
+      const input = Array.isArray(versionInputRef.value) ? versionInputRef.value[0] : versionInputRef.value
+      input?.focus()
+      return
+    }
+  }
   cancelingVersionEdit = true
   editingVersionId.value = null
   editingVersionDraft.value = ''

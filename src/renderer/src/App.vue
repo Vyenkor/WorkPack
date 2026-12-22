@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { confirmUnsaved } from './confirm-unsaved'
 import ActionMenu from './components/ActionMenu.vue'
 import AttachmentHealth from './components/AttachmentHealth.vue'
 import WorkspaceBackup from './components/WorkspaceBackup.vue'
@@ -250,9 +251,6 @@ const activeEventId = ref<string | null>(null)
 const drawerOpen = ref(false)
 const projectSource = ref<InstanceType<typeof LinearProjectSource>>()
 const issueSource = ref<InstanceType<typeof LinearIssueSource>>()
-function canLeaveProject(nextId: string | null = null) {
-  return !projectSource.value?.dirty || activeProjectId.value === nextId || confirmDiscardUnsaved()
-}
 const drawerCard = ref<HTMLElement | null>(null)
 const loading = ref(true)
 const busy = ref(false)
@@ -428,12 +426,10 @@ const pendingFilter = reactive<PendingFilterQuery>(defaultPendingFilter())
 const shortcut = ref<PendingShortcut | null>(null)
 const visibleFilter = computed(() => shortcut.value?.filter ?? pendingFilter)
 function openPendingGroup(label: string) {
-  go('pending')
-  shortcut.value = { label, filter: defaultPendingFilter() }
+  void go('pending', { label, filter: defaultPendingFilter() })
 }
 function openPendingOverdue() {
-  go('pending')
-  shortcut.value = { label: '已逾期', kind: 'overdue', filter: { ...defaultPendingFilter(), deadline: 'overdue' } }
+  void go('pending', { label: '已逾期', kind: 'overdue', filter: { ...defaultPendingFilter(), deadline: 'overdue' } })
 }
 watch(view, next => { if (next !== 'pending') shortcut.value = null })
 // Remember how the page was entered. A later click in the list must not replay the clock.
@@ -619,7 +615,7 @@ const nextPageIndex = computed(() => availablePageIndex(1))
 async function travelPage(direction: -1 | 1) {
   if (modal.value || drawerOpen.value || busy.value || loading.value) return
   const index = direction === -1 ? previousPageIndex.value : nextPageIndex.value
-  if (index < 0 || !leavePage(pageLocations.value[index].projectId)) return
+  if (index < 0 || !await leavePage(pageLocations.value[index].projectId)) return
   workspaceMenu.value = false
   capturePageScroll(pageLocations.value[pageLocationIndex.value])
   await playPage(() => {
@@ -668,7 +664,7 @@ function withSelected(options: string[], selected: string) {
 }
 const pendingProjectOptions = computed(() => {
   const ids = new Set(itemRows.value.map(row => row.project.id))
-  ids.add(visibleFilter.value.projectId)
+  if (visibleFilter.value.projectId) ids.add(visibleFilter.value.projectId)
   return sortedProjectOptions(snapshot.value.projects.filter(project => ids.has(project.id)))
 })
 const pendingEventOptions = computed(() => outputEventOptions(snapshot.value.projects, visibleFilter.value))
@@ -726,10 +722,58 @@ function dismissError() {
   if (modal.value) focusModal()
   else if (drawerOpen.value) focusDrawer()
 }
-function confirmDiscardUnsaved() { return window.confirm('有未保存修改，关闭？') }
-function requestCloseModal() {
+function sourceFieldSuffix(fields: string[] | undefined) {
+  return fields?.length ? `（${fields.join('、')}）` : ''
+}
+// Drawer edits count unless `next` is the very matter already shown; omitting `next` means the drawer closes.
+function drawerUnsavedDetails(next?: { projectId: string; eventId: string }) {
+  if (!drawerOpen.value || !issueSource.value?.dirty || !activeEvent.value) return []
+  if (next && drawerProjectId.value === next.projectId && activeEventId.value === next.eventId) return []
+  return [`事项「${activeEvent.value.name}」的来源字段勾选${sourceFieldSuffix(issueSource.value.dirtyFields)}`]
+}
+function projectUnsavedDetails(nextProjectId: string | null) {
+  if (!projectSource.value?.dirty || !activeProject.value || activeProjectId.value === nextProjectId) return []
+  return [`项目「${activeProject.value.name}」的来源字段勾选${sourceFieldSuffix(projectSource.value.dirtyFields)}`]
+}
+const modalFormTitles: Record<string, string> = {
+  outputName: '产出显示名称', outputTasks: '版本信息上传', outputStages: '版本阶段', batchExport: '批量导出',
+  project: '项目表单', event: '事项表单', template: '文件模板', category: '分类', task: '待办', item: '文件项', templateEdit: '新建草稿'
+}
+const modalFieldLabels: Record<string, Record<string, string>> = {
+  project: { name: '项目名称', customer: '客户名称', owner: '负责人', contact: '联系方式', urgency: '紧急程度', plannedStart: '计划开始日期', targetDate: '目标完成日期', note: '项目备注', directoryPath: '项目文件夹' },
+  event: { name: '事项名称', date: '业务日期', deadline: '资料截止日期', owner: '经办人', urgency: '紧急程度', templateIds: '文件模板', projectId: '所属项目' },
+  template: { name: '文件名称', purpose: '用途说明', categoryId: '分类' },
+  category: { name: '分类名称' },
+  task: { name: '待办名称' },
+  item: { name: '文件名称', note: '备注' },
+  outputName: { name: '显示名称' },
+  templateEdit: { assetId: '模板文件', projectId: '项目', eventId: '事项', editorId: '编辑器', fileName: '草稿文件名' }
+}
+function modalUnsavedDetails() {
+  if (!modal.value) return []
+  if (modal.value === 'settings' || modal.value === 'linearIssues') {
+    return linearDirty.value ? [modal.value === 'linearIssues' ? 'Linear 事项导入的勾选与填写' : '设置「Linear」页签的修改'] : []
+  }
+  if (!modalBaseline.value) return []
+  if (!modalDirty.value) return []
+  const current = currentModalData()
+  const title = modalFormTitles[modal.value] ?? modal.value
+  const labels = modalFieldLabels[modal.value]
+  if (labels && current && !Array.isArray(current)) {
+    const base = JSON.parse(modalBaseline.value) as Record<string, unknown>
+    const fields = Object.entries(current)
+      .filter(([key, value]) => labels[key] && JSON.stringify(value) !== JSON.stringify(base[key]))
+      .map(([key]) => labels[key])
+    return [`「${title}」的修改${sourceFieldSuffix(fields)}`]
+  }
+  return [`「${title}」的修改`]
+}
+function confirmDiscardUnsaved(details: string[]) {
+  return confirmUnsaved(details, message => showToast(message, 'error'))
+}
+async function requestCloseModal() {
   if (busy.value) { nudge(modalCard.value); return }
-  if (modalDirty.value && !confirmDiscardUnsaved()) return
+  if (!await confirmDiscardUnsaved(modalUnsavedDetails())) return
   clearToast()
   if (modal.value === 'outputTasks') outputTaskFile.value = undefined
   if (modal.value === 'event') calendarScheduling = false
@@ -749,7 +793,7 @@ function trapTab(event: KeyboardEvent, root: HTMLElement | null) {
 function handleModalKeydown(event: KeyboardEvent) {
   // Let the native picker consume Escape before the containing dialog handles it.
   if (event.key === 'Escape' && modalCard.value?.querySelector('select:open')) { event.stopPropagation(); return }
-  if (event.key === 'Escape') { event.preventDefault(); requestCloseModal(); return }
+  if (event.key === 'Escape') { event.preventDefault(); void requestCloseModal(); return }
   if (event.key !== 'Tab') return
   trapTab(event, modalCard.value)
 }
@@ -799,13 +843,13 @@ function closeDrawer(restoreFocus = false) {
   drawerProjectId.value = null
   if (restoreFocus) restoreDrawerFocus(origin)
 }
-function canLeaveDrawer() {
-  return !drawerOpen.value || !issueSource.value?.dirty || confirmDiscardUnsaved()
+async function canLeaveDrawer() {
+  return confirmDiscardUnsaved(drawerUnsavedDetails())
 }
-function requestCloseDrawer() {
+async function requestCloseDrawer() {
   if (busy.value) { nudge(modal.value ? modalCard.value : drawerCard.value); return }
-  if (modal.value) { requestCloseModal(); return }
-  if (!canLeaveDrawer()) return
+  if (modal.value) { await requestCloseModal(); return }
+  if (!await canLeaveDrawer()) return
   clearToast()
   closeDrawer(true)
 }
@@ -832,7 +876,7 @@ function focusDrawer() {
 }
 function handleDrawerKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && drawerCard.value?.querySelector('select:open')) { event.stopPropagation(); return }
-  if (event.key === 'Escape') { event.preventDefault(); requestCloseDrawer(); return }
+  if (event.key === 'Escape') { event.preventDefault(); void requestCloseDrawer(); return }
   if (event.key !== 'Tab') return
   trapTab(event, drawerCard.value)
 }
@@ -849,7 +893,7 @@ function handleModalClick(event: MouseEvent) {
   if (!closeButton) return
   event.preventDefault()
   event.stopImmediatePropagation()
-  requestCloseModal()
+  void requestCloseModal()
 }
 function showToast(message: string, tone: 'success' | 'error' = 'success') {
   if (toastTimer) clearTimeout(toastTimer)
@@ -936,16 +980,16 @@ function saveOutputVersion<T>(action: () => Promise<T>, success?: string) {
 async function retryOutputRecovery(projectId: string) {
   await saveOutputVersion(() => window.workpack.retryOutputRecovery(projectId), '已恢复到上次成功保存的状态')
 }
-function locateCalendarItem(project: Project, event: BusinessEvent, itemId: string) {
+async function locateCalendarItem(project: Project, event: BusinessEvent, itemId: string) {
   if (!event.items.some(item => item.id === itemId)) return
   drawerFocusSelector = `[data-search-key="item:${CSS.escape(itemId)}"]`
-  showEventDrawer(project, event)
+  await showEventDrawer(project, event)
 }
 function openAgenda(day: string) {
   calendarView.value = { ...initialCalendarView(), day, onlyPending: true }
-  go('calendar')
+  void go('calendar')
 }
-function openPendingCalendar(day: string) {
+async function openPendingCalendar(day: string) {
   const group = pendingGroups.value.find(group => group.key === day)
   if (!group) return
   const destination = pendingCalendarDestination(day, visibleFilter.value, snapshot.value.projects, group.rows.map(row => row.item.id))
@@ -953,15 +997,15 @@ function openPendingCalendar(day: string) {
   const location = pageLocations.value[pageLocationIndex.value]
   if (location.view === 'pending') location.pendingFocusDate = day
   calendarView.value = destination
-  go('calendar')
+  if (!await go('calendar')) return
   void nextTick(async () => {
     await nextTick()
     document.querySelector<HTMLElement>('.calendar-day.selected')?.focus({ preventScroll: true })
   })
 }
-function openProjectCalendar(project: Project) {
+async function openProjectCalendar(project: Project) {
   const destination = projectCalendarDestination(project, today.value)
-  if (!go('calendar')) return
+  if (!await go('calendar')) return
   calendarView.value = destination.view
   void nextTick(async () => {
     await nextTick()
@@ -978,17 +1022,19 @@ function openProjectCalendar(project: Project) {
 }
 function openUnplanned() {
   calendarView.value = { ...initialCalendarView(), undated: true, onlyPending: true }
-  go('calendar')
+  void go('calendar')
 }
-function leavePage(nextProjectId: string | null = null) {
-  if (!canLeaveDrawer() || !canLeaveProject(nextProjectId)) return false
+async function leavePage(nextProjectId: string | null = null) {
+  // One confirmation covers every unsaved edit this navigation would discard; cancelling keeps all of them.
+  const details = [...drawerUnsavedDetails(), ...projectUnsavedDetails(nextProjectId)]
+  if (!await confirmDiscardUnsaved(details)) return false
   clearToast()
   closeDrawer()
   return true
 }
-function go(next: MainView) {
-  if (!leavePage()) return false
-  if (next === 'pending') shortcut.value = null
+async function go(next: MainView, pendingShortcut: PendingShortcut | null = null) {
+  if (!await leavePage()) return false
+  if (next === 'pending') shortcut.value = pendingShortcut
   workspaceMenu.value = false
   const update = () => {
     view.value = next
@@ -997,23 +1043,35 @@ function go(next: MainView) {
   void playPage(update, next !== view.value)
   return true
 }
-function openProject(project: Project) {
-  if (!leavePage(project.id)) return
+async function openProject(project: Project) {
+  if (!await leavePage(project.id)) return false
   const update = () => {
     activeProjectId.value = project.id
     view.value = 'project'
   }
   void playPage(update, view.value !== 'project' || activeProjectId.value !== project.id)
+  return true
 }
-function showEventDrawer(project: Project, event: BusinessEvent, origin?: HTMLElement | null) {
+function applyEventDrawer(project: Project, event: BusinessEvent, origin?: HTMLElement | null) {
   if (view.value === 'project' && activeProjectId.value === project.id) revealProjectMatter(event)
   clearToast()
   captureDrawerOrigin(origin)
+  const refocus = drawerOpen.value && (drawerFocusSelector || drawerProjectId.value !== project.id || activeEventId.value !== event.id)
   drawerProjectId.value = project.id
   activeEventId.value = event.id
   drawerOpen.value = true
+  if (refocus) focusDrawer()
 }
-function openPendingFile(project: Project, event: BusinessEvent, item: Item) {
+async function showEventDrawer(project: Project, event: BusinessEvent, origin?: HTMLElement | null) {
+  // Every direct entry confirms before the drawer is replaced; the same matter keeps its form without a prompt.
+  if (!await confirmDiscardUnsaved(drawerUnsavedDetails({ projectId: project.id, eventId: event.id }))) {
+    drawerFocusSelector = null
+    return false
+  }
+  applyEventDrawer(project, event, origin)
+  return true
+}
+async function openPendingFile(project: Project, event: BusinessEvent, item: Item) {
   const label = shortcut.value?.kind === 'overdue' ? undefined : shortcut.value?.label
   const matched = label ? undefined : pendingKeywordTarget({ project, event, item }, visibleFilter.value.keyword)
   const task = label ? item.tasks.find(task => !task.done && '待' + task.name === label) : matched?.kind === 'task' ? item.tasks.find(task => task.id === matched.id) : undefined
@@ -1021,39 +1079,41 @@ function openPendingFile(project: Project, event: BusinessEvent, item: Item) {
   const key = task ? 'task:' + task.id : attachment ? 'attachment:' + attachment.id : 'item:' + item.id
   const canToggle = task && (task.position !== 0 || item.attachments.some(file => file.exists))
   drawerFocusSelector = `[data-search-key="${CSS.escape(key)}"]${canToggle ? ' input' : ''}`
-  showEventDrawer(project, event)
+  await showEventDrawer(project, event)
 }
-function locateDraft(session: EditSession, origin: HTMLElement) {
+async function locateDraft(session: EditSession, origin: HTMLElement) {
   const project = snapshot.value.projects.find(p => p.id === session.projectId)
   const event = project?.events.find(e => e.id === session.eventId)
   if (!project || !event) return
   drawerFocusSelector = `[data-session-id="${CSS.escape(session.id)}"]`
-  showEventDrawer(project, event, origin)
+  await showEventDrawer(project, event, origin)
 }
-function openEvent(project: Project, event: BusinessEvent, options?: { projectPage?: boolean }) {
+async function openEvent(project: Project, event: BusinessEvent, options?: { projectPage?: boolean }) {
   const stay = !options?.projectPage && (
     view.value === 'home' || view.value === 'pending' || view.value === 'calendar' || (view.value === 'project' && activeProjectId.value === project.id)
   )
+  // Confirm before route, focus and project id change; one dialog covers both the drawer and the project source.
+  const details = [...projectUnsavedDetails(project.id), ...drawerUnsavedDetails({ projectId: project.id, eventId: event.id })]
+  if (!await confirmDiscardUnsaved(details)) { drawerFocusSelector = null; return }
   if (!stay) {
-    if (!canLeaveProject(project.id)) return
     activeProjectId.value = project.id
     view.value = 'project'
   }
-  showEventDrawer(project, event)
+  applyEventDrawer(project, event)
 }
-function selectGlobalSearch(result: GlobalSearchResult) {
+async function selectGlobalSearch(result: GlobalSearchResult) {
   clearToast()
   if (result.event) {
     if (result.kind === 'output') {
       drawerFocusSelector = `[data-output-key="${CSS.escape(result.key)}"]`
-      showEventDrawer(result.project, result.event)
+      void showEventDrawer(result.project, result.event)
     } else {
       if (result.kind !== 'event') drawerFocusSelector = `[data-search-key="${CSS.escape(result.key)}"]`
-      openEvent(result.project, result.event, { projectPage: true })
+      void openEvent(result.project, result.event, { projectPage: true })
     }
   } else {
+    if (!await openProject(result.project)) return
     matterSearch.value = ''
-    openProject(result.project)
     nextTick(() => document.querySelector<HTMLElement>('main.view')?.focus({ preventScroll: true }))
   }
 }
@@ -1069,7 +1129,7 @@ async function saveProject() {
   if (typeof saved !== 'string') return
   modal.value = null
   const project = snapshot.value.projects.find(item => item.id === saved)
-  if (project) openProject(project)
+  if (project) void openProject(project)
 }
 
 const creatingFromCalendar = computed(() => view.value === 'calendar' && modal.value === 'event' && !eventForm.id)
@@ -1113,7 +1173,7 @@ async function saveCalendarReschedule() {
   const event = project?.events.find(event => event.id === eventForm.id)
   const day = eventForm[field]
   if (!project || !event || !day) { showToast('请选择日期', 'error'); return }
-  if ((event[field] ?? '') === day) { requestCloseModal(); return }
+  if ((event[field] ?? '') === day) { void requestCloseModal(); return }
   const saved = await run(() => window.workpack.updateEvent(calendarRescheduleInput(event, field, day)), '已调整日期')
   if (!saved) return
   calendarView.value = { ...calendarView.value, day, undated: false, selectedForScheduling: '', pendingFileIds: undefined }
@@ -1142,7 +1202,7 @@ async function saveEvent() {
   if (!eventForm.projectId) { showToast('请选择所属项目', 'error'); return }
   if (!eventForm.name.trim()) { showToast('请填写事项名称', 'error'); return }
   if (calendarScheduling && !eventForm.date && !eventForm.deadline) {
-    if (!modalDirty.value) { requestCloseModal(); return }
+    if (!modalDirty.value) { void requestCloseModal(); return }
     showToast('请填写事项日期或资料截止日期', 'error')
     return
   }
@@ -1182,15 +1242,11 @@ async function saveEvent() {
       }
       await nextTick()
       const entry = await calendarPage.value?.entryButton(event.id)
-      showEventDrawer(project, event, entry)
+      await showEventDrawer(project, event, entry)
       return
     }
     if (drawerOpen.value && activeEventId.value === event.id) return
-    if (view.value !== 'pending' && view.value !== 'home' && view.value !== 'calendar') {
-      activeProjectId.value = project.id
-      view.value = 'project'
-    }
-    showEventDrawer(project, event)
+    await openEvent(project, event)
   }
 }
 function resetTemplateForm(template?: Template) { Object.assign(templateForm, template ? { id: template.id, name: template.name, purpose: template.purpose ?? '', categoryId: template.categoryId ?? '' } : { id: '', name: '', purpose: '', categoryId: '' }) }
@@ -1224,7 +1280,7 @@ async function deleteCategory(category:{id:string;name:string}) { if(window.conf
 async function deleteProject(project: Project) {
   const removed = await removeEntry('project', project, () => window.workpack.deleteProject(project.id),
     `“${project.name}”的事项、清单及附件记录将被删除。项目文件夹和实际文件会保留。`)
-  if (removed) go('projects')
+  if (removed) void go('projects')
 }
 async function importTemplateAssets(template: Template) {
   await run(() => window.workpack.importLibraryFile(template.id), '已导入')
@@ -1293,8 +1349,15 @@ async function removeEntry(kind: Exclude<RemovalKind, 'output'>, entry: Project 
     showToast('还有未处理的草稿。请先保存到项目或放弃草稿。', 'error')
     return
   }
-  if (kind === 'project' && entry.id === activeProjectId.value && !canLeaveProject()) return
-  if (kind === 'event' && entry.id === activeEventId.value && !canLeaveDrawer()) return
+  if (kind === 'project') {
+    // The open drawer can belong to another project than the active page, so guard both independently.
+    const details = [
+      ...(entry.id === activeProjectId.value ? projectUnsavedDetails(null) : []),
+      ...(entry.id === drawerProjectId.value ? drawerUnsavedDetails() : [])
+    ]
+    if (details.length && !await confirmDiscardUnsaved(details)) return
+  }
+  if (kind === 'event' && entry.id === activeEventId.value && !await canLeaveDrawer()) return
   const retain = retainedOwners.value[kind].has(entry.id)
   const message = retain
     ? `移除${removalLabels[kind]}「${entry.name}」？文件、待办、版本历史和最终版选择都会保留。可在左侧「已移除」中恢复。`
@@ -1354,7 +1417,7 @@ async function openOutputVersion(id: string) { await run(() => window.workpack.o
 function locateOutput(row: OutputLibraryRow) {
   const project = snapshot.value.projects.find(item => item.id === row.projectId)
   const event = project?.events.find(item => item.id === row.eventId)
-  if (project && event) openEvent(project, event, { projectPage: true })
+  if (project && event) void openEvent(project, event, { projectPage: true })
 }
 async function relocateAttachment(id: string) { await run(() => window.workpack.relocateAttachment(id), '已重新关联') }
 async function importOutput(itemId: string, outputId: string | null, file?: File) {
@@ -1498,10 +1561,17 @@ async function deleteOutputFromLibrary(row: OutputLibraryRow) {
     visibleVersionCount: visibleVersionCount(output)
   }))
 }
+const retainedCopiesProjectId = ref<string | null>(null)
 function showRetainedCopies() {
+  if (!activeProject.value) return
+  retainedCopiesProjectId.value = activeProject.value.id
   modal.value = 'retainedCopies'
   markModalClean()
 }
+// Close the popup instead of showing a blank panel or another project's copies.
+watch([modal, activeProject], () => {
+  if (modal.value === 'retainedCopies' && (!activeProject.value || activeProject.value.id !== retainedCopiesProjectId.value)) modal.value = null
+})
 
 async function openProjectFolder(project: Project) { await run(() => window.workpack.openProject(project.id), undefined, { readOnly: true }) }
 async function relocateProject(project: Project) { const moved = await run(() => window.workpack.relocateProject(project.id), '已重新定位'); if (moved) await refresh() }
@@ -1536,26 +1606,29 @@ async function openLocalLinearProject(id: string) {
   if (!project) { showToast('请刷新项目列表后查看关联。', 'error'); return }
   linearDirty.value = false
   modal.value = null
-  openProject(project)
+  void openProject(project)
 }
 
-function selectSettingsTab(tab: SettingsTab) {
+async function selectSettingsTab(tab: SettingsTab) {
   if (busy.value || tab === settingsTab.value) return
-  if (linearDirty.value && !confirmDiscardUnsaved()) return
+  if (!await confirmDiscardUnsaved(linearDirty.value ? ['设置「Linear」页签的修改'] : [])) return
   linearDirty.value = false
   settingsTab.value = tab
 }
 
-function navigateSettingsTabs(event: KeyboardEvent) {
+async function navigateSettingsTabs(event: KeyboardEvent) {
   if (busy.value) return
   const tablist = event.currentTarget as HTMLElement
   if (!(event.target instanceof HTMLButtonElement) || event.target.role !== 'tab') return
   const index = settingsTabs.findIndex(tab => tab.id === settingsTab.value)
-  if (event.key === 'Home') selectSettingsTab(settingsTabs[0].id)
-  else if (event.key === 'End') selectSettingsTab(settingsTabs[settingsTabs.length - 1].id)
-  else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') selectSettingsTab(settingsTabs[(index + (event.key === 'ArrowRight' ? 1 : -1) + settingsTabs.length) % settingsTabs.length].id)
+  let next: SettingsTab
+  if (event.key === 'Home') next = settingsTabs[0].id
+  else if (event.key === 'End') next = settingsTabs[settingsTabs.length - 1].id
+  else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') next = settingsTabs[(index + (event.key === 'ArrowRight' ? 1 : -1) + settingsTabs.length) % settingsTabs.length].id
   else return
   event.preventDefault()
+  // Focus only after the tab actually switched, so a cancelled confirmation keeps the focus in place.
+  await selectSettingsTab(next)
   tablist.querySelector<HTMLButtonElement>(`#settings-tab-${settingsTab.value}`)?.focus()
 }
 
@@ -1666,7 +1739,7 @@ async function submitTemplateEditModal() {
   modal.value = null
   const project = snapshot.value.projects.find(item => item.id === session.projectId)
   const event = project?.events.find(item => item.id === session.eventId)
-  if (project && event) openEvent(project, event, { projectPage: true })
+  if (project && event) void openEvent(project, event, { projectPage: true })
 }
 
 async function startTemplateEdit(itemId: string, editorId?: string, assetId?: string) {
@@ -1687,7 +1760,7 @@ async function editOutputNewVersion(row: OutputLibraryRow) {
   if (!session || typeof session !== 'object') return
   const project = snapshot.value.projects.find(item => item.id === row.projectId)
   const event = project?.events.find(item => item.id === row.eventId)
-  if (project && event) openEvent(project, event, { projectPage: true })
+  if (project && event) void openEvent(project, event, { projectPage: true })
 }
 async function reopenEditSession(sessionId: string, editorId?: string) {
   await run(() => window.workpack.reopenEditSession({ sessionId, editorId }), undefined, { readOnly: true })

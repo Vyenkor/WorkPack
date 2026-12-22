@@ -2,6 +2,7 @@ import { _electron, expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { recordMessageBoxes } from './native-dialog'
 
 test('上传后仅完成用户勾选的文件待办', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-output-tasks-'))
@@ -57,7 +58,7 @@ test('上传后仅完成用户勾选的文件待办', async ({}, info) => {
     await signed.focus()
     await page.keyboard.press('Space')
     await expect(signed).toBeChecked()
-    page.once('dialog', dialog => void dialog.dismiss())
+    await recordMessageBoxes(app)
     await page.keyboard.press('Escape')
     await expect(signed).toBeChecked()
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
@@ -188,7 +189,6 @@ test('上传后仅完成用户勾选的文件待办', async ({}, info) => {
     await note.fill('   ')
     await expect(submit).toBeDisabled()
     await operator.fill('林工')
-    page.once('dialog', dialog => void dialog.dismiss())
     await page.keyboard.press('Escape')
     await expect(operator).toHaveValue('林工')
     await upload('operator-only')

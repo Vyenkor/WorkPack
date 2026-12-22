@@ -47,8 +47,19 @@ class RendererCopyTest(unittest.TestCase):
     def test_error_toast_clears_on_the_next_action(self):
         self.assertIn("function clearToast()", APP)
         leave = APP.split("function leavePage(", 1)[1].split("function go(", 1)[0]
-        self.assertLess(leave.index("canLeaveDrawer()"), leave.index("clearToast()"))
-        self.assertIn("if (!leavePage()) return false", APP.split("function go(next: MainView) {", 1)[1].split("function openProject(", 1)[0])
+        self.assertLess(leave.index("confirmDiscardUnsaved"), leave.index("clearToast()"))
+        self.assertIn("if (!await leavePage()) return false", APP.split("function go(next: MainView", 1)[1].split("function openProject(", 1)[0])
+        self.assertIn("if (!await leavePage(project.id)) return", APP)
+
+    def test_unsaved_guards_use_the_nonblocking_native_confirm(self):
+        self.assertIn("return confirmUnsaved(details,", APP)
+        self.assertNotIn("有未保存修改，关闭？", APP)
+        drawer = APP.split("async function showEventDrawer(", 1)[1].split("async function openPendingFile(", 1)[0]
+        self.assertIn("drawerUnsavedDetails({ projectId: project.id, eventId: event.id })", drawer)
+        self.assertIn("confirmDiscardUnsaved(details)", APP.split("async function openEvent(", 1)[1].split("function selectGlobalSearch(", 1)[0])
+        remove = APP.split("async function removeEntry(", 1)[1].split("async function removeOutput(", 1)[0]
+        self.assertIn("entry.id === drawerProjectId.value", remove)
+        self.assertIn("if (visibleFilter.value.projectId) ids.add(visibleFilter.value.projectId)", APP)
         self.assertIn('@click="requestCloseModal"', APP)
         self.assertNotIn('@click="modal = null"', APP)
         self.assertIn('aria-label="关闭错误提示" @click="dismissError"', APP)

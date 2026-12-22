@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { exampleProject, identity } from './linear-fixtures'
+import { recordMessageBoxes } from './native-dialog'
 
 test('手动预览 Linear 字段、保留本地值并恢复跟随，来源不可访问时保留资料', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-project-sync-'))
@@ -15,11 +16,6 @@ test('手动预览 Linear 字段、保留本地值并恢复跟随，来源不可
     await app.evaluate(({ net, dialog, BrowserWindow }, { projects, project, identity }) => {
       BrowserWindow.getAllWindows()[0].setContentSize(1050, 700)
       Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: false, filePaths: [projects] }) })
-      const show = dialog.showMessageBox
-      Object.defineProperty(dialog, 'showMessageBox', { configurable: true, value: async () => {
-        Object.defineProperty(dialog, 'showMessageBox', { configurable: true, value: show })
-        return { response: 1 }
-      } })
       const batch = (nodes: unknown[]) => ({ nodes, pageInfo: { hasNextPage: false, endCursor: null } })
       const next = { ...project, name: '新项目名称', description: '保留两份原件', archivedAt: null, trashed: false,
         priority: 1, lead: { id: 'new-lead', displayName: '宋工' }, updatedAt: '2026-12-03T00:00:00.000Z',
@@ -40,6 +36,7 @@ test('手动预览 Linear 字段、保留本地值并恢复跟随，来源不可
       } })
     }, { projects, project: exampleProject, identity })
     await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
+    const dialogs = await recordMessageBoxes(app)
     const original = await page.evaluate(async () => {
       const api = window.workpack
       await api.chooseStorageLocation('project')
@@ -85,12 +82,16 @@ test('手动预览 Linear 字段、保留本地值并恢复跟随，来源不可
     await expect(follow('负责人')).not.toBeChecked()
     await follow('负责人').check()
     await follow('项目名称').check()
-    page.once('dialog', dialog => dialog.dismiss())
     await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '工作台', exact: true }).click()
     await expect(follow('项目名称')).toBeChecked()
-    page.once('dialog', dialog => dialog.dismiss())
     await page.keyboard.press('Alt+ArrowLeft')
     await expect(follow('负责人')).toBeChecked()
+    await expect.poll(() => dialogs.unsaved()).toHaveLength(2)
+    const unsaved = await dialogs.unsaved()
+    expect(unsaved[0].detail).toContain('来源字段勾选')
+    expect(unsaved[0].detail).toContain('负责人')
+    expect(unsaved[0].detail).toContain('项目名称')
+    expect(unsaved.every(prompt => prompt.response === 0)).toBe(true)
     await form.getByRole('button', { name: '选择关联客户' }).click()
     await form.getByRole('combobox', { name: '选择关联客户' }).selectOption('c2')
     await expect(follow('客户')).toBeChecked()

@@ -2,6 +2,7 @@ import { _electron, expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { recordMessageBoxes } from './native-dialog'
 
 test('日历添加待办保留筛选、定位和键盘焦点', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-calendar-add-'))
@@ -57,13 +58,13 @@ test('日历添加待办保留筛选、定位和键盘焦点', async ({}, info) 
     }
     await add.click()
     await dialog.getByLabel('待办名称').fill('放弃的待办')
-    page.once('dialog', native => native.dismiss())
+    const dialogs = await recordMessageBoxes(app, [0, 1])
     await page.keyboard.press('Escape')
     await expect(dialog).toBeVisible()
-    page.once('dialog', native => native.accept())
     await dialog.getByRole('button', { name: '取消' }).click()
     await expect(dialog).toHaveCount(0)
     await expect(add).toBeFocused()
+    expect((await dialogs.unsaved()).map(prompt => prompt.response)).toEqual([0, 1])
     await agenda.getByRole('button', { name: /未排期/ }).click()
     const undatedAdd = agenda.getByRole('button', { name: '添加待办：未排期资料（第 1 项）' })
     await undatedAdd.click()

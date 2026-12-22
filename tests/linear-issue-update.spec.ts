@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { exampleIssue, exampleProject, identity } from './linear-fixtures'
+import { recordMessageBoxes } from './native-dialog'
 
 test('更新来源事项，保留本地业务日期、模板、待办和产出，归属变化时提示核对', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-issue-refresh-'))
@@ -21,11 +22,6 @@ test('更新来源事项，保留本地业务日期、模板、待办和产出�
         project: { id: project.id, name: project.name }, assignee: { id: 'engineer3', displayName: '宋工' } }
       const batch = (nodes: unknown[]) => ({ nodes, pageInfo: { hasNextPage: false, endCursor: null } })
       const reply = (extra: object) => Response.json({ data: { ...identity, ...extra } })
-      const show = dialog.showMessageBox
-      Object.defineProperty(dialog, 'showMessageBox', { configurable: true, value: async () => {
-        Object.defineProperty(dialog, 'showMessageBox', { configurable: true, value: show })
-        return { response: 1 }
-      } })
       Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: false, filePaths: [outputFile] }) })
       Object.defineProperty(net, 'fetch', { configurable: true, value: async (_url: string, init: RequestInit) => {
         const { query, variables } = JSON.parse(String(init.body))
@@ -45,6 +41,7 @@ test('更新来源事项，保留本地业务日期、模板、待办和产出�
       } })
     }, { project: exampleProject, issue: exampleIssue, identity, outputFile })
     await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
+    const dialogs = await recordMessageBoxes(app)
     const initial = await page.evaluate(async () => {
       const api = window.workpack
       await api.connectLinear({ key: 'synthetic-issue-refresh', remember: false })
@@ -112,14 +109,15 @@ test('更新来源事项，保留本地业务日期、模板、待办和产出�
     await page.keyboard.press('Alt+ArrowLeft')
     await expect(follow('经办人')).toBeChecked()
     // Trigger navigation directly, even though the drawer makes the top bar inert.
-    const prompts: string[] = []
-    page.once('dialog', async dialog => { prompts.push(dialog.message()); await dialog.dismiss() })
     await page.locator('.breadcrumb-link').dispatchEvent('click')
-    expect(prompts).toEqual(['有未保存修改，关闭？'])
     await expect(follow('经办人')).toBeChecked()
-    page.once('dialog', dialog => dialog.dismiss())
     await page.keyboard.press('Escape')
     await expect(follow('经办人')).toBeChecked()
+    await expect.poll(() => dialogs.unsaved()).toHaveLength(2)
+    const unsaved = await dialogs.unsaved()
+    expect(unsaved[0].detail).toContain('签收文件复核')
+    expect(unsaved[0].detail).toContain('经办人')
+    expect(unsaved.every(prompt => prompt.response === 0)).toBe(true)
     await update.click()
     await expect(panel.getByRole('status')).toContainText('更新 1 项')
     const kept = await snapshot()

@@ -2,6 +2,7 @@ import { _electron, expect, test, type ElectronApplication, type Page } from '@p
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { recordMessageBoxes } from './native-dialog'
 
 let app: ElectronApplication
 let page: Page
@@ -244,8 +245,7 @@ test('issue 40: opening a project folder does not reload the whole workspace unl
 })
 
 test('issue 37: Escape dismisses the open category picker before the dirty template dialog', async () => {
-  const confirmations: string[] = []
-  page.on('dialog', async dialog => { confirmations.push(dialog.message()); await dialog.dismiss() })
+  const dialogs = await recordMessageBoxes(app)
   await nav('文件库').click()
   await page.getByRole('button', { name: '添加文件模板', exact: true }).click()
   const name = page.getByRole('textbox', { name: '文件名称', exact: true })
@@ -257,7 +257,13 @@ test('issue 37: Escape dismisses the open category picker before the dirty templ
   await expect.poll(() => category.evaluate(select => select.matches(':open'))).toBe(false)
   await expect(page.locator('.modal-card')).toBeVisible()
   await expect(name).toHaveValue('保留模板内容')
-  expect(confirmations).toEqual([])
+  expect(await dialogs.prompts()).toEqual([])
   await page.keyboard.press('Escape')
-  expect(confirmations).toEqual(['有未保存修改，关闭？'])
+  await expect.poll(() => dialogs.unsaved()).toHaveLength(1)
+  const [prompt] = await dialogs.unsaved()
+  expect(prompt.message).toContain('放弃这些修改')
+  expect(prompt.detail).toContain('文件名称')
+  expect(prompt.response).toBe(0)
+  await expect(page.locator('.modal-card')).toBeVisible()
+  await expect(name).toHaveValue('保留模板内容')
 })

@@ -1,3 +1,4 @@
+import type { UpdatePreferences, UpdateState } from './software-update'
 import { matchesSearchTerms, normalizeSearchText, searchTerms } from './search-text'
 import { globalSearchResults } from './global-search'
 import type { ApplyProjectUpdate, LinearProjectField, LinearProjectPreview, LinearCustomer, LinearCustomersInput, LinearPage, LinearProject, LinearProjectDetails, LinearProjectImport, LinearProjectLink, LinearProjectsInput, LinearStatus } from './linear'
@@ -129,6 +130,13 @@ export interface ItemInput { id?: string; eventId: string; name: string; note: s
 export interface UnsavedChangesPrompt { details: string[] }
 
 export interface WorkPackAPI {
+  updateState(): Promise<UpdateState>
+  saveUpdatePreferences(value: UpdatePreferences): Promise<void>
+  checkForUpdates(): Promise<void>
+  downloadUpdate(): Promise<void>
+  installUpdate(restart: boolean): Promise<void>
+  onUpdateState(listener: (state: UpdateState) => void): () => void
+  onUpdateQuit(listener: () => void): () => void
   linearStatus(): Promise<LinearStatus>
   linearIssues(input: import('./linear-issues').LinearIssuesInput): Promise<import('./linear-issues').LinearIssuePage>
   importLinearIssues(input: import('./linear-issues').LinearIssueImport): Promise<import('./linear-issues').LinearIssueResult[]>

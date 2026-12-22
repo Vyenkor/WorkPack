@@ -33,7 +33,7 @@ jobs:
       - name: Check tag matches package.json version
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ('${{ github.ref_name }}' -ne "v$version") { throw "标签 ${{ github.ref_name }} 与 package.json 版本 v$version 不一致" }
+          if ($env:GITHUB_REF_NAME -cne "v$version") { throw "标签与 package.json 版本 v$version 不一致" }
 
       - name: Install dependencies
         run: npm ci
@@ -47,7 +47,28 @@ jobs:
       - name: Install, launch and uninstall
         run: ./scripts/installer-smoke.ps1 -Installer (Get-Item release/WorkPack-*-Setup.exe).FullName
 
-      - name: Publish GitHub Release
+      - name: Sign update manifest
+        env:
+          ELECTRON_BUILDER_UPDATE_SIGN_KEY: ${{ secrets.WORKPACK_UPDATE_SIGN_KEY }}
+        run: |
+          if (!$env:ELECTRON_BUILDER_UPDATE_SIGN_KEY) { throw '缺少更新签名密钥' }
+          $manifest = @(Get-ChildItem release -File -Filter '*.yml' | Where-Object { $_.Name -notlike 'builder-*' })
+          if ($manifest.Count -ne 1) { throw '需要一份更新清单' }
+          & ./node_modules/.bin/electron-builder.cmd sign-update-manifest $manifest[0].FullName --rehash
+          if ($LASTEXITCODE) { throw '更新清单签名失败' }
+          "UPDATE_MANIFEST=$($manifest[0].FullName)" >> $env:GITHUB_ENV
+
+      - name: Verify and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create '${{ github.ref_name }}' (Get-Item release/WorkPack-*-Setup.exe).FullName --title 'WorkPack ${{ github.ref_name }}' --generate-notes --verify-tag
+        run: |
+          & ./node_modules/.bin/electron-builder.cmd sign-update-manifest $env:UPDATE_MANIFEST --verify
+          if ($LASTEXITCODE) { throw '更新清单验签失败' }
+          $tag = $env:GITHUB_REF_NAME
+          $installer = Get-Item "release/WorkPack-$($tag.Substring(1))-Setup.exe" -ErrorAction Stop
+          $blockmap = Get-Item "$($installer.FullName).blockmap" -ErrorAction Stop
+          $flags = @()
+          if ($tag.Contains('-')) { $flags = @('--prerelease', '--latest=false') }
+          gh release create $tag $installer.FullName $blockmap.FullName $env:UPDATE_MANIFEST --title "WorkPack $tag" --generate-notes --verify-tag --draft @flags
+          if ($LASTEXITCODE) { throw '上传更新文件失败' }
+          gh release edit $tag --draft=false @flags

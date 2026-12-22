@@ -121,6 +121,8 @@ small { font-size: var(--font-body-sm); }
 .workspace-switch:hover, .workspace-switch[aria-expanded="true"] { background: var(--color-surface-raised); box-shadow: var(--workspace-card-shadow-hover); }
 .workspace-switch svg { width: 15px; height: 15px; color: var(--color-ink-muted); }
 .workspace-switch:hover svg, .workspace-switch[aria-expanded="true"] svg { color: var(--color-ink-secondary); }
+.update-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--color-primary); }
+.workspace-popover .update-dot { margin-left: auto; }
 .workspace-name { flex: 1; text-align: left; font-weight: 500; }
 .workspace-popover { position: absolute; top: calc(100% + var(--spacing-xxs)); left: 0; right: auto; width: 184px; padding: var(--spacing-xxs); border: 1px solid var(--color-hairline); border-radius: var(--radius-md); background: var(--color-surface); box-shadow: var(--floating-shadow); z-index: 40; -webkit-app-region: no-drag; app-region: no-drag; }
 .workspace-popover > button { display: flex; align-items: center; gap: var(--spacing-xs); width: 100%; min-height: var(--control-height); padding: 4px 8px; font-size: var(--font-body-sm); border-radius: var(--radius-sm); text-align: left; }

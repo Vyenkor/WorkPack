@@ -1,7 +1,9 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, net, safeStorage, shell } from 'electron'
+import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, ipcMain, net, safeStorage, shell } from 'electron'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { z } from 'zod'
+import { autoUpdater } from 'electron-updater'
+import { SoftwareUpdates } from './software-update'
 import { EditSessionManager } from './edit-session'
 import { LinearReader } from './linear-api'
 import { issuesInput } from './linear-issues'
@@ -52,15 +54,21 @@ async function openWithSystem(file: string) {
 }
 
 function registerIPC(editSessions: EditSessionManager) {
+  const enabled = app.isPackaged && process.platform === 'win32' && !process.env.WORKPACK_TEST_DATA
+  const updates = new SoftwareUpdates(app.getVersion(), app.getPath('userData'), enabled ? autoUpdater : null, state => {
+    if (!window.isDestroyed()) window.webContents.send('workpack:update-state', state)
+  })
   let backup: { controller: AbortController; label: string } | undefined
   let inFlight = 0
   // Editor discovery and content checks can outlive opening Settings. They do not write workspace data.
-  const passive = new Set(['cancelWorkspaceBackup', 'snapshot', 'pendingOutputRecoveries', 'listTemplates', 'detectEditors', 'editorPreference', 'storageLocations', 'previousWorkspace',
+  const passive = new Set(['updateState', 'checkForUpdates', 'downloadUpdate', 'saveUpdatePreferences', 'installUpdate',
+    'cancelWorkspaceBackup', 'snapshot', 'pendingOutputRecoveries', 'listTemplates', 'detectEditors', 'editorPreference', 'storageLocations', 'previousWorkspace',
     'unavailableStorage', 'checkEventOutputContents', 'checkLibraryOutputContents', 'copyPath', 'outputStageHistory', 'confirmUnsavedChanges'])
   function handle(channel: string, action: (value: any) => unknown) {
     const exclusive = !passive.has(channel)
     ipcMain.handle(`workpack:${channel}`, async (event, value) => {
       if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !validRendererFrame(event.senderFrame.url)) throw new Error('请求来源无效')
+      if (exclusive && updates.state.phase === 'installing') return { ok: false, error: '正在安装更新，请稍后重试。' }
       if (backup && exclusive) {
         return { ok: false, error: `正在${backup.label}，请稍后重试。` }
       }
@@ -75,6 +83,35 @@ function registerIPC(editSessions: EditSessionManager) {
       } finally { if (exclusive) inFlight-- }
     })
   }
+  handle('updateState', () => updates.state)
+  handle('saveUpdatePreferences', value => updates.savePreferences(value))
+  handle('checkForUpdates', () => { void updates.check() })
+  handle('downloadUpdate', () => { void updates.download() })
+  handle('installUpdate', value => {
+    const restart = z.boolean().parse(value)
+    if (backup || inFlight) throw new Error('请等当前操作完成后再更新。')
+    if (editSessions.needsRebind || editSessions.history.pendingRecoveries().length ||
+        service.db.prepare('SELECT 1 FROM pending_operations LIMIT 1').get()) {
+      throw new Error('工作空间还有未完成的恢复操作，请处理后再更新。')
+    }
+    return updates.install(restart)
+  })
+  // A second close during the hash check must not shut down the app before NSIS starts.
+  let installerLaunched = false
+  if (enabled) nativeUpdater.once('before-quit-for-update', () => { installerLaunched = true })
+  window.on('close', event => {
+    if (updates.state.phase === 'installing' && !installerLaunched) {
+      event.preventDefault()
+      return
+    }
+    // Let the renderer check unsaved forms before an optional install on normal exit.
+    if (updates.state.phase !== 'ready' || !updates.state.preferences.installOnQuit ||
+        window.webContents.isDestroyed() || window.webContents.isCrashed()) return
+    event.preventDefault()
+    window.webContents.send('workpack:update-quit')
+  })
+  window.once('ready-to-show', () => { void updates.check(true) })
+
   const selectFolder = async () => {
     const result = await dialog.showOpenDialog(window, { title: '选择文件夹', properties: ['openDirectory', 'createDirectory'] })
     return result.canceled ? null : result.filePaths[0]
@@ -284,7 +321,7 @@ function registerIPC(editSessions: EditSessionManager) {
     }
   }
   window.on('focus', () => {
-    if (backup) return
+    if (backup || updates.state.phase === 'installing') return
     if (editSessions.needsRebind) {
       if (inFlight) return
       void workspaceAction('恢复工作空间', () => editSessions.rebindService(service))()

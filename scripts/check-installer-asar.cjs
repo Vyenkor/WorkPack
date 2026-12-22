@@ -4,9 +4,15 @@ const { extractFile, listPackage } = require('@electron/asar')
 
 const archive = process.argv[2]
 if (!archive || !fs.existsSync(archive)) throw new Error('安装包缺少 app.asar')
-if (fs.existsSync(path.join(path.dirname(archive), 'app-update.yml'))) throw new Error('安装包包含未配置的自动更新源')
+const feed = require('js-yaml').load(fs.readFileSync(path.join(path.dirname(archive), 'app-update.yml'), 'utf8'))
+const { updateManifest } = require('../package.json').build
+if (feed?.provider !== 'github' || feed.owner !== 'Vyenkor' || feed.repo !== 'WorkPack' ||
+    feed.host || feed.protocol || !feed.updateManifestPublicKey || feed.updateManifestPublicKey !== updateManifest.publicKey) {
+  throw new Error('安装包更新源或签名公钥不匹配')
+}
 
 const files = listPackage(archive).map(file => file.replace(/^[/\\]/, '').replaceAll('\\', '/'))
+if (!files.includes('node_modules/electron-updater/dist/index.js')) throw new Error('安装包缺少自动更新模块')
 const required = ['out/main/index.js', 'out/preload/index.js']
 for (const file of required) if (!files.includes(file)) throw new Error(`安装包缺少 ${file}`)
 

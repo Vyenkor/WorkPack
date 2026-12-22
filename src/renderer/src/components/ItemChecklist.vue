@@ -117,6 +117,7 @@ const selectedFiles = reactive<Record<string, string>>({})
 const pendingAssignments = reactive<Record<string, string>>({})
 const specificEditors = computed(() => props.editors.filter(editor => editor.available && editor.kind !== 'system'))
 const editingVersionId = ref<string | null>(null)
+defineExpose({ editingVersionId })
 const editingVersionDraft = ref('')
 const versionInputRef = ref<HTMLInputElement | HTMLInputElement[] | null>(null)
 let cancelingVersionEdit = false

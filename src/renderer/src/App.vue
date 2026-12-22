@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { confirmUnsaved } from './confirm-unsaved'
+import SoftwareUpdate from './components/SoftwareUpdate.vue'
+import type { UpdatePreferences, UpdateState } from '../../shared/software-update'
 import ActionMenu from './components/ActionMenu.vue'
 import AttachmentHealth from './components/AttachmentHealth.vue'
 import WorkspaceBackup from './components/WorkspaceBackup.vue'
@@ -90,7 +92,7 @@ import {
 } from '../../shared/model'
 
 type MainView = 'home' | 'projects' | 'pending' | 'calendar' | 'drafts' | 'templates' | 'removed' | 'project'
-type SettingsTab = 'storage' | 'editors' | 'interface' | 'linear'
+type SettingsTab = 'storage' | 'editors' | 'interface' | 'updates' | 'linear'
 type PendingShortcut = { label: string; filter: PendingFilterQuery; kind?: 'overdue' }
 type PageLocation = {
   view: MainView
@@ -110,7 +112,7 @@ const emit = defineEmits<{ workspaceChanged: [message: string] }>()
 const emptySnapshot = (): Snapshot => ({ projects: [], templates: [], categories: [], pendingView: { filter: defaultPendingFilter(), groupBy: 'project' }, editSessions: [], outputs: [] })
 const snapshot = ref<Snapshot>(emptySnapshot())
 const view = ref<MainView>('home')
-const settingsTabs = [{ id: 'storage', label: '存储' }, { id: 'editors', label: '文档编辑器' }, { id: 'interface', label: '界面' }, { id: 'linear', label: 'Linear' }] as const
+const settingsTabs = [{ id: 'storage', label: '存储' }, { id: 'editors', label: '文档编辑器' }, { id: 'interface', label: '界面' }, { id: 'updates', label: '软件更新' }, { id: 'linear', label: 'Linear' }] as const
 const motionOptions: { value: MotionPreference; label: string }[] = [{ value: 'system', label: '跟随系统' }, { value: 'reduce', label: '减少' }, { value: 'off', label: '关闭' }]
 const settingsTab = ref<SettingsTab>('storage')
 const editors = ref<DetectedEditor[]>([{ id: 'system', kind: 'system', name: '系统默认程序', executablePath: null, available: true, source: 'system' }])
@@ -159,6 +161,16 @@ async function openExternalLink(kind: ExternalLinkKind) {
   await run(() => window.workpack.openExternalLink(kind), undefined, { readOnly: true })
 }
 const releaseHistory = [
+  {
+    version: 'v0.7.1',
+    date: '2026年12月22日',
+    summary: '未保存修改提醒、版本标签与文档编辑器选择',
+    items: [
+      '核对 Linear 更新时，如果项目和事项都有未保存的勾选，离开前会在同一个窗口列出改动。选「继续编辑」或按 Esc 即可保留勾选。',
+      '按 Esc 后，WorkPack 会先询问是否放弃修改。确认窗口打开时不会自动保存标签，选「继续编辑」后可接着输入。',
+      '检测编辑器期间切换默认程序或选择自定义编辑器，检测完成后仍会保留你的选择。'
+    ]
+  },
   {
     version: 'v0.7.0',
     date: '2026年12月21日',
@@ -263,6 +275,7 @@ const activeEventId = ref<string | null>(null)
 const drawerOpen = ref(false)
 const projectSource = ref<InstanceType<typeof LinearProjectSource>>()
 const issueSource = ref<InstanceType<typeof LinearIssueSource>>()
+const checklist = ref<InstanceType<typeof ItemChecklist>>()
 const drawerCard = ref<HTMLElement | null>(null)
 const loading = ref(true)
 const busy = ref(false)
@@ -1899,7 +1912,51 @@ watch([outputCheckEventId, libraryContentScope, snapshot], ([eventId, scope, cur
     current.outputs = current.outputs.map(output => checked.get(output.id) ?? output)
   }).catch(() => {})
 })
+const update = shallowRef<UpdateState>()
+const hasUpdate = computed(() => Boolean(update.value?.nextVersion))
+const updating = ref(false)
+let offUpdate: (() => void) | undefined
+let offUpdateQuit: (() => void) | undefined
+async function runUpdate(action: () => Promise<void>) {
+  if (updating.value) return
+  const control = document.activeElement as HTMLElement | null
+  const panel = control?.closest<HTMLElement>('.update-panel')
+  // Keep Esc and Tab inside the dialog when the clicked button disappears or becomes disabled.
+  panel?.focus({ preventScroll: true })
+  updating.value = true
+  try { await action() }
+  catch (error) {
+    showToast(error instanceof Error ? error.message : '软件更新失败，请重试。', 'error')
+    update.value = await window.workpack.updateState().catch(() => update.value)
+  } finally {
+    updating.value = false
+    await nextTick()
+    if (panel && document.activeElement === panel && control?.isConnected && !control.matches(':disabled')) {
+      control.focus({ preventScroll: true })
+    }
+  }
+}
+function installUpdate(restart: boolean) {
+  if (busy.value || loading.value || savingPendingView || updating.value) {
+    showToast('请等当前操作完成后再更新。', 'error')
+    return
+  }
+  if (modalDirty.value || issueSource.value?.dirty || projectSource.value?.dirty || checklist.value?.editingVersionId) {
+    showToast('请先保存或取消正在编辑的内容，再安装更新。', 'error')
+    return
+  }
+  void runUpdate(() => window.workpack.installUpdate(restart))
+}
+const updateActions = {
+  check: () => runUpdate(() => window.workpack.checkForUpdates()),
+  download: () => runUpdate(() => window.workpack.downloadUpdate()),
+  install: () => installUpdate(true),
+  preferences: (value: UpdatePreferences) => runUpdate(() => window.workpack.saveUpdatePreferences(value))
+}
 onMounted(() => {
+  offUpdate = window.workpack.onUpdateState(state => { update.value = state })
+  offUpdateQuit = window.workpack.onUpdateQuit(() => installUpdate(false))
+  void window.workpack.updateState().then(state => { update.value ??= state }).catch(() => showToast('无法读取更新设置。', 'error'))
   refresh()
   if (props.workspaceNotice) showToast(props.workspaceNotice)
   void loadEditors()
@@ -1915,6 +1972,8 @@ onMounted(() => {
   document.addEventListener('keydown', searchShortcut)
 })
 onBeforeUnmount(() => {
+  offUpdate?.()
+  offUpdateQuit?.()
   unsubscribeEditSession?.()
   document.removeEventListener('click', handleModalClick, true)
   document.removeEventListener('click', handleWorkspaceOutside)
@@ -1927,7 +1986,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
+  <div class="app-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed }" :inert="update?.phase === 'installing'">
     <nav class="sidebar-tools" aria-label="页面导航" :inert="drawerOpen || Boolean(modal)">
       <button class="icon-button sidebar-toggle" type="button" :aria-label="sidebarCollapsed ? '展开侧栏' : '折叠侧栏'" :title="sidebarCollapsed ? '展开侧栏' : '折叠侧栏'" aria-controls="workspace-sidebar" :aria-expanded="!sidebarCollapsed" @click="toggleSidebar"><UiIcon :name="sidebarCollapsed ? 'sidebar-collapsed' : 'sidebar'" /></button>
       <button class="icon-button" type="button" aria-label="返回上一步" title="返回上一步（Alt+←）" :disabled="previousPageIndex < 0 || busy || loading" @click="travelPage(-1)"><UiIcon name="back" /></button>
@@ -1935,9 +1994,9 @@ onBeforeUnmount(() => {
     </nav>
     <aside id="workspace-sidebar" class="sidebar" :inert="sidebarCollapsed || drawerOpen || Boolean(modal)">
       <div class="workspace-control" @focusout="workspaceFocusOut">
-        <button ref="workspaceTrigger" type="button" class="workspace-switch" aria-controls="workspace-menu" :aria-expanded="workspaceMenu" @click="toggleWorkspaceMenu" @keydown.esc.stop.prevent="closeWorkspaceMenu"><span class="workspace-name">我的工作空间</span><UiIcon name="chevrons-up-down" /></button>
+        <button ref="workspaceTrigger" type="button" class="workspace-switch" aria-controls="workspace-menu" :aria-expanded="workspaceMenu" @click="toggleWorkspaceMenu" @keydown.esc.stop.prevent="closeWorkspaceMenu"><span class="workspace-name">我的工作空间</span><span v-if="hasUpdate" class="update-dot" role="img" aria-label="有新版本"></span><UiIcon name="chevrons-up-down" /></button>
         <Transition name="wp-popover" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="workspaceMenu" id="workspace-menu" class="workspace-popover" @click.stop @keydown.esc.stop.prevent="workspaceEscape">
-          <button type="button" @click="openNewsModal"><UiIcon name="news" /><span>News</span></button>
+          <button type="button" @click="openNewsModal"><UiIcon name="news" /><span>News</span><span v-if="hasUpdate" class="update-dot" role="img" aria-label="有新版本"></span></button>
           <button type="button" @click="openLicenseModal"><UiIcon name="license" /><span>许可说明</span></button>
           <button type="button" @click="openSettingsModal"><UiIcon name="settings" /><span>设置</span></button>
         </div></Transition>
@@ -2067,7 +2126,7 @@ onBeforeUnmount(() => {
 
     <Transition name="wp-drawer" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="drawerOpen && drawerProject && activeEvent" ref="drawerCard" class="event-drawer" role="dialog" aria-modal="true" aria-labelledby="event-drawer-title" :aria-hidden="modal ? 'true' : undefined" tabindex="-1" @keydown="handleDrawerKeydown">
       <div class="event-detail">
-        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(drawerProject, activeEvent)"><UiIcon name="edit" /><span>编辑</span></button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">{{ retainedOwners.event.has(activeEvent.id) ? '移除事项' : '删除事项' }}</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p v-if="effectiveUrgency(activeEvent, drawerProject) !== 'none' || activeEvent.urgency === 'none'">{{ eventUrgencyText(activeEvent, drawerProject) }}</p><p v-if="activeEvent.date || activeEvent.deadline || activeEvent.owner">{{ [activeEvent.date && "业务 " + formatDate(activeEvent.date), activeEvent.deadline && "截止 " + formatDate(activeEvent.deadline) + (eventOverdue(activeEvent, today) ? " · 已逾期" : ""), activeEvent.owner].filter(Boolean).join(' · ') }}</p></div><div :key="activeEvent.id" class="event-progress-large"><strong><DoneCheck :done="eventProgress(activeEvent).percent === 100 && !eventPending(activeEvent)" /><MotionNumber :value="eventProgress(activeEvent).percent" />%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div><AttachmentHealth :count="eventMissingAttachments(activeEvent)" /></div></div><LinearIssueSource ref="issueSource" v-if="activeEvent.linear" :key="activeEvent.id" :event="activeEvent" :busy="busy" :run="withBusyFocus" :refresh="() => refresh(false)" /><ItemChecklist @add-item="openItemModal(activeEvent)" :saving-session-id="savingSessionId" :items="activeEvent.items" :retained-item-ids="retainedOwners.item" @remove-output="removeOutput" @rename-output="openOutputName" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @add-attachments="importAttachments" @import-output="importOutput" @import-with-tasks="openOutputTasks" @drop-error="message => showToast(message, 'error')" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @set-output-final="setOutputFinal" @edit-stages="openOutputStages" @export-output-final="exportOutputFinal" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
+        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(drawerProject, activeEvent)"><UiIcon name="edit" /><span>编辑</span></button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">{{ retainedOwners.event.has(activeEvent.id) ? '移除事项' : '删除事项' }}</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p v-if="effectiveUrgency(activeEvent, drawerProject) !== 'none' || activeEvent.urgency === 'none'">{{ eventUrgencyText(activeEvent, drawerProject) }}</p><p v-if="activeEvent.date || activeEvent.deadline || activeEvent.owner">{{ [activeEvent.date && "业务 " + formatDate(activeEvent.date), activeEvent.deadline && "截止 " + formatDate(activeEvent.deadline) + (eventOverdue(activeEvent, today) ? " · 已逾期" : ""), activeEvent.owner].filter(Boolean).join(' · ') }}</p></div><div :key="activeEvent.id" class="event-progress-large"><strong><DoneCheck :done="eventProgress(activeEvent).percent === 100 && !eventPending(activeEvent)" /><MotionNumber :value="eventProgress(activeEvent).percent" />%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div><AttachmentHealth :count="eventMissingAttachments(activeEvent)" /></div></div><LinearIssueSource ref="issueSource" v-if="activeEvent.linear" :key="activeEvent.id" :event="activeEvent" :busy="busy" :run="withBusyFocus" :refresh="() => refresh(false)" /><ItemChecklist ref="checklist" @add-item="openItemModal(activeEvent)" :saving-session-id="savingSessionId" :items="activeEvent.items" :retained-item-ids="retainedOwners.item" @remove-output="removeOutput" @rename-output="openOutputName" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @add-attachments="importAttachments" @import-output="importOutput" @import-with-tasks="openOutputTasks" @drop-error="message => showToast(message, 'error')" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @set-output-final="setOutputFinal" @edit-stages="openOutputStages" @export-output-final="exportOutputFinal" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
       </div>
     </div></Transition>
 
@@ -2208,6 +2267,7 @@ onBeforeUnmount(() => {
           <button type="button" class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button>
         </div>
         <div class="news-modal-body">
+          <SoftwareUpdate v-if="update && (hasUpdate || update.phase === 'checking' || update.phase === 'error')" compact :state="update" :busy="busy || updating" v-on="updateActions" />
           <section class="news-section" aria-label="项目与下载">
             <div class="news-section-head">
               <h3>项目与下载</h3>
@@ -2232,21 +2292,21 @@ onBeforeUnmount(() => {
           <section class="news-section whats-new" aria-label="本次更新">
             <div class="news-section-head">
               <h3>本次更新</h3>
-              <time datetime="2026-12-22">v0.7.1 · 2026年12月22日</time>
+              <time datetime="2026-12-22">v0.7.2 · 2026年12月22日</time>
             </div>
             <div class="news-card">
               <ul>
                 <li>
-                  <strong>切换项目前确认未保存的修改</strong>
-                  <p>核对 Linear 更新时，如果项目和事项都有未保存的勾选，离开前会在同一个窗口列出改动。选「继续编辑」或按 Esc 即可保留勾选。</p>
+                  <strong>在 WorkPack 里检查更新</strong>
+                  <p>打开「我的工作空间」里的 News 或「设置 → 软件更新」，就能查看新版本和下载进度。</p>
                 </li>
                 <li>
-                  <strong>按 Esc 取消编辑版本标签</strong>
-                  <p>按 Esc 后，WorkPack 会先询问是否放弃修改。确认窗口打开时不会自动保存标签，选「继续编辑」后可接着输入。</p>
+                  <strong>选好时间再安装</strong>
+                  <p>WorkPack 默认在启动时检查更新并在后台下载。完成手头的工作后，点「重启并更新」，也可以在设置里开启退出时安装。</p>
                 </li>
                 <li>
-                  <strong>保留新选的文档编辑器</strong>
-                  <p>检测编辑器期间切换默认程序或选择自定义编辑器，检测完成后仍会保留你的选择。</p>
+                  <strong>安装前核对文件</strong>
+                  <p>WorkPack 会验证更新清单的签名，并在安装前核对安装包内容。校验失败时会停止更新。</p>
                 </li>
               </ul>
             </div>
@@ -2373,6 +2433,9 @@ onBeforeUnmount(() => {
             </section>
             <WorkspaceBackup :busy="busy" :copied="copiedPath" :run="withBusyFocus" @copy="copyPath" @switched="emit('workspaceChanged', $event)" />
             <div class="migration-notice"><UiIcon name="info" /><div><strong>工作空间数据迁移</strong><p>迁移会保留原数据。迁回前，请先备份并移走原目录中的 workpack-v3.sqlite 及同名的 -wal、-shm 文件。</p></div></div>
+          </div>
+          <div v-else-if="settingsTab === 'updates'" id="settings-panel-updates" role="tabpanel" aria-labelledby="settings-tab-updates" class="settings-panel">
+            <SoftwareUpdate v-if="update" :state="update" :busy="busy || updating" v-on="updateActions" />
           </div>
           <div v-else-if="settingsTab === 'linear'" id="settings-panel-linear" role="tabpanel" aria-labelledby="settings-tab-linear" class="settings-panel">
             <LinearSettings :removed="snapshot.removed ?? []" v-model:dirty="linearDirty" :projects="snapshot.projects" :busy="busy" :run="withBusyFocus" :open-local="openLocalLinearProject" />

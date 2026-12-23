@@ -356,11 +356,8 @@ function shortDate(day: string) {
                 <span class="calendar-kind" :class="[summaryKind(entry), { overdue: entry.overdue, done: entry.complete }]">
                   {{ entry.complete ? '已完成' : entry.overdue ? '已逾期' : calendarKinds[summaryKind(entry)] }}
                 </span>
-                <span class="calendar-list-name">{{ entry.name }}<small v-if="entry.event"> · {{ entry.project.name }}</small></span>
-                <small v-if="entry.files.length" class="calendar-list-gap" :title="entry.files[0].name + ' · ' + entry.files[0].gaps.join('、')">
-                  {{ entry.files[0].name }} · {{ entry.files[0].gaps.slice(0, 2).join('、') }}{{ entry.files.length > 1 ? ' 等 ' + entry.files.length + ' 份' : '' }}
-                </small>
-                <small v-else-if="entry.event && !entry.event.items.length" class="calendar-list-gap">{{ calendarChecklistHint(entry, today) }}</small>
+                <span class="calendar-list-name">{{ entry.name }}</span>
+                <small v-if="entry.event" class="calendar-list-project">{{ entry.project.name }}</small>
               </span>
               <small v-if="group.count > group.preview.length" class="calendar-list-rest">另有 {{ group.count - group.preview.length }} 项</small>
             </span>

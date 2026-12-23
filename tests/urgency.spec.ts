@@ -27,6 +27,8 @@ test('urgency inheritance, overrides and sorting in the desktop app', async ({},
     await page.getByLabel('紧急程度').selectOption('high')
     await page.locator('.modal-card button[type=submit]').click()
     await expect(page.locator('.project-detail h1')).toHaveText('紧急程度项目')
+    await expect(page.locator('.project-identity .project-urgency')).toBeVisible()
+    await expect(page.locator('.project-metadata')).not.toContainText('紧急程度')
     await page.getByRole('button', { name: '新建事项' }).first().click()
     await expect(page.getByLabel('紧急程度')).toHaveValue('inherit')
     await page.getByLabel('事项名称').fill('继承事项')
@@ -55,6 +57,7 @@ test('urgency inheritance, overrides and sorting in the desktop app', async ({},
     page = await app.firstWindow()
     await page.getByLabel('工作台排序').selectOption('urgency')
     await expect(page.locator('.home-project-name')).toHaveText(['紧急程度项目', '普通项目', '待分级项目'])
+    await expect(page.locator('.home-project').last().locator('.project-urgency')).toHaveCount(0)
     await expect(page.locator('.home-project').nth(1)).toContainText('临时加急核对')
     await expect(page.locator('.home-project').nth(1)).not.toContainText('截止')
     await expect(page.locator('.home-project').nth(1)).toContainText('紧急 · 独立设置')
@@ -62,6 +65,11 @@ test('urgency inheritance, overrides and sorting in the desktop app', async ({},
       await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size[0], size[1]), [width, height])
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
       expect(await page.locator('.home-projects').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      const topCard = page.locator('.home-project').first()
+      const badge = (await topCard.locator('.project-urgency').boundingBox())!
+      const ring = (await topCard.locator('.progress-ring').boundingBox())!
+      expect(badge.x).toBeGreaterThan(ring.x + ring.width)
+      expect(badge.y).toBeLessThan(ring.y)
       await page.screenshot({ path: info.outputPath('workbench-' + width + '.png'), scale: 'css' })
     }
     await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).click()

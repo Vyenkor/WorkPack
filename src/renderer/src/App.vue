@@ -404,6 +404,7 @@ function searchShortcut(event: KeyboardEvent) {
 
 const dateSort = ref<DateUrgencySort>('default')
 const eventDateSort = ref<DateUrgencySort>('default')
+const projectHeading = ref<HTMLHeadingElement | null>(null)
 const matterSearch = ref('')
 const matterSearchField = ref<HTMLInputElement | null>(null)
 function clearMatterSearch() {
@@ -1139,7 +1140,8 @@ async function selectGlobalSearch(result: GlobalSearchResult) {
   } else {
     if (!await openProject(result.project)) return
     matterSearch.value = ''
-    nextTick(() => document.querySelector<HTMLElement>('main.view')?.focus({ preventScroll: true }))
+    await nextTick()
+    projectHeading.value?.focus()
   }
 }
 
@@ -2089,7 +2091,7 @@ onBeforeUnmount(() => {
             <div class="detail-heading">
               <div class="page-heading detail-title-row">
                 <div class="project-identity">
-                  <h1 class="project-heading">{{ activeProject.name }}</h1>
+                  <h1 ref="projectHeading" class="project-heading" tabindex="-1">{{ activeProject.name }}</h1>
                   <div class="project-metadata">
                     <span class="owner-avatar">{{ activeProject.owner.slice(0, 1) }}</span>
                     <span>负责人 {{ activeProject.owner }}</span>

@@ -219,7 +219,7 @@
 .calendar-match-detail { color: var(--color-primary); overflow-wrap: anywhere; }
 
 .calendar-month-list {
-  flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable;
+  flex: 1; min-height: 0; overflow-y: auto;
   border: 1px solid var(--color-hairline-strong); border-radius: var(--radius-lg); background: var(--color-surface-raised);
 }
 .calendar-list-day {

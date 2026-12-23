@@ -162,6 +162,16 @@ async function openExternalLink(kind: ExternalLinkKind) {
 }
 const releaseHistory = [
   {
+    version: 'v0.7.2',
+    date: '2026年12月22日',
+    summary: '在 WorkPack 里检查、下载和安装更新',
+    items: [
+      '打开工作空间菜单中的 News 或「设置 → 软件更新」，可以查看新版本和下载进度。',
+      'WorkPack 默认在启动时检查更新并在后台下载。保存好工作后，点「重启并更新」，也可以在设置里开启退出时安装。',
+      '安装前，WorkPack 会验证更新清单的签名并核对安装包内容。校验失败时会停止更新。'
+    ]
+  },
+  {
     version: 'v0.7.1',
     date: '2026年12月22日',
     summary: '未保存修改提醒、版本标签与文档编辑器选择',
@@ -2294,21 +2304,17 @@ onBeforeUnmount(() => {
           <section class="news-section whats-new" aria-label="本次更新">
             <div class="news-section-head">
               <h3>本次更新</h3>
-              <time datetime="2026-12-22">v0.7.2 · 2026年12月22日</time>
+              <time datetime="2026-12-23">v0.7.3 · 2026年12月23日</time>
             </div>
             <div class="news-card">
               <ul>
                 <li>
-                  <strong>在 WorkPack 里检查更新</strong>
-                  <p>打开「我的工作空间」里的 News 或「设置 → 软件更新」，就能查看新版本和下载进度。</p>
+                  <strong>从全局搜索打开项目</strong>
+                  <p>按回车打开项目后，焦点框只圈出项目名称。再按 Tab 就能选中「打开项目文件夹」。</p>
                 </li>
                 <li>
-                  <strong>选好时间再安装</strong>
-                  <p>WorkPack 默认在启动时检查更新并在后台下载。完成手头的工作后，点「重启并更新」，也可以在设置里开启退出时安装。</p>
-                </li>
-                <li>
-                  <strong>安装前核对文件</strong>
-                  <p>WorkPack 会验证更新清单的签名，并在安装前核对安装包内容。校验失败时会停止更新。</p>
+                  <strong>日历列表右侧对齐</strong>
+                  <p>当安排能在一屏内显示时，选中日期的底色会铺满整行。列表较长时，滚动条会自动出现。</p>
                 </li>
               </ul>
             </div>

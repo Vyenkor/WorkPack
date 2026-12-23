@@ -324,13 +324,30 @@ export function filterCalendarKinds(index: ReturnType<typeof indexCalendar>, kin
   return { days, dates: index.dates.filter(day => days.has(day)) }
 }
 
-// A month contains at most 31 groups. Keep each preview bounded even on busy days.
+interface CalendarPreviewProject {
+  project: Project
+  entries: CalendarEntry[]
+}
+
 export function calendarMonthAgenda(index: CalendarIndex, month: string) {
-  const groups: { day: string; count: number; preview: CalendarEntry[] }[] = []
+  const groups: { day: string; count: number; remaining: number; preview: CalendarPreviewProject[] }[] = []
   for (const day of index.dates) {
     if (!day.startsWith(month + '-')) continue
     const entries = index.days.get(day) ?? []
-    if (entries.length) groups.push({ day, count: entries.length, preview: entries.slice(0, 3) })
+    if (!entries.length) continue
+    // 先截取清单前三项，再按项目合并。项目计划的日期标签与末行的项目名同行。
+    const visible = entries.slice(0, 3)
+    const preview: CalendarPreviewProject[] = []
+    for (const entry of visible) {
+      let group = preview.find(row => row.project.id === entry.project.id)
+      if (!group) {
+        group = { project: entry.project, entries: [] }
+        preview.push(group)
+      }
+      group.entries.push(entry)
+    }
+    for (const group of preview) group.entries.sort((a, b) => Number(!!b.event) - Number(!!a.event))
+    groups.push({ day, count: entries.length, remaining: entries.length - visible.length, preview })
   }
   return groups
 }

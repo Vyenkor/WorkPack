@@ -233,13 +233,15 @@
 .calendar-list-day:focus-visible { outline-offset: -3px; }
 .calendar-list-date, .calendar-list-preview, .calendar-list-item { display: grid; min-width: 0; }
 .calendar-list-date, .calendar-list-preview { gap: var(--spacing-xs); }
-.calendar-list-date small, .calendar-list-project, .calendar-list-rest, .calendar-list-count {
+.calendar-list-date small, .calendar-list-name ~ .calendar-list-project, .calendar-list-rest, .calendar-list-count {
   color: var(--color-ink-muted); font-size: var(--font-caption);
 }
 .calendar-list-day[aria-current="date"] .calendar-list-date { color: var(--color-primary); }
-.calendar-list-item { grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: var(--spacing-xxs) var(--spacing-xs); }
-.calendar-list-name, .calendar-list-project { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.calendar-list-project { grid-column: 2; }
+.calendar-list-item { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--spacing-xxs) var(--spacing-xs); }
+.calendar-list-item .calendar-kind { grid-column: 1; }
+.calendar-list-name, .calendar-list-project > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.calendar-list-project { grid-column: 2; display: flex; align-items: center; gap: var(--spacing-xxs); min-width: 0; }
+.calendar-list-project svg { flex: none; width: 15px; height: 15px; color: var(--color-primary); }
 .calendar-list-count { white-space: nowrap; }
 .calendar-more { margin: var(--spacing-sm) 0; }
 @media (max-width: 1180px) {

@@ -352,14 +352,18 @@ function shortDate(day: string) {
             <span class="calendar-list-date"><strong>{{ Number(group.day.slice(5, 7)) }}月{{ Number(group.day.slice(-2)) }}日</strong>
               <small>{{ group.day === today ? '今天' : '周' + weekdays[(new Date(group.day + 'T12:00:00').getDay() + 6) % 7] }}</small></span>
             <span class="calendar-list-preview">
-              <span v-for="entry in group.preview" :key="entry.id" class="calendar-list-item">
-                <span class="calendar-kind" :class="[summaryKind(entry), { overdue: entry.overdue, done: entry.complete }]">
-                  {{ entry.complete ? '已完成' : entry.overdue ? '已逾期' : calendarKinds[summaryKind(entry)] }}
+              <span v-for="row in group.preview" :key="row.project.id" class="calendar-list-item">
+                <template v-for="entry in row.entries" :key="entry.id">
+                  <span class="calendar-kind" :class="[summaryKind(entry), { overdue: entry.overdue, done: entry.complete }]">
+                    {{ entry.complete ? '已完成' : entry.overdue ? '已逾期' : calendarKinds[summaryKind(entry)] }}
+                  </span>
+                  <span v-if="entry.event" class="calendar-list-name">{{ entry.name }}</span>
+                </template>
+                <span class="calendar-list-project">
+                  <UiIcon name="cube" /><span>{{ row.project.name }}</span>
                 </span>
-                <span class="calendar-list-name">{{ entry.name }}</span>
-                <small v-if="entry.event" class="calendar-list-project">{{ entry.project.name }}</small>
               </span>
-              <small v-if="group.count > group.preview.length" class="calendar-list-rest">另有 {{ group.count - group.preview.length }} 项</small>
+              <small v-if="group.remaining" class="calendar-list-rest">另有 {{ group.remaining }} 项</small>
             </span>
             <span class="calendar-list-count">{{ group.count }} 项</span>
           </button>

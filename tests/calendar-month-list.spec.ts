@@ -93,6 +93,14 @@ test('月列表浏览、筛选、键盘和密集日期清单', async ({}, info) 
     await search.fill('验收')
     await kind.selectOption('deadline')
     await expect(list.locator('.calendar-list-day')).toHaveCount(1)
+    await day(dates.first).click()
+    const selected = list.locator('.calendar-list-day.selected')
+    const gap = await selected.evaluate(row => {
+      const panel = row.parentElement!
+      const innerRight = panel.getBoundingClientRect().right - parseFloat(getComputedStyle(panel).borderRightWidth)
+      return innerRight - row.getBoundingClientRect().right
+    })
+    expect(Math.abs(gap)).toBeLessThanOrEqual(1)
     await page.getByLabel('日历项目').selectOption(dates.projectId)
     await page.getByLabel('只看未完成').check()
     await kind.selectOption('all')

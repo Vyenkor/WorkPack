@@ -11,9 +11,10 @@ let page: Page
 let root: string
 let pickerPath: string
 const errors: string[] = []
-test.beforeEach(async () => {
+test.beforeEach(async ({}, info) => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-redesign-'))
-  app = await _electron.launch({ executablePath: require('electron'), args: ['.'], env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') } })
+  const env = { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data'), WORKPACK_TEST_MOTION: info.tags.includes('@motion') ? 'on' : 'off' }
+  app = await _electron.launch({ executablePath: require('electron'), args: ['.'], env })
   await isolateClipboard(app)
   page = await app.firstWindow()
   errors.length = 0
@@ -493,6 +494,62 @@ test('project editing and cross-page creation stay clickable in one session afte
   await typeField('项目备注', '再次编辑')
   await submit()
   await expect(page.locator('.project-detail')).toContainText('WP-再次编辑')
+})
+
+test('mouse controls stay active after dialogs, filters and event drawers with motion enabled', { tag: '@motion' }, async () => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await addTemplate()
+  await addProject()
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const projectStatus = page.getByRole('group', { name: '项目完成状态' })
+  const drawer = page.locator('.event-drawer')
+
+  await nav('项目').click()
+  await button('山职陶瓷展会操作').click()
+  await button('编辑项目').click()
+  await expect(page.locator('.view')).toHaveAttribute('inert', '')
+  await button('关闭弹窗').click()
+  await expect(page.locator('.view')).not.toHaveAttribute('inert', '')
+  await projectStatus.getByRole('button', { name: '进行中' }).click()
+  await page.locator('.project-card-main').click()
+
+  await button('新建事项').click()
+  await page.getByRole('textbox', { name: '事项名称' }).fill('鼠标回归事项')
+  await page.locator('.template-check input').check()
+  await submit()
+  await expect(drawer).toBeVisible()
+  await expect(page.locator('.view')).toHaveAttribute('inert', '')
+  await drawer.getByRole('button', { name: '添加待办' }).click()
+  await page.getByRole('textbox', { name: '待办名称' }).fill('鼠标回归待办')
+  await submit()
+  await drawer.getByRole('button', { name: '返回事项' }).click()
+  await expect(drawer).toHaveCount(0)
+  await expect(page.locator('.view')).not.toHaveAttribute('inert', '')
+  await page.locator('.event-card').filter({ hasText: '鼠标回归事项' }).click()
+  await expect(drawer).toBeVisible()
+  await drawer.locator('.event-actions').getByRole('button', { name: '编辑', exact: true }).click()
+  await expect(page.getByRole('textbox', { name: '事项名称' })).toBeVisible()
+  await expect(page.locator('.view')).toHaveAttribute('inert', '')
+  await button('关闭弹窗').click()
+  await expect(drawer).toBeVisible()
+  await drawer.getByRole('button', { name: '返回事项' }).click()
+  await expect(drawer).toHaveCount(0)
+
+  await nav('待处理').click()
+  const pendingStatus = page.getByRole('group', { name: '完成状态', exact: true })
+  await page.getByRole('combobox', { name: '项目', exact: true }).selectOption({ label: '山职陶瓷展会' })
+  await expect(page.locator('.pending-row')).toContainText('鼠标回归待办')
+  const pendingRow = page.locator('.pending-row').filter({ hasText: '鼠标回归待办' })
+  await pendingRow.click()
+  await expect(drawer).toBeVisible()
+  await expect(page.locator('.content-shell')).toHaveAttribute('aria-hidden', 'true')
+  await drawer.getByRole('button', { name: '返回事项' }).click()
+  await expect(drawer).toHaveCount(0)
+  await pendingStatus.getByRole('button', { name: '已完成', exact: true }).click()
+  await pendingStatus.getByRole('button', { name: '全部' }).click()
+  await pendingRow.click()
+  await expect(drawer).toBeVisible()
+  await expect(page.locator('.content-shell')).toHaveAttribute('aria-hidden', 'true')
 })
 
 test('keyboard input after deleting projects and events, including file items and tasks', async () => {

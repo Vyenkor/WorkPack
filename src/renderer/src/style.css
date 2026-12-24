@@ -82,6 +82,9 @@
   font-display: swap;
 }
 * { box-sizing: border-box; }
+/* Make descendants depend directly on [inert]. Otherwise Chromium can reuse
+   the inherited inert style on the next animation after a dialog closes. */
+:where([inert] *) { interactivity: inert; }
 body { margin: 0; }
 button, input, textarea, select { font: inherit; color: inherit; }
 button, summary { cursor: pointer; }

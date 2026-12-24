@@ -56,6 +56,54 @@ test('end-to-end runs settle motion immediately by default', async () => {
   await expect(page.locator('.nav .nav-clock-minute')).toHaveCSS('animation-name', 'none')
 })
 
+test('template actions stay clickable after classifying files and switching filters with motion on', async () => {
+  await launch('on')
+  await page.evaluate(async () => {
+    const api = window.workpack
+    await api.saveLibraryCategory({ name: '交付' })
+    for (let i = 1; i <= 10; i++) await api.saveLibraryFile({ name: '模板' + i, purpose: '', categoryId: null })
+  })
+  await page.reload()
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '文件库' }).click()
+  const filters = page.getByRole('group', { name: '文件分类' })
+  await filters.getByRole('button', { name: '未分类 10' }).click()
+  const rows = page.locator('.library-table tbody tr')
+  const more = rows.first().getByRole('button', { name: /操作$/ })
+  const edit = page.getByRole('button', { name: '编辑模板', exact: true })
+  const dialog = page.getByRole('dialog')
+  const waitForFilter = () => page.locator('#library-panel-templates .table-wrap').evaluate(async table => {
+    await Promise.all(table.getAnimations().map(animation => animation.finished))
+  })
+  await waitForFilter()
+  for (let remaining = 10; remaining > 0; remaining--) {
+    await expect(rows).toHaveCount(remaining)
+    await more.click()
+    await edit.click()
+    await dialog.getByRole('combobox', { name: '分类' }).selectOption({ label: '交付' })
+    await dialog.locator('button[type="submit"]').click()
+    await expect(dialog).toHaveCount(0)
+  }
+  await expect(rows).toHaveCount(0)
+  for (const filter of ['交付 10', '全部 10']) {
+    await filters.getByRole('button', { name: filter }).click()
+    await expect(rows).toHaveCount(10)
+    await waitForFilter()
+    expect(await more.evaluate(button => {
+      const box = button.getBoundingClientRect()
+      return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+    })).toBe(true)
+    await more.click()
+    await edit.click()
+    await expect(dialog.getByRole('textbox', { name: '文件名称' })).toBeEditable()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+  }
+  await rows.first().locator('.title-button').click()
+  await dialog.getByRole('textbox', { name: '文件名称' }).fill('已归类模板')
+  await dialog.locator('button[type="submit"]').click()
+  await expect(rows.getByText('已归类模板', { exact: true })).toBeVisible()
+})
+
 test('menus, modals, drawer and toast animate in and out with motion on', async () => {
   await launch('on')
   await expect(page.locator('html')).not.toHaveAttribute('data-motion', 'off')

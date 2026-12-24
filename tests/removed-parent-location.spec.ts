@@ -1,3 +1,4 @@
+import { answerConfirmation } from './action-confirmation'
 import { _electron, expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -87,23 +88,23 @@ test('已移除定位同名上级，逐层恢复并返回原筛选', async ({}, 
     await expect(eventLink).toBeFocused()
     expect(await main.evaluate(el => el.scrollTop)).toBe(scrollTop)
     await projectLink.click()
-    page.once('dialog', dialog => void dialog.dismiss())
     await row(ids.project).getByRole('button', { name: /恢复项目/ }).click()
+    await answerConfirmation(page, false)
     await expect(row(ids.project)).toBeVisible()
     await page.screenshot({ path: info.outputPath('parent-1050.png'), scale: 'css' })
-    page.once('dialog', dialog => void dialog.accept())
     await row(ids.project).getByRole('button', { name: /恢复项目/ }).click()
+    await answerConfirmation(page)
     await expect(item).toBeVisible()
     await expect(search).toHaveValue('验收文件')
     await expect(type).toHaveValue('item')
     await expect(item.getByText('先恢复事项')).toBeVisible()
     await item.getByRole('button', { name: '查看事项' }).click()
-    page.once('dialog', dialog => void dialog.accept())
     await row(ids.event).getByRole('button', { name: /恢复事项/ }).click()
+    await answerConfirmation(page)
     await expect(item).toBeVisible()
     await expect(item.getByRole('button', { name: /恢复文件项/ })).toBeVisible()
-    page.once('dialog', dialog => void dialog.accept())
     await item.getByRole('button', { name: /恢复文件项/ }).click()
+    await answerConfirmation(page)
     await expect(item).toHaveCount(0)
     const remaining = await page.evaluate(async () => (await window.workpack.snapshot()).removed!)
     expect(remaining.map(r => r.id)).toContain(ids.other)

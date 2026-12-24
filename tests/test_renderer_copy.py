@@ -51,6 +51,12 @@ class RendererCopyTest(unittest.TestCase):
         self.assertIn("if (!await leavePage()) return false", APP.split("function go(next: MainView", 1)[1].split("function openProject(", 1)[0])
         self.assertIn("if (!await leavePage(project.id)) return", APP)
 
+    def test_renderer_avoids_blocking_confirmation_dialogs(self):
+        renderer = ROOT / "src" / "renderer" / "src"
+        for source in renderer.rglob("*"):
+            if source.suffix in {".vue", ".ts"}:
+                self.assertNotIn("window.confirm(", source.read_text(encoding="utf-8"), str(source))
+
     def test_unsaved_guards_use_the_nonblocking_native_confirm(self):
         self.assertIn("return confirmUnsaved(details,", APP)
         self.assertNotIn("有未保存修改，关闭？", APP)

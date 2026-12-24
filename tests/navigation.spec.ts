@@ -1,3 +1,4 @@
+import { answerConfirmation } from './action-confirmation'
 import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { startWindowProbe } from './window-probe'
 import fs from 'node:fs'
@@ -154,8 +155,8 @@ test('navigation restores specific projects, skips deleted projects and protects
   await back().click()
   await expect(page.getByRole('heading', { name: '项目甲', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '项目操作', exact: true }).click()
-  page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: '删除项目', exact: true }).click()
+  await answerConfirmation(page)
   await expect(page.getByRole('heading', { name: '项目', exact: true })).toBeVisible()
   await expect(page.locator('.project-card')).toHaveCount(1)
   await back().click()

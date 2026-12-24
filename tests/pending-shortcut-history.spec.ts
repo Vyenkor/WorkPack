@@ -1,3 +1,4 @@
+import { answerConfirmation } from './action-confirmation'
 import { _electron, expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -74,8 +75,8 @@ test('待办快捷筛选随历史恢复且侧栏入口返回普通视图', async
     await nav.getByRole('button', { name: '项目', exact: true }).click()
     await page.getByRole('button', { name: /历史项目/ }).first().click()
     await page.getByRole('button', { name: '项目操作' }).click()
-    page.once('dialog', dialog => dialog.accept())
     await page.getByRole('button', { name: '删除项目', exact: true }).click()
+    await answerConfirmation(page)
     await expect(page.getByRole('heading', { name: '项目', exact: true })).toBeVisible()
     await page.keyboard.press('Alt+ArrowLeft')
     await expect(exit).toBeVisible()

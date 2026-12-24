@@ -4,6 +4,7 @@ import { confirmUnsaved } from './confirm-unsaved'
 import SoftwareUpdate from './components/SoftwareUpdate.vue'
 import type { UpdatePreferences, UpdateState } from '../../shared/software-update'
 import ActionMenu from './components/ActionMenu.vue'
+import ActionConfirmation from './components/ActionConfirmation.vue'
 import AttachmentHealth from './components/AttachmentHealth.vue'
 import WorkspaceBackup from './components/WorkspaceBackup.vue'
 import LinearSettings from './components/LinearSettings.vue'
@@ -952,6 +953,7 @@ function focusModal() {
 function handleModalClick(event: MouseEvent) {
   if (!modal.value) return
   const target = event.target as HTMLElement
+  if (!modalCard.value?.contains(target)) return
   const closeButton = target.closest('.modal-close, .modal-actions button:not([type="submit"])')
   if (!closeButton) return
   event.preventDefault()
@@ -1321,7 +1323,7 @@ async function saveTemplate() {
   if (saved) modal.value = null
 }
 async function deleteTemplate(template: Template) {
-  if (!window.confirm(`删除文件“${template.name}”？已创建事项和磁盘文件会保留。`)) return
+  if (!await confirmAction('删除模板', `删除文件“${template.name}”？已创建事项和磁盘文件会保留。`)) return
   await flipRows(document.querySelector<HTMLElement>('main.view'), () => run(() => window.workpack.deleteLibraryFile(template.id), '已删除'))
 }
 function openOutputName({ id }: { id: string }) {
@@ -1340,7 +1342,11 @@ async function saveOutputName() {
 }
 function openCategoryModal(category?: {id:string;name:string}) { Object.assign(categoryForm, category ?? {id:'',name:''}); modal.value='category'; markModalClean() }
 async function saveCategory() { const result=await run(() => window.workpack.saveLibraryCategory({id:categoryForm.id || undefined,name:categoryForm.name}),'已保存'); if(result) modal.value=null }
-async function deleteCategory(category:{id:string;name:string}) { if(window.confirm(`删除分类“${category.name}”？其中的文件会保留。`)) { const result = await run(() => window.workpack.deleteLibraryCategory(category.id),'已删除'); if (result) libraryCategory.value = null } }
+async function deleteCategory(category: { id: string; name: string }) {
+  if (!await confirmAction('删除分类', `删除分类“${category.name}”？其中的文件会保留。`)) return
+  const deleted = await run(() => window.workpack.deleteLibraryCategory(category.id), '已删除')
+  if (deleted) libraryCategory.value = null
+}
 async function deleteProject(project: Project) {
   const removed = await removeEntry('project', project, () => window.workpack.deleteProject(project.id),
     `“${project.name}”的事项、清单及附件记录将被删除。项目文件夹和实际文件会保留。`)
@@ -1350,7 +1356,7 @@ async function importTemplateAssets(template: Template) {
   await run(() => window.workpack.importLibraryFile(template.id), '已导入')
 }
 async function removeTemplateAsset(assetId: string) {
-  if (!window.confirm('移除模板文件记录？原文件不会删除。')) return
+  if (!await confirmAction('移除模板文件', '移除模板文件记录？原文件不会删除。')) return
   await run(() => window.workpack.removeTemplateAsset(assetId), '已移除')
 }
 async function exportTemplate(template: Template) {
@@ -1426,7 +1432,7 @@ async function removeEntry(kind: Exclude<RemovalKind, 'output'>, entry: Project 
   const message = retain
     ? `移除${removalLabels[kind]}「${entry.name}」？文件、待办、版本历史和最终版选择都会保留。可在左侧「已移除」中恢复。`
     : warning
-  if (!window.confirm(message)) return
+  if (!await confirmAction((retain ? '移除' : '删除') + removalLabels[kind], message)) return
   const target = document.querySelector<HTMLElement>(kind === 'item' ? '.document-list' : 'main.view')
   const operation = retain ? () => window.workpack.removeRecord({ kind, targetId: entry.id }) : permanent
   const feedback = retain ? '已移除，可在「已移除」中恢复' : kind === 'project' ? '已删除，文件夹已保留' : '已删除'
@@ -1437,7 +1443,7 @@ async function removeOutput(outputId: string) {
   if (!output || busy.value) return
   const current = output.versions.find(version => version.version === output.currentVersion)
   const fileName = current?.originalName || output.fileName
-  if (!window.confirm(`移除产出「${output.name}」？\n当前版 V${output.currentVersion} · ${fileName}\n文件、历史版本和最终版选择会保留，可在左侧「已移除」中恢复。`)) return
+  if (!await confirmAction('移除产出', `移除产出「${output.name}」？\n当前版 V${output.currentVersion} · ${fileName}\n文件、历史版本和最终版选择会保留，可在左侧「已移除」中恢复。`)) return
   const removed = await flipRows(outputLibraryPanel.value?.outputTable ?? null, () => run(() => window.workpack.removeRecord({
     kind: 'output', targetId: output.id, expectedVersionId: current?.id ?? null
   }), '产出已移除，可在左侧「已移除」中恢复'))
@@ -1450,7 +1456,7 @@ const restoringId = ref('')
 async function restoreRecord(record: RemovedRecord) {
   const context = removalContextText(record)
   const note = record.kind === 'output' ? '' : '\n单独移除的下级记录会留在「已移除」中。'
-  if (!window.confirm(`恢复${removalLabels[record.kind]}「${record.name}」？\n${context}${note}`)) return
+  if (!await confirmAction('恢复' + removalLabels[record.kind], `恢复${removalLabels[record.kind]}「${record.name}」？\n${context}${note}`)) return
   restoringId.value = record.id
   try {
     await flipRows(document.querySelector<HTMLElement>('.removed-list'), () => run(() => window.workpack.restoreRecord(record.id), '已恢复'))
@@ -1584,7 +1590,7 @@ async function setOutputFinal(output: ProjectOutput, version: OutputVersion | nu
     : previous
       ? `将「${output.name}」的最终版从 ${previousLabel} 改为 V${version.version}（${version.originalName || version.fileName}）？`
       : `将「${output.name}」的 V${version.version}（${version.originalName || version.fileName}）设为最终版？后续新增版本会保留此选择。`
-  if (!window.confirm(question)) return
+  if (!await confirmAction(version ? '指定最终版' : '取消指定最终版', question)) return
   const saved = await run(() => window.workpack.setOutputFinal({
     outputId: output.id, versionId: version?.id ?? null, expectedFinalId: output.finalVersionId ?? null
   }), version ? `已将 V${version.version} 设为最终版` : '已取消指定最终版')
@@ -1594,13 +1600,13 @@ async function exportOutputFinal(outputId: string, versionId: string) {
   await run(() => window.workpack.exportOutputFinal({ outputId, versionId }), '已导出最终版', { readOnly: true })
 }
 async function restoreOutputVersion(version: OutputVersion) {
-  if (!window.confirm(`将「${version.fileName}」的 ${formatOutputVersion(version.version, version.label)} 恢复为新版本？已保存的版本都会保留。`)) return
+  if (!await confirmAction('恢复为新版本', `将「${version.fileName}」的 ${formatOutputVersion(version.version, version.label)} 恢复为新版本？已保存的版本都会保留。`)) return
   const number = await saveOutputVersion(() => window.workpack.restoreOutputVersion(version.id))
   if (typeof number === 'number') showToast(`已恢复为 ${formatOutputVersion(number)}`)
 }
 async function relocateOutputVersion(id: string) { await run(() => window.workpack.relocateOutputVersion(id), '已重新关联') }
 async function removeAttachment(id: string, name: string) {
-  if (!window.confirm(`确定删除附件「${name}」？本地文件也会一并删除，删除后无法恢复。`)) return
+  if (!await confirmAction('删除附件', `确定删除附件「${name}」？本地文件也会一并删除，删除后无法恢复。`)) return
   await run(() => window.workpack.removeAttachment(id), '已删除附件')
 }
 async function deleteOutputVersion(input: { outputId: string; versionId?: string; name: string; versionLabel: string; isCurrent: boolean; visibleVersionCount: number }) {
@@ -1609,8 +1615,9 @@ async function deleteOutputVersion(input: { outputId: string; versionId?: string
     : input.isCurrent
       ? `确定删除产出文件「${input.name}」的当前版本（${input.versionLabel}）？本地文件将一并删除，并自动恢复上一版本作为当前版本。`
       : `确定删除产出文件「${input.name}」的历史版本（${input.versionLabel}）？删除后将不再显示。若有单独保存的本地文件，也会一并删除。`
-  if (!window.confirm(`${promptText}\n\n注意：项目 .workpack 中的 Git 历史会保留，删除不等于安全擦除。`)) return
-  await run(() => window.workpack.deleteOutputVersion({ outputId: input.outputId, versionId: input.versionId }), '已' + outputDeleteLabel(input.visibleVersionCount, input.isCurrent))
+  const action = outputDeleteLabel(input.visibleVersionCount, input.isCurrent)
+  if (!await confirmAction(action, `${promptText}\n\n注意：项目 .workpack 中的 Git 历史会保留，删除不等于安全擦除。`)) return
+  await run(() => window.workpack.deleteOutputVersion({ outputId: input.outputId, versionId: input.versionId }), '已' + action)
 }
 async function deleteOutputFromLibrary(row: OutputLibraryRow) {
   const output = snapshot.value.outputs.find(entry => entry.id === row.id)
@@ -1885,7 +1892,7 @@ async function saveDraftFromInbox(sessionId: string) {
   return commitEditSession(sessionId)
 }
 async function discardEditSession(sessionId: string) {
-  if (!window.confirm('放弃这份草稿？当前草稿将删除，另存件会保留。')) return
+  if (!await confirmAction('放弃草稿', '放弃这份草稿？当前草稿将删除，另存件会保留。')) return
   await run(() => window.workpack.discardEditSession(sessionId), '已放弃草稿')
 }
 async function resolveOutputVersion(input: ResolveOutputVersionInput) {
@@ -1915,14 +1922,23 @@ async function reconcileOutputHistoryFromBackup() {
   showToast(`已核对备份。${parts.join('，')}。`, result.mismatched > 0 ? 'error' : 'success')
 }
 
+function modalTrigger() {
+  const active = document.activeElement as HTMLElement | null
+  return active?.closest('.action-menu')?.querySelector<HTMLButtonElement>(':scope > button')
+    ?? active?.closest('.workspace-control')?.querySelector<HTMLButtonElement>('.workspace-switch')
+    ?? active
+}
+const confirmation = ref<InstanceType<typeof ActionConfirmation> | null>(null)
+function confirmAction(action: string, message: string) {
+  // A menu item disappears on selection. Let the dialog restore focus to its persistent trigger.
+  modalTrigger()?.focus({ preventScroll: true })
+  return confirmation.value?.ask(action, message) ?? false
+}
 let modalOrigin: HTMLElement | null = null
 let unsubscribeEditSession: (() => void) | null = null
 watch(modal, value => {
   if (value) {
-    const active = document.activeElement as HTMLElement | null
-    modalOrigin = active?.closest('.action-menu')?.querySelector<HTMLButtonElement>(':scope > button')
-      ?? active?.closest('.workspace-control')?.querySelector<HTMLButtonElement>('.workspace-switch')
-      ?? active
+    modalOrigin = modalTrigger()
     focusModal()
   }
   else {
@@ -2590,6 +2606,7 @@ onBeforeUnmount(() => {
       </template>
       <div ref="modalFeedback" class="modal-feedback"></div>
     </section></div></Transition>
+    <ActionConfirmation ref="confirmation" />
     <footer class="app-footer" aria-hidden="true"><span class="footer-emblem"><img :src="workpackLogo" width="433" height="120" alt=""></span></footer>
     <Teleport :to="modalFeedback ?? 'body'" :disabled="!modalFeedback || toast.tone !== 'error'">
       <Transition name="wp-toast" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="toast.visible" class="toast" :class="toast.tone" :role="toast.tone === 'error' ? 'alert' : 'status'">

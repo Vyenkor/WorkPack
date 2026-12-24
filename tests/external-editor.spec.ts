@@ -1,3 +1,4 @@
+import { answerConfirmation } from './action-confirmation'
 import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -763,8 +764,8 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
   fs.mkdirSync(path.dirname(nestedDiscardSaveAs), { recursive: true })
   fs.writeFileSync(nestedDiscardSaveAs, 'NESTED-SAVE-AS-DISCARD-KEEP', 'utf8')
 
-  page.once('dialog', dialog => { void dialog.accept() })
   await banner.getByRole('button', { name: '放弃草稿' }).click()
+  await answerConfirmation(page)
   await expect(banner).toHaveCount(0)
   expect(fs.existsSync(secondTrackedDraft)).toBe(false)
   expect(fs.existsSync(nestedDiscardSaveAs)).toBe(true)
@@ -908,8 +909,8 @@ test('preserves nested subfolder Save-As files on commit and discard, and protec
 
   const historical = drawer.locator('.document-attachment', { hasText: 'Version 1' })
   await historical.getByRole('button', { name: /版本操作$/ }).click()
-  page.once('dialog', dialog => dialog.accept())
   await historical.getByRole('button', { name: '恢复为新版本' }).click()
+  await answerConfirmation(page)
   await expect(drawer.locator('.document-attachment', { hasText: 'Version 3' })).toBeVisible()
   const restored = (await page.evaluate(() => window.workpack.snapshot())).outputs[0]
   expect(restored.versions.map(row => row.version)).toEqual([1, 2, 3])
@@ -1449,9 +1450,8 @@ test('产出库删除当前版本只移除 V2 并恢复 V1 的原件', async () 
   const row = page.locator('.output-library-table tbody tr')
   await expect(row).toContainText('添加文件2')
   await row.getByRole('button', { name: /操作$/ }).click()
-  let prompt = ''
-  page.once('dialog', d => { prompt = d.message(); void d.accept() })
   await row.getByRole('button', { name: '删除当前版本', exact: true }).click()
+  const prompt = await answerConfirmation(page)
   await expect(row).toContainText('添加文件1')
   expect(prompt).toContain('自动恢复上一版本')
   const snapshot = await page.evaluate(() => window.workpack.snapshot())
@@ -1534,19 +1534,15 @@ test('supports 用模板编辑 per template on multi-template events and 删除�
   await extraRow.getByRole('button', { name: /附件操作$/ }).click()
   await expect(extraRow.locator('.action-menu-panel').getByRole('button', { name: '移除附件' })).toHaveCount(0)
   await expect(extraRow.locator('.action-menu-panel').getByRole('button', { name: '删除附件', exact: true })).toBeVisible()
-  let plainCancelMsg = ''
-  page.once('dialog', d => {
-    plainCancelMsg = d.message()
-    void d.dismiss()
-  })
   await extraRow.locator('.action-menu-panel').getByRole('button', { name: '删除附件', exact: true }).click()
+  const plainCancelMsg = await answerConfirmation(page, false)
   expect(plainCancelMsg).toContain('补充材料.txt')
   await expect(extraRow).toBeVisible()
   expect(fs.existsSync(extraDiskPath)).toBe(true)
 
   await extraRow.getByRole('button', { name: /附件操作$/ }).click()
-  page.once('dialog', d => { void d.accept() })
   await extraRow.locator('.action-menu-panel').getByRole('button', { name: '删除附件', exact: true }).click()
+  await answerConfirmation(page)
   await expect(extraRow).toHaveCount(0)
   await expect(page.getByRole('status')).toContainText('已删除附件')
   expect(fs.existsSync(extraDiskPath)).toBe(false)
@@ -1578,12 +1574,8 @@ test('supports 用模板编辑 per template on multi-template events and 删除�
   // Delete archived historical V1 -> V1 disappears while V2 remains in Drawer and File Library.
   await archivedV1Row.getByRole('button', { name: /版本操作$/ }).click()
   await expect(archivedV1Row.locator('.action-menu-panel').getByRole('button', { name: '删除历史版本', exact: true })).toBeVisible()
-  let historicalPrompt = ''
-  page.once('dialog', d => {
-    historicalPrompt = d.message()
-    void d.accept()
-  })
   await archivedV1Row.locator('.action-menu-panel').getByRole('button', { name: '删除历史版本', exact: true }).click()
+  const historicalPrompt = await answerConfirmation(page)
   expect(historicalPrompt).toContain('历史版本')
   expect(historicalPrompt).toContain('本地文件')
   await expect(archivedV1Row).toHaveCount(0)
@@ -1611,8 +1603,8 @@ test('supports 用模板编辑 per template on multi-template events and 删除�
   const cardBReopenedOutputs = drawer.locator('.document-card', { hasText: '文档乙' }).getByRole('region', { name: '产出文件' })
   const remainingV2Row = cardBReopenedOutputs.locator('.document-attachment', { hasText: 'Version 2' })
   await remainingV2Row.getByRole('button', { name: /附件操作$/ }).click()
-  page.once('dialog', d => { void d.dismiss() })
   await remainingV2Row.locator('.action-menu-panel').getByRole('button', { name: '删除产出文件', exact: true }).click()
+  await answerConfirmation(page, false)
   await expect(remainingV2Row).toBeVisible()
   expect(fs.existsSync(v2DiskPath)).toBe(true)
 
@@ -1621,18 +1613,14 @@ test('supports 用模板编辑 per template on multi-template events and 删除�
   await page.getByRole('tab', { name: '产出文件', exact: true }).click()
 
   await outputLibRow.getByRole('button', { name: /操作$/ }).click()
-  page.once('dialog', d => { void d.dismiss() })
   await outputLibRow.locator('.action-menu-panel').getByRole('button', { name: '删除产出文件', exact: true }).click()
+  await answerConfirmation(page, false)
   await expect(outputLibRow).toHaveCount(1)
   expect(fs.existsSync(v2DiskPath)).toBe(true)
 
   await outputLibRow.getByRole('button', { name: /操作$/ }).click()
-  let completePrompt = ''
-  page.once('dialog', d => {
-    completePrompt = d.message()
-    void d.accept()
-  })
   await outputLibRow.locator('.action-menu-panel').getByRole('button', { name: '删除产出文件', exact: true }).click()
+  const completePrompt = await answerConfirmation(page)
   expect(completePrompt).toContain('产出文件和事项中都不再显示')
   expect(completePrompt).toContain('Git 历史会保留')
   await expect(page.getByRole('status')).toContainText('已删除产出文件')

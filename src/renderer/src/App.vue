@@ -30,6 +30,7 @@ import OutputStageEditor from './components/OutputStageEditor.vue'
 import OutputLibraryPanel from './components/OutputLibraryPanel.vue'
 import UiIcon from './components/UiIcon.vue'
 import Workbench from './components/Workbench.vue'
+import ProjectUrgency from './components/ProjectUrgency.vue'
 import workpackLogo from './assets/workpack-logo.png'
 import polyformLogo from './assets/polyform-logo.png'
 import { formatDate } from './date-format'
@@ -1217,7 +1218,7 @@ async function saveCalendarReschedule() {
   modal.value = null
   await nextTick()
   await nextTick()
-  await calendarPage.value?.focusReschedule(event.id, field)
+  await calendarPage.value?.focusReschedule(event.id)
 }
 function newCalendarEvent(date: string, projectId: string) {
   calendarScheduling = false
@@ -1893,7 +1894,7 @@ let unsubscribeEditSession: (() => void) | null = null
 watch(modal, value => {
   if (value) {
     const active = document.activeElement as HTMLElement | null
-    modalOrigin = active?.closest('.action-menu')?.querySelector<HTMLButtonElement>('.menu-trigger')
+    modalOrigin = active?.closest('.action-menu')?.querySelector<HTMLButtonElement>(':scope > button')
       ?? active?.closest('.workspace-control')?.querySelector<HTMLButtonElement>('.workspace-switch')
       ?? active
     focusModal()
@@ -2102,17 +2103,24 @@ onBeforeUnmount(() => {
               <div class="page-heading detail-title-row">
                 <div class="project-identity">
                   <h1 ref="projectHeading" class="project-heading" tabindex="-1">{{ activeProject.name }}</h1>
-                  <div class="project-metadata">
-                    <span class="owner-avatar">{{ activeProject.owner.slice(0, 1) }}</span>
-                    <span>负责人 {{ activeProject.owner }}</span>
-                    <span v-if="activeProject.urgency && activeProject.urgency !== 'none'" class="urgency-label">紧急程度 {{ urgencyText(activeProject.urgency) }}</span><span v-if="activeProject.plannedStart">计划开始 {{ formatDate(activeProject.plannedStart) }}</span><span v-if="activeProject.targetDate">目标完成 {{ formatDate(activeProject.targetDate) }}<span v-if="projectOverdue(activeProject, today)" class="overdue"> · 已逾期</span></span><span v-if="activeProject.customer" class="customer-name">{{ activeProject.customer }}</span>
-                    <span v-if="activeProject.contact">{{ activeProject.contact }}</span>
-                  </div>
+                  <ProjectUrgency :level="activeProject.urgency" />
+                </div>
+                <div class="heading-actions">
                   <button type="button" class="link project-folder" :disabled="busy" :title="activeProject.folder" @click="openProjectFolder(activeProject)">
                     <UiIcon name="project" />打开项目文件夹
                   </button>
+                  <ActionMenu label="项目操作" :disabled="busy"><button @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button><button @click="openProjectCalendar(activeProject)"><UiIcon name="event" />在日历中查看</button><button @click="showRetainedCopies"><UiIcon name="file" />查看保留稿件</button><button v-if="!activeProject.folderExists" @click="relocateProject(activeProject)">重新定位</button><button class="danger" @click="deleteProject(activeProject)">{{ retainedOwners.project.has(activeProject.id) ? '移除项目' : '删除项目' }}</button></ActionMenu><button class="button secondary" @click="openProjectModal(activeProject)"><UiIcon name="edit" /><span>编辑项目</span></button>
                 </div>
-                <div class="heading-actions"><ActionMenu label="项目操作" :disabled="busy"><button @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button><button @click="openProjectCalendar(activeProject)"><UiIcon name="event" />在日历中查看</button><button @click="showRetainedCopies"><UiIcon name="file" />查看保留稿件</button><button v-if="!activeProject.folderExists" @click="relocateProject(activeProject)">重新定位</button><button class="danger" @click="deleteProject(activeProject)">{{ retainedOwners.project.has(activeProject.id) ? '移除项目' : '删除项目' }}</button></ActionMenu><button class="button secondary" @click="openProjectModal(activeProject)"><UiIcon name="edit" /><span>编辑项目</span></button></div>
+              </div>
+              <div class="project-metadata">
+                <span class="detail-owner">
+                  <span class="owner-avatar" aria-hidden="true">{{ activeProject.owner.slice(0, 1) }}</span>
+                  <span>负责人 {{ activeProject.owner }}</span>
+                </span>
+                <span v-if="activeProject.customer" class="customer-name">{{ activeProject.customer }}</span>
+                <span v-if="activeProject.contact">{{ activeProject.contact }}</span>
+                <time v-if="activeProject.plannedStart" :datetime="activeProject.plannedStart">计划开始 {{ formatDate(activeProject.plannedStart, today) }}</time>
+                <time v-if="activeProject.targetDate" :datetime="activeProject.targetDate">目标完成 {{ formatDate(activeProject.targetDate, today) }}<span v-if="projectOverdue(activeProject, today)" class="overdue"> · 已逾期</span></time>
               </div>
               <p v-if="activeProject.note" class="project-note">{{ activeProject.note }}</p>
               <LinearProjectSource ref="projectSource" v-if="activeProject.linear" :key="activeProject.id" :project="activeProject"
@@ -2204,13 +2212,13 @@ onBeforeUnmount(() => {
 
       <template v-else-if="modal === 'event'">
         <div class="modal-heading">
-          <h2 id="modal-title">{{ calendarReschedule ? (calendarReschedule === 'date' ? '调整业务日期' : '调整资料截止日期') : eventForm.id ? '编辑业务事项' : '新建业务事项' }}</h2>
+          <h2 id="modal-title">{{ calendarReschedule ? (calendarReschedule === 'date' ? '调整事项日期' : '调整资料截止日期') : eventForm.id ? '编辑业务事项' : '新建业务事项' }}</h2>
           <button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button>
         </div>
         <form @submit.prevent="saveEvent">
           <fieldset v-if="calendarReschedule" class="form-grid" :disabled="busy">
             <p class="form-help full-width">{{ eventForm.name }}</p>
-            <label v-if="calendarReschedule === 'date'" class="full-width">业务日期<input v-model="eventForm.date" type="date" max="9999-12-31" required></label>
+            <label v-if="calendarReschedule === 'date'" class="full-width">事项日期<input v-model="eventForm.date" type="date" max="9999-12-31" required></label>
             <label v-else class="full-width">资料截止日期<input v-model="eventForm.deadline" type="date" max="9999-12-31" required></label>
             <div class="modal-actions full-width">
               <button type="button" class="button secondary" @click="requestCloseModal"><span>取消</span></button>

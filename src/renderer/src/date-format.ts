@@ -1,8 +1,10 @@
 import { localDateInput } from '../../shared/model'
 
-export function formatDate(date: string) {
+export function formatDate(date: string, today?: string) {
   const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
-  return parts ? `${Number(parts[1])}年${Number(parts[2])}月${Number(parts[3])}日` : date
+  if (!parts) return date
+  const year = parts[1] === today?.slice(0, 4) ? '' : `${Number(parts[1])}年`
+  return `${year}${Number(parts[2])}月${Number(parts[3])}日`
 }
 
 export function formatTimestamp(timestamp?: string | number) {

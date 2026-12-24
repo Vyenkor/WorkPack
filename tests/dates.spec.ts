@@ -32,6 +32,7 @@ test('calendar fields survive editing and restart in the desktop app', async ({}
     await page.getByLabel('目标完成日期').fill('2029-01-01')
     await page.locator('.modal-card button[type=submit]').click()
     await expect(page.locator('.project-detail h1')).toHaveText('日期测试')
+    await expect(page.locator('.project-metadata time')).toHaveText([/计划开始 (2028年)?2月29日/, /目标完成 (2029年)?1月1日/])
     await page.getByRole('button', { name: '新建事项' }).first().click()
     await page.getByLabel('事项名称').fill('资料核对')
     await page.getByLabel(/事项日期/).fill('2028-12-30')
@@ -41,7 +42,7 @@ test('calendar fields survive editing and restart in the desktop app', async ({}
     await page.evaluate(async () => {
       const snapshot = await window.workpack.snapshot()
       const event = snapshot.projects[0].events[0]
-      const second = await window.workpack.saveProject({ name: '第二项目', customer: '长客户名称'.repeat(18), contact: '', owner: '负责人', note: '', targetDate: '2020-01-01' })
+      const second = await window.workpack.saveProject({ name: '第二项目', customer: '长客户名称'.repeat(18), contact: '', owner: '负责人', note: '', urgency: 'high', targetDate: '2020-01-01' })
       const secondEvent = await window.workpack.createLibraryEvent({ projectId: second, name: '交付核对', deadline: '2020-01-01' })
       await window.workpack.saveItem({ eventId: secondEvent, name: '交付文件', note: '' })
       await window.workpack.saveItem({ eventId: event.id, name: '签收单'.repeat(25), note: '' })
@@ -59,6 +60,15 @@ test('calendar fields survive editing and restart in the desktop app', async ({}
     await expect(page.locator('.home-deadline').first()).toContainText('已逾期')
     await page.getByLabel('工作台排序').selectOption({ label: '按目标日期排序' })
     await expect(page.locator('.home-project-name').first()).toHaveText('第二项目')
+    const card = page.locator('.home-project').first()
+    await expect(card.locator('.project-urgency')).toHaveAttribute('title', '项目紧急程度：高')
+    await expect(card.locator('.home-deadline')).not.toContainText('继承项目')
+    const summary = card.locator('.home-project-summary')
+    await expect(summary).toContainText('目标 2020年1月1日 · 已逾期')
+    const target = (await summary.locator('time').boundingBox())!
+    expect((await summary.locator('span').boundingBox())!.y).toBeGreaterThanOrEqual(target.y + target.height - 1)
+    expect(await summary.locator('span').evaluate(el => getComputedStyle(el, '::before').content)).toBe('none')
+    await expect(card.locator('.home-deadline time')).toHaveText('截止 2020年1月1日 · 已逾期')
     await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).click()
     const sort = page.getByLabel('项目排序')
     await sort.focus()

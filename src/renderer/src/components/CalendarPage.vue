@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { projectFilterOptions } from '../project-filter-options'
 import { computed, nextTick, ref, watch } from 'vue'
-import { effectiveUrgency, eventUrgencyText, urgencyText, type BusinessEvent, type Project, type ProjectOutput, type Item } from '../../../shared/model'
+import { eventUrgencyText, type BusinessEvent, type Project, type ProjectOutput, type Item } from '../../../shared/model'
 import { calendarTaskPreview, calendarChecklistHint, calendarFileRows, calendarMonthAgenda, calendarKinds, calendarLabel, calendarSearchDetails, calendarWeek, calendarWeeks, filterCalendarIndex, filterCalendarKinds, indexCalendar, offsetDay, offsetMonth, weekdays,
   type CalendarEntry, type CalendarEventDateField, type CalendarKindFilter, type CalendarTaskBatch, type CalendarView } from '../calendar'
 import { vFadeOnChange, vSlideIndicator } from '../motion'
+import { formatDate } from '../date-format'
+import CalendarSchedule from './CalendarSchedule.vue'
+import ProjectUrgency from './ProjectUrgency.vue'
 import CalendarTaskList from './CalendarTaskList.vue'
 import UiIcon from './UiIcon.vue'
 
@@ -245,9 +248,9 @@ function focusAgendaTarget(target: HTMLElement | null | undefined) {
   if (box.top < bounds.top) agenda.value.scrollTop += box.top - bounds.top
   else if (box.bottom > bounds.bottom) agenda.value.scrollTop += box.bottom - bounds.bottom
 }
-async function focusReschedule(eventId: string, field: CalendarEventDateField) {
+async function focusReschedule(eventId: string) {
   const entry = await revealEntry(eventId)
-  focusAgendaTarget(entry?.querySelector<HTMLElement>(`[data-field="${field}"]`) ?? entry?.querySelector<HTMLElement>('.calendar-entry-open'))
+  focusAgendaTarget(entry?.querySelector<HTMLElement>('.calendar-date-actions button') ?? entry?.querySelector<HTMLElement>('.calendar-entry-open'))
 }
 async function focusCreatedItem(eventId: string, itemId?: string) {
   const entry = await revealEntry(eventId)
@@ -257,15 +260,6 @@ async function focusCreatedItem(eventId: string, itemId?: string) {
 }
 defineExpose({ focusCreatedItem, focusReschedule, entryButton })
 
-function open(entry: CalendarEntry) {
-  if (entry.event) emit('event', entry.project, entry.event)
-  else emit('project', entry.project)
-}
-function priority(entry: CalendarEntry) {
-  const level = entry.event ? effectiveUrgency(entry.event, entry.project) : entry.project.urgency
-  if (!level || level === 'none') return ''
-  return entry.event ? eventUrgencyText(entry.event, entry.project) : urgencyText(level)
-}
 const taskPreview = computed(() => {
   const query = view.value.query, today = props.today
   const cache = new WeakMap<CalendarEntry, ReturnType<typeof calendarTaskPreview>>()
@@ -332,9 +326,9 @@ function shortDate(day: string) {
         @change="changeKind(($event.target as HTMLSelectElement).value as CalendarKindFilter)">
         <option value="all">全部日期类型</option>
         <option value="deadline">资料截止</option>
-        <option value="business">业务日期</option>
+        <option value="business">事项日期</option>
         <option value="target">目标完成</option>
-        <option value="start">计划开始</option>
+        <option value="start">项目开始</option>
       </select>
       <button v-if="view.query" type="button" class="link calendar-search-clear" @click="clearSearch">清除搜索</button>
       <span v-if="searching" class="calendar-search-count" role="status">
@@ -352,17 +346,18 @@ function shortDate(day: string) {
             <span class="calendar-list-date"><strong>{{ Number(group.day.slice(5, 7)) }}月{{ Number(group.day.slice(-2)) }}日</strong>
               <small>{{ group.day === today ? '今天' : '周' + weekdays[(new Date(group.day + 'T12:00:00').getDay() + 6) % 7] }}</small></span>
             <span class="calendar-list-preview">
-              <span v-for="entry in group.preview" :key="entry.id" class="calendar-list-item">
-                <span class="calendar-kind" :class="[summaryKind(entry), { overdue: entry.overdue, done: entry.complete }]">
-                  {{ entry.complete ? '已完成' : entry.overdue ? '已逾期' : calendarKinds[summaryKind(entry)] }}
+              <span v-for="row in group.preview" :key="row.project.id" class="calendar-list-item">
+                <template v-for="entry in row.entries" :key="entry.id">
+                  <span class="calendar-kind" :class="[summaryKind(entry), { overdue: entry.overdue, done: entry.complete }]">
+                    {{ entry.complete ? '已完成' : entry.overdue ? '已逾期' : calendarKinds[summaryKind(entry)] }}
+                  </span>
+                  <span v-if="entry.event" class="calendar-list-name">{{ entry.name }}</span>
+                </template>
+                <span class="calendar-list-project">
+                  <UiIcon name="cube" /><span>{{ row.project.name }}</span>
                 </span>
-                <span class="calendar-list-name">{{ entry.name }}<small v-if="entry.event"> · {{ entry.project.name }}</small></span>
-                <small v-if="entry.files.length" class="calendar-list-gap" :title="entry.files[0].name + ' · ' + entry.files[0].gaps.join('、')">
-                  {{ entry.files[0].name }} · {{ entry.files[0].gaps.slice(0, 2).join('、') }}{{ entry.files.length > 1 ? ' 等 ' + entry.files.length + ' 份' : '' }}
-                </small>
-                <small v-else-if="entry.event && !entry.event.items.length" class="calendar-list-gap">{{ calendarChecklistHint(entry, today) }}</small>
               </span>
-              <small v-if="group.count > group.preview.length" class="calendar-list-rest">另有 {{ group.count - group.preview.length }} 项</small>
+              <small v-if="group.remaining" class="calendar-list-rest">另有 {{ group.remaining }} 项</small>
             </span>
             <span class="calendar-list-count">{{ group.count }} 项</span>
           </button>
@@ -425,7 +420,7 @@ function shortDate(day: string) {
           </div>
         </div>
         <div class="calendar-key" aria-label="日历图例">
-          <span class="deadline">资料截止</span><span class="business">业务日期</span><span class="target">项目计划</span><span class="done">已完成</span>
+          <span class="deadline">资料截止</span><span class="business">事项日期</span><span class="target">项目计划</span><span class="done">已完成</span>
         </div>
       </div>
       <aside class="calendar-agenda" aria-label="日历清单">
@@ -441,28 +436,32 @@ function shortDate(day: string) {
           <button type="button" class="link" @click="showAllDeadlines">查看同日截止</button>
         </div>
         <div ref="agenda" class="calendar-agenda-list" v-fade-on-change="agendaKey" tabindex="-1">
-          <div v-for="entry in renderedEntries" :key="entry.id" class="calendar-entry" :data-event-id="entry.event?.id" :data-entry-id="entry.id">
-            <button type="button" class="calendar-entry-open" @click="open(entry)">
-              <span v-if="entry.event" class="calendar-project"><UiIcon name="cube" />{{ entry.project.name }}{{ entry.event.owner ? ' · ' + entry.event.owner : '' }}</span>
-              <strong>{{ entry.name }}</strong>
-              <span class="calendar-status">
-                <span v-for="kind in entry.kinds" :key="kind" class="tag" :class="kind">{{ calendarKinds[kind] }}</span>
-                <span v-if="entry.overdue" class="overdue">已逾期</span>
-                <span v-else-if="entry.complete" class="done">已完成</span>
-                <span v-if="!entry.complete && priority(entry)" class="calendar-priority">{{ priority(entry) }}</span>
+          <div v-for="(entry, i) in renderedEntries" :key="entry.id" class="calendar-entry" :data-event-id="entry.event?.id" :data-entry-id="entry.id">
+            <button v-if="!entry.event || renderedEntries[i - 1]?.project.id !== entry.project.id"
+              type="button" class="calendar-project" :class="{ 'calendar-entry-open': !entry.event }" @click="emit('project', entry.project)">
+              <span class="project-line"><UiIcon name="cube" /><span>{{ entry.project.name }}</span><ProjectUrgency :level="entry.project.urgency" /></span>
+              <span v-if="!entry.event" class="calendar-milestone">
+                {{ entry.kinds.map(kind => calendarKinds[kind]).join(' · ') }} <time :datetime="selected">{{ formatDate(selected, today) }}</time>
               </span>
-              <small v-for="detail in calendarSearchDetails(entry, view.query)" :key="detail" class="calendar-match-detail">{{ detail }}</small>
             </button>
+            <button v-if="entry.event" type="button" class="calendar-entry-open"
+              :aria-label="[entry.project.name, entry.name, ...entry.kinds.map(kind => calendarKinds[kind]), entry.event.owner].join(' ')"
+              @click="emit('event', entry.project, entry.event)">
+              <strong>{{ entry.name }}</strong><small v-if="entry.event.owner">{{ entry.event.owner }}</small>
+            </button>
+            <div class="calendar-status">
+              <span v-if="entry.overdue" class="overdue">已逾期</span>
+              <span v-else-if="entry.complete" class="done">已完成</span>
+              <span v-if="!entry.complete && entry.event?.urgency && entry.event.urgency !== 'inherit'" class="calendar-priority">{{ eventUrgencyText(entry.event, entry.project) }}</span>
+            </div>
+            <small v-for="detail in calendarSearchDetails(entry, view.query)" :key="detail" class="calendar-match-detail">{{ detail }}</small>
             <button v-if="view.undated && entry.event" type="button" class="button secondary small calendar-schedule"
               :aria-label="`安排日期：${entry.name}`" @click="emit('schedule', entry.project, entry.event, view.selectedForScheduling === selected ? selected : '')">
               <UiIcon name="event" /><span>安排日期
             </span></button>
-            <div v-if="entry.event && (entry.kinds.includes('deadline') || entry.kinds.includes('business'))" class="calendar-date-actions">
-              <button v-if="entry.kinds.includes('deadline') && (view.kind === 'all' || view.kind === 'deadline')" type="button" data-field="deadline"
-                :aria-label="`调整资料截止日期：${entry.name}`" :disabled="busy" @click="emit('reschedule', entry.project, entry.event, 'deadline')">调整截止</button>
-              <button v-if="entry.kinds.includes('business') && (view.kind === 'all' || view.kind === 'business')" type="button" data-field="date"
-                :aria-label="`调整业务日期：${entry.name}`" :disabled="busy" @click="emit('reschedule', entry.project, entry.event, 'date')">调整业务日期</button>
-            </div>
+            <CalendarSchedule v-if="entry.event && !view.undated" :event="entry.event"
+              :kind="view.kind" :today="today" :busy="busy"
+              @reschedule="emit('reschedule', entry.project, entry.event!, $event)" />
             <template v-for="row in visibleFiles(entry)" :key="row.item.id">
               <p v-if="row.section" class="calendar-file-section">{{ row.section === 'matched' ? '匹配文件项' : '其他文件项' }}</p>
               <div class="calendar-file-tasks" :data-flip-key="row.item.id" role="group" :aria-label="row.item.name">

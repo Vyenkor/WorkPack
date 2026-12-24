@@ -1,3 +1,4 @@
+import { answerConfirmation } from './action-confirmation'
 import { _electron, expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -202,13 +203,12 @@ test('删除事项与删除项目时先保护脏抽屉，再走删除范围确�
 
     // Accepting the unsaved prompt still requires the delete-scope confirmation.
     await dialogs.push(1)
-    let business = ''
-    page.once('dialog', dialog => { business = dialog.message(); void dialog.accept() })
     await drawer.getByRole('button', { name: '事项操作' }).click()
     await drawer.getByRole('button', { name: '删除事项', exact: true }).click()
+    const business = await answerConfirmation(page)
     await expect.poll(() => dialogs.unsaved()).toHaveLength(2)
     expect((await dialogs.unsaved())[1].response).toBe(1)
-    await expect.poll(() => business).toContain('删除事项「验收文件确认」')
+    expect(business).toContain('删除事项「验收文件确认」')
     await expect(drawer).toHaveCount(0)
     await expect(page.locator('.event-card')).toHaveCount(1)
 
@@ -230,13 +230,12 @@ test('删除事项与删除项目时先保护脏抽屉，再走删除范围确�
     await expect(page.locator('.project-detail')).toHaveCount(1)
 
     await dialogs.push(1)
-    let projectBusiness = ''
-    page.once('dialog', dialog => { projectBusiness = dialog.message(); void dialog.accept() })
     await page.locator('.heading-actions button[aria-label="项目操作"]').dispatchEvent('click')
     await page.locator('.heading-actions .danger').dispatchEvent('click')
+    const projectBusiness = await answerConfirmation(page)
     await expect.poll(() => dialogs.unsaved()).toHaveLength(4)
     expect((await dialogs.unsaved())[3].response).toBe(1)
-    await expect.poll(() => projectBusiness).toContain('事项、清单及附件记录将被删除')
+    expect(projectBusiness).toContain('事项、清单及附件记录将被删除')
     await expect(page.getByRole('heading', { name: '项目', exact: true })).toBeVisible()
     await expect(page.locator('.project-card')).toHaveCount(0)
     expect(await dialogs.unsaved()).toHaveLength(4)

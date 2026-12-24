@@ -1,3 +1,4 @@
+import { answerConfirmation } from './action-confirmation'
 import { _electron, expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -197,8 +198,8 @@ for (const withEvent of [false, true]) test(`普通待处理返回时清除已�
     await nav.getByRole('button', { name: '项目', exact: true }).click()
     await page.getByRole('button', { name: /待删项目/ }).first().click()
     await page.getByRole('button', { name: '项目操作' }).click()
-    page.once('dialog', dialog => dialog.accept())
     await page.getByRole('button', { name: '删除项目', exact: true }).click()
+    await answerConfirmation(page)
     await expect(page.getByRole('heading', { name: '项目', exact: true })).toBeVisible()
     await page.keyboard.press('Alt+ArrowLeft')
     await expect(page.getByLabel('日历项目')).toBeVisible()

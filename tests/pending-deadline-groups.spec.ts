@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { localDateInput } from '../src/shared/model'
+import { formatDate } from '../src/renderer/src/date-format'
 import { offsetDay } from '../src/renderer/src/calendar'
 
 test('待处理按资料截止日分组并在重启后恢复', async ({}, info) => {
@@ -55,15 +56,15 @@ test('待处理按资料截止日分组并在重启后恢复', async ({}, info) 
     await expect(deadline).toHaveAttribute('aria-pressed', 'true')
     const heads = page.locator('.pending-group-head')
     await expect(heads).toHaveCount(4)
-    await expect(heads.nth(0)).toContainText(past)
+    await expect(heads.nth(0)).toContainText(formatDate(past, today))
     await expect(heads.nth(0)).toContainText('已逾期')
     await expect(heads.nth(1)).toContainText('今天到期')
-    await expect(heads.nth(2)).toContainText(future)
+    await expect(heads.nth(2)).toContainText(formatDate(future, today))
     await expect(heads.nth(2)).toContainText('2 项')
     await expect(heads.nth(3)).toContainText('未设截止')
     await page.getByRole('group', { name: '完成状态' }).getByRole('button', { name: '已完成' }).click()
     await expect(heads).toHaveCount(1)
-    await expect(heads.first()).toContainText(past)
+    await expect(heads.first()).toContainText(formatDate(past, today))
     await expect(heads.first()).not.toContainText('已逾期')
     await page.getByRole('group', { name: '完成状态' }).getByRole('button', { name: '未完成' }).click()
     for (const [width, height] of [[1050, 700], [1280, 800], [1600, 1000]]) {

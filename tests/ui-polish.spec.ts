@@ -114,7 +114,7 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
   await nav('工作台').click()
   const card = page.locator('.home-project')
   await expect(card).toContainText('圆角检查')
-  await expect(card.locator('.progress-ring')).toHaveText('0%')
+  await expect(card.locator('.progress-ring')).toHaveText('—')
   await expect(card.locator('.progress-arc')).toHaveCount(0)
   await expect(card).toContainText('暂无待办')
   await card.press('Enter')

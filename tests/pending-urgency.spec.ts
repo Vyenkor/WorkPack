@@ -27,6 +27,7 @@ test('待处理按有效紧急程度和来源筛选，保留普通与快捷视�
     await page.reload()
     let nav = page.getByRole('navigation', { name: '主导航' })
     await nav.getByRole('button', { name: /待处理/ }).click()
+    await page.getByRole('button', { name: '更多筛选' }).click()
     let urgency = page.getByRole('combobox', { name: '紧急程度' })
     const rows = page.locator('.pending-row')
     await expect(rows).toHaveCount(4)
@@ -50,7 +51,7 @@ test('待处理按有效紧急程度和来源筛选，保留普通与快捷视�
       const positions = await page.locator('.pending-filters > *').evaluateAll(nodes =>
         nodes.map(node => Math.round(node.getBoundingClientRect().top)))
       expect(new Set(positions).size).toBe(width <= 1320 ? 2 : 1)
-      expect(positions.filter(y => y === positions.at(-1))).toHaveLength(width <= 1320 ? 4 : 7)
+      expect(positions.filter(y => y === positions.at(-1))).toHaveLength(width <= 1320 ? 3 : 6)
       await page.screenshot({ path: info.outputPath(`pending-urgency-${width}.png`), scale: 'css' })
     }
     const source = path.join(root, '准备文件.docx')

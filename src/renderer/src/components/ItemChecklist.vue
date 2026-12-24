@@ -62,8 +62,16 @@ const collapsedItems = reactive(new Set<string>())
 const allCollapsed = computed(() => props.items.every(item => collapsedItems.has(item.id)))
 const allExpanded = computed(() => props.items.every(item => !collapsedItems.has(item.id)))
 
-function collapseAll() {
-  for (const item of props.items) collapsedItems.add(item.id)
+const collapseButton = ref<HTMLButtonElement>()
+const expandButton = ref<HTMLButtonElement>()
+async function foldAll(collapse: boolean) {
+  const control = collapse ? collapseButton.value : expandButton.value
+  const restoreFocus = document.activeElement === control
+  if (collapse) {
+    for (const item of props.items) collapsedItems.add(item.id)
+  } else collapsedItems.clear()
+  await nextTick()
+  if (restoreFocus) (collapse ? expandButton : collapseButton).value?.focus({ preventScroll: true })
 }
 
 function toggleItem(id: string) {
@@ -479,8 +487,8 @@ function toggle(id: string, event: Event) {
     <h3>文件清单</h3>
     <div class="heading-actions">
       <template v-if="items.length > 1">
-        <button type="button" class="link" :aria-disabled="allCollapsed" @click="!allCollapsed && collapseAll()">全部折叠</button>
-        <button type="button" class="link" :aria-disabled="allExpanded" @click="!allExpanded && collapsedItems.clear()">全部展开</button>
+        <button v-if="!allCollapsed" ref="collapseButton" type="button" class="icon-button" aria-label="全部折叠" title="全部折叠" data-tip="全部折叠" @click="foldAll(true)"><UiIcon name="chevrons-up" /></button>
+        <button v-if="!allExpanded" ref="expandButton" type="button" class="icon-button" aria-label="全部展开" title="全部展开" data-tip="全部展开" @click="foldAll(false)"><UiIcon name="chevrons-down" /></button>
       </template>
       <button type="button" class="button primary small" @click="emit('addItem')"><UiIcon name="plus" /><span>添加文件项</span></button>
     </div>
@@ -514,15 +522,6 @@ function toggle(id: string, event: Event) {
                 <span class="tag" :class="sessionBadge(session).tone"><i v-if="sessionBadge(session).live" class="editing-dot" aria-hidden="true"></i>{{ sessionBadge(session).label }}</span>
               </div>
               <p class="edit-session-meta">{{ sessionHint(session) }}</p>
-              <div class="edit-session-folder">
-                <button
-                  type="button"
-                  class="link edit-session-folder-link"
-                  :title="session.draftFullPath || session.draftPath"
-                  :disabled="busy"
-                  @click="emit('openSessionFolder', session.id)"
-                ><UiIcon name="project" />打开草稿文件夹</button>
-              </div>
               <div v-if="session.extraFiles.length" class="edit-session-picker">
                 <label>
                   <span>选择要保存的稿件</span>
@@ -537,7 +536,10 @@ function toggle(id: string, event: Event) {
             <div class="edit-session-actions">
               <button class="button small" :class="[{ 'is-busy': savingSessionId === session.id }, ((session.modified && !session.extraFiles.length) || Boolean(selectedFiles[session.id])) && !session.locked && hasSupportedDraft(session) ? 'primary' : 'secondary']" :disabled="busy || !hasSupportedDraft(session)" @click="submitSession(session)"><span :key="String(savingSessionId === session.id)" class="button-label">{{ savingSessionId === session.id ? '正在保存…' : '保存到项目' }}</span></button>
               <button class="button secondary small" :disabled="busy || !session.fileExists || !isSupportedDocumentName(session.fileName)" @click="emit('reopenSession', session.id)"><span>继续编辑</span></button>
-              <button class="button secondary small" :disabled="busy" @click="emit('refreshSession', session.id)"><span>刷新状态</span></button>
+              <button type="button" class="icon-button" aria-label="打开草稿文件夹" data-tip="打开草稿文件夹"
+                :title="['打开草稿文件夹', session.draftFullPath || session.draftPath].filter(Boolean).join(' · ')"
+                :disabled="busy" @click="emit('openSessionFolder', session.id)"><UiIcon name="project" /></button>
+              <button type="button" class="icon-button" aria-label="刷新状态" title="刷新状态" data-tip="刷新状态" :disabled="busy" @click="emit('refreshSession', session.id)"><UiIcon name="refresh" /></button>
               <button class="link danger" :disabled="busy" @click="emit('discardSession', session.id)">放弃草稿</button>
             </div>
           </div>

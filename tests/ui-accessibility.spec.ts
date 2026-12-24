@@ -281,9 +281,9 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     const storageCardBox = (await settingsModal.locator('.settings-storage-card').boundingBox())!
     expect(noticeBox.width).toBeCloseTo(storageCardBox.width, 3)
     expect(noticeBox.height).toBeLessThanOrEqual(68)
-    await expect(migrationNotice.locator('strong')).toHaveCSS('font-size', '13px')
+    await expect(migrationNotice.locator('summary')).toHaveCSS('font-size', '13px')
     await expect(migrationNotice.locator('p').first()).toHaveCSS('font-size', '12px')
-    await expect(migrationNotice.locator('details')).toHaveCount(0)
+    await expect(migrationNotice.locator('details')).toHaveJSProperty('open', false)
     await expect(migrationNotice).not.toContainText('查看迁移说明')
     await page.screenshot({ path: info.outputPath('workspace-settings-storage.png'), scale: 'css' })
     await settingsModal.getByRole('tab', { name: '文档编辑器', exact: true }).click()

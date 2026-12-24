@@ -90,9 +90,9 @@ watch(() => focused.value, record => {
           <time :datetime="record.removedAt">移除于 {{ formatOutputUpdatedAt(record.removedAt) }}</time>
         </div>
         <div v-if="record.blockedBy" class="removed-actions">
-          <span class="blocked">请先恢复所属{{ removalLabels[record.blockedBy] }}</span>
+          <span class="blocked">先恢复{{ removalLabels[record.blockedBy] }}</span>
           <button v-for="parent in parents(record)" :key="parent.id" type="button" class="button secondary small"
-            :data-parent-id="parent.id" @click="locate(record, parent)"><span>查看所属{{ removalLabels[parent.kind] }}</span></button>
+            :data-parent-id="parent.id" @click="locate(record, parent)"><span>查看{{ removalLabels[parent.kind] }}</span></button>
         </div>
         <button v-else type="button" :class="{ 'is-busy': restoringId === record.id }" class="button secondary small" :disabled="busy"
           :aria-label="`恢复${removalLabels[record.kind]}「${record.name}」`" @click="emit('restore', record)"><span :key="String(restoringId === record.id)" class="button-label">{{ restoringId === record.id ? '正在恢复…' : '恢复' }}</span></button>

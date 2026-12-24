@@ -1,5 +1,5 @@
 <script setup lang="ts">
-defineProps<{ name: 'inbox' | 'cube' | 'library' | 'project' | 'clock' | 'event' | 'back' | 'forward' | 'sidebar' | 'sidebar-collapsed' | 'check' | 'plus' | 'search' | 'file' | 'info' | 'warning' | 'error' | 'close' | 'settings' | 'chevron-down' | 'chevrons-up-down' | 'more' | 'copy' | 'edit' | 'arrow' | 'upload' | 'news' | 'license' | 'external' | 'restore' }>()
+defineProps<{ name: 'inbox' | 'cube' | 'library' | 'project' | 'clock' | 'event' | 'back' | 'forward' | 'sidebar' | 'sidebar-collapsed' | 'check' | 'plus' | 'search' | 'file' | 'info' | 'warning' | 'error' | 'close' | 'settings' | 'chevron-down' | 'chevrons-up-down' | 'more' | 'copy' | 'edit' | 'arrow' | 'upload' | 'news' | 'license' | 'external' | 'refresh' | 'chevrons-up' | 'chevrons-down' | 'restore' }>()
 </script>
 
 <template>
@@ -8,6 +8,9 @@ defineProps<{ name: 'inbox' | 'cube' | 'library' | 'project' | 'clock' | 'event'
       <path d="M4 8h16v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2ZM3 3.5h18V8H3Z" />
       <path d="M8.5 13h5a2 2 0 0 1 0 4h-2M10.5 11l-2 2 2 2" />
     </template>
+    <path v-else-if="name === 'refresh'" d="M20 4v6h-6m6 0a8.25 8.25 0 1 0-.8 6" />
+    <path v-else-if="name === 'chevrons-up'" d="m6 11 6-6 6 6M6 19l6-6 6 6" />
+    <path v-else-if="name === 'chevrons-down'" d="m6 5 6 6 6-6M6 13l6 6 6-6" />
     <template v-else-if="name === 'inbox'">
       <path d="M7.4 4.5h9.2a2 2 0 0 1 1.9 1.4l2 7.1v4.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V13l2-7.1a2 2 0 0 1 1.9-1.4Z" />
       <path d="M3.5 13h4.1a1.4 1.4 0 0 1 1.3.9l.3.7a1.4 1.4 0 0 0 1.3.9h3a1.4 1.4 0 0 0 1.3-.9l.3-.7a1.4 1.4 0 0 1 1.3-.9h4.1" />

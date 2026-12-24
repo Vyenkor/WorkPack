@@ -50,12 +50,25 @@ test('草稿箱保存单份草稿并恢复焦点，失败与另存件保留', as
     }
     const save = row(sessions[0].id).getByRole('button', { name: '保存到项目' })
     await expect(save).toBeVisible()
-    // Change the file after the displayed status was checked.
-    fs.writeFileSync(sessions[0].draftFullPath, '模板原稿')
-    await save.evaluate(button => (button as HTMLButtonElement).click())
+    // Revert after the renderer accepts the click so the file watcher cannot
+    // hide the button before the real commit handler rechecks the draft.
+    await app.evaluate(({ ipcMain }, file) => {
+      const channel = 'workpack:commitEditSession'
+      const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...args: unknown[]) => unknown> })._invokeHandlers
+      const commit = handlers.get(channel)!
+      ipcMain.removeHandler(channel)
+      ipcMain.handleOnce(channel, (event, input) => {
+        ipcMain.handle(channel, commit)
+        process.getBuiltinModule('node:fs').writeFileSync(file, '模板原稿')
+        return commit(event, input)
+      })
+    }, sessions[0].draftFullPath)
+    await save.click()
     await expect(page.getByText(/草稿内容未变/)).toBeVisible()
     expect(fs.readFileSync(sessions[0].draftFullPath, 'utf8')).toBe('模板原稿')
+    expect(await page.evaluate(async () => (await window.workpack.snapshot()).outputs)).toHaveLength(0)
     await expect(row(sessions[0].id)).toBeVisible()
+    await expect(save).toHaveCount(0)
     fs.writeFileSync(sessions[0].draftFullPath, '最终修改内容')
     await row(sessions[0].id).getByRole('button', { name: '刷新状态' }).click()
     await expect(save).toBeVisible()

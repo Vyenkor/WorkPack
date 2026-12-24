@@ -94,20 +94,23 @@ it('月列表仅列本月有安排日期，保留总数并限制每组摘要', (
   expect(december[1].preview).toHaveLength(1)
   expect(december[1].preview[0].entries).toHaveLength(3)
   expect(december[1].remaining).toBe(997)
-  const january = calendarMonthAgenda(index, '2027-01')
+  const january = calendarMonthAgenda(filterCalendarKinds(index, 'all'), '2027-01')
   expect(january).toHaveLength(1)
-  expect(january[0].count).toBe(1001)
+  expect(january[0].count).toBe(1000)
   expect(calendarMonthAgenda(filterCalendarKinds(index, 'start'), '2027-01')).toEqual([])
   expect(calendarMonthAgenda(filterCalendarIndex(index, '不存在'), '2026-12')).toEqual([])
 })
 
-it('日历摘要只合并同一项目，逾期目标随项目名排在事项下方，右侧清单顺序不变', () => {
+it('同日事项优先于本项目的计划，同名项目和独立的计划筛选仍然可见', () => {
   const day = '2026-12-23'
   const first = { ...project([matter('event', day)]), targetDate: day }
   const sameName = { ...project([]), id: 'p2', plannedStart: day }
   const index = indexCalendar([first, sameName], '2026-12-24', '', false)
-  const [group] = calendarMonthAgenda(index, '2026-12')
-  expect(group.preview.map(row => row.entries.map(entry => entry.id))).toEqual([['event', 'p1'], ['p2']])
+  const visible = filterCalendarKinds(index, 'all')
+  const [group] = calendarMonthAgenda(visible, '2026-12')
+  expect(group.preview.map(row => row.entries.map(entry => entry.id))).toEqual([['event'], ['p2']])
+  expect(group.count).toBe(2)
   expect(group.remaining).toBe(0)
+  expect(filterCalendarKinds(index, 'target').days.get(day)?.map(entry => entry.id)).toEqual(['p1'])
   expect(index.days.get(day)?.map(entry => entry.id)).toEqual(['p1', 'event', 'p2'])
 })

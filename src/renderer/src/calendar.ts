@@ -64,7 +64,7 @@ export function projectCalendarDestination(project: Project, today: string): { v
 export const weekdays = ['一', '二', '三', '四', '五', '六', '日']
 type Kind = 'deadline' | 'business' | 'target' | 'start' | 'undated'
 export const calendarKinds: Record<Kind, string> = {
-  deadline: '资料截止', business: '业务日期', target: '目标完成', start: '计划开始', undated: '未排期'
+  deadline: '资料截止', business: '事项日期', target: '目标完成', start: '项目开始', undated: '未排期'
 }
 export interface CalendarEntry {
   id: string
@@ -315,7 +315,19 @@ export function calendarTaskRows(item: Pick<Item, 'tasks'>, query: string) {
 export type CalendarKindFilter = 'all' | 'deadline' | 'business' | 'target' | 'start'
 
 export function filterCalendarKinds(index: ReturnType<typeof indexCalendar>, kind: CalendarKindFilter) {
-  if (kind === 'all') return index
+  // 只在同一天、同一项目内优先展示事项。单独筛选项目节点时仍使用完整索引。
+  if (kind === 'all') {
+    let visible = index.days
+    for (const [day, entries] of index.days) {
+      if (entries.length < 2 || entries.every(entry => entry.event)) continue
+      const projects = new Set(entries.filter(entry => entry.event).map(entry => entry.project.id))
+      const rows = entries.filter(entry => entry.event || !projects.has(entry.project.id))
+      if (rows.length === entries.length) continue
+      if (visible === index.days) visible = new Map(index.days)
+      visible.set(day, rows)
+    }
+    return visible === index.days ? index : { days: visible, dates: index.dates }
+  }
   const days = new Map<string, CalendarEntry[]>()
   for (const [day, entries] of index.days) {
     const filtered = entries.filter(entry => entry.kinds.includes(kind))
@@ -335,7 +347,7 @@ export function calendarMonthAgenda(index: CalendarIndex, month: string) {
     if (!day.startsWith(month + '-')) continue
     const entries = index.days.get(day) ?? []
     if (!entries.length) continue
-    // 先截取清单前三项，再按项目合并。项目计划的日期标签与末行的项目名同行。
+    // 先截取清单前三项，再按项目合并。
     const visible = entries.slice(0, 3)
     const preview: CalendarPreviewProject[] = []
     for (const entry of visible) {
@@ -346,7 +358,6 @@ export function calendarMonthAgenda(index: CalendarIndex, month: string) {
       }
       group.entries.push(entry)
     }
-    for (const group of preview) group.entries.sort((a, b) => Number(!!b.event) - Number(!!a.event))
     groups.push({ day, count: entries.length, remaining: entries.length - visible.length, preview })
   }
   return groups

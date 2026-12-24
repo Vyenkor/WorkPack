@@ -39,7 +39,7 @@ test('周视图新建的业务事项排在首批截止日期之后，关闭抽�
     await modal.getByRole('button', { name: '创建' }).click()
     await expect(page.locator('.event-drawer h2').first()).toHaveText('现场签收')
     await page.keyboard.press('Escape')
-    const created = agenda.getByRole('button', { name: /现场签收 业务日期/ })
+    const created = agenda.getByRole('button', { name: /现场签收 事项日期/ })
     await expect(created).toBeFocused()
     await expect(created).toBeInViewport()
     await expect(agenda.locator('.calendar-entry')).toHaveCount(44)

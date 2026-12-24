@@ -1218,7 +1218,7 @@ async function saveCalendarReschedule() {
   modal.value = null
   await nextTick()
   await nextTick()
-  await calendarPage.value?.focusReschedule(event.id, field)
+  await calendarPage.value?.focusReschedule(event.id)
 }
 function newCalendarEvent(date: string, projectId: string) {
   calendarScheduling = false
@@ -1894,7 +1894,7 @@ let unsubscribeEditSession: (() => void) | null = null
 watch(modal, value => {
   if (value) {
     const active = document.activeElement as HTMLElement | null
-    modalOrigin = active?.closest('.action-menu')?.querySelector<HTMLButtonElement>('.menu-trigger')
+    modalOrigin = active?.closest('.action-menu')?.querySelector<HTMLButtonElement>(':scope > button')
       ?? active?.closest('.workspace-control')?.querySelector<HTMLButtonElement>('.workspace-switch')
       ?? active
     focusModal()
@@ -2212,13 +2212,13 @@ onBeforeUnmount(() => {
 
       <template v-else-if="modal === 'event'">
         <div class="modal-heading">
-          <h2 id="modal-title">{{ calendarReschedule ? (calendarReschedule === 'date' ? '调整业务日期' : '调整资料截止日期') : eventForm.id ? '编辑业务事项' : '新建业务事项' }}</h2>
+          <h2 id="modal-title">{{ calendarReschedule ? (calendarReschedule === 'date' ? '调整事项日期' : '调整资料截止日期') : eventForm.id ? '编辑业务事项' : '新建业务事项' }}</h2>
           <button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button>
         </div>
         <form @submit.prevent="saveEvent">
           <fieldset v-if="calendarReschedule" class="form-grid" :disabled="busy">
             <p class="form-help full-width">{{ eventForm.name }}</p>
-            <label v-if="calendarReschedule === 'date'" class="full-width">业务日期<input v-model="eventForm.date" type="date" max="9999-12-31" required></label>
+            <label v-if="calendarReschedule === 'date'" class="full-width">事项日期<input v-model="eventForm.date" type="date" max="9999-12-31" required></label>
             <label v-else class="full-width">资料截止日期<input v-model="eventForm.deadline" type="date" max="9999-12-31" required></label>
             <div class="modal-actions full-width">
               <button type="button" class="button secondary" @click="requestCloseModal"><span>取消</span></button>

@@ -156,7 +156,7 @@ for (const partial of [true, false]) test(partial
     const agenda = page.locator('.calendar-agenda')
     await expect(agenda).toContainText('资料截止')
     await expect(agenda).toContainText('现场经办')
-    await expect(agenda).not.toContainText('业务日期')
+    await expect(agenda).not.toContainText('事项日期')
     await agenda.getByRole('button', { name: /验收文件确认 资料截止/ }).click()
     const source = page.locator('.event-drawer .issue-source')
     await source.locator('summary').click()

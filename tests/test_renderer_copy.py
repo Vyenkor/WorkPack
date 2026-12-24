@@ -9,7 +9,9 @@ CHECKLIST = (ROOT / "src" / "renderer" / "src" / "components" / "ItemChecklist.v
 
 class RendererCopyTest(unittest.TestCase):
     def test_library_and_event_selection_are_explicit(self):
-        self.assertIn("templates: '文件库'", APP)
+        labels = (ROOT / "src" / "renderer" / "src" / "sidebar-order.ts").read_text(encoding="utf-8")
+        self.assertIn("templates: '文件库'", labels)
+        self.assertIn("return sidebarLabels[view.value]", APP)
         self.assertIn('<h1>文件库</h1>', APP)
         self.assertIn('添加文件模板', APP)
         self.assertIn('新建分类', APP)

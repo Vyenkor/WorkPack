@@ -110,13 +110,13 @@ export const vFadeOnChange: ObjectDirective<HTMLElement, unknown> = {
 }
 
 /** Records where keyed rows sit, then after `update` slides each row from its old place to its new one. */
-export async function flipRows<T>(container: HTMLElement | null, update: () => T | Promise<T>) {
+export async function flipRows<T>(container: HTMLElement | null, update: () => T | Promise<T>, durationToken = '--motion-duration-flip') {
   const rows = () => Array.from(container?.querySelectorAll<HTMLElement>('[data-flip-key]') ?? [])
   const before = new Map(enabled.value && !reduced.value ? rows().map(row => [row.dataset.flipKey, row.getBoundingClientRect()] as const) : [])
   const result = await update()
   await nextTick()
   if (!before.size || !enabled.value || reduced.value || !container?.isConnected) return result
-  const duration = token('--motion-duration-flip')
+  const duration = token(durationToken)
   const enter = motionEase('enter')
   const move = motionEase('standard')
   for (const row of rows()) {

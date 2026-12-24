@@ -4,7 +4,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { compareDates, compareUrgency, urgencyText, effectiveUrgency, type DateUrgencySort, eventOverdue, gaps, projectOverdue, progress, projectComplete, type Project, type BusinessEvent, type Snapshot } from '../../../shared/model'
 import { activityTime, overduePendingCount, recentActivity, summarizePending } from '../workbench'
 import { workbenchSchedule } from '../agenda'
-import { calendarKinds, calendarLabel } from '../calendar'
+import { calendarKinds, calendarLabel, offsetDay } from '../calendar'
 import { missingAttachmentCount } from '../../../shared/model'
 import AttachmentHealth from './AttachmentHealth.vue'
 import MotionNumber from './MotionNumber.vue'
@@ -18,14 +18,19 @@ const expanded = defineModel<boolean>('expanded', { required: true })
 const schedule = computed(() => workbenchSchedule(props.snapshot.projects, props.today))
 const agenda = computed(() => schedule.value.agenda)
 const unplanned = computed(() => schedule.value.unplanned)
+const tomorrow = computed(() => offsetDay(props.today, 1))
 const projects = computed(() => props.snapshot.projects.map(project => {
   const pendingEvent = nextPendingEvent(project)
+  const items = project.events.flatMap(event => event.items)
+  const summary = progress(items)
+  const overdue = projectOverdue(project, props.today)
+  const deadlineOverdue = !!pendingEvent && eventOverdue(pendingEvent, props.today)
   return {
-    project, pendingEvent,
-    sharedDeadline: !!pendingEvent?.deadline && pendingEvent.deadline === project.targetDate &&
-      eventOverdue(pendingEvent, props.today) === projectOverdue(project, props.today),
+    project, pendingEvent, overdue, deadlineOverdue,
+    sharedDeadline: !!pendingEvent?.deadline && pendingEvent.deadline === project.targetDate && deadlineOverdue === overdue,
     pendingUrgency: pendingEvent?.urgency && pendingEvent.urgency !== 'inherit' ? urgencyText(pendingEvent.urgency) : '',
-    summary: progress(project.events.flatMap(event => event.items)), complete: projectComplete(project)
+    summary, count: summary.total ? `${summary.done}/${summary.total}` : '',
+    missing: missingAttachmentCount(items), complete: projectComplete(project)
   }
 }).sort((a, b) => dateSort.value === 'date' ? compareDates(a.project.targetDate, b.project.targetDate) : dateSort.value === 'urgency' ? compareUrgency(a.project.urgency, b.project.urgency) : Number(a.complete) - Number(b.complete)))
 const root = ref<HTMLElement>()
@@ -122,31 +127,49 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
       <label v-if="snapshot.projects.length > 1 && snapshot.projects.some(p => p.targetDate || (p.urgency && p.urgency !== 'none'))" class="date-sort"><select v-model="dateSort" aria-label="工作台排序"><option value="default">默认排序</option><option value="date">按目标日期排序</option><option value="urgency">按紧急程度排序</option></select></label>
       <button v-if="projects.length > columns * 2" class="link" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '查看全部' }}</button>
     </div>
-    <div v-if="projects.length" class="home-projects">
-      <button v-for="{ project, summary, complete, pendingEvent, pendingUrgency, sharedDeadline } in visibleProjects" :key="project.id" type="button"
+    <div v-if="projects.length" class="home-projects" :class="{ balanced: columns === 3 && projects.length === 4 }">
+      <button v-for="{ project, summary, count, complete, missing, pendingEvent, pendingUrgency, sharedDeadline, overdue, deadlineOverdue } in visibleProjects" :key="project.id" type="button"
         class="home-project" :title="project.name" @click="emit('project', project)">
-        <ProjectUrgency :level="project.urgency" />
-        <span class="progress-ring" :class="{ complete }">
-          <svg viewBox="0 0 100 100" aria-hidden="true" fill="none" stroke-width="8">
-            <circle cx="50" cy="50" r="45" stroke="var(--color-status-na-soft)" />
-            <circle v-if="summary.percent" class="progress-arc" cx="50" cy="50" r="45" pathLength="100"
-              transform="rotate(-90 50 50)" stroke="currentColor" stroke-linecap="round"
-              stroke-dasharray="100" :stroke-dashoffset="100 - summary.percent" />
-          </svg>
-          <strong><MotionNumber :value="summary.percent" />%</strong>
+        <span class="home-project-heading">
+          <strong class="home-project-name">{{ project.name }}</strong>
+          <ProjectUrgency :level="project.urgency" />
         </span>
-        <strong class="home-project-name">{{ project.name }}</strong>
-        <small class="home-project-summary">
-          <time v-if="project.targetDate && !sharedDeadline" :datetime="project.targetDate" :class="{ overdue: projectOverdue(project, today) }">目标 {{ formatDate(project.targetDate, today) }}{{ projectOverdue(project, today) ? ' · 已逾期' : '' }}</time>
-          <time v-else-if="!project.targetDate && project.plannedStart" :datetime="project.plannedStart">开始 {{ formatDate(project.plannedStart, today) }}</time>
-          <span>{{ summary.total ? `已完成 ${summary.done}/${summary.total}` : '暂无待办' }}</span>
-        </small>
-        <AttachmentHealth :count="missingAttachmentCount(project.events.flatMap(event => event.items))" />
-        <small v-if="pendingEvent" class="home-deadline">
-          <span class="home-event-name" :title="pendingEvent.name">{{ pendingEvent.name }}</span>
-          <span v-if="pendingUrgency">{{ pendingUrgency }}</span>
-          <time v-if="pendingEvent.deadline" :datetime="pendingEvent.deadline" :class="{ overdue: eventOverdue(pendingEvent, today) }">{{ sharedDeadline ? '项目目标与资料截止' : '截止' }} {{ formatDate(pendingEvent.deadline, today) }}{{ eventOverdue(pendingEvent, today) ? ' · 已逾期' : '' }}</time>
-        </small>
+        <span class="home-progress" role="img" :aria-label="count ? `待办进度 ${summary.percent}%，已完成 ${count}` : '暂无待办'"
+          :title="count ? '已完成 ' + count : '暂无待办'">
+          <span class="progress-ring" :class="{ complete }">
+            <svg viewBox="0 0 100 100" aria-hidden="true" fill="none" stroke-width="8">
+              <circle cx="50" cy="50" r="45" stroke="var(--color-status-na-soft)" />
+              <circle v-if="count && summary.percent" class="progress-arc" cx="50" cy="50" r="45" pathLength="100"
+                transform="rotate(-90 50 50)" stroke="currentColor" stroke-linecap="round"
+                stroke-dasharray="100" :stroke-dashoffset="100 - summary.percent" />
+            </svg>
+            <strong v-if="count"><MotionNumber :value="summary.percent" />%</strong>
+            <strong v-else>—</strong>
+          </span>
+          <span v-if="count && count.length <= 5" class="home-progress-count">{{ count }}</span>
+        </span>
+        <span class="home-project-info">
+          <span v-if="pendingEvent" class="home-deadline">
+            <span class="home-event-heading">
+              <span class="home-event-name" :title="pendingEvent.name">{{ pendingEvent.name }}</span>
+              <span v-if="pendingUrgency" class="home-event-urgency">{{ pendingUrgency }}</span>
+            </span>
+            <time v-if="pendingEvent.deadline" :datetime="pendingEvent.deadline"
+              :title="sharedDeadline ? '项目目标与资料截止同日' : '资料截止'"
+              :class="{ overdue: deadlineOverdue, soon: pendingEvent.deadline === today || pendingEvent.deadline === tomorrow }">
+              <UiIcon name="event" />截止 {{ formatDate(pendingEvent.deadline, today) }}<span v-if="deadlineOverdue">已逾期</span>
+            </time>
+          </span>
+          <span v-else-if="complete && count" class="home-project-done"><UiIcon name="check" />待办已完成</span>
+          <span v-else class="home-project-summary">{{ count ? '已完成 ' + count : '暂无待办' }}</span>
+          <time v-if="project.targetDate && !sharedDeadline" :datetime="project.targetDate" :class="{ overdue }">
+            <UiIcon name="event" />目标 {{ formatDate(project.targetDate, today) }}<span v-if="overdue">已逾期</span>
+          </time>
+          <time v-else-if="!project.targetDate && project.plannedStart" :datetime="project.plannedStart">
+            <UiIcon name="event" />开始 {{ formatDate(project.plannedStart, today) }}
+          </time>
+          <AttachmentHealth :count="missing" />
+        </span>
       </button>
     </div>
     <div v-else class="empty"><UiIcon name="cube" class="empty-icon" /><h3>暂无项目</h3></div>

@@ -68,6 +68,12 @@ test('urgency inheritance, overrides and sorting in the desktop app', async ({},
       const topCard = page.locator('.home-project').first()
       const badge = (await topCard.locator('.project-urgency').boundingBox())!
       const ring = (await topCard.locator('.progress-ring').boundingBox())!
+      const heading = (await topCard.locator('.home-project-name').boundingBox())!
+      const details = (await topCard.locator('.home-project-info').boundingBox())!
+      expect(ring.width).toBe(60)
+      expect(heading.y + heading.height).toBeLessThan(ring.y)
+      expect(details.x).toBeGreaterThan(ring.x + ring.width)
+      expect((await topCard.boundingBox())!.height).toBeLessThan(160)
       expect(badge.x).toBeGreaterThan(ring.x + ring.width)
       expect(badge.y).toBeLessThan(ring.y)
       await page.screenshot({ path: info.outputPath('workbench-' + width + '.png'), scale: 'css' })

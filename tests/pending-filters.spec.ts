@@ -108,9 +108,17 @@ test('pending filters match the custom checklist model', async () => {
     await nav.getByRole('button', { name: '工作台' }).click()
     await page.locator('.activity-row').filter({ hasText: '新建项目' }).click()
     await expect(page.locator('.project-heading')).toHaveText('筛选甲')
-    await page.evaluate(async () => {
-      for (let i = 1; i <= 8; i++) await window.workpack.saveProject({ name: '项目' + i, customer: '甲', owner: '乙', contact: '', note: '' })
-    })
+    const addProjects = (from: number, to: number) => page.evaluate(async ([first, last]) => {
+      for (let i = first; i <= last; i++) await window.workpack.saveProject({ name: '项目' + i, customer: '甲', owner: '乙', contact: '', note: '' })
+    }, [from, to])
+    await addProjects(1, 3)
+    await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
+    await page.reload()
+    const cards = page.locator('.home-project')
+    await expect(cards).toHaveCount(4)
+    await expect.poll(() => cards.evaluateAll(nodes => nodes.filter(node =>
+      node.getBoundingClientRect().top === nodes[0].getBoundingClientRect().top).length)).toBe(2)
+    await addProjects(4, 8)
     await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 900))
     await page.reload()
     await expect(page.locator('.home-project')).toHaveCount(8)

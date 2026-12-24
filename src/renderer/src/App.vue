@@ -163,6 +163,15 @@ async function openExternalLink(kind: ExternalLinkKind) {
 }
 const releaseHistory = [
   {
+    version: 'v0.7.3',
+    date: '2026年12月23日',
+    summary: '优化全局搜索的焦点和日历列表的对齐',
+    items: [
+      '从全局搜索按回车打开项目后，焦点框只圈出项目名称。再按 Tab 就能选中「打开项目文件夹」。',
+      '日历列表能在一屏内显示时，选中日期的底色会铺满整行。列表较长时，滚动条会自动出现。'
+    ]
+  },
+  {
     version: 'v0.7.2',
     date: '2026年12月22日',
     summary: '在 WorkPack 里检查、下载和安装更新',
@@ -2312,17 +2321,21 @@ onBeforeUnmount(() => {
           <section class="news-section whats-new" aria-label="本次更新">
             <div class="news-section-head">
               <h3>本次更新</h3>
-              <time datetime="2026-12-23">v0.7.3 · 2026年12月23日</time>
+              <time datetime="2026-12-24">v0.7.4 · 2026年12月24日</time>
             </div>
             <div class="news-card">
               <ul>
                 <li>
-                  <strong>从全局搜索打开项目</strong>
-                  <p>按回车打开项目后，焦点框只圈出项目名称。再按 Tab 就能选中「打开项目文件夹」。</p>
+                  <strong>工作台分开显示进度和待办</strong>
+                  <p>项目卡片右上角显示紧急程度，圆环下方列出进度和待跟进事项。打开项目后，负责人、客户和计划日期集中在标题下方。</p>
                 </li>
                 <li>
-                  <strong>日历列表右侧对齐</strong>
-                  <p>当安排能在一屏内显示时，选中日期的底色会铺满整行。列表较长时，滚动条会自动出现。</p>
+                  <strong>日历优先显示当天的事项</strong>
+                  <p>同一项目的计划和事项落在同一天时，日历只列出事项。要单独查看项目计划，可筛选「项目开始」或「目标完成」。</p>
+                </li>
+                <li>
+                  <strong>在当日安排里直接改期</strong>
+                  <p>事项日期和资料截止日直接显示在事项下方。点「改期」，选择要调整的日期。</p>
                 </li>
               </ul>
             </div>

@@ -76,7 +76,7 @@ onMounted(load)
           <dt>工作空间</dt><dd>{{ status.identity.workspace }}</dd>
           <dt>账号</dt><dd>{{ status.identity.account }}</dd>
         </dl>
-        <p>{{ status.remembered ? '已在这台电脑上记住连接。' : '本次连接将在退出 WorkPack 时断开。' }}</p>
+        <p>{{ status.remembered ? '已在这台电脑上记住连接。' : '退出 WorkPack 后自动断开。' }}</p>
         <div class="linear-actions">
           <button ref="browseButton" type="button" class="button primary" :disabled="busy" @click="browsing = true"><span>查看项目</span></button>
           <button ref="checkButton" type="button" :class="{ 'is-busy': operation === 'check' }" class="button secondary" :disabled="busy" @click="perform('check')">
@@ -95,7 +95,7 @@ onMounted(load)
           </button>
         </div>
         <label v-if="status.canRemember"><input v-model="remember" type="checkbox" :disabled="busy">在此电脑上记住连接</label>
-        <p v-else>仅在本次使用，退出 WorkPack 后自动断开。</p>
+        <p v-else>退出 WorkPack 后自动断开。</p>
       </template>
       <template v-else-if="status?.state === 'unreadable'">
         <p>无法解密这台电脑上保存的连接。断开后可重新连接，本地资料会保留。</p>

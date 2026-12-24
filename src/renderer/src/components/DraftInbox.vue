@@ -5,6 +5,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { isSupportedDocumentName, type EditSession, type Project } from '../../../shared/model'
 import { canSaveDraftDirectly, draftRows, hasCompetingDraft } from '../draft-inbox'
 import { flipRows, vFadeOnChange } from '../motion'
+import ActionMenu from './ActionMenu.vue'
 import NavIcon from './NavIcon.vue'
 import UiIcon from './UiIcon.vue'
 
@@ -34,11 +35,14 @@ async function saveDraft(id: string, event: MouseEvent) {
   if (!inbox.value?.isConnected || (document.activeElement !== document.body && document.activeElement !== origin)) return
   if (!saved && origin.isConnected) { origin.focus({ preventScroll: true }); return }
   const next = neighbors.find(key => rows.value.some(row => row.session.id === key))
-  const target = next ? inbox.value.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(next)}"] [data-draft-focus]`) : null
+  const target = next ? inbox.value.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(next)}"] [data-draft-focus]:not(:disabled)`) : null
   ;(target ?? inbox.value.querySelector<HTMLElement>('[aria-label="搜索草稿"]'))?.focus()
 }
 function locate(session: EditSession, event: MouseEvent) {
-  if (event.currentTarget instanceof HTMLElement) emit('locate', session, event.currentTarget)
+  // The menu item unmounts when the menu closes; return focus to the stable trigger.
+  const target = event.currentTarget as HTMLElement
+  const origin = target.closest('.action-menu')?.querySelector('button') ?? target
+  emit('locate', session, origin)
 }
 function action(kind: 'reopen' | 'folder' | 'refresh', sessionId: string, event: MouseEvent) {
   if (event.currentTarget instanceof HTMLElement) emit('action', kind, sessionId, event.currentTarget)
@@ -75,14 +79,16 @@ function clearFilters() {
         <div class="draft-actions">
           <button v-if="canSaveDraftDirectly(row.session, sessions)" type="button" :class="{ 'is-busy': saving === row.session.id }" class="button primary small" data-draft-focus
             :disabled="busy || !!saving" @click="saveDraft(row.session.id, $event)"><span :key="String(saving === row.session.id)" class="button-label">{{ saving === row.session.id ? '正在保存…' : '保存到项目' }}</span></button>
-          <button type="button" class="button secondary small"
+          <button type="button" class="button secondary small" data-draft-focus
             :disabled="busy || !row.session.fileExists || !isSupportedDocumentName(row.session.fileName)"
             @click="action('reopen', row.session.id, $event)"><span>继续编辑</span></button>
-          <button type="button" class="button secondary small" :disabled="busy"
-            @click="action('folder', row.session.id, $event)"><span>打开草稿文件夹</span></button>
-          <button type="button" class="button secondary small" :disabled="busy"
-            @click="action('refresh', row.session.id, $event)"><span>刷新状态</span></button>
-          <button type="button" class="button secondary small" data-draft-focus :disabled="busy" :aria-label="`定位事项中的草稿：${row.session.fileName}`" @click="locate(row.session, $event)"><span>定位事项</span></button>
+          <button type="button" class="icon-button" data-draft-focus :disabled="busy" aria-label="打开草稿文件夹" title="打开草稿文件夹" data-tip="打开草稿文件夹"
+            @click="action('folder', row.session.id, $event)"><UiIcon name="project" /></button>
+          <button type="button" class="icon-button" :disabled="busy" aria-label="刷新状态" title="刷新状态" data-tip="刷新状态"
+            @click="action('refresh', row.session.id, $event)"><UiIcon name="refresh" /></button>
+          <ActionMenu label="更多操作" :disabled="busy">
+            <button type="button" :aria-label="`定位事项中的草稿：${row.session.fileName}`" @click="locate(row.session, $event)"><UiIcon name="event" />定位事项</button>
+          </ActionMenu>
         </div>
       </article>
     </div>

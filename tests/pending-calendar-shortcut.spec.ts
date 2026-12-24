@@ -42,6 +42,13 @@ test('截止日跳转日历保留项目、快捷筛选和每次访问位置', as
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(1050)
     const nav = page.getByRole('navigation', { name: '主导航' })
     await nav.getByRole('button', { name: '待处理' }).click()
+    await page.locator('.pending-row').last().scrollIntoViewIfNeeded()
+    const head = page.locator('.pending-group-head')
+    await expect(head).toBeInViewport({ ratio: 1 })
+    const top = (await head.boundingBox())!.y
+    await page.locator('main.view').evaluate(el => { el.scrollTop -= 120 })
+    await expect(head).toBeInViewport({ ratio: 1 })
+    expect((await head.boundingBox())!.y).toBeCloseTo(top, 0)
     await page.getByRole('button', { name: '截止日', exact: true }).click()
     await expect(page.locator('.pending-group-head').filter({ hasText: '未设截止' }).getByRole('button')).toHaveCount(0)
     await page.getByLabel('项目', { exact: true }).selectOption(projectId)

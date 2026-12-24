@@ -5,7 +5,7 @@ import VersionDetails from './VersionDetails.vue'
 import VersionTechnicalInfo from './VersionTechnicalInfo.vue'
 import { sortedProjectOptions } from '../project-filter-options'
 import { motionEnabled, inertOnLeave, flipRows, vFadeOnChange, vSlideIndicator } from '../motion'
-import { formatOutputVersion, outputStages, outputStageLabels, outputStageText, type LibraryContentScope, type Project } from '../../../shared/model'
+import { outputStages, outputStageLabels, outputStageText, type LibraryContentScope, type Project } from '../../../shared/model'
 import ActionMenu from './ActionMenu.vue'
 import UiIcon from './UiIcon.vue'
 import {
@@ -114,6 +114,13 @@ const stageLabel = computed(() => {
   const stage = filters.value.stage
   return stage === 'pending' ? '待处理' : stage && outputStageLabels[stage]
 })
+
+function currentVersionText(row: OutputLibraryRow) {
+  const name = row.currentVersionLabel?.trim()
+  const version = 'V' + row.currentVersion
+  if (name) return name + ' · ' + version
+  return row.final && row.final.version !== row.currentVersion ? '当前 ' + version : version
+}
 const dateError = computed(() => outputDateRangeError(filters.value))
 const dateFilterActive = computed(() => Boolean(updatedFrom.value || updatedTo.value))
 const formattedTimes = computed(() => new Map(displayedGroups.value.flatMap(group => group.rows.map(row => [row.id, formatOutputUpdatedAt(row.updatedAt)] as const))))
@@ -193,8 +200,12 @@ function clearFilters() {
       <span v-if="finalStatus" class="tag neutral">{{ finalStatus === 'assigned' ? '已指定最终版' : '未指定最终版' }}</span>
     </summary>
     <div class="output-date-filters">
-      <label>更新开始日期<input v-model="updatedFrom" type="date" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined"></label>
-      <label>更新结束日期<input v-model="updatedTo" type="date" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined"></label>
+      <div class="output-date-scope" role="group" aria-label="更新时间">
+        <span>更新时间</span>
+        <input v-model="updatedFrom" type="date" aria-label="更新开始日期" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined">
+        <span aria-hidden="true">至</span>
+        <input v-model="updatedTo" type="date" aria-label="更新结束日期" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined">
+      </div>
       <label>最终版<select v-model="finalStatus" aria-label="最终版">
         <option value="">全部</option><option value="assigned">已指定最终版</option><option value="unset">未指定最终版</option>
       </select></label>
@@ -255,10 +266,8 @@ function clearFilters() {
           <td>{{ row.customer || '—' }}</td>
           <td>{{ row.eventName }}</td>
           <td>
-            <span class="tag" :class="outputLibraryActionState(row).canEdit ? 'green' : 'orange'">{{ formatOutputVersion(row.currentVersion, row.currentVersionLabel) }}</span>
-            <span v-if="row.final" class="output-final-label" :class="{ designated: row.final.version === row.currentVersion }">
-              <template v-if="row.final.version !== row.currentVersion">当前 V{{ row.currentVersion }}<br></template>最终版 V{{ row.final.version }}
-            </span>
+            <span class="tag output-current" :class="outputLibraryActionState(row).canEdit ? 'green' : 'orange'">{{ currentVersionText(row) }}</span>
+            <span v-if="row.final" class="output-final-label" :class="{ designated: row.final.version === row.currentVersion }">{{ row.final.version === row.currentVersion ? '最终版' : '最终版 V' + row.final.version }}</span>
           </td>
           <td>
             <button v-if="row.currentId && row.stages" type="button" class="version-stages" :disabled="busy"

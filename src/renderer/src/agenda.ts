@@ -1,8 +1,12 @@
 import { compareUrgency, effectiveUrgency, type Project } from '../../shared/model'
-import { indexCalendar, type CalendarEntry, type CalendarIndex } from './calendar'
+import { filterCalendarKinds, indexCalendar, type CalendarEntry, type CalendarIndex } from './calendar'
+
+function unfinishedSchedule(projects: readonly Project[], today: string) {
+  return filterCalendarKinds(indexCalendar(projects, today, '', true), 'all')
+}
 
 export function workbenchAgenda(projects: readonly Project[], today: string) {
-  return datedAgenda(indexCalendar(projects, today, '', true), today)
+  return datedAgenda(unfinishedSchedule(projects, today), today)
 }
 
 function rankedEntries(entries: CalendarEntry[]) {
@@ -20,7 +24,7 @@ function datedAgenda(index: CalendarIndex, today: string) {
 }
 
 export function workbenchSchedule(projects: readonly Project[], today: string) {
-  const index = indexCalendar(projects, today, '', true)
+  const index = unfinishedSchedule(projects, today)
   const entries = index.days.get('') ?? []
   return {
     agenda: datedAgenda(index, today),

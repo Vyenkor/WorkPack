@@ -28,7 +28,7 @@ test('工作台安排定位日历、打开事项并保留排序', async () => {
     await page.evaluate(async day => {
       const api = window.workpack
       const basic = { customer: '客户', contact: '', owner: '李工', note: '' }
-      const one = await api.saveProject({ ...basic, name: '陶瓷生产线', targetDate: '2099-01-01' })
+      const one = await api.saveProject({ ...basic, name: '陶瓷生产线', plannedStart: day, targetDate: '2099-01-01' })
       const two = await api.saveProject({ ...basic, name: '装配项目', targetDate: '2099-01-02' })
       await api.createLibraryEvent({ projectId: one, name: '验收签字', date: day, deadline: day, urgency: 'urgent' })
       await api.createLibraryEvent({ projectId: two, name: '现场核对', date: day, urgency: 'high' })

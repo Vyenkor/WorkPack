@@ -126,7 +126,7 @@ onMounted(() => form.value?.focus())
       <summary>来源说明有更新</summary>
       <p class="description">{{ draft.next.project.description || '说明已清空' }}</p>
     </details>
-    <p v-if="dateConflict" role="alert">目标完成日期不能早于计划开始日期。请核对两个日期的选择。</p>
+    <p v-if="dateConflict" role="alert">目标完成日期不能早于计划开始日期。</p>
     <div class="inline-actions compare-actions">
       <button type="button" class="button secondary" :disabled="busy" @click="emit('cancel')"><span>取消</span></button>
       <button type="submit" :class="{ 'is-busy': busy }" class="button primary" :disabled="busy || Boolean(dateConflict)"><span :key="String(busy)" class="button-label">{{ busy ? '正在更新…' : '确认更新' }}</span></button>

@@ -51,7 +51,7 @@ onMounted(() => form.value?.querySelector('input')?.focus())
 
 <template>
   <form v-if="!results.length" ref="form" class="issue-review" @submit.prevent="save">
-    <p>请核对 {{ choices.length }} 个事项。资料截止日会显示在日历中，业务日期留空。</p>
+    <p>请核对 {{ choices.length }} 个事项。资料截止日会显示在日历中，事项日期留空。</p>
     <div class="review-list">
       <fieldset v-for="choice in choices" :key="choice.externalId" :disabled="busy">
         <legend>{{ choice.identifier }}</legend>

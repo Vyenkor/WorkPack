@@ -33,15 +33,15 @@ test('urgency inheritance, overrides and sorting in the desktop app', async ({},
     await expect(page.getByLabel('紧急程度')).toHaveValue('inherit')
     await page.getByLabel('事项名称').fill('继承事项')
     await page.locator('.modal-card button[type=submit]').click()
-    await expect(page.locator('.event-drawer')).toContainText('高 · 继承项目')
+    await expect(page.locator('.event-drawer .drawer-event-meta .tag')).toHaveText('高')
     await page.locator('.event-drawer').getByRole('button', { name: '编辑', exact: true }).click()
     await page.getByLabel('紧急程度').selectOption('none')
     await page.locator('.modal-card button[type=submit]').click()
-    await expect(page.locator('.event-drawer')).toContainText('未设置 · 独立设置')
+    await expect(page.locator('.event-drawer .drawer-event-meta .tag')).toHaveText('未设置')
     await page.locator('.event-drawer').getByRole('button', { name: '编辑', exact: true }).click()
     await page.getByLabel('紧急程度').selectOption('inherit')
     await page.locator('.modal-card button[type=submit]').click()
-    await expect(page.locator('.event-drawer')).toContainText('高 · 继承项目')
+    await expect(page.locator('.event-drawer .drawer-event-meta .tag')).toHaveText('高')
     await page.evaluate(async () => {
       const project = (await window.workpack.snapshot()).projects[0]
       const urgent = await window.workpack.createLibraryEvent({ projectId: project.id, name: '紧急事项', urgency: 'urgent', deadline: '2020-01-01' })
@@ -60,7 +60,7 @@ test('urgency inheritance, overrides and sorting in the desktop app', async ({},
     await expect(page.locator('.home-project').last().locator('.project-urgency')).toHaveCount(0)
     await expect(page.locator('.home-project').nth(1)).toContainText('临时加急核对')
     await expect(page.locator('.home-project').nth(1)).not.toContainText('截止')
-    await expect(page.locator('.home-project').nth(1)).toContainText('紧急 · 独立设置')
+    await expect(page.locator('.home-project').nth(1).locator('.home-deadline span').last()).toHaveText('紧急')
     for (const [width, height] of [[1600, 1000], [1280, 800], [1050, 700]]) {
       await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size[0], size[1]), [width, height])
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)

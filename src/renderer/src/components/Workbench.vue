@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { formatDate, formatTimestamp } from '../date-format'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { compareDates, compareUrgency, eventUrgencyText, effectiveUrgency, type DateUrgencySort, eventOverdue, gaps, projectOverdue, progress, projectComplete, type Project, type BusinessEvent, type Snapshot } from '../../../shared/model'
+import { compareDates, compareUrgency, urgencyText, effectiveUrgency, type DateUrgencySort, eventOverdue, gaps, projectOverdue, progress, projectComplete, type Project, type BusinessEvent, type Snapshot } from '../../../shared/model'
 import { activityTime, overduePendingCount, recentActivity, summarizePending } from '../workbench'
 import { workbenchSchedule } from '../agenda'
 import { calendarKinds, calendarLabel } from '../calendar'
@@ -22,7 +22,9 @@ const projects = computed(() => props.snapshot.projects.map(project => {
   const pendingEvent = nextPendingEvent(project)
   return {
     project, pendingEvent,
-    pendingUrgency: pendingEvent?.urgency && pendingEvent.urgency !== 'inherit' ? eventUrgencyText(pendingEvent, project) : '',
+    sharedDeadline: !!pendingEvent?.deadline && pendingEvent.deadline === project.targetDate &&
+      eventOverdue(pendingEvent, props.today) === projectOverdue(project, props.today),
+    pendingUrgency: pendingEvent?.urgency && pendingEvent.urgency !== 'inherit' ? urgencyText(pendingEvent.urgency) : '',
     summary: progress(project.events.flatMap(event => event.items)), complete: projectComplete(project)
   }
 }).sort((a, b) => dateSort.value === 'date' ? compareDates(a.project.targetDate, b.project.targetDate) : dateSort.value === 'urgency' ? compareUrgency(a.project.urgency, b.project.urgency) : Number(a.complete) - Number(b.complete)))
@@ -121,7 +123,7 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
       <button v-if="projects.length > columns * 2" class="link" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '查看全部' }}</button>
     </div>
     <div v-if="projects.length" class="home-projects">
-      <button v-for="{ project, summary, complete, pendingEvent, pendingUrgency } in visibleProjects" :key="project.id" type="button"
+      <button v-for="{ project, summary, complete, pendingEvent, pendingUrgency, sharedDeadline } in visibleProjects" :key="project.id" type="button"
         class="home-project" :title="project.name" @click="emit('project', project)">
         <ProjectUrgency :level="project.urgency" />
         <span class="progress-ring" :class="{ complete }">
@@ -135,15 +137,15 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
         </span>
         <strong class="home-project-name">{{ project.name }}</strong>
         <small class="home-project-summary">
-          <time v-if="project.targetDate" :datetime="project.targetDate" :class="{ overdue: projectOverdue(project, today) }">目标 {{ formatDate(project.targetDate, today) }}{{ projectOverdue(project, today) ? ' · 已逾期' : '' }}</time>
-          <time v-else-if="project.plannedStart" :datetime="project.plannedStart">{{ formatDate(project.plannedStart, today) }}开始</time>
+          <time v-if="project.targetDate && !sharedDeadline" :datetime="project.targetDate" :class="{ overdue: projectOverdue(project, today) }">目标 {{ formatDate(project.targetDate, today) }}{{ projectOverdue(project, today) ? ' · 已逾期' : '' }}</time>
+          <time v-else-if="!project.targetDate && project.plannedStart" :datetime="project.plannedStart">开始 {{ formatDate(project.plannedStart, today) }}</time>
           <span>{{ summary.total ? `已完成 ${summary.done}/${summary.total}` : '暂无待办' }}</span>
         </small>
         <AttachmentHealth :count="missingAttachmentCount(project.events.flatMap(event => event.items))" />
         <small v-if="pendingEvent" class="home-deadline">
           <span class="home-event-name" :title="pendingEvent.name">{{ pendingEvent.name }}</span>
           <span v-if="pendingUrgency">{{ pendingUrgency }}</span>
-          <time v-if="pendingEvent.deadline" :datetime="pendingEvent.deadline" :class="{ overdue: eventOverdue(pendingEvent, today) }">截止 {{ formatDate(pendingEvent.deadline, today) }}{{ eventOverdue(pendingEvent, today) ? ' · 已逾期' : '' }}</time>
+          <time v-if="pendingEvent.deadline" :datetime="pendingEvent.deadline" :class="{ overdue: eventOverdue(pendingEvent, today) }">{{ sharedDeadline ? '项目目标与资料截止' : '截止' }} {{ formatDate(pendingEvent.deadline, today) }}{{ eventOverdue(pendingEvent, today) ? ' · 已逾期' : '' }}</time>
         </small>
       </button>
     </div>

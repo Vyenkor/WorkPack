@@ -345,7 +345,7 @@ test('configures custom external editor, edits template copy in project folder, 
   await expect(outputPanel).toContainText('外部编辑项目')
   await expect(outputPanel).toContainText('星辰客户')
   await expect(outputPanel).toContainText('方案编制')
-  await expect(outputPanel).toContainText('初审定稿')
+  await expect(outputPanel.locator('.output-current')).toHaveText('初审定稿 · V1')
   await expect(outputPanel.getByRole('button', { name: '只读打开', exact: true })).toBeVisible()
   const actions = outputPanel.locator('.inline-actions')
   await expect(actions.getByRole('button', { name: /操作$/ })).toBeInViewport({ ratio: 1 })
@@ -668,9 +668,9 @@ test('handles secondary Save-As selection without deleting copies, keeps same-na
   await page.getByRole('tab', { name: '产出文件' }).click()
   const outputTable = page.getByRole('tabpanel', { name: '产出文件' }).locator('.output-library-table tbody tr')
   await expect(outputTable).toHaveCount(3)
-  await expect(outputTable.nth(0)).toContainText('Version 1')
-  await expect(outputTable.nth(1)).toContainText('Version 1')
-  await expect(outputTable.nth(2)).toContainText('Version 1')
+  await expect(outputTable.nth(0).locator('.output-current')).toHaveText('V1')
+  await expect(outputTable.nth(1).locator('.output-current')).toHaveText('V1')
+  await expect(outputTable.nth(2).locator('.output-current')).toHaveText('V1')
 
   // 3. Click 编辑新版本 inside the first output's menu -> only that output bumps to V2.
   await outputTable.nth(0).getByRole('button', { name: /操作$/ }).click()
@@ -684,9 +684,9 @@ test('handles secondary Save-As selection without deleting copies, keeps same-na
   await nav.getByRole('button', { name: '文件库' }).click()
   await page.getByRole('tab', { name: '产出文件' }).click()
   await expect(outputTable).toHaveCount(3)
-  await expect(outputTable.nth(0)).toContainText('Version 2')
-  await expect(outputTable.nth(1)).toContainText('Version 1')
-  await expect(outputTable.nth(2)).toContainText('Version 1')
+  await expect(outputTable.nth(0).locator('.output-current')).toHaveText('V2')
+  await expect(outputTable.nth(1).locator('.output-current')).toHaveText('V1')
+  await expect(outputTable.nth(2).locator('.output-current')).toHaveText('V1')
 })
 
 test('preserves nested subfolder Save-As files on commit and discard, and protects historical V1 via read-only preview after V2', async ({}, info) => {
@@ -1593,7 +1593,7 @@ test('supports 用模板编辑 per template on multi-template events and 删除�
   await drawer.getByRole('button', { name: '返回事项' }).click()
   await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '文件库', exact: true }).click()
   await page.getByRole('tab', { name: '产出文件', exact: true }).click()
-  await expect(page.locator('.output-library-table')).toContainText('Version 2')
+  await expect(page.locator('.output-library-table .output-current')).toHaveText('V2')
 
   // Return to Drawer via the row's menu and test cancel on V2 in Drawer, then test deleting from File Library -> 产出文件.
   const outputLibRow = page.locator('.output-library-table tbody tr')

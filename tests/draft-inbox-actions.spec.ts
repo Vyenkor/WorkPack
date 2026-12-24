@@ -86,10 +86,12 @@ test('草稿箱快捷操作按会话定位并保留搜索与焦点', async ({}, 
     const other = page.locator('.draft-row').filter({ hasText: '装配项目' })
     await other.getByRole('button', { name: '继续编辑' }).click()
     await expect.poll(() => fs.readFileSync(calls, 'utf8')).toContain(sessions[1].draftFullPath)
+    const more = other.getByRole('button', { name: '更多操作' })
+    await more.click()
     await other.getByRole('button', { name: /定位事项/ }).click()
     await expect(page.getByTestId('edit-session-' + sessions[1].id)).toBeFocused()
     await page.keyboard.press('Escape')
-    await expect(other.getByRole('button', { name: /定位事项/ })).toBeFocused()
+    await expect(more).toBeFocused()
     await expect(search).toHaveValue('装配项目')
   } finally {
     await app.close()

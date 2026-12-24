@@ -33,7 +33,7 @@ onMounted(() => form.value?.focus())
 <template>
   <form ref="form" class="linear-compare" tabindex="-1" aria-label="确认 Linear 事项更新"
     @submit.prevent="!busy && emit('apply', [...follow])">
-    <p>勾选的字段跟随 Linear，其余字段保留本地值。业务日期、文件和待办保持原样。</p>
+    <p>勾选的字段跟随 Linear，其余字段保留本地值。事项日期、文件和待办保持原样。</p>
     <table>
       <thead><tr><th>字段</th><th>当前值</th><th>Linear</th><th>跟随 Linear</th></tr></thead>
       <tbody>

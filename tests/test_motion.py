@@ -128,13 +128,15 @@ class NavIconMotionTest(unittest.TestCase):
     NAV_ICON = (RENDERER / "components" / "NavIcon.vue").read_text(encoding="utf-8")
 
     def test_every_main_nav_entry_uses_a_two_state_icon(self):
-        nav = APP.split('<nav class="nav" aria-label="主导航">', 1)[1].split("</nav>", 1)[0]
+        nav = (RENDERER / "components" / "SidebarNav.vue").read_text(encoding="utf-8")
+        self.assertIn("<SidebarNav ", APP)
+        self.assertIn('v-for="(page, index) in order" :key="page"', nav)
+        self.assertIn('''<NavIcon class="nav-icon" :name="page === 'templates' ? 'library' : page" />''', nav)
         names = ("home", "projects", "pending", "calendar", "drafts", "library", "removed")
-        self.assertEqual(nav.count("<NavIcon "), len(names))
         for name in names:
             with self.subTest(icon=name):
-                self.assertIn(f'<NavIcon class="nav-icon" name="{name}" />', nav)
-        self.assertNotIn("<UiIcon", nav)
+                self.assertIn(f"'{name}'", self.NAV_ICON)
+        self.assertNotIn("<UiIcon", nav.split("</nav>", 1)[0])
         self.assertEqual(self.NAV_ICON.count('class="nav-fill"'), len(names))
 
     def test_open_state_is_keyed_on_current_page(self):

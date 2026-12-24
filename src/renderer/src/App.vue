@@ -25,6 +25,8 @@ import { matchesSearchTerms, searchTerms } from '../../shared/search-text'
 import { matchesProjectMatter } from './project-matter-search'
 import MotionNumber from './components/MotionNumber.vue'
 import NavIcon from './components/NavIcon.vue'
+import SidebarNav from './components/SidebarNav.vue'
+import { sidebarLabels, type SidebarPage } from './sidebar-order'
 import OutputStageOptions from './components/OutputStageOptions.vue'
 import OutputStageEditor from './components/OutputStageEditor.vue'
 import OutputLibraryPanel from './components/OutputLibraryPanel.vue'
@@ -91,7 +93,7 @@ import {
   type Template
 } from '../../shared/model'
 
-type MainView = 'home' | 'projects' | 'pending' | 'calendar' | 'drafts' | 'templates' | 'removed' | 'project'
+type MainView = SidebarPage | 'project'
 type SettingsTab = 'storage' | 'editors' | 'interface' | 'updates' | 'linear'
 type PendingShortcut = { label: string; filter: PendingFilterQuery; kind?: 'overdue' }
 type PageLocation = {
@@ -756,7 +758,7 @@ const pendingGroups = computed(() => groupPendingRows(filteredPending.value, pen
 const showingOutputs = computed(() => view.value === 'templates' && libraryTab.value === 'outputs')
 const currentBreadcrumb = computed(() => {
   if (showingOutputs.value) return '产出文件'
-  if (view.value !== 'project') return ({ home: '工作台', projects: '项目', pending: '待处理', calendar: '日历', drafts: '草稿箱', templates: '文件库', removed: '已移除' } as const)[view.value]
+  if (view.value !== 'project') return sidebarLabels[view.value]
   return activeProject.value?.name ?? '项目详情'
 })
 const modalDirty = computed(() => (modal.value === 'settings' || modal.value === 'linearIssues') ? linearDirty.value : Boolean(modal.value && modalBaseline.value && JSON.stringify(currentModalData()) !== modalBaseline.value))
@@ -2040,15 +2042,9 @@ onBeforeUnmount(() => {
           <button type="button" @click="openSettingsModal"><UiIcon name="settings" /><span>设置</span></button>
         </div></Transition>
       </div>
-      <nav class="nav" aria-label="主导航">
-        <button type="button" :aria-current="(view === 'home') ? 'page' : undefined" @click="go('home')"><NavIcon class="nav-icon" name="home" />工作台</button>
-        <button type="button" :aria-current="(view === 'projects' || view === 'project') ? 'page' : undefined" @click="go('projects')"><NavIcon class="nav-icon" name="projects" />项目</button>
-        <button type="button" aria-label="待处理" :aria-current="(view === 'pending') ? 'page' : undefined" :class="{ 'sweep-clock': sweepPendingClock }" @click="go('pending')"><NavIcon class="nav-icon" name="pending" />待处理 <span v-if="navPending" class="nav-count"><MotionNumber :value="navPending" mode="roll" /></span></button>
-        <button type="button" :aria-current="(view === 'calendar') ? 'page' : undefined" @click="go('calendar')"><NavIcon class="nav-icon" name="calendar" />日历</button>
-        <button type="button" aria-label="草稿箱" :aria-current="view === 'drafts' ? 'page' : undefined" @click="go('drafts')"><NavIcon class="nav-icon" name="drafts" />草稿箱 <span v-if="navDrafts" class="nav-count"><MotionNumber :value="navDrafts" mode="roll" /></span></button>
-        <button type="button" :aria-current="(view === 'templates') ? 'page' : undefined" @click="go('templates')"><NavIcon class="nav-icon" name="library" />文件库</button>
-        <button type="button" :aria-current="view === 'removed' ? 'page' : undefined" @click="go('removed')"><NavIcon class="nav-icon" name="removed" />已移除</button>
-      </nav>
+      <SidebarNav :key="storageLocations.workspace" :workspace="storageLocations.workspace"
+        :current="view === 'project' ? 'projects' : view" :counts="{ pending: navPending, drafts: navDrafts }"
+        :sweep-clock="sweepPendingClock" :inactive="sidebarCollapsed || drawerOpen || Boolean(modal) || update?.phase === 'installing'" @navigate="go" />
     </aside>
 
     <section class="content-shell" :aria-hidden="drawerOpen ? 'true' : undefined">

@@ -48,12 +48,21 @@ for (const reduced of [false, true]) test(reduced ? 'history restores scroll pos
     const restored = (selector: string, top: number) =>
       expect.poll(() => page.locator(selector).evaluate(node => node.scrollTop)).toBeCloseTo(top, 0)
     const main = 'main.view'
-    await nav('项目').click()
-    await position(main, 650)
-    await page.locator('.project-card-main').nth(12).click()
-    await expect(page.getByRole('heading', { name: '项目12', exact: true })).toBeVisible()
+    // The responsive grid changes row count. Center the target before measuring so
+    // Playwright doesn't scroll a partially visible card again when clicking it.
+    const openScrolledProject = async () => {
+      await nav('项目').click()
+      const card = page.locator('.project-card-main').filter({ hasText: '项目12' })
+      await card.evaluate(node => node.scrollIntoView({ block: 'center', behavior: 'instant' }))
+      const top = await page.locator(main).evaluate(node => node.scrollTop)
+      expect(top).toBeGreaterThan(0)
+      await card.click()
+      await expect(page.getByRole('heading', { name: '项目12', exact: true })).toBeVisible()
+      return top
+    }
+    const projectTop = await openScrolledProject()
     await back()
-    await restored(main, 650)
+    await restored(main, projectTop)
     await forward()
     await restored(main, 0)
     await nav('项目').click()
@@ -102,10 +111,7 @@ for (const reduced of [false, true]) test(reduced ? 'history restores scroll pos
     await expect(page.locator('.calendar-entry')).toHaveCount(0)
     await restored('.calendar-agenda-list', 0)
 
-    await nav('项目').click()
-    await position(main, 650)
-    await page.locator('.project-card-main').nth(12).click()
-    await expect(page.getByRole('heading', { name: '项目12', exact: true })).toBeVisible()
+    await openScrolledProject()
     await page.evaluate(async () => {
       const api = window.workpack
       for (const project of (await api.snapshot()).projects) {

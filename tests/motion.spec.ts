@@ -234,7 +234,11 @@ test('menus, modals, drawer and toast animate in and out with motion on', async 
 
   await nav.getByRole('button', { name: '待处理' }).click()
   await page.locator('.pending-row').first().click()
-  await drawer.getByRole('button', { name: '添加文件项' }).click()
+  // Leave room for the new card and its focus anchor even at the minimum window height.
+  await fold.click()
+  await expect(body).toHaveCSS('height', '0px')
+  const addItem = drawer.getByRole('button', { name: '添加文件项' })
+  await addItem.click()
   await page.getByRole('textbox', { name: '文件名称' }).fill('随货附件')
   await page.evaluate(() => {
     const scroll = Element.prototype.scrollIntoView
@@ -246,9 +250,10 @@ test('menus, modals, drawer and toast animate in and out with motion on', async 
   await page.locator('.modal-card button[type="submit"]').click()
   await expect(drawer.locator('[data-scrolled]')).toContainText('随货附件')
   await expect(page.locator('.pending-row[data-scrolled]')).toHaveCount(0)
+  await expect(addItem).toBeFocused()
+  await expect(addItem).toBeInViewport({ ratio: 1 })
 
   await drawer.locator('.document-card').last().evaluate(card => { card.style.minHeight = '200vh' })
-  const addItem = drawer.getByRole('button', { name: '添加文件项' })
   const drawerBox = await drawer.boundingBox()
   await addItem.click()
   await page.getByRole('textbox', { name: '文件名称' }).fill('屏外附件')

@@ -168,7 +168,8 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
         if (width === 1600) await page.screenshot({ path: info.outputPath('stable-project-header.png'), scale: 'css' })
       }
       if (destination === '文件库') {
-        const controls = page.locator('.library-filters .filter-search, .category-filters button, .library-page .page-heading .button')
+        const controls = page.locator('.library-toolbar .filter-search, .library-page .page-heading .button')
+        await expect(controls).toHaveCount(3)
         for (const control of await controls.all()) {
           expect((await control.boundingBox())!.height).toBeCloseTo(34, 3)
           await expect(control).toHaveCSS('border-radius', '8px')

@@ -179,6 +179,7 @@ select:open::picker(select) {
 :root[data-motion="reduce"] .button.is-busy::before { animation: wp-pulse 1.6s ease-in-out infinite; }
 
 .action-menu-panel { transform-origin: top right; }
+.column-trigger svg { transition: rotate var(--motion-duration-fast-2) var(--motion-ease-standard); }
 .action-menu-panel.opens-up { --popover-direction: 1; transform-origin: bottom right; }
 .workspace-popover { transform-origin: top left; }
 

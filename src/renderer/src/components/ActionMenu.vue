@@ -2,7 +2,7 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import UiIcon from './UiIcon.vue'
 import { inertOnLeave, motionEnabled } from '../motion'
-const props = withDefaults(defineProps<{ label?: string; disabled?: boolean; openRequest?: object; anchor?: HTMLElement | null }>(), { label: '更多操作' })
+const props = withDefaults(defineProps<{ label?: string; disabled?: boolean; openRequest?: object; anchor?: HTMLElement | null; column?: boolean }>(), { label: '更多操作' })
 const emit = defineEmits<{ close: [] }>()
 const open = ref(false)
 const root = ref<HTMLElement | null>(null)
@@ -30,9 +30,14 @@ async function show() {
   open.value = true
   await nextTick()
   reposition()
-  if (open.value) panel.value?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true })
+  if (!open.value || !panel.value) return
+  const selected = props.column ? panel.value.querySelector<HTMLButtonElement>('button[aria-pressed="true"]:not(:disabled)') : null
+  const first = selected ?? panel.value.querySelector<HTMLButtonElement>('button:not(:disabled)')
+  first?.focus({ preventScroll: true })
+  if (props.column) first?.scrollIntoView({ block: 'nearest', behavior: 'instant' })
 }
 function keys(event: KeyboardEvent) {
+  if (!open.value && props.column && event.key === 'ArrowDown') { event.preventDefault(); void show(); return }
   if (!open.value) return
   if (event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); close(true); return }
   const buttons = Array.from(panel.value?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])
@@ -65,7 +70,7 @@ function reposition(event?: Event) {
   opensUp.value = !below
   position.value = {
     top: `${Math.max(titlebarHeight + 4, top)}px`,
-    left: `${Math.max(8, Math.min(box.right - 224, innerWidth - 232))}px`
+    left: `${Math.max(8, Math.min(props.column ? box.left : box.right - 224, innerWidth - 232))}px`
   }
 }
 function listen(active: boolean) {
@@ -87,7 +92,7 @@ onBeforeUnmount(() => { if (open.value) listen(false) })
 </script>
 <template>
   <div ref="root" class="action-menu" @keydown="keys" @focusout="focusOut" @click.stop>
-    <button v-if="anchor === undefined" ref="trigger" type="button" :class="$slots.trigger ? 'button secondary small' : 'icon-button menu-trigger'" :aria-label="label" :aria-expanded="open" :disabled="disabled" @click="toggle"><slot name="trigger"><UiIcon name="more" /></slot></button>
+    <button v-if="anchor === undefined" ref="trigger" type="button" :class="column ? 'column-trigger' : $slots.trigger ? 'button secondary small' : 'icon-button menu-trigger'" :aria-label="label" :aria-expanded="open" :disabled="disabled" @click="toggle"><slot name="trigger"><UiIcon name="more" /></slot></button>
     <Transition name="wp-popover" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="open" ref="panel" class="action-menu-panel" :class="{ 'opens-up': opensUp }" :style="position" role="group" :aria-label="label" @click="select"><slot /></div></Transition>
   </div>
 </template>

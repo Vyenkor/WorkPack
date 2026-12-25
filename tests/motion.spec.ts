@@ -65,7 +65,9 @@ test('template actions stay clickable after classifying files and switching filt
   })
   await page.reload()
   await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '文件库' }).click()
+  const header = page.locator('.library-table th').nth(1).locator('.column-trigger')
   const filters = page.getByRole('group', { name: '文件分类' })
+  await header.click()
   await filters.getByRole('button', { name: '未分类 10' }).click()
   const rows = page.locator('.library-table tbody tr')
   const more = rows.first().getByRole('button', { name: /操作$/ })
@@ -84,7 +86,8 @@ test('template actions stay clickable after classifying files and switching filt
     await expect(dialog).toHaveCount(0)
   }
   await expect(rows).toHaveCount(0)
-  for (const filter of ['交付 10', '全部 10']) {
+  for (const filter of ['交付 10', '全部分类 10']) {
+    await header.click()
     await filters.getByRole('button', { name: filter }).click()
     await expect(rows).toHaveCount(10)
     await waitForFilter()

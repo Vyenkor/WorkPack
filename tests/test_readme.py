@@ -110,6 +110,7 @@ class ReadmeTest(unittest.TestCase):
         capture = (ROOT / "scripts/capture-readme.cjs").read_text(encoding="utf-8")
         linked = set(re.findall(r"\]\(docs/assets/([\w-]+\.png)\)", README))
         self.assertIn("backup.png", linked)
+        linked.update(re.findall(r"\]\(assets/([\w-]+\.png)\)", USAGE))
         self.assertEqual(linked, set(re.findall(r"await shot\('([^']+)'", capture)))
         self.assertIn("sync-brand-assets.cjs", capture)
         self.assertIn("--preview-only", capture)

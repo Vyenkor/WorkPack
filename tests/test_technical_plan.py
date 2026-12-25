@@ -100,6 +100,7 @@ class TechnicalPlanTest(unittest.TestCase):
             "无系统 Git",
             "大文件产品限额",
             "schema 版本为 15",
+            "Windows 开发、测试和安装包均由 `scripts/mingit.cjs` 准备固定版本的项目内 MinGit",
         ]:
             with self.subTest(topic=topic):
                 self.assertIn(topic, content)
@@ -123,6 +124,8 @@ class TechnicalPlanTest(unittest.TestCase):
             "safeStorage",
             "不实现 OAuth",
             "没有独立客户档案表",
+            "连接输入框会临时读取用户填写的 API Key",
+            "之后的请求认证和本机保存均由主进程负责",
         ]:
             with self.subTest(topic=topic):
                 self.assertIn(topic, content)

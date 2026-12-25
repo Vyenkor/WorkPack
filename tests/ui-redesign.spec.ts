@@ -430,6 +430,22 @@ test('拖动模板表头只调整当前列，可取消、记忆和恢复列宽',
   const grips = headers.getByRole('separator')
   await expect(grips).toHaveCount(5)
   const initial = await widths()
+  // 在相邻列左缘点击仍应打开菜单，不能被前一列的调宽手柄拦截。
+  const status = (await headers.nth(3).boundingBox())!
+  await page.mouse.click(status.x + 2, status.y + status.height / 2)
+  await expect(page.getByRole('group', { name: '模板文件状态' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect.poll(widths).toEqual(initial)
+  for (const cell of await headers.all()) {
+    const grip = (await cell.getByRole('separator').boundingBox())!
+    const bounds = (await cell.boundingBox())!
+    const trigger = cell.locator('.column-trigger')
+    if (await trigger.count()) {
+      const button = (await trigger.boundingBox())!
+      expect(button.x + button.width).toBeLessThanOrEqual(grip.x + 0.5)
+    }
+    expect(grip.x + grip.width).toBeLessThanOrEqual(bounds.x + bounds.width + 0.5)
+  }
   async function dragBy(delta: number) {
     const box = (await grips.nth(1).boundingBox())!
     const x = box.x + box.width / 2
@@ -468,6 +484,7 @@ test('拖动模板表头只调整当前列，可取消、记忆和恢复列宽',
   expect((await widths())[1]).toBe(80)
   await selectCategory('未分类 1')
   await expect(categoryHeader()).toHaveText('未分类')
+  await expect(page.locator('.library-toolbar').getByRole('button', { name: '清除筛选' })).toBeVisible()
   await page.getByRole('button', { name: '恢复默认列宽' }).click()
   await expect(categoryHeader()).toHaveText('未分类')
 })
@@ -493,6 +510,15 @@ test('模板表头切换分类、排序和改名时保留搜索及焦点', async
   await selectCategory('发货 2')
   await expect(category).toHaveText('发货')
   await expect(page.locator('.library-toolbar')).not.toContainText('发货')
+  const clear = page.locator('.library-toolbar').getByRole('button', { name: '清除筛选' })
+  await expect(names).toHaveCount(2)
+  await expect(clear).toBeVisible()
+  await clear.click()
+  await expect(clear).toHaveCount(0)
+  await expect(search).toBeFocused()
+  await expect(category).toHaveText('分类')
+  await expect(names).toHaveCount(4)
+  await selectCategory('发货 2')
   await search.fill('发货')
   await page.getByRole('button', { name: '模板名称排序' }).click()
   await page.getByRole('button', { name: '按名称 Z–A' }).click()

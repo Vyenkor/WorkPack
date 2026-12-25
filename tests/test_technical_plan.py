@@ -5,7 +5,12 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "Agent" / "Codex" / "产品规划" / "01_MVP基线"
+PLANNING = BASELINE.parent
 PLAN = BASELINE / "技术方案_MVP.md"
+PHASE_ONE = PLANNING / "02_第一阶段迭代" / "第一阶段迭代开发方案.md"
+CURRENT_ARCHITECTURE = PLANNING / "03_当前实现" / "当前技术架构.md"
+SERVICE = ROOT / "src" / "main" / "service.ts"
+DEVELOPMENT = ROOT / "docs" / "DEVELOPMENT.md"
 
 
 class TechnicalPlanTest(unittest.TestCase):
@@ -67,6 +72,57 @@ class TechnicalPlanTest(unittest.TestCase):
             "项目文件夹被移动",
             "备份与恢复",
             "主要验证点",
+        ]:
+            with self.subTest(topic=topic):
+                self.assertIn(topic, content)
+
+    def test_mvp_documents_are_explicitly_historical(self):
+        product = (BASELINE / "产品设计文档_MVP.md").read_text(encoding="utf-8")
+        technical = PLAN.read_text(encoding="utf-8")
+        acceptance = (BASELINE / "MVP实施与验收计划.md").read_text(encoding="utf-8")
+        self.assertIn("历史基线", product)
+        self.assertIn("不要把它当作当前产品、视觉或技术规范", product)
+        self.assertIn("现已被 `DESIGN.md` 中的 Linear 浅色、Inter 字体和蓝紫色体系取代", product)
+        self.assertIn("历史技术基线", technical)
+        self.assertIn("不是当前完整技术栈", technical)
+        self.assertIn("历史验收计划", acceptance)
+
+    def test_phase_one_plan_is_an_implementation_record_with_open_items(self):
+        content = PHASE_ONE.read_text(encoding="utf-8")
+        self.assertIn("主体功能已实现", content)
+        self.assertNotIn("状态：范围已确认，待实施", content)
+        for topic in [
+            "output_git_heads.head/pending",
+            "SQLite 作为业务提交点",
+            "只读个人 API Key",
+            "OAuth 仍是后续评估项",
+            "未建立独立客户表",
+            "无系统 Git",
+            "大文件产品限额",
+            "schema 版本为 15",
+        ]:
+            with self.subTest(topic=topic):
+                self.assertIn(topic, content)
+
+    def test_current_architecture_matches_the_service_schema_and_documents_the_real_stack(self):
+        content = CURRENT_ARCHITECTURE.read_text(encoding="utf-8")
+        service = SERVICE.read_text(encoding="utf-8")
+        match = re.search(r"currentSchemaVersion\s*=\s*(\d+)", service)
+        self.assertIsNotNone(match)
+        version = match.group(1)
+        self.assertIn(f"schema 版本为 {version}", content)
+        self.assertIn(f"schema 版本为 {version}", DEVELOPMENT.read_text(encoding="utf-8"))
+        for topic in [
+            "Node.js 26",
+            "Electron 42",
+            "Vue 3",
+            "zod 4",
+            "better-sqlite3 12",
+            "MinGit",
+            "output_git_heads",
+            "safeStorage",
+            "不实现 OAuth",
+            "没有独立客户档案表",
         ]:
             with self.subTest(topic=topic):
                 self.assertIn(topic, content)

@@ -33,15 +33,18 @@ test('urgency inheritance, overrides and sorting in the desktop app', async ({},
     await expect(page.getByLabel('紧急程度')).toHaveValue('inherit')
     await page.getByLabel('事项名称').fill('继承事项')
     await page.locator('.modal-card button[type=submit]').click()
-    await expect(page.locator('.event-drawer .drawer-event-meta .tag')).toHaveText('高')
+    await expect(page.locator('.event-actions .tag')).toHaveText('高')
+    await expect(page.locator('.event-actions .tag')).toHaveAttribute('title', '紧急程度继承项目')
+    await expect(page.locator('.drawer-project')).toHaveText('紧急程度项目')
+    await expect(page.locator('.drawer-event-meta')).toContainText('负责人')
     await page.locator('.event-drawer').getByRole('button', { name: '编辑', exact: true }).click()
     await page.getByLabel('紧急程度').selectOption('none')
     await page.locator('.modal-card button[type=submit]').click()
-    await expect(page.locator('.event-drawer .drawer-event-meta .tag')).toHaveText('未设置')
+    await expect(page.locator('.event-actions .tag')).toHaveCount(0)
     await page.locator('.event-drawer').getByRole('button', { name: '编辑', exact: true }).click()
     await page.getByLabel('紧急程度').selectOption('inherit')
     await page.locator('.modal-card button[type=submit]').click()
-    await expect(page.locator('.event-drawer .drawer-event-meta .tag')).toHaveText('高')
+    await expect(page.locator('.event-actions .tag')).toHaveText('高')
     await page.evaluate(async () => {
       const project = (await window.workpack.snapshot()).projects[0]
       const urgent = await window.workpack.createLibraryEvent({ projectId: project.id, name: '紧急事项', urgency: 'urgent', deadline: '2020-01-01' })
@@ -70,7 +73,7 @@ test('urgency inheritance, overrides and sorting in the desktop app', async ({},
       const ring = (await topCard.locator('.progress-ring').boundingBox())!
       const heading = (await topCard.locator('.home-project-name').boundingBox())!
       const details = (await topCard.locator('.home-project-info').boundingBox())!
-      expect(ring.width).toBe(60)
+      expect(ring.width).toBeCloseTo(60, 3)
       expect(heading.y + heading.height).toBeLessThan(ring.y)
       expect(details.x).toBeGreaterThan(ring.x + ring.width)
       expect((await topCard.boundingBox())!.height).toBeLessThan(160)

@@ -15,7 +15,7 @@ import { ManagedGit } from './git-output-store'
 import { DraftSaveCancelled } from './output-history'
 import { EditorDetector } from './editor-detector'
 import { listRetainedCopies, retainedCopyFolder } from './retained-copies'
-import { outputDisplayName, stageSelection, WorkPackService } from './service'
+import { outputDisplayName, WorkPackService } from './service'
 import { outputVersionDetails } from './output-version-details'
 import { readBackupIndex } from './workspace-restore'
 import type { WorkspaceBackupProgress, StorageLocations } from '../shared/model'
@@ -63,7 +63,7 @@ function registerIPC(editSessions: EditSessionManager) {
   // Editor discovery and content checks can outlive opening Settings. They do not write workspace data.
   const passive = new Set(['updateState', 'checkForUpdates', 'downloadUpdate', 'saveUpdatePreferences', 'installUpdate',
     'cancelWorkspaceBackup', 'snapshot', 'pendingOutputRecoveries', 'listTemplates', 'detectEditors', 'editorPreference', 'storageLocations', 'previousWorkspace',
-    'unavailableStorage', 'checkEventOutputContents', 'checkLibraryOutputContents', 'copyPath', 'outputStageHistory', 'confirmUnsavedChanges'])
+    'unavailableStorage', 'checkEventOutputContents', 'checkLibraryOutputContents', 'copyPath', 'confirmUnsavedChanges'])
   function handle(channel: string, action: (value: any) => unknown) {
     const exclusive = !passive.has(channel)
     ipcMain.handle(`workpack:${channel}`, async (event, value) => {
@@ -251,10 +251,9 @@ function registerIPC(editSessions: EditSessionManager) {
         tasks: z.array(z.object({ id: stringId, name: z.string().min(1).max(100) }).strict()),
         displayName: outputDisplayName.optional(),
         details: outputVersionDetails.optional(),
-        stages: stageSelection.optional(),
         expectedCurrentVersionId: stringId.optional()
       }).strict()
-        .refine(data => Boolean(data.details || data.displayName) || data.tasks.length > 0 || Boolean(data.stages?.length), '请至少选择一个阶段、一项待办或填写版本信息。')
+        .refine(data => Boolean(data.details || data.displayName) || data.tasks.length > 0, '请至少选择一项待办或填写版本信息。')
         .refine(data => new Set(data.tasks.map(task => task.id)).size === data.tasks.length, '待办不能重复。').optional()
     }).parse(value)
     if (outputId && confirmation?.displayName) throw new Error('只能为新增产出填写显示名称。')
@@ -445,8 +444,6 @@ function registerIPC(editSessions: EditSessionManager) {
   }).parse(value)))
   handle('renameOutput', value => service.renameOutput(value))
   handle('updateOutputVersionLabel', value => service.updateOutputVersionLabel(value))
-  handle('setOutputStages', value => service.setOutputStages(value))
-  handle('outputStageHistory', value => service.outputStageHistory(stringId.parse(value)))
   handle('reconcileOutputHistoryFromBackup', async () => {
     const backup = await selectBackupDatabase()
     return backup ? service.reconcileOutputHistoryFromBackup(backup) : null

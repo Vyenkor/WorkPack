@@ -1,3 +1,4 @@
+import { header, setStatus } from './header-controls'
 import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -56,6 +57,48 @@ test('end-to-end runs settle motion immediately by default', async () => {
   await expect(page.locator('.nav .nav-clock-minute')).toHaveCSS('animation-name', 'none')
 })
 
+test('表头平时隐藏列宽手柄，靠近边界、拖动或键盘聚焦时只显示当前手柄', async ({}, info) => {
+  await launch('on')
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '文件库' }).click()
+  const head = page.locator('.library-table thead')
+  const header = head.locator('.column-trigger').nth(1)
+  const grips = head.getByRole('separator')
+  const category = grips.nth(1)
+  const visible = () => grips.evaluateAll(nodes => nodes.flatMap((el, i) =>
+    Number(getComputedStyle(el, '::after').opacity) > 0 ? [i] : []))
+  await expect(grips).toHaveCount(5)
+  await head.screenshot({ path: info.outputPath('header-idle.png') })
+  await header.hover()
+  await expect.poll(visible).toEqual([])
+  await category.hover()
+  await expect(category).toHaveCSS('cursor', 'col-resize')
+  const opacity = () => category.evaluate(el => Number(getComputedStyle(el, '::after').opacity))
+  await expect.poll(opacity).toBe(.6)
+  await expect.poll(visible).toEqual([1])
+  await head.screenshot({ path: info.outputPath('header-hover.png') })
+  const box = (await category.boundingBox())!
+  await page.mouse.down()
+  await page.mouse.move(box.x + 60, box.y + 80)
+  expect(await opacity()).toBe(1)
+  expect(await visible()).toEqual([1])
+  await head.screenshot({ path: info.outputPath('header-drag.png') })
+  await page.mouse.up()
+  await expect.poll(visible).toEqual([])
+  await header.focus()
+  await page.keyboard.press('Tab')
+  await expect(category).toBeFocused()
+  expect(await visible()).toEqual([1])
+  await page.keyboard.press('Tab')
+  await expect(grips.nth(2)).toBeFocused()
+  await expect.poll(visible).toEqual([2])
+  await page.keyboard.press('Tab')
+  await expect.poll(visible).toEqual([])
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await category.hover()
+  expect(await category.evaluate(el => getComputedStyle(el, '::after').transitionDuration)).toBe('0s')
+  expect(await visible()).toEqual([1])
+})
+
 test('template actions stay clickable after classifying files and switching filters with motion on', async () => {
   await launch('on')
   await page.evaluate(async () => {
@@ -65,7 +108,9 @@ test('template actions stay clickable after classifying files and switching filt
   })
   await page.reload()
   await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '文件库' }).click()
+  const header = page.locator('.library-table th').nth(1).locator('.column-trigger')
   const filters = page.getByRole('group', { name: '文件分类' })
+  await header.click()
   await filters.getByRole('button', { name: '未分类 10' }).click()
   const rows = page.locator('.library-table tbody tr')
   const more = rows.first().getByRole('button', { name: /操作$/ })
@@ -84,7 +129,8 @@ test('template actions stay clickable after classifying files and switching filt
     await expect(dialog).toHaveCount(0)
   }
   await expect(rows).toHaveCount(0)
-  for (const filter of ['交付 10', '全部 10']) {
+  for (const filter of ['交付 10', '全部分类 10']) {
+    await header.click()
     await filters.getByRole('button', { name: filter }).click()
     await expect(rows).toHaveCount(10)
     await waitForFilter()
@@ -188,7 +234,11 @@ test('menus, modals, drawer and toast animate in and out with motion on', async 
 
   await nav.getByRole('button', { name: '待处理' }).click()
   await page.locator('.pending-row').first().click()
-  await drawer.getByRole('button', { name: '添加文件项' }).click()
+  // Leave room for the new card and its focus anchor even at the minimum window height.
+  await fold.click()
+  await expect(body).toHaveCSS('height', '0px')
+  const addItem = drawer.getByRole('button', { name: '添加文件项' })
+  await addItem.click()
   await page.getByRole('textbox', { name: '文件名称' }).fill('随货附件')
   await page.evaluate(() => {
     const scroll = Element.prototype.scrollIntoView
@@ -200,9 +250,10 @@ test('menus, modals, drawer and toast animate in and out with motion on', async 
   await page.locator('.modal-card button[type="submit"]').click()
   await expect(drawer.locator('[data-scrolled]')).toContainText('随货附件')
   await expect(page.locator('.pending-row[data-scrolled]')).toHaveCount(0)
+  await expect(addItem).toBeFocused()
+  await expect(addItem).toBeInViewport({ ratio: 1 })
 
   await drawer.locator('.document-card').last().evaluate(card => { card.style.minHeight = '200vh' })
-  const addItem = drawer.getByRole('button', { name: '添加文件项' })
   const drawerBox = await drawer.boundingBox()
   await addItem.click()
   await page.getByRole('textbox', { name: '文件名称' }).fill('屏外附件')
@@ -400,9 +451,9 @@ test('restoring system motion slides both selections between their endpoints aft
   await page.reload()
   await expect(page.locator('html')).not.toHaveAttribute('data-motion')
 
-  for (const [view, name] of [['项目', '项目完成状态'], ['待处理', '完成状态']]) {
+  for (const [view, name, role] of [['项目', '项目完成状态', 'group'], ['文件库', '文件库视图', 'tablist']] as const) {
     await page.locator('.nav').getByRole('button', { name: view, exact: true }).click()
-    const group = page.getByRole('group', { name, exact: true })
+    const group = page.getByRole(role, { name, exact: true })
     await expect(group).toHaveAttribute('data-indicator', 'ready')
     const edges = await group.evaluate(el => {
       const position = () => getComputedStyle(el, '::after').clipPath
@@ -531,7 +582,8 @@ test('selected backgrounds and underlines end at the button edges at 150% DPI', 
   await page.locator('.nav button').nth(1).click()
   await check('项目完成状态', '进行中')
   await page.locator('.nav button').nth(2).click()
-  await check('完成状态', '已完成', true)
+  await setStatus(page, '已完成')
+  await expect(header(page, '待办状态')).toHaveText('已完成')
   await page.locator('.workspace-switch').click()
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.getByRole('tab', { name: '界面' }).click()

@@ -20,18 +20,19 @@ class RendererCopyTest(unittest.TestCase):
         self.assertNotIn('适用流程', APP)
 
     def test_pending_page_filters_cover_relevant_dimensions(self):
-        for label in ("全部项目", "全部客户", "全部经办人", "事项经办人", "完成状态", "没有符合条件的待处理事项"):
+        for label in ("全部项目", "全部客户", "全部经办人", "资料截止", "待办状态", "没有符合条件的待处理事项"):
             self.assertIn(label, APP)
         self.assertNotIn('aria-label="流程"', APP)
         self.assertNotIn('流程已删除', APP)
         self.assertNotIn('v-model="pendingFilter.gap"', APP)
         self.assertIn("matchesPendingQuery", APP)
-        self.assertIn("matchesPendingQuery(row, pendingFilter, today.value)", APP)
+        self.assertIn("matchesPendingQuery(row, filter, today.value)", APP)
+        self.assertIn("pendingRowsFor(visibleFilter.value)", APP)
         self.assertIn("clearPendingFilters", APP)
         self.assertIn("pending-filters", APP)
 
-    def test_back_buttons_use_the_shared_linear_icon(self):
-        self.assertIn('<UiIcon name="back" class="back-icon" />', APP)
+    def test_drawer_close_uses_the_shared_icon_and_keyboard_hint(self):
+        self.assertIn('title="关闭（Esc）" aria-label="返回事项" @click="requestCloseDrawer"><UiIcon name="close" />', APP)
         self.assertNotIn('>← 项目</button>', APP)
         self.assertNotIn('>← 返回事项</button>', APP)
 

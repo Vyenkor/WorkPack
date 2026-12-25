@@ -14,8 +14,10 @@ export function templateFileHealth(template: Pick<Template, 'assets'>): Template
   return available === template.assets.length ? 'available' : 'partial'
 }
 
+export function templateHealthGroup(health: TemplateHealth) {
+  return health === 'missing' || health === 'partial' ? 'unavailable' : health
+}
+
 export function matchesTemplateHealth(template: Pick<Template, 'assets'>, filter: TemplateHealthFilter) {
-  if (filter === 'all') return true
-  const health = templateFileHealth(template)
-  return filter === 'unavailable' ? health === 'missing' || health === 'partial' : health === filter
+  return filter === 'all' || templateHealthGroup(templateFileHealth(template)) === filter
 }

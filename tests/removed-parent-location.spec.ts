@@ -58,6 +58,8 @@ test('已移除定位同名上级，逐层恢复并返回原筛选', async ({}, 
     const type = page.getByRole('combobox', { name: '记录类型' })
     await search.fill('验收项目　附录  ７')
     await expect(page.locator('[data-removed-id]')).toHaveCount(1)
+    await expect(page.locator('.removed-period')).toHaveCSS('padding-inline', '20px')
+    await expect(page.locator('.removed-row')).toHaveCSS('padding-inline', '20px')
     await expect(page.locator('[data-removed-id]')).toContainText('验收文件附录 7')
     await search.fill('验收文件')
     await type.selectOption('item')

@@ -7,6 +7,8 @@ import { canSaveDraftDirectly, draftRows, hasCompetingDraft } from '../draft-inb
 import { flipRows, vFadeOnChange } from '../motion'
 import ActionMenu from './ActionMenu.vue'
 import NavIcon from './NavIcon.vue'
+import FilterSearch from './FilterSearch.vue'
+import FilterSelect from './FilterSelect.vue'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ projects: Project[]; sessions: EditSession[]; busy: boolean; save: (id: string) => Promise<boolean> }>()
@@ -56,12 +58,10 @@ function clearFilters() {
 
 <template>
   <section ref="inbox" class="page-section draft-inbox">
-    <div class="page-heading"><div class="title-with-count"><h1>草稿箱</h1><span>{{ rows.length }} 份</span></div></div>
-    <div class="filter-bar">
-      <label class="filter-search"><UiIcon name="search" /><input v-model="search" type="search" aria-label="搜索草稿" placeholder="搜索项目、事项、文件项或稿件"></label>
-      <select v-model="projectId" aria-label="草稿项目"><option value="">全部项目</option><option v-for="project in projectOptions" :key="project.id" :value="project.id">{{ project.label }}</option></select>
-      <button v-if="search || projectId" type="button" class="link" @click="clearFilters">清除筛选</button>
-    </div>
+    <div class="page-heading"><h1>草稿箱</h1></div>
+    <FilterSearch class="filter-bar" v-model="search" label="搜索草稿" placeholder="搜索项目、事项、文件项或稿件" :other-filters="projectId ? 1 : 0" @reset="clearFilters">
+      <FilterSelect v-model="projectId" label="草稿项目" reset=""><option value="">全部项目</option><option v-for="project in projectOptions" :key="project.id" :value="project.id">{{ project.label }}</option></FilterSelect>
+    </FilterSearch>
     <div v-if="!rows.length" class="empty">
       <NavIcon name="drafts" class="empty-icon" />
       <h3>{{ search.trim() || projectId ? '没有符合条件的草稿' : '暂无草稿' }}</h3>
@@ -96,16 +96,15 @@ function clearFilters() {
 </template>
 
 <style scoped>
-.filter-bar select { height: var(--control-height); width: clamp(116px, 16vw, 220px); max-width: 100%; text-overflow: ellipsis; }
-.draft-list { display: grid; }
-.draft-row { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-md); padding: var(--spacing-sm); border-radius: var(--radius-md); }
+.draft-list { display: grid; gap: var(--spacing-sm); }
+.draft-row { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-md); padding: var(--spacing-md) var(--sheet-inset); }
 .draft-row:hover { background: var(--color-surface-hover); }
 .draft-main { min-width: 0; flex: 1; }
 .draft-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--spacing-xs); }
 .draft-title, .draft-context { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-xs); font-size: var(--font-body-sm); }
 .draft-title strong, .draft-context span { overflow-wrap: anywhere; }
-.draft-title strong { font-weight: 500; }
-.draft-title svg { width: 16px; height: 16px; flex: none; }
+.draft-title strong { font-weight: 600; }
+.draft-title svg { color: var(--color-primary); }
 .draft-context { margin: var(--spacing-xs) 0 var(--spacing-xxs); color: var(--color-ink-secondary); }
 .draft-context span + span::before { content: '·'; margin-right: var(--spacing-xs); color: var(--color-ink-muted); }
 time { font-size: var(--font-caption); color: var(--color-ink-muted); font-variant-numeric: tabular-nums; }

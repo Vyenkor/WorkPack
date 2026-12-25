@@ -9,6 +9,8 @@ import { formatDate } from '../date-format'
 import CalendarSchedule from './CalendarSchedule.vue'
 import ProjectUrgency from './ProjectUrgency.vue'
 import CalendarTaskList from './CalendarTaskList.vue'
+import FilterSearch from './FilterSearch.vue'
+import FilterSelect from './FilterSelect.vue'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ projects: readonly Project[]; outputs: readonly ProjectOutput[]; today: string; busy: boolean; toggleTask: (id: string, done: boolean, control: HTMLElement) => Promise<void> }>()
@@ -41,6 +43,7 @@ const projectOptions = computed(() => projectFilterOptions(props.projects))
 const projectId = computed(() => view.value.projectId)
 const onlyPending = computed(() => view.value.onlyPending)
 const baseIndex = computed(() => indexCalendar(props.projects, props.today, projectId.value, onlyPending.value, props.outputs))
+const otherFilters = computed(() => [projectId.value, onlyPending.value, view.value.kind !== 'all'].filter(Boolean).length)
 const searching = computed(() => Boolean(view.value.query.trim()))
 const searchedIndex = computed(() => filterCalendarIndex(baseIndex.value, view.value.query))
 const index = computed(() => filterCalendarKinds(searchedIndex.value, view.value.kind))
@@ -304,33 +307,28 @@ function shortDate(day: string) {
           <button type="button" aria-label="列表视图" :aria-pressed="listMode" :class="{ active: listMode }" @click="update({ mode: 'list' })">列表</button>
         </div>
       </div>
-      <div class="calendar-filters">
-        <select aria-label="日历项目" :value="projectId" @change="update({ projectId: ($event.target as HTMLSelectElement).value })">
-          <option value="">全部项目</option>
-          <option v-for="project in projectOptions" :key="project.id" :value="project.id">{{ project.label }}</option>
-        </select>
-        <label><input type="checkbox" :checked="onlyPending" @change="update({ onlyPending: !onlyPending })">只看未完成</label>
-        <button v-if="projects.length" type="button" class="button primary" @click="emit('createEvent', view.undated ? '' : selected, projectId)">
-          <UiIcon name="plus" /><span>新建事项
-        </span></button>
-        <button v-else type="button" class="button primary" @click="emit('createProject')"><UiIcon name="plus" /><span>新建项目</span></button>
-      </div>
+      <button v-if="projects.length" type="button" class="button primary" @click="emit('createEvent', view.undated ? '' : selected, projectId)">
+        <UiIcon name="plus" /><span>新建事项</span>
+      </button>
+      <button v-else type="button" class="button primary" @click="emit('createProject')"><UiIcon name="plus" /><span>新建项目</span></button>
     </div>
     <div class="calendar-search-bar">
-      <label class="filter-search calendar-search">
-        <UiIcon name="search" />
-        <input type="search" aria-label="搜索日历" placeholder="搜索事项、资料、待办或经办人"
-          :value="view.query" @input="update({ query: ($event.target as HTMLInputElement).value })">
-      </label>
-      <select class="calendar-kind-filter" aria-label="日期类型" :value="view.kind"
-        @change="changeKind(($event.target as HTMLSelectElement).value as CalendarKindFilter)">
-        <option value="all">全部日期类型</option>
-        <option value="deadline">资料截止</option>
-        <option value="business">事项日期</option>
-        <option value="target">目标完成</option>
-        <option value="start">项目开始</option>
-      </select>
-      <button v-if="view.query" type="button" class="link calendar-search-clear" @click="clearSearch">清除搜索</button>
+      <FilterSearch class="filter-bar calendar-search" label="搜索日历" placeholder="搜索事项、资料、待办或经办人"
+        :model-value="view.query" @update:model-value="update({ query: $event })"
+        :other-filters="otherFilters" @reset="update({ query: '', projectId: '', onlyPending: false, kind: 'all' })">
+        <FilterSelect class="calendar-kind-filter" label="日期类型" reset="all" :model-value="view.kind" @update:model-value="changeKind">
+          <option value="all">全部日期类型</option>
+          <option value="deadline">资料截止</option>
+          <option value="business">事项日期</option>
+          <option value="target">目标完成</option>
+          <option value="start">项目开始</option>
+        </FilterSelect>
+        <FilterSelect label="日历项目" reset="" :model-value="projectId" @update:model-value="update({ projectId: $event })">
+          <option value="">全部项目</option>
+          <option v-for="project in projectOptions" :key="project.id" :value="project.id">{{ project.label }}</option>
+        </FilterSelect>
+        <label><input type="checkbox" :checked="onlyPending" @change="update({ onlyPending: !onlyPending })">只看未完成</label>
+      </FilterSearch>
       <span v-if="searching" class="calendar-search-count" role="status">
         {{ view.kind !== 'all' ? (index.dates.length ? `匹配 ${index.dates.length} 个日期` : '当前类型没有匹配的日期') : matchCount ? `匹配 ${index.dates.length} 个日期 · 未排期 ${onDay('').length} 项` : '没有匹配的安排' }}
       </span>
@@ -429,7 +427,7 @@ function shortDate(day: string) {
           <button type="button" :aria-pressed="view.undated" :class="{ active: view.undated }" @click="update({ undated: true, kind: 'all' })">未排期 {{ undatedCount }}</button>
         </div>
         <div class="calendar-agenda-heading" aria-live="polite">
-          <h2>{{ agendaTitle }}</h2><span>{{ entries.length }} 项</span>
+          <h2>{{ agendaTitle }}</h2><span class="visually-hidden">{{ entries.length }} 项</span>
         </div>
         <div v-if="pendingFiles" class="calendar-pending-scope">
           <span>待处理分组</span>

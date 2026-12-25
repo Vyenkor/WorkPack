@@ -406,7 +406,9 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
       await original.history.importFile(itemId, null, source)
       const output = live.listOutputs()[0], version = output.versions[0]
       await original.history.setFinal({ outputId: output.id, versionId: version.id, expectedFinalId: null })
-      live.setOutputStages({ versionId: version.id, expectedRevision: 0, stages: ['signed'] })
+      // Older workspaces retain the original audit rows even though stages are retired.
+      live.db.prepare(`INSERT INTO output_stage_changes (output_id, version_id, version, sha256, stages, changed_at)
+        VALUES (?, ?, ?, ?, ?, ?)`).run(output.id, version.id, version.version, version.sha256, '["signed"]', new Date().toISOString())
       fs.writeFileSync(source, 'second')
       await original.history.importFile(itemId, output.id, source)
       const current = live.currentOutputVersion(output.id)
@@ -443,7 +445,8 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
         next.restoreRecord(snapshot.removed![1].id)
         const record = next.listOutputs()[0]
         expect(record.finalVersionId).toBe(version.id)
-        expect(record.versions.find(row => row.id === version.id)?.stages).toEqual(['signed'])
+        expect(next.db.prepare('SELECT stages FROM output_stage_changes WHERE version_id = ?').get(version.id)).toEqual({ stages: '["signed"]' })
+        expect(record.versions.find(row => row.id === version.id)).not.toHaveProperty('stages')
         const exported = path.join(root, '最终版.docx')
         await recovered.history.exportFinal(output.id, version.id, async () => exported)
         expect(fs.readFileSync(exported, 'utf8')).toBe('first')

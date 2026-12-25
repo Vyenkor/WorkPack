@@ -5,11 +5,15 @@ import VersionDetails from './VersionDetails.vue'
 import VersionTechnicalInfo from './VersionTechnicalInfo.vue'
 import { sortedProjectOptions } from '../project-filter-options'
 import { motionEnabled, inertOnLeave, flipRows, vFadeOnChange, vSlideIndicator } from '../motion'
-import { outputStages, outputStageLabels, outputStageText, type LibraryContentScope, type Project } from '../../../shared/model'
+import { localDateInput, type LibraryContentScope, type Project } from '../../../shared/model'
 import ActionMenu from './ActionMenu.vue'
+import ColumnGrip from './ColumnGrip.vue'
+import { useColumnWidths } from '../column-widths'
+import ColumnFilter from './ColumnFilter.vue'
+import { columnCounts } from '../column-counts'
 import UiIcon from './UiIcon.vue'
 import {
-  defaultOutputLibraryFilters,
+  sortedOutputs, type OutputSort,
   displayOutputGroups,
   filterOutputLibrary,
   formatOutputUpdatedAt,
@@ -20,13 +24,16 @@ import {
   type OutputGroupBy,
   outputEventOptions,
   outputLibraryActionState,
+  outputProjectCounts,
   outputSearchMatch,
   type OutputLibraryFilters,
   type OutputListFocus,
   type OutputLibraryRow
 } from '../output-library'
 
-const props = defineProps<{ rows: readonly OutputLibraryRow[]; projects: readonly Project[]; busy?: boolean }>()
+const props = defineProps<{ workspace: string; rows: readonly OutputLibraryRow[]; projects: readonly Project[]; busy?: boolean }>()
+const headings = { name: '产出名称', projectName: '项目', eventName: '事项', version: '当前版本', updatedAt: '更新时间', actions: '操作' }
+const columns = useColumnWidths('outputs', () => props.workspace)
 const emit = defineEmits<{
   open: [id: string]
   openVersion: [id: string]
@@ -37,23 +44,39 @@ const emit = defineEmits<{
   renameOutput: [row: OutputLibraryRow]
   batchExport: [rows: OutputLibraryRow[]]
   exportCurrent: [versionId: string]
-  editStages: [versionId: string]
   exportFinal: [outputId: string, versionId: string]
   focusTarget: [target: OutputListFocus]
 }>()
 const groupBy = defineModel<OutputGroupBy>('groupBy', { required: true })
 const displayLimit = defineModel<number>('displayLimit', { required: true })
 const selectedIds = defineModel<Set<string>>('selectedIds', { required: true })
-const groupOptions: { value: OutputGroupBy; label: string }[] = [{ value: 'none', label: '不分组' }, { value: 'project', label: '项目' }, { value: 'customer', label: '客户' }, { value: 'event', label: '事项' }]
+const groupOptions: { value: OutputGroupBy; label: string }[] = [{ value: 'none', label: '不分组' }, { value: 'project', label: '项目' }, { value: 'event', label: '事项' }]
 const filters = defineModel<OutputLibraryFilters>({ required: true })
-const projectOptions = computed(() => sortedProjectOptions(props.projects))
-const customers = computed(() => [...new Set(props.projects.map(project => project.customer.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN')))
-const events = computed(() => outputEventOptions(props.projects, filters.value))
+const sort = defineModel<OutputSort | null>('sort', { required: true })
+const projectOptions = computed(() => [{ value: '', label: '全部项目' }, ...sortedProjectOptions(props.projects).map(p => ({ value: p.id, label: p.label }))])
+const events = computed(() => [{ value: '', label: '全部事项' }, ...outputEventOptions(props.projects, filters.value).map(e => ({ value: e.id, label: e.name }))])
+const finals = [{ value: '', label: '全部版本' }, { value: 'assigned', label: '已指定最终版' }, { value: 'unset', label: '未指定最终版' }]
+const selection = computed(() => ({
+  projectName: { options: projectOptions.value, value: filters.value.projectId,
+    counts: () => outputProjectCounts(props.rows, props.projects, filters.value) },
+  eventName: { options: events.value, value: filters.value.eventId,
+    counts: () => columnCounts(filterOutputLibrary(props.rows, { ...filters.value, eventId: '' }), row => row.eventId) },
+  version: { options: finals, value: filters.value.finalStatus,
+    counts: () => columnCounts(filterOutputLibrary(props.rows, { ...filters.value, finalStatus: '' }), row => row.final ? 'assigned' : 'unset') }
+}))
+function select(column: keyof typeof selection.value, value: string) {
+  if (column === 'version') {
+    if (value === 'assigned' || value === 'unset' || value === '') filters.value = { ...filters.value, finalStatus: value }
+  } else filters.value = { ...filters.value, [column === 'projectName' ? 'projectId' : 'eventId']: value }
+}
+function order(column: OutputSort['column'], direction: OutputSort['direction'] | null) {
+  sort.value = direction ? { column, direction } : null
+}
 const filterKey = computed(() => {
   const { keyword, ...criteria } = filters.value
   return JSON.stringify(criteria)
 })
-const visibleRows = computed(() => filterOutputLibrary(props.rows, filters.value))
+const visibleRows = computed(() => sortedOutputs(filterOutputLibrary(props.rows, filters.value), sort.value))
 const groups = computed(() => groupOutputLibrary(visibleRows.value, groupBy.value))
 const displayedGroups = computed(() => displayOutputGroups(groups.value, displayLimit.value))
 const displayedCount = computed(() => Math.min(displayLimit.value, visibleRows.value.length))
@@ -87,15 +110,12 @@ function selectRow(id: string, checked: boolean) {
 function selectAll(checked: boolean) {
   selectedIds.value = new Set(checked ? visibleRows.value.map(row => row.id) : [])
 }
-const filtersActive = computed(() => Object.values(filters.value).some(Boolean))
-
 watch([() => props.projects, filters], ([projects, current]) => {
   const projectId = projects.some(project => project.id === current.projectId) ? current.projectId : ''
-  const customer = customers.value.includes(current.customer) ? current.customer : ''
-  const options = outputEventOptions(projects, { projectId, customer })
+  const options = outputEventOptions(projects, { projectId })
   const eventId = options.some(event => event.id === current.eventId) ? current.eventId : ''
-  if (projectId !== current.projectId || customer !== current.customer || eventId !== current.eventId) {
-    filters.value = { ...current, projectId, customer, eventId }
+  if (projectId !== current.projectId || eventId !== current.eventId) {
+    filters.value = { ...current, projectId, eventId }
   }
 }, { immediate: true })
 
@@ -108,12 +128,18 @@ function filterControl(key: keyof OutputLibraryFilters) {
 
 const updatedFrom = filterControl('updatedFrom')
 const updatedTo = filterControl('updatedTo')
-const finalStatus = filterControl('finalStatus')
-const selectedStage = filterControl('stage')
-const stageLabel = computed(() => {
-  const stage = filters.value.stage
-  return stage === 'pending' ? '待处理' : stage && outputStageLabels[stage]
+const dateLabel = computed(() => {
+  const from = updatedFrom.value, to = updatedTo.value
+  if (!from && !to) return ''
+  if (from === to) return from
+  return from && to ? from + ' 至 ' + to : from ? from + ' 起' : '截至 ' + to
 })
+function dateRange(days: number) {
+  const date = new Date()
+  const updatedTo = days ? localDateInput(date) : ''
+  date.setDate(date.getDate() - days + 1)
+  filters.value = { ...filters.value, updatedTo, updatedFrom: days ? localDateInput(date) : '' }
+}
 
 function currentVersionText(row: OutputLibraryRow) {
   const name = row.currentVersionLabel?.trim()
@@ -122,20 +148,7 @@ function currentVersionText(row: OutputLibraryRow) {
   return row.final && row.final.version !== row.currentVersion ? '当前 ' + version : version
 }
 const dateError = computed(() => outputDateRangeError(filters.value))
-const dateFilterActive = computed(() => Boolean(updatedFrom.value || updatedTo.value))
 const formattedTimes = computed(() => new Map(displayedGroups.value.flatMap(group => group.rows.map(row => [row.id, formatOutputUpdatedAt(row.updatedAt)] as const))))
-const advancedFilters = ref<HTMLDetailsElement | null>(null)
-watch([dateError, advancedFilters], ([error, details]) => {
-  if (error && details) details.open = true
-}, { immediate: true, flush: 'post' })
-function keepDateErrorVisible(event: Event) {
-  const details = event.currentTarget as HTMLDetailsElement
-  if (dateError.value && !details.open) details.open = true
-}
-const keyword = filterControl('keyword')
-const selectedProject = filterControl('projectId')
-const selectedCustomer = filterControl('customer')
-const selectedEvent = filterControl('eventId')
 
 const outputTable = ref<HTMLElement | null>(null)
 const moreButton = ref<HTMLButtonElement | null>(null)
@@ -167,56 +180,10 @@ function setGroupBy(value: OutputGroupBy) {
   if (value !== groupBy.value) void flipRows(outputTable.value, () => { groupBy.value = value })
 }
 
-function clearFilters() {
-  filters.value = defaultOutputLibraryFilters()
-}
 </script>
 
 <template>
-  <div class="filter-bar output-library-filters" role="group" aria-label="产出筛选">
-    <label class="filter-search">
-      <UiIcon name="search" />
-      <input v-model="keyword" type="search" aria-label="搜索产出文件" placeholder="搜索文件名、项目、客户或事项">
-    </label>
-    <select v-model="selectedProject" aria-label="项目">
-      <option value="">全部项目</option>
-      <option v-for="project in projectOptions" :key="project.id" :value="project.id">{{ project.label }}</option>
-    </select>
-    <select v-model="selectedCustomer" aria-label="客户">
-      <option value="">全部客户</option>
-      <option v-for="customer in customers" :key="customer" :value="customer">{{ customer }}</option>
-    </select>
-    <select v-model="selectedEvent" aria-label="事项">
-      <option value="">全部事项</option>
-      <option v-for="event in events" :key="event.id" :value="event.id">{{ event.name }}</option>
-    </select>
-    <button v-if="filtersActive" type="button" class="link" @click="clearFilters">清除筛选</button>
-  </div>
-
-  <details ref="advancedFilters" class="output-advanced-filters" @toggle="keepDateErrorVisible">
-    <summary @click="dateError && advancedFilters?.open && $event.preventDefault()">更多筛选
-      <span v-if="dateFilterActive" class="tag neutral">日期筛选</span>
-      <span v-if="stageLabel" class="tag neutral">{{ stageLabel }}</span>
-      <span v-if="finalStatus" class="tag neutral">{{ finalStatus === 'assigned' ? '已指定最终版' : '未指定最终版' }}</span>
-    </summary>
-    <div class="output-date-filters">
-      <div class="output-date-scope" role="group" aria-label="更新时间">
-        <span>更新时间</span>
-        <input v-model="updatedFrom" type="date" aria-label="更新开始日期" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined">
-        <span aria-hidden="true">至</span>
-        <input v-model="updatedTo" type="date" aria-label="更新结束日期" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined">
-      </div>
-      <label>最终版<select v-model="finalStatus" aria-label="最终版">
-        <option value="">全部</option><option value="assigned">已指定最终版</option><option value="unset">未指定最终版</option>
-      </select></label>
-      <label>当前阶段<select v-model="selectedStage" aria-label="当前阶段">
-        <option value="">全部阶段</option>
-        <option value="pending">待处理</option>
-        <option v-for="stage in outputStages" :key="stage" :value="stage">{{ outputStageLabels[stage] }}</option>
-      </select></label>
-      <p v-if="dateError" id="output-date-error" role="alert" class="file-warning">{{ dateError }}</p>
-    </div>
-  </details>
+  <div class="output-tools">
 
   <div class="output-group-tools" role="group" aria-label="产出分组">
     <span>分组</span>
@@ -225,6 +192,7 @@ function clearFilters() {
     </div>
   </div>
   <div v-if="visibleRows.length" class="output-selection-tools" role="group" aria-label="产出批量选择">
+
     <label>
       <input type="checkbox" :checked="allSelected" :indeterminate="selectedRows.length > 0 && !allSelected"
         @change="selectAll(($event.target as HTMLInputElement).checked)">
@@ -233,12 +201,33 @@ function clearFilters() {
     <span aria-live="polite">已选 {{ selectedRows.length }} 份</span>
     <button type="button" class="button secondary small" :disabled="busy || !selectedRows.length" @click="emit('batchExport', selectedRows)"><span>批量导出</span></button>
   </div>
-  <div v-if="visibleRows.length" ref="outputTable" v-fade-on-change="filterKey" class="table-wrap">
-    <table class="library-table output-library-table" aria-label="产出文件列表">
-      <thead><tr><th scope="col">产出名称</th><th scope="col">项目</th><th scope="col">客户</th><th scope="col">事项</th><th scope="col">当前版本</th><th scope="col">当前阶段</th><th scope="col">更新时间</th><th scope="col">操作</th></tr></thead>
+  </div>
+  <div ref="outputTable" v-fade-on-change="filterKey" class="table-wrap">
+    <table class="library-table output-library-table" :style="columns.tableStyle" aria-label="产出文件列表">
+      <thead><tr>
+        <th v-for="(heading, key, index) in headings" :key="key" scope="col" :style="columns.columnStyle(index)"
+          :aria-sort="sort?.column === key ? sort.direction : undefined">
+          <template v-if="key === 'actions'">{{ heading }}</template>
+          <ColumnFilter v-else-if="key === 'name'" :label="heading" sortable :direction="sort?.column === key ? sort.direction : undefined" @sort="order('name', $event)" />
+          <ColumnFilter v-else-if="key === 'updatedAt'" :label="heading" :active-label="dateLabel" sortable time
+            :direction="sort?.column === key ? sort.direction : undefined" @sort="order('updatedAt', $event)" @clear="dateRange(0)">
+            <button v-for="days in [1, 7, 30]" :key="days" @click="dateRange(days)">{{ days === 1 ? '今天' : '近 ' + days + ' 天' }}</button>
+            <div class="output-date-filters">
+              <label>开始<input v-model="updatedFrom" type="date" aria-label="更新开始日期" :aria-invalid="Boolean(dateError)" /></label>
+              <label>结束<input v-model="updatedTo" type="date" aria-label="更新结束日期" :aria-invalid="Boolean(dateError)" /></label>
+              <p v-if="dateError" role="alert" class="file-warning">{{ dateError }}</p>
+            </div>
+          </ColumnFilter>
+          <ColumnFilter v-else :label="heading" v-bind="selection[key]"
+            :active-label="selection[key].value ? selection[key].options.find(o => o.value === selection[key].value)?.label : ''"
+            :sortable="key !== 'version'" :direction="sort?.column === key ? sort.direction : undefined"
+            @select="select(key, $event)" @clear="select(key, '')" @sort="key !== 'version' && order(key, $event)" />
+          <ColumnGrip :layout="columns" :index="index" :label="heading" />
+        </th>
+      </tr></thead>
       <tbody v-for="group in displayedGroups" :key="group.key">
         <tr v-if="groupBy !== 'none'">
-          <th colspan="8" scope="rowgroup">
+          <th colspan="6" scope="rowgroup">
             <div class="output-library-group"><span>{{ group.label }}</span><span class="pending-group-count">{{ group.total }} 份</span></div>
           </th>
         </tr>
@@ -263,19 +252,10 @@ function clearFilters() {
             <span v-if="outputLibraryActionState(row).warning" class="file-warning">{{ outputLibraryActionState(row).warning }}</span>
           </td>
           <td><span class="project-title"><UiIcon name="cube" class="project-mark" />{{ row.projectName }}</span></td>
-          <td>{{ row.customer || '—' }}</td>
           <td>{{ row.eventName }}</td>
           <td>
             <span class="tag output-current" :class="outputLibraryActionState(row).canEdit ? 'green' : 'orange'">{{ currentVersionText(row) }}</span>
             <span v-if="row.final" class="output-final-label" :class="{ designated: row.final.version === row.currentVersion }">{{ row.final.version === row.currentVersion ? '最终版' : '最终版 V' + row.final.version }}</span>
-          </td>
-          <td>
-            <button v-if="row.currentId && row.stages" type="button" class="version-stages" :disabled="busy"
-              :aria-label="`设置 ${row.name} V${row.currentVersion} 阶段，${outputStageText(row.stages)}`"
-              @click="emit('editStages', row.currentId)">
-              {{ outputStageText(row.stages) }}<UiIcon name="edit" />
-            </button>
-            <span v-else>—</span>
           </td>
           <td><time v-if="formattedTimes.get(row.id) !== '—'" :datetime="row.updatedAt">{{ formattedTimes.get(row.id) }}</time><span v-else>—</span></td>
           <td>
@@ -296,7 +276,7 @@ function clearFilters() {
         </tr>
         <Transition name="wp-history" :css="motionEnabled" @before-leave="inertOnLeave">
           <tr v-if="expandedId === row.id" :id="'output-history-' + row.id" class="output-library-history-row">
-            <td colspan="8">
+            <td colspan="6">
               <section :aria-label="`${row.name} 的版本历史`" class="output-history">
                 <h3>版本历史</h3>
                 <ol>
@@ -313,7 +293,6 @@ function clearFilters() {
                       <div class="history-meta">
                         <time :datetime="version.createdAt">{{ formatOutputUpdatedAt(version.createdAt) }}</time>
                         <span v-if="version.restoredFrom">从 V{{ version.restoredFrom }} 恢复</span>
-                        <span v-if="version.stages">{{ outputStageText(version.stages) }}</span>
                         <span v-if="version.warning" class="history-warning">{{ version.warning }}</span>
                       </div>
                       <VersionDetails v-if="version.details" :details="version.details" />
@@ -335,11 +314,16 @@ function clearFilters() {
       </tbody>
     </table>
   </div>
-  <div v-else class="empty">
+  <div v-if="!visibleRows.length" class="empty">
     <UiIcon name="library" class="empty-icon" />
-    <h3>{{ rows.length ? '没有符合条件的产出文件' : '暂无产出文件' }}</h3>
+    <h3>{{ dateError || (rows.length ? '没有符合条件的产出文件' : '暂无产出文件') }}</h3>
   </div>
   <div v-if="displayedCount < visibleRows.length" class="output-list-more">
     <button ref="moreButton" type="button" class="button secondary small" @focus="emit('focusTarget', { more: true })" @click="showMore"><span>显示更多（剩余 {{ visibleRows.length - displayedCount }} 份）</span></button>
+  </div>
+  <div class="list-footer">
+    <span>共 {{ visibleRows.length }} 份产出文件</span>
+    <button v-if="sort" class="link" @click="sort = null"><UiIcon name="refresh" />恢复默认排序</button>
+    <button v-if="columns.widths.length" class="link" @click="columns.save([])"><UiIcon name="refresh" />恢复默认列宽</button>
   </div>
 </template>

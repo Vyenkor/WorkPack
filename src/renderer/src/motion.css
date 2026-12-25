@@ -109,6 +109,13 @@
 input:not([type="checkbox"]), textarea, select, .global-search, .filter-search {
   transition: border-color var(--motion-duration-fast-2) var(--motion-ease-hover), box-shadow var(--motion-duration-fast-2) var(--motion-ease-hover);
 }
+.filter-clear, .filter-reset {
+  transition: opacity var(--motion-duration-fast-2) var(--motion-ease-enter), background-color var(--motion-duration-fast-2) var(--motion-ease-hover);
+}
+.filter-clear:disabled, .filter-reset:disabled {
+  transition: opacity var(--motion-duration-fast-1) var(--motion-ease-exit), visibility 0s var(--motion-duration-fast-1);
+}
+.column-controls .filter-clear { animation: wp-fade-in var(--motion-duration-fast-2) var(--motion-ease-enter); }
 .button-label { animation: wp-fade-in var(--motion-duration-fast-2) var(--motion-ease-enter); }
 .button.is-busy::before {
   content: "";
@@ -179,6 +186,16 @@ select:open::picker(select) {
 :root[data-motion="reduce"] .button.is-busy::before { animation: wp-pulse 1.6s ease-in-out infinite; }
 
 .action-menu-panel { transform-origin: top right; }
+.column-trigger svg { transition: rotate var(--motion-duration-fast-2) var(--motion-ease-standard); }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion]) .column-grip:not(:active, :focus-visible)::after {
+    transition: opacity var(--motion-duration-fast-1) var(--motion-ease-hover);
+  }
+  :root:not([data-motion]) .column-grip:not(:active, :focus-visible):hover::after {
+    transition-duration: var(--motion-duration-fast-2);
+    transition-delay: calc(var(--motion-duration-fast-2) / 2);
+  }
+}
 .action-menu-panel.opens-up { --popover-direction: 1; transform-origin: bottom right; }
 .workspace-popover { transform-origin: top left; }
 
@@ -203,6 +220,12 @@ select:open::picker(select) {
 /* Data: progress fills and numbers follow the change; first paint shows the final value. */
 .progress-arc { transition: stroke-dashoffset var(--motion-duration-data) var(--motion-ease-standard); }
 .progress-track > i { transition: width var(--motion-duration-data) var(--motion-ease-standard); }
+.file-progress .arc { transition: stroke-dashoffset var(--motion-duration-data) var(--motion-ease-standard); }
+.file-progress.done path { stroke-dasharray: 1; animation: wp-draw var(--motion-duration-draw) var(--motion-ease-standard) both; }
+:root[data-motion="reduce"] .file-progress :is(.arc, path) { transition: none; animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .file-progress :is(.arc, path) { transition: none; animation: none; }
+}
 @keyframes wp-number-roll { from { opacity: 0; transform: translateY(var(--motion-shift-sm)); } }
 .motion-number { display: inline-block; }
 .motion-number.is-rolled { animation: wp-number-roll var(--motion-duration-moderate-1) var(--motion-ease-enter); }

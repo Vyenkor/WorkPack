@@ -40,7 +40,7 @@ it('stores validated details per version and rolls back failed writes with the f
     write(1, { note: ' 客户意见\n已核对 ', operator: '' })
     const first = service.listOutputs()[0].versions[0]
     expect(first.details).toEqual({ note: '客户意见\n已核对', operator: '' })
-    expect(first.stages).toEqual([])
+    expect(first).not.toHaveProperty('stages')
     expect(() => write(2, { note: '过期', operator: '' }, randomUUID())).toThrow('当前产出版本已变化')
     write(2, { note: '', operator: ' 李工 ' }, first.id)
     write(3)

@@ -1,3 +1,4 @@
+import { header, chooseColumn, setGroup } from './header-controls'
 import { _electron, expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -47,7 +48,7 @@ test('待处理搜索定位本文件的待办和附件并保留筛选', async ({
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(1050)
     await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /待处理/ }).click()
     const search = page.getByRole('searchbox', { name: '搜索待处理' })
-    await page.getByLabel('资料截止').selectOption('overdue')
+    await chooseColumn(page, '资料截止', '已逾期')
     await search.fill('项目甲 交付 签字')
     await expect(page.locator('.pending-file')).toHaveText(['第一文件项'])
     await page.screenshot({ path: info.outputPath('pending-search-1050.png'), scale: 'css' })
@@ -58,7 +59,7 @@ test('待处理搜索定位本文件的待办和附件并保留筛选', async ({
     await page.keyboard.press('Escape')
     await expect(page.locator('.pending-row')).toBeFocused()
     await expect(search).toHaveValue('项目甲 交付 签字')
-    await expect(page.getByLabel('资料截止')).toHaveValue('overdue')
+    await expect(header(page, '资料截止')).toHaveText('已逾期')
     await search.fill('项目甲 签字 客户报告')
     await expect(page.locator('.pending-file')).toHaveText(['第一文件项'])
     await search.fill('项目甲 签字 合同附件')
@@ -72,7 +73,7 @@ test('待处理搜索定位本文件的待办和附件并保留筛选', async ({
     await expect(page.locator('.pending-row')).toHaveCount(0)
     await search.fill('客户报告')
     await expect(page.locator('.pending-file')).toHaveText(['第一文件项'])
-    await page.getByRole('button', { name: '不分组' }).click()
+    await setGroup(page, 'none')
     await expect(page.locator('.pending-file')).toHaveText(['第一文件项'])
     await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '工作台' }).click()
     await page.locator('.overview-row').filter({ hasText: '待签字复核' }).click()
@@ -82,7 +83,7 @@ test('待处理搜索定位本文件的待办和附件并保留筛选', async ({
     await expect(page.locator('.pending-file')).toHaveText(['第一文件项'])
     await page.getByRole('button', { name: '取消筛选 待签字复核' }).click()
     await expect(search).toHaveValue('客户报告')
-    await expect(page.getByRole('button', { name: '不分组' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.locator('.pending-group-by')).toHaveValue('none')
   } finally {
     await app.close()
     fs.rmSync(root, { recursive: true, force: true })

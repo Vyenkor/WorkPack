@@ -1,3 +1,4 @@
+import { header, chooseColumn } from './header-controls'
 import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -30,6 +31,7 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
   for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '已移除']) {
     const selected = nav(name)
     await selected.click()
+    await expect(page.locator('main.view')).toHaveCSS('background-color', 'rgb(248, 248, 249)')
     if (name !== '工作台') {
       await expect(page.locator('.page-heading h1')).toHaveCSS('font-size', '16px')
       if (name === '日历') {
@@ -79,6 +81,42 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
   await page.screenshot({ path: info.outputPath('navigation-icons.png'), scale: 'css' })
 })
 
+test('项目、待处理、日历、草稿箱和已移除的搜索框与筛选控件对齐', async () => {
+  for (const width of [1050, 1280, 1600]) {
+    await app.evaluate(({ BrowserWindow }, w) => BrowserWindow.getAllWindows()[0].setContentSize(w, 800), width)
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
+    let origin: { x: number, y: number } | undefined
+    for (const name of ['项目', '待处理', '日历', '草稿箱', '已移除']) {
+      await nav(name).click()
+      const bar = page.locator('.filter-bar.filter-controls')
+      await expect(bar).toBeVisible()
+      const search = (await bar.locator('.filter-search').boundingBox())!
+      origin ??= { x: search.x, y: search.y }
+      expect(search.x, name).toBeCloseTo(origin.x)
+      expect(search.y, name).toBeCloseTo(origin.y)
+      expect(search.width, name).toBeCloseTo(width === 1050 ? 264 : 320)
+      expect(search.height, name).toBeCloseTo(34)
+      const controls = await bar.locator(':scope > *').evaluateAll(nodes => nodes.map(node => {
+        const { left, right, y, height } = node.getBoundingClientRect()
+        return { left, right, center: y + height / 2 }
+      }))
+      expect(controls.length).toBeGreaterThan(2)
+      expect(controls[1].right - controls[1].left, name).toBeCloseTo(160)
+      for (let i = 1; i < controls.length; i++) {
+        expect(controls[i].left - controls[i - 1].right, name).toBeCloseTo(8, 0)
+        expect(controls[i].center, name).toBeCloseTo(search.y + search.height / 2, 0)
+      }
+      await expect(page.locator('.page-heading .title-with-count')).toHaveCount(0)
+      if (name === '日历') {
+        for (const pane of ['.calendar-month-panel', '.calendar-agenda']) {
+          await expect(page.locator(pane)).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+          await expect(page.locator(pane)).toHaveCSS('border-left-width', '0px')
+        }
+      }
+    }
+  }
+})
+
 test('search focus, aligned lists and dropdowns follow the compact desktop layout', async ({}, info) => {
   const navButtons = page.locator('.nav button')
   const navBox = await navButtons.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().height))
@@ -113,6 +151,10 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
 
   await nav('工作台').click()
   const card = page.locator('.home-project')
+  for (const sheet of [card, ...await page.locator('.workbench-panels section').all()]) {
+    await expect(sheet).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+    await expect(sheet).toHaveCSS('box-shadow', /rgb\(234, 234, 237\) 0px 0px 0px 1px/)
+  }
   await expect(card).toContainText('圆角检查')
   await expect(card.locator('.progress-ring')).toHaveText('—')
   await expect(card.locator('.progress-arc')).toHaveCount(0)
@@ -121,6 +163,16 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
   await expect(page.locator('.project-heading')).toHaveText('圆角检查')
 
   await nav('项目').click()
+  await expect(page.locator('.project-grid .project-card')).toHaveCSS('border-radius', '12px')
+  await chooseColumn(page, '客户', '测试客户')
+  await chooseColumn(page, '负责人', '测试负责人')
+  await expect(page.locator('.project-card')).toHaveCount(1)
+  await page.getByRole('button', { name: '列表', exact: true }).click()
+  await expect(header(page, '客户')).toHaveText('测试客户')
+  await expect(header(page, '负责人')).toHaveText('测试负责人')
+  await page.getByRole('button', { name: '清除筛选' }).click()
+  await expect(header(page, '客户')).toHaveText('客户')
+  await expect(header(page, '负责人')).toHaveText('负责人')
   await expect(page.locator('.project-columns')).toHaveCSS('font-size', '13px')
   await expect(page.locator('.project-title strong')).toHaveCSS('font-size', '13px')
   await page.locator('.project-card-footer').hover()
@@ -133,14 +185,14 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
   const filter = page.locator('.pending-filters .filter-search input')
   await filter.click()
   await expect(filter).toHaveCSS('outline-style', 'none')
-  await clip('.pending-filters', 'pending-search-focus.png', info)
-  const projectSelect = page.getByRole('combobox', { name: '项目', exact: true })
-  await expect(projectSelect).toHaveCSS('font-size', '13px')
-  await expect(page.locator('.group-control > span')).toHaveCSS('font-size', '13px')
-  await expect(projectSelect).toHaveCSS('appearance', 'base-select')
-  await projectSelect.click()
-  const picker = await projectSelect.evaluate(select => ({ open: select.matches(':open'), radius: getComputedStyle(select, '::picker(select)').borderTopLeftRadius }))
-  expect(picker).toEqual({ open: true, radius: '12px' })
+  await clip('.pending-filters .filter-search', 'pending-search-focus.png', info)
+  const more = header(page, '更多筛选')
+  await expect(more).toHaveCSS('font-size', '13px')
+  await expect(page.locator('.pending-group-by')).toHaveCSS('font-size', '13px')
+  await more.click()
+  await expect(more).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.locator('.pending-extra').getByRole('group', { name: '项目' })).toBeVisible()
+  await expect(page.locator('.pending-toolbar .action-menu-panel')).toHaveCSS('border-radius', '12px')
   const view = (await page.locator('.view').boundingBox())!
   await page.waitForTimeout(250)
   await page.screenshot({ path: info.outputPath('select-open.png'), clip: { x: view.x, y: view.y, width: view.width, height: 420 }, scale: 'css' })
@@ -154,8 +206,9 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
       else await nav(destination).click()
       const action = page.getByRole('button', { name: destination === 'detail' ? '编辑项目' : destination === '文件库' ? '添加文件模板' : '新建项目', exact: true })
       const box = (await action.boundingBox())!
-      expect(box.y).toBeCloseTo(anchor.y, 3)
-      expect(box.x + box.width).toBeCloseTo(anchor.x + anchor.width, 3)
+      const detail = destination === 'detail'
+      expect(box.y).toBeCloseTo(anchor.y + (detail ? 16 : 0), 3)
+      expect(box.x + box.width).toBeCloseTo(anchor.x + anchor.width - (detail ? 20 : 0), 3)
       expect(box.height).toBeCloseTo(34, 3)
       if (destination === 'detail') {
         const more = page.getByRole('button', { name: '项目操作', exact: true })
@@ -168,7 +221,8 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
         if (width === 1600) await page.screenshot({ path: info.outputPath('stable-project-header.png'), scale: 'css' })
       }
       if (destination === '文件库') {
-        const controls = page.locator('.library-filters .filter-search, .category-filters button, .library-page .page-heading .button')
+        const controls = page.locator('.library-toolbar .filter-search, .library-page .page-heading .button')
+        await expect(controls).toHaveCount(3)
         for (const control of await controls.all()) {
           expect((await control.boundingBox())!.height).toBeCloseTo(34, 3)
           await expect(control).toHaveCSS('border-radius', '8px')

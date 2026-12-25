@@ -127,6 +127,21 @@ class TechnicalPlanTest(unittest.TestCase):
             with self.subTest(topic=topic):
                 self.assertIn(topic, content)
 
+    def test_stage_feature_is_marked_retired_in_planning_documents(self):
+        phase_one = PHASE_ONE.read_text(encoding="utf-8")
+        architecture = CURRENT_ARCHITECTURE.read_text(encoding="utf-8")
+        self.assertIn("当前版本已移除阶段编辑和筛选", phase_one)
+        self.assertIn("阶段表只保留旧数据", architecture)
+        self.assertIn("按项目、事项或不分组显示", phase_one)
+        for phrase in [
+            "勾选阶段",
+            "按项目、客户、事项或不分组显示",
+            "写入附件、产出、版本、说明、阶段、待办",
+        ]:
+            with self.subTest(phrase=phrase):
+                self.assertNotIn(phrase, phase_one)
+        self.assertNotIn("附件/版本/说明/阶段/待办", architecture)
+
     def test_current_architecture_matches_the_service_schema_and_documents_the_real_stack(self):
         content = CURRENT_ARCHITECTURE.read_text(encoding="utf-8")
         service = SERVICE.read_text(encoding="utf-8")

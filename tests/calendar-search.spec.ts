@@ -88,6 +88,16 @@ test('日历搜索保留焦点和日期，组合筛选并跳转匹配日', async
       await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size[0], size[1]), [width, height])
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
       expect(await page.locator('.calendar-page').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      const create = (await page.getByRole('button', { name: '新建事项' }).boundingBox())!
+      const field = (await page.locator('.calendar-search .filter-search').boundingBox())!
+      const kind = (await page.getByLabel('日期类型').boundingBox())!
+      const project = (await page.getByLabel('日历项目').boundingBox())!
+      const pending = (await page.getByLabel('只看未完成').boundingBox())!
+      expect(field.y).toBeGreaterThan(create.y + create.height)
+      for (const [left, right] of [[field, kind], [kind, project], [project, pending]]) {
+        expect(right.x).toBeGreaterThan(left.x + left.width)
+        expect(right.y + right.height / 2).toBeCloseTo(left.y + left.height / 2, 0)
+      }
       const folder = path.resolve('.workpack-test/calendar-search-screenshots')
       fs.mkdirSync(folder, { recursive: true })
       await page.mouse.move(1, 1)

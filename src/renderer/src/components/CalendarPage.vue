@@ -307,17 +307,10 @@ function shortDate(day: string) {
           <button type="button" aria-label="列表视图" :aria-pressed="listMode" :class="{ active: listMode }" @click="update({ mode: 'list' })">列表</button>
         </div>
       </div>
-      <div class="calendar-filters">
-        <FilterSelect label="日历项目" reset="" :model-value="projectId" @update:model-value="update({ projectId: $event })">
-          <option value="">全部项目</option>
-          <option v-for="project in projectOptions" :key="project.id" :value="project.id">{{ project.label }}</option>
-        </FilterSelect>
-        <label><input type="checkbox" :checked="onlyPending" @change="update({ onlyPending: !onlyPending })">只看未完成</label>
-        <button v-if="projects.length" type="button" class="button primary" @click="emit('createEvent', view.undated ? '' : selected, projectId)">
-          <UiIcon name="plus" /><span>新建事项
-        </span></button>
-        <button v-else type="button" class="button primary" @click="emit('createProject')"><UiIcon name="plus" /><span>新建项目</span></button>
-      </div>
+      <button v-if="projects.length" type="button" class="button primary" @click="emit('createEvent', view.undated ? '' : selected, projectId)">
+        <UiIcon name="plus" /><span>新建事项</span>
+      </button>
+      <button v-else type="button" class="button primary" @click="emit('createProject')"><UiIcon name="plus" /><span>新建项目</span></button>
     </div>
     <div class="calendar-search-bar">
       <FilterSearch class="calendar-search" label="搜索日历" placeholder="搜索事项、资料、待办或经办人"
@@ -330,6 +323,11 @@ function shortDate(day: string) {
           <option value="target">目标完成</option>
           <option value="start">项目开始</option>
         </FilterSelect>
+        <FilterSelect label="日历项目" reset="" :model-value="projectId" @update:model-value="update({ projectId: $event })">
+          <option value="">全部项目</option>
+          <option v-for="project in projectOptions" :key="project.id" :value="project.id">{{ project.label }}</option>
+        </FilterSelect>
+        <label><input type="checkbox" :checked="onlyPending" @change="update({ onlyPending: !onlyPending })">只看未完成</label>
       </FilterSearch>
       <span v-if="searching" class="calendar-search-count" role="status">
         {{ view.kind !== 'all' ? (index.dates.length ? `匹配 ${index.dates.length} 个日期` : '当前类型没有匹配的日期') : matchCount ? `匹配 ${index.dates.length} 个日期 · 未排期 ${onDay('').length} 项` : '没有匹配的安排' }}

@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { localDateInput } from '../src/shared/model'
+import { chooseColumn } from './header-controls'
 
 test('项目目标日期筛选组合、返回及跨日更新', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-project-target-'))
@@ -25,7 +26,7 @@ test('项目目标日期筛选组合、返回及跨日更新', async ({}, info) 
     await page.evaluate(async rows => {
       for (const [name, targetDate, urgency] of rows) {
         const projectId = await window.workpack.saveProject({ name, targetDate, urgency: urgency as 'high' | 'normal',
-          customer: 'Vip客户甲', contact: '', owner: '负责人', note: '' })
+          customer: targetDate ? 'Vip客户甲' : '客户乙', contact: '', owner: targetDate ? '负责人' : '负责人乙', note: '' })
         const eventId = await window.workpack.createLibraryEvent({ projectId, name: '交付' })
         await window.workpack.saveItem({ eventId, name: '清单', note: '' })
       }
@@ -35,6 +36,14 @@ test('项目目标日期筛选组合、返回及跨日更新', async ({}, info) 
     await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '项目', exact: true }).click()
     const target = page.getByLabel('目标日期', { exact: true })
     const cards = page.locator('.project-title-text strong')
+    await chooseColumn(page, '客户', '客户乙')
+    await expect(cards).toHaveText(['项目未设'])
+    await chooseColumn(page, '负责人', '负责人')
+    await expect(cards).toHaveCount(0)
+    await page.getByRole('button', { name: '清除客户筛选' }).click()
+    await expect(cards).toHaveCount(5)
+    await page.getByRole('button', { name: '清除负责人筛选' }).click()
+    await expect(cards).toHaveCount(6)
     await target.selectOption('overdue')
     await expect(cards).toHaveText(['项目逾期'])
     await target.selectOption('today')

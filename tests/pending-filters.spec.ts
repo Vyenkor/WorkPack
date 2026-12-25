@@ -47,6 +47,16 @@ test('pending filters match the custom checklist model', async () => {
     await expect(columns).toHaveText(['文件', '事项', '未完成', '经办人', '资料截止'])
     await expect(page.locator('.pending-group-head')).toContainText('筛选甲')
     await expect(page.locator('.pending-group-head')).toHaveCSS('position', 'sticky')
+    async function checkFileInset(grouped: boolean) {
+      const left = (await page.locator('.pending-group').boundingBox())!.x
+      const selectors = ['.pending-heading-cell:first-child span', '.pending-file svg']
+      if (grouped) selectors.push('.pending-group-head svg')
+      for (const selector of selectors) {
+        const icon = page.locator(selector).first()
+        expect((await icon.boundingBox())!.x - left, selector).toBeCloseTo(20, 0)
+      }
+    }
+    await checkFileInset(true)
     await expect(page.locator('.pending-row .project-title')).toHaveCount(0)
     const more = header(page, '更多筛选')
     await expect(page.locator('.pending-toolbar .column-trigger')).toHaveCount(1)
@@ -70,7 +80,8 @@ test('pending filters match the custom checklist model', async () => {
     await expect(page.locator('.pending-file strong')).toHaveCSS('font-size', '13px')
     await expect(page.locator('.pending-file strong')).toHaveCSS('font-weight', '500')
     await page.locator('.pending-row').hover()
-    await expect(page.locator('.pending-row')).toHaveCSS('border-radius', '8px')
+    await checkFileInset(false)
+    await expect(page.locator('.pending-row')).toHaveCSS('border-radius', '12px')
     const eventCell = page.locator('.pending-event')
     await expect(eventCell).toHaveText('第一批')
     const eventFilter = header(page, '事项')

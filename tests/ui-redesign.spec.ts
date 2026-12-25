@@ -124,7 +124,7 @@ test('Linear light empty pages, six dialogs and minimum desktop window', async (
   await expect(page.locator('.home-project-summary')).toHaveText('已完成 0/1')
   await nav('待处理').click()
   await expect(header(page, '待办状态')).toHaveText('未完成')
-  await expect(page.locator('.pending-group-head').first()).toHaveCSS('border-radius', '8px')
+  await expect(page.locator('.pending-group-head').first()).toHaveCSS('border-radius', '12px 12px 0px 0px')
   const queuedFile = page.locator('.pending-row').filter({ hasText: '签收单' })
   const projectCell = page.locator('.pending-group-head').first()
   await expect(projectCell).toContainText('山职陶瓷展会')
@@ -371,6 +371,15 @@ test('all pages and dialogs fit supported window sizes with real content', async
     expect(dimensions.scroll, selector).toBeLessThanOrEqual(dimensions.width)
   }
   async function shot(name: string) { await page.screenshot({ path: info.outputPath(name + '.png'), scale: 'css' }) }
+  async function checkLibraryInset() {
+    const table = page.locator('.library-table:visible')
+    const left = (await table.boundingBox())!.x
+    const title = table.locator('thead th:first-child .column-name')
+    expect((await title.boundingBox())!.x - left).toBeCloseTo(20, 0)
+    for (const cell of await table.locator('tbody td:first-child .library-name').all()) {
+      expect((await cell.boundingBox())!.x - left).toBeCloseTo(20, 0)
+    }
+  }
   for (const [width, height] of [[1600, 1000], [1280, 800], [1050, 700]]) {
     await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size as [number, number]), [width, height])
     for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '已移除']) {
@@ -378,10 +387,12 @@ test('all pages and dialogs fit supported window sizes with real content', async
     }
     await nav('文件库').click()
     await expect(page.getByRole('tabpanel', { name: '模板文件' }).locator('.table-wrap')).toHaveCSS('overflow-x', 'auto')
+    await checkLibraryInset()
     await page.getByRole('tab', { name: '产出文件' }).click()
     await fits('.view'); await fits('.output-library-filters')
     const headers = page.locator('.output-library-table thead .column-trigger')
     await expect(headers).toHaveCount(5)
+    await checkLibraryInset()
     for (const filter of await headers.all()) {
       await expect(filter).toBeVisible()
     }
@@ -799,7 +810,7 @@ test('missing files, cancelled pickers, category changes and relocation retain r
   expect((await page.evaluate(() => window.workpack.snapshot())).projects[0]).toMatchObject({ folder: relocated, name: project.name, folderExists: true })
   await page.getByRole('button', { name: '山职陶瓷展会操作' }).click()
   await page.locator('.action-menu-panel').getByRole('button', { name: '编辑项目' }).click()
-  await page.getByLabel('负责人').fill('移交后经办人')
+  await page.getByRole('textbox', { name: '负责人', exact: true }).fill('移交后经办人')
   await submit()
   await expect(page.locator('.project-detail')).toContainText('移交后经办人')
   const edited = (await page.evaluate(() => window.workpack.snapshot())).projects[0]

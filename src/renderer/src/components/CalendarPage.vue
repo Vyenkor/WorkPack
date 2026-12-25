@@ -427,7 +427,7 @@ function shortDate(day: string) {
           <button type="button" :aria-pressed="view.undated" :class="{ active: view.undated }" @click="update({ undated: true, kind: 'all' })">未排期 {{ undatedCount }}</button>
         </div>
         <div class="calendar-agenda-heading" aria-live="polite">
-          <h2>{{ agendaTitle }}</h2><span>{{ entries.length }} 项</span>
+          <h2>{{ agendaTitle }}</h2><span class="visually-hidden">{{ entries.length }} 项</span>
         </div>
         <div v-if="pendingFiles" class="calendar-pending-scope">
           <span>待处理分组</span>

@@ -188,7 +188,9 @@ class PageAndDataMotionTest(unittest.TestCase):
     def test_progress_width_and_numbers_follow_changes(self):
         number = (RENDERER / "components" / "MotionNumber.vue").read_text(encoding="utf-8")
         self.assertIn("transition: width var(--motion-duration-data)", MOTION)
-        self.assertIn('mode="roll"', APP)
+        sidebar = (RENDERER / "components" / "SidebarNav.vue").read_text(encoding="utf-8")
+        self.assertIn('<MotionNumber :value="counts[page]!" mode="roll"', sidebar)
+        self.assertIn('<MotionNumber :value="summary.percent"', APP)
         self.assertIn("requestAnimationFrame(tick)", number)
         self.assertIn("const shown = ref(props.value)", number)
 

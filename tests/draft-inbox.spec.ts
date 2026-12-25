@@ -52,6 +52,7 @@ test('草稿箱跨项目定位草稿，搜索、返回及保存后更新', async
     await nav.getByRole('button', { name: '项目', exact: true }).click()
     await drafts.click()
     await expect(page.locator('.draft-row')).toHaveCount(2)
+    await expect(page.locator('.draft-row').first()).toHaveCSS('padding-inline', '20px')
     await expect(page.locator('.draft-row').filter({ hasText: '陶瓷项目' })).toContainText('草稿已修改')
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1280, 800))
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(1280)

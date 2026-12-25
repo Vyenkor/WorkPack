@@ -68,6 +68,11 @@ test('产出分组保留筛选和页签选择并区分同名事项', async ({}, 
         table: th.closest('table')!.getBoundingClientRect().width
       }))
       expect(Math.abs(dimensions.width - dimensions.table)).toBeLessThan(2)
+      const tableLeft = (await panel.locator('.library-table').boundingBox())!.x
+      for (const selector of ['thead th:first-child .column-name', '.output-library-group span', '.output-row-check']) {
+        const position = (await panel.locator(selector).first().boundingBox())!
+        expect(position.x - tableLeft, selector).toBeCloseTo(20, 0)
+      }
       await page.screenshot({ path: info.outputPath(`groups-${width}.png`), scale: 'css' })
     }
     const grips = panel.getByRole('separator')

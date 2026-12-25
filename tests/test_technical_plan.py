@@ -81,11 +81,33 @@ class TechnicalPlanTest(unittest.TestCase):
         technical = PLAN.read_text(encoding="utf-8")
         acceptance = (BASELINE / "MVP实施与验收计划.md").read_text(encoding="utf-8")
         self.assertIn("历史基线", product)
-        self.assertIn("不要把它当作当前产品、视觉或技术规范", product)
-        self.assertIn("现已被 `DESIGN.md` 中的 Linear 浅色、Inter 字体和蓝紫色体系取代", product)
+        self.assertIn("当前产品行为见", product)
+        self.assertIn("当前规范使用 `DESIGN.md` 中的 Linear 浅色、Inter 字体和蓝紫色体系", product)
         self.assertIn("历史技术基线", technical)
-        self.assertIn("不是当前完整技术栈", technical)
+        self.assertIn("**用途：** 追溯最初选型", technical)
         self.assertIn("历史验收计划", acceptance)
+
+    def test_planning_status_language_is_direct(self):
+        documents = [
+            PLANNING / "00_规划索引.md",
+            BASELINE / "产品设计文档_MVP.md",
+            PLAN,
+            PLANNING / "02_第一阶段迭代" / "M0_Git版本管理验证.md",
+            PHASE_ONE,
+            CURRENT_ARCHITECTURE,
+        ]
+        for document in documents:
+            content = document.read_text(encoding="utf-8")
+            for phrase in [
+                "不要把它当作",
+                "不是当前完整技术栈",
+                "不能直接当作当前技术栈",
+                "不再作为待实施计划",
+                "不能写成已支持",
+                "不应宣称已有",
+            ]:
+                with self.subTest(document=document.name, phrase=phrase):
+                    self.assertNotIn(phrase, content)
 
     def test_phase_one_plan_is_an_implementation_record_with_open_items(self):
         content = PHASE_ONE.read_text(encoding="utf-8")
@@ -95,8 +117,8 @@ class TechnicalPlanTest(unittest.TestCase):
             "output_git_heads.head/pending",
             "SQLite 作为业务提交点",
             "只读个人 API Key",
-            "OAuth 仍是后续评估项",
-            "未建立独立客户表",
+            "OAuth 属于后续评估项",
+            "客户档案尚未独立建表",
             "无系统 Git",
             "大文件产品限额",
             "schema 版本为 15",
@@ -122,8 +144,8 @@ class TechnicalPlanTest(unittest.TestCase):
             "MinGit",
             "output_git_heads",
             "safeStorage",
-            "不实现 OAuth",
-            "没有独立客户档案表",
+            "OAuth 属于后续评估项",
+            "独立客户档案不在当前数据模型内",
             "连接输入框会临时读取用户填写的 API Key",
             "之后的请求认证和本机保存均由主进程负责",
         ]:

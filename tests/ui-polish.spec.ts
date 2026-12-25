@@ -80,6 +80,36 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
   await page.screenshot({ path: info.outputPath('navigation-icons.png'), scale: 'css' })
 })
 
+test('项目、待处理、日历、草稿箱和已移除的搜索框与筛选控件对齐', async () => {
+  for (const width of [1050, 1280, 1600]) {
+    await app.evaluate(({ BrowserWindow }, w) => BrowserWindow.getAllWindows()[0].setContentSize(w, 800), width)
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
+    let origin: { x: number, y: number } | undefined
+    for (const name of ['项目', '待处理', '日历', '草稿箱', '已移除']) {
+      await nav(name).click()
+      const bar = page.locator('.filter-bar.filter-controls')
+      await expect(bar).toBeVisible()
+      const search = (await bar.locator('.filter-search').boundingBox())!
+      origin ??= { x: search.x, y: search.y }
+      expect(search.x, name).toBeCloseTo(origin.x)
+      expect(search.y, name).toBeCloseTo(origin.y)
+      expect(search.width, name).toBeCloseTo(width === 1050 ? 264 : 320)
+      expect(search.height, name).toBeCloseTo(34)
+      const controls = await bar.locator(':scope > *').evaluateAll(nodes => nodes.map(node => {
+        const { left, right, y, height } = node.getBoundingClientRect()
+        return { left, right, center: y + height / 2 }
+      }))
+      expect(controls.length).toBeGreaterThan(2)
+      expect(controls[1].right - controls[1].left, name).toBeCloseTo(160)
+      for (let i = 1; i < controls.length; i++) {
+        expect(controls[i].left - controls[i - 1].right, name).toBeCloseTo(8, 0)
+        expect(controls[i].center, name).toBeCloseTo(search.y + search.height / 2, 0)
+      }
+      if (name === '日历') await expect(page.locator('.calendar-agenda')).toHaveCSS('border-left-width', '0px')
+    }
+  }
+})
+
 test('search focus, aligned lists and dropdowns follow the compact desktop layout', async ({}, info) => {
   const navButtons = page.locator('.nav button')
   const navBox = await navButtons.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().height))

@@ -69,6 +69,8 @@ test('项目目标日期筛选组合、返回及跨日更新', async ({}, info) 
       await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size[0], size[1]), [width, height])
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
       expect(await page.locator('.project-filters').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await expect(page.locator('.project-filters')).toHaveCSS('height', '34px')
+      expect((await target.boundingBox())!.x).toBeLessThan((await page.getByLabel('项目排序').boundingBox())!.x)
       await page.screenshot({ path: info.outputPath(`project-target-${width}.png`), scale: 'css' })
     }
     await page.clock.install({ time: now })

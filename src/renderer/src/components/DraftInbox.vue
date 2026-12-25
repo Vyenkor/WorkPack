@@ -96,7 +96,6 @@ function clearFilters() {
 </template>
 
 <style scoped>
-.filter-bar .filter-select { height: var(--control-height); width: clamp(116px, 16vw, 220px); max-width: 100%; text-overflow: ellipsis; }
 .draft-list { display: grid; }
 .draft-row { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-md); padding: var(--spacing-sm); border-radius: var(--radius-md); }
 .draft-row:hover { background: var(--color-surface-hover); }

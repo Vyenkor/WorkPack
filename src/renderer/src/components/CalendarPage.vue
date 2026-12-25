@@ -313,7 +313,7 @@ function shortDate(day: string) {
       <button v-else type="button" class="button primary" @click="emit('createProject')"><UiIcon name="plus" /><span>新建项目</span></button>
     </div>
     <div class="calendar-search-bar">
-      <FilterSearch class="calendar-search" label="搜索日历" placeholder="搜索事项、资料、待办或经办人"
+      <FilterSearch class="filter-bar calendar-search" label="搜索日历" placeholder="搜索事项、资料、待办或经办人"
         :model-value="view.query" @update:model-value="update({ query: $event })"
         :other-filters="otherFilters" @reset="update({ query: '', projectId: '', onlyPending: false, kind: 'all' })">
         <FilterSelect class="calendar-kind-filter" label="日期类型" reset="all" :model-value="view.kind" @update:model-value="changeKind">

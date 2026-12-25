@@ -182,6 +182,23 @@ export function filterOutputLibrary(rows: readonly OutputLibraryRow[], filters: 
   return result
 }
 
+/** Count each project as it will appear after switching to it: an event selected in another project is cleared there. */
+export function outputProjectCounts(rows: readonly OutputLibraryRow[], projects: readonly Project[], filters: OutputLibraryFilters) {
+  const selectedEvent = filters.eventId
+  const eventProject = selectedEvent ? projects.find(project => project.events.some(event => event.id === selectedEvent))?.id : undefined
+  const eventValid = Boolean(selectedEvent && eventProject)
+  const pool = filterOutputLibrary(rows, { ...filters, projectId: '', eventId: '' })
+  const counts = new Map<string, number>()
+  let total = 0
+  for (const row of pool) {
+    if (!eventValid || row.eventId === selectedEvent) total++
+    const eventApplies = eventValid && row.projectId === eventProject
+    if (!eventApplies || row.eventId === selectedEvent) counts.set(row.projectId, (counts.get(row.projectId) ?? 0) + 1)
+  }
+  counts.set('', total)
+  return counts
+}
+
 export type OutputGroupBy = 'none' | 'project' | 'event'
 export type OutputSort = { column: 'name' | 'projectName' | 'eventName' | 'updatedAt'; direction: 'ascending' | 'descending' }
 

@@ -24,6 +24,7 @@ import {
   type OutputGroupBy,
   outputEventOptions,
   outputLibraryActionState,
+  outputProjectCounts,
   outputSearchMatch,
   type OutputLibraryFilters,
   type OutputListFocus,
@@ -57,7 +58,7 @@ const events = computed(() => [{ value: '', label: '全部事项' }, ...outputEv
 const finals = [{ value: '', label: '全部版本' }, { value: 'assigned', label: '已指定最终版' }, { value: 'unset', label: '未指定最终版' }]
 const selection = computed(() => ({
   projectName: { options: projectOptions.value, value: filters.value.projectId,
-    counts: () => columnCounts(filterOutputLibrary(props.rows, { ...filters.value, projectId: '' }), row => row.projectId) },
+    counts: () => outputProjectCounts(props.rows, props.projects, filters.value) },
   eventName: { options: events.value, value: filters.value.eventId,
     counts: () => columnCounts(filterOutputLibrary(props.rows, { ...filters.value, eventId: '' }), row => row.eventId) },
   version: { options: finals, value: filters.value.finalStatus,

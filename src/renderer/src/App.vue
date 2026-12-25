@@ -33,7 +33,7 @@ import { sidebarLabels, type SidebarPage } from './sidebar-order'
 import ColumnGrip from './components/ColumnGrip.vue'
 import ColumnFilter from './components/ColumnFilter.vue'
 import ColumnOptions from './components/ColumnOptions.vue'
-import { columnCounts } from './column-counts'
+import { pendingColumnCounts } from './pending-counts'
 import FileProgress from './components/FileProgress.vue'
 import OutputLibraryPanel from './components/OutputLibraryPanel.vue'
 import { useColumnWidths } from './column-widths'
@@ -74,7 +74,6 @@ import {
   matchesCompletionFilter,
   matchesProjectTargetDate,
   matchesPendingQuery,
-  matchesPendingDeadline,
   linearIdentifierMatched,
   pendingKeywordTarget,
   progress,
@@ -796,23 +795,9 @@ function pendingRowsFor(filter: PendingFilterQuery) {
     && matchesPendingQuery(row, filter, today.value))
 }
 function pendingCounts(column: 'projectId' | 'eventId' | 'status' | 'owner' | 'deadline' | 'customer' | 'urgency') {
-  const pool = pendingRowsFor({ ...visibleFilter.value, [column]: defaultPendingFilter()[column] })
-  if (column === 'deadline') {
-    return new Map(deadlineOptions.map(({ value }) => [value, pool.filter(row =>
-      matchesPendingDeadline(row.event.deadline, row.gaps.length > 0, value, today.value)).length]))
-  }
-  if (column === 'urgency') {
-    const counts = columnCounts(pool, row => effectiveUrgency(row.event, row.project))
-    const inherited = pool.filter(row => !row.event.urgency || row.event.urgency === 'inherit').length
-    return counts.set('all', pool.length).set('inherit', inherited).set('custom', pool.length - inherited)
-  }
-  return columnCounts(pool, row => {
-    if (column === 'customer') return row.project.customer.trim()
-    if (column === 'projectId') return row.project.id
-    if (column === 'eventId') return row.event.id
-    if (column === 'owner') return ownerKey(row.event.owner.trim() || null)
-    return row.gaps.length ? 'open' : row.item.tasks.length ? 'done' : undefined
-  })
+  const scope = shortcut.value
+  const rows = itemRows.value.filter(row => !scope || scope.kind === 'overdue' || row.gaps.includes(scope.label))
+  return pendingColumnCounts(rows, snapshot.value.projects, visibleFilter.value, column, today.value, deadlineOptions)
 }
 const pendingControls = computed(() => {
   const filter = visibleFilter.value

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { listRetainedCopies, retainedCopyFolder } from '../src/main/retained-copies'
 import { WorkPackService } from '../src/main/service'
-import { sortedOutputs, defaultOutputLibraryFilters, filterOutputLibrary, groupOutputLibrary, formatOutputUpdatedAt, outputLocalDay, outputDateRangeError, outputEventOptions, outputHistoryEntries, outputLibraryActionState, outputSearchMatch, type OutputLibraryRow } from '../src/renderer/src/output-library'
+import { sortedOutputs, defaultOutputLibraryFilters, filterOutputLibrary, groupOutputLibrary, formatOutputUpdatedAt, outputLocalDay, outputDateRangeError, outputEventOptions, outputHistoryEntries, outputLibraryActionState, outputProjectCounts, outputSearchMatch, type OutputLibraryRow } from '../src/renderer/src/output-library'
 import { recentActivity, summarizePending } from '../src/renderer/src/workbench'
 import { gaps, progress, type Project, type ProjectOutput, type OutputVersion } from '../src/shared/model'
 
@@ -248,6 +248,19 @@ describe('output file library', () => {
     expect(filterOutputLibrary(outputs, scope)).toEqual([first])
     expect(filterOutputLibrary(outputs, { ...scope, keyword: '客户丙' })).toEqual([])
     expect(filterOutputLibrary([], scope)).toEqual([])
+  })
+
+  it('counts project options with the event filter that remains after switching projects', () => {
+    function project(id: string, name: string): Project {
+      return { id, name, customer: '', contact: '', owner: '', note: '', folder: '', folderExists: true,
+        events: [{ id: `${id}-delivery`, name: '交付', projectId: id, templateId: '', templateIds: [], date: '', owner: '', items: [] }] }
+    }
+    const projects = [project('alpha', '项目甲'), project('beta', '项目乙'), project('gamma', '项目丙')]
+    const counts = outputProjectCounts(outputs, projects, { ...defaultOutputLibraryFilters(), projectId: 'alpha', eventId: 'alpha-delivery' })
+    expect(counts.get('alpha')).toBe(1)
+    expect(counts.get('beta')).toBe(1)
+    expect(counts.get('gamma')).toBe(1)
+    expect(counts.get('')).toBe(1)
   })
 
   it('组合归属和原文件名搜索时，所有文件关键词须匹配同一版', () => {

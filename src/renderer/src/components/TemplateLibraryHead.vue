@@ -23,11 +23,12 @@ function sortBy(column: TemplateSort['column'], direction: TemplateSort['directi
 }
 function title(column: TemplateSort['column']) {
   if (column === 'category' && category.value !== null) return props.selected?.name ?? '未分类'
+  if (column === 'health' && health.value !== 'all') return healthFilters[health.value]
   return columns[column]
 }
 function label(column: TemplateSort['column']) {
   if (column === 'category' && category.value !== null) return '分类，当前为' + title(column)
-  if (column === 'health' && health.value !== 'all') return '状态，当前为' + healthFilters[health.value]
+  if (column === 'health' && health.value !== 'all') return '状态，当前为' + title(column)
   return columns[column] + (column === 'name' ? '排序' : '筛选和排序')
 }
 </script>

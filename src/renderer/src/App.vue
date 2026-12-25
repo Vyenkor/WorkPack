@@ -23,7 +23,7 @@ import type { GlobalSearchResult } from '../../shared/global-search'
 import { canSaveDraftDirectly, draftRows } from './draft-inbox'
 import { templateFileHealth, templateHealthLabels, type TemplateHealthFilter } from './template-health'
 import { matchesSearchTerms, normalizeSearchText, searchTerms } from '../../shared/search-text'
-import { healthFilters, templateLibrary, type TemplateSort } from './template-library'
+import { templateLibrary, type TemplateSort } from './template-library'
 import TemplateLibraryHead from './components/TemplateLibraryHead.vue'
 import { matchesProjectMatter } from './project-matter-search'
 import MotionNumber from './components/MotionNumber.vue'
@@ -343,8 +343,7 @@ function refreshTemplateHealthOnFocus() {
 }
 onMounted(() => window.addEventListener('focus', refreshTemplateHealthOnFocus))
 onBeforeUnmount(() => window.removeEventListener('focus', refreshTemplateHealthOnFocus))
-const hasLibrarySearchOrCategory = computed(() => Boolean(librarySearch.value.trim()) || libraryCategory.value !== null)
-const libraryFiltersActive = computed(() => hasLibrarySearchOrCategory.value || libraryHealth.value !== 'all')
+const libraryFiltersActive = computed(() => Boolean(librarySearch.value.trim()) || libraryCategory.value !== null || libraryHealth.value !== 'all')
 const libraryTransition = computed(() => JSON.stringify([libraryCategory.value, libraryHealth.value, libraryOrder.value]))
 function clearLibraryFilters() {
   librarySearch.value = ''
@@ -2193,10 +2192,7 @@ onBeforeUnmount(() => {
                   @click="libraryTab = tab.id">{{ tab.label }}</button>
               </div>
               <template v-if="libraryTab === 'templates'">
-                <button v-if="libraryHealth !== 'all'" class="health-chip" :aria-label="'移除状态筛选：' + healthFilters[libraryHealth]" @click="libraryHealth = 'all'">
-                  {{ healthFilters[libraryHealth] }}<UiIcon name="close" />
-                </button>
-                <button v-if="filteredLibrary.length && hasLibrarySearchOrCategory" class="link" @click="clearLibraryFilters">清除筛选</button>
+                <button v-if="filteredLibrary.length && libraryFiltersActive" class="link" @click="clearLibraryFilters">清除筛选</button>
                 <label class="filter-search"><UiIcon name="search" /><input ref="librarySearchField" v-model="librarySearch" type="search" aria-label="搜索文件模板" placeholder="搜索文件模板"></label>
               </template>
             </div>

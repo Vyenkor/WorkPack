@@ -58,6 +58,13 @@ class ReadmeTest(unittest.TestCase):
         for topic in ["WORKPACK_TEST_DATA", "python3 -m unittest"]:
             self.assertIn(topic, GUIDE)
 
+    def test_template_guide_explains_single_and_combined_filter_reset(self):
+        templates = USAGE.split("- **文件库**", 1)[1].split("「产出文件」", 1)[0]
+        self.assertRegex(templates, r"搜索框[^。]*×[^。]*关键词")
+        self.assertRegex(templates, r"表头[^。]*×")
+        self.assertRegex(templates, r"两个及以上条件[^。]*「清除筛选」")
+        self.assertNotIn("列表空白处", templates)
+
     def test_centered_preview_logo_and_guides_precede_introduction(self):
         header, intro = README.split("在 Windows 上管理项目资料、文件待办和文档版本。", 1)
         blocks = re.findall(r'<p align="center">(.*?)</p>', header, re.S)
@@ -107,6 +114,7 @@ class ReadmeTest(unittest.TestCase):
         capture = (ROOT / "scripts/capture-readme.cjs").read_text(encoding="utf-8")
         linked = set(re.findall(r"\]\(docs/assets/([\w-]+\.png)\)", README))
         self.assertIn("backup.png", linked)
+        linked.update(re.findall(r"\]\(assets/([\w-]+\.png)\)", USAGE))
         self.assertEqual(linked, set(re.findall(r"await shot\('([^']+)'", capture)))
         self.assertIn("sync-brand-assets.cjs", capture)
         self.assertIn("--preview-only", capture)

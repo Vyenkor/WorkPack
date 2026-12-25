@@ -116,6 +116,17 @@ describe('current pending view', () => {
     expect(normalizePendingViewState(state, { projectIds: [p.id] }).filter.eventId).toBe('')
     expect(normalizePendingViewState(state, { projectIds: [p.id], eventProjectId: 'different' }).filter.eventId).toBe('')
   })
+  it('区分未填写经办人、全部经办人和同名用户，并保留筛选', () => {
+    const p = project(), event = p.events[0]
+    const row = { project: p, event, item: item(false, false) }
+    const query = parsePendingViewState(JSON.stringify({ filter: { owner: null } })).filter
+    expect(query.owner).toBeNull()
+    event.owner = '未填写经办人'
+    expect(matchesPendingQuery(row, query)).toBe(false)
+    expect(matchesPendingQuery(row, defaultPendingFilter())).toBe(true)
+    event.owner = ''
+    expect(matchesPendingQuery(row, query)).toBe(true)
+  })
   it('filters each file independently of project progress and treats missing attachments as open', () => {
     const p = project(), event = p.events[0]
     const completed = item(true, true)
@@ -129,7 +140,8 @@ describe('current pending view', () => {
     completed.attachments = []
     expect(matchesPendingQuery(row, { ...defaultPendingFilter(), status: 'done' })).toBe(false)
     const noTasks = { ...completed, tasks: [] }
-    expect(matchesPendingQuery({ ...row, item: noTasks }, { ...defaultPendingFilter(), status: 'done' })).toBe(true)
+    expect(matchesPendingQuery({ ...row, item: noTasks }, { ...defaultPendingFilter(), status: 'done' })).toBe(false)
+    expect(matchesPendingQuery({ ...row, item: noTasks }, { ...defaultPendingFilter(), status: 'all' })).toBe(true)
   })
   it('drops removed project filters and retired filter keys from saved preferences', () => {
     const old = JSON.stringify({ filter: { ...defaultPendingFilter(), projectId: 'missing', templateId: 'old', gap: 'unsigned' }, groupBy: 'owner' })

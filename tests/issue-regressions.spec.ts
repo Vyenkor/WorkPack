@@ -1,3 +1,4 @@
+import { header, setStatus, setGroup } from './header-controls'
 import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -24,17 +25,16 @@ test.afterEach(async () => {
 function nav(name: string) { return page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name, exact: true }) }
 
 test('issue 34 audit: a saved All choice survives a full app restart while a fresh workspace defaults to Open', async () => {
-  const statuses = () => page.getByRole('group', { name: '完成状态', exact: true })
   await nav('待处理').click()
-  await expect(statuses().getByRole('button', { name: '未完成', exact: true })).toHaveClass(/active/)
-  await statuses().getByRole('button', { name: '全部', exact: true }).click()
+  await expect(header(page, '待办状态')).toHaveText('未完成')
+  await setStatus(page, '全部')
   await expect.poll(() => page.evaluate(async () => (await window.workpack.snapshot()).pendingView.filter.status)).toBe('all')
   await app.close()
   app = await _electron.launch({ executablePath: require('electron'), args: ['.'], env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') } })
   page = await app.firstWindow()
   await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible()
   await nav('待处理').click()
-  await expect(statuses().getByRole('button', { name: '全部', exact: true })).toHaveClass(/active/)
+  await expect(header(page, '待办状态')).toHaveText('待办状态')
 })
 
 test('issue 35: busy drawer rejects Escape, back and scrim until the operation completes', async () => {
@@ -100,14 +100,14 @@ test('issue 36: failed preference write drains a newer queued change and persist
   await search.fill('第一次')
   await expect.poll(() => app.evaluate(() => (globalThis as unknown as { preferenceWrites: unknown[] }).preferenceWrites.length)).toBe(1)
   await search.fill('最后一次')
-  await page.getByRole('group', { name: '分组', exact: true }).getByRole('button', { name: '经办人', exact: true }).click()
+  await setGroup(page, 'owner')
   await app.evaluate(() => (globalThis as unknown as { releasePreference: () => void }).releasePreference())
   await expect.poll(() => page.evaluate(async () => (await window.workpack.snapshot()).pendingView)).toMatchObject({ filter: { keyword: '最后一次' }, groupBy: 'owner' })
   expect(await app.evaluate(() => (globalThis as unknown as { preferenceWrites: unknown[] }).preferenceWrites.length)).toBe(2)
   await page.reload()
   await nav('待处理').click()
   await expect(search).toHaveValue('最后一次')
-  await expect(page.getByRole('group', { name: '分组', exact: true }).getByRole('button', { name: '经办人', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('.pending-group-by')).toHaveValue('owner')
 })
 
 test('issue 51: a rejected task toggle leaves each checkbox matching the saved state', async () => {

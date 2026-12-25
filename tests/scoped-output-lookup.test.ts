@@ -37,7 +37,6 @@ it('limits output lookups to the requested owner and preserves version metadata'
     const firstOutput = all.find(row => row.id === first.outputId)!
     const v1 = firstOutput.versions[0]
     service.recordOutputFinal({ outputId: first.outputId, versionId: v1.id, expectedFinalId: null }, sha256)
-    service.setOutputStages({ versionId: v1.id, expectedRevision: 0, stages: ['signed'] })
     all = service.listOutputs()
     const expected = all.find(row => row.id === first.outputId)!
     const stat = vi.spyOn(fs, 'statSync')
@@ -116,14 +115,13 @@ it('keeps order, visibility and version metadata across full pages and the last 
       }
     })()
     const output = rows[128]
-    service.setOutputStages({ versionId: output.ids[1], expectedRevision: 0, stages: ['signed'] })
     service.recordOutputFinal({ outputId: output.id, versionId: output.ids[1], expectedFinalId: null }, hash)
     service.removeRecord({ kind: 'output', targetId: rows[1].id, expectedVersionId: rows[1].ids[2] })
     const active = rows.filter(row => row !== rows[1])
     const list = service.listOutputs()
     expect(list.map(row => row.id)).toEqual(active.map(row => row.id))
     expect(list[127].finalVersionId).toBe(output.ids[1])
-    expect(list[127].versions[1].stages).toEqual(['signed'])
+    expect(list[127].versions[1]).not.toHaveProperty('stages')
     expect(list[256].pendingVersions).toEqual([2])
     expect(list[257].versions.map(version => version.id)).toEqual(rows.at(-1)!.ids)
     expect(service.listOutputs(eventId)).toEqual(list)

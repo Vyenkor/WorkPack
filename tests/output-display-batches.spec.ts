@@ -80,7 +80,7 @@ test('产出按批显示并保留完整分组、筛选与批量选择范围', as
     await expect(rows.nth(45)).toBeFocused()
     await expect(rows.nth(45)).toBeInViewport()
     await expect(panel.getByText('已选 180 份')).toBeVisible()
-    const search = panel.getByRole('searchbox', { name: '搜索产出文件' })
+    const search = page.getByRole('searchbox', { name: '搜索产出文件' })
     await search.fill('产出 17')
     // “产出”和“17”分别匹配，除了 170 至 179，也包括 017 和 117。
     const expectedFiles = [17, 117, ...Array.from({ length: 10 }, (_, i) => 170 + i)]
@@ -99,7 +99,7 @@ test('产出按批显示并保留完整分组、筛选与批量选择范围', as
     await expect(dialog.getByText('成功 12 份，失败 0 份')).toBeVisible()
     expect(fs.readdirSync(destination).sort()).toEqual(expectedFiles)
     await dialog.getByRole('button', { name: '关闭', exact: true }).click()
-    await panel.getByRole('button', { name: '清除筛选' }).click()
+    await page.getByRole('button', { name: '清除搜索' }).click()
     await expect(rows).toHaveCount(30)
     await expect(panel.getByText('已选 12 份')).toBeVisible()
     await expect(panel.locator('th[scope="rowgroup"]')).toContainText('90 份')

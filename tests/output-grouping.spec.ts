@@ -1,3 +1,4 @@
+import { header, chooseColumn } from './header-controls'
 import { _electron, expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -67,19 +68,32 @@ test('产出分组保留筛选和页签选择并区分同名事项', async ({}, 
         table: th.closest('table')!.getBoundingClientRect().width
       }))
       expect(Math.abs(dimensions.width - dimensions.table)).toBeLessThan(2)
+      const tableLeft = (await panel.locator('.library-table').boundingBox())!.x
+      for (const selector of ['thead th:first-child .column-name', '.output-library-group span', '.output-row-check']) {
+        const position = (await panel.locator(selector).first().boundingBox())!
+        expect(position.x - tableLeft, selector).toBeCloseTo(20, 0)
+      }
       await page.screenshot({ path: info.outputPath(`groups-${width}.png`), scale: 'css' })
     }
+    const grips = panel.getByRole('separator')
+    await expect(grips).toHaveCount(6)
+    const groupWidth = () => headings.first().evaluate(th => Math.round(th.getBoundingClientRect().width))
+    const original = await groupWidth()
+    await grips.last().press('Shift+ArrowRight')
+    await expect.poll(groupWidth).toBe(original + 32)
     await grouping.getByRole('button', { name: '项目' }).click()
     await expect(headings).toHaveCount(2)
-    await grouping.getByRole('button', { name: '客户' }).click()
-    await expect(headings).toHaveCount(2)
-    const customer = panel.getByRole('combobox', { name: '客户' })
-    await customer.selectOption({ label: '客户甲' })
+    await expect(grouping.getByRole('button', { name: '客户' })).toHaveCount(0)
+    await chooseColumn(page, '项目', '客户甲项目')
     await expect(headings).toHaveCount(1)
     await page.getByRole('tab', { name: '模板文件' }).click()
+    await expect(page.getByRole('button', { name: '恢复默认列宽' })).toHaveCount(0)
     await page.getByRole('tab', { name: '产出文件' }).click()
-    await expect(customer).toHaveValue('客户甲')
-    await expect(grouping.getByRole('button', { name: '客户' })).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(groupWidth).toBe(original + 32)
+    await panel.getByRole('button', { name: '恢复默认列宽' }).click()
+    await expect.poll(groupWidth).toBe(original)
+    await expect(header(page, '项目')).toHaveText('客户甲项目')
+    await expect(grouping.getByRole('button', { name: '项目' })).toHaveAttribute('aria-pressed', 'true')
     await grouping.getByRole('button', { name: '不分组' }).click()
     await expect(headings).toHaveCount(0)
     await expect(panel.locator('.output-library-table tbody tr')).toHaveCount(1)

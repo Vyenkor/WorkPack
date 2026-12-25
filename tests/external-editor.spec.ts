@@ -1,3 +1,4 @@
+import { chooseColumn } from './header-controls'
 import { answerConfirmation } from './action-confirmation'
 import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
@@ -344,16 +345,15 @@ test('configures custom external editor, edits template copy in project folder, 
   await expect(outputPanel.locator('.output-library-table tbody tr')).toHaveCount(1)
   await expect(outputPanel).toContainText('交付方案模板')
   await expect(outputPanel).toContainText('外部编辑项目')
-  await expect(outputPanel).toContainText('星辰客户')
+  await expect(outputPanel).not.toContainText('星辰客户')
   await expect(outputPanel).toContainText('方案编制')
   await expect(outputPanel.locator('.output-current')).toHaveText('初审定稿 · V1')
   await expect(outputPanel.getByRole('button', { name: '只读打开', exact: true })).toBeVisible()
   const actions = outputPanel.locator('.inline-actions')
   await expect(actions.getByRole('button', { name: /操作$/ })).toBeInViewport({ ratio: 1 })
   expect(await actions.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
-  await outputPanel.getByRole('combobox', { name: '项目' }).selectOption({ label: '外部编辑项目' })
-  await outputPanel.getByRole('combobox', { name: '客户' }).selectOption({ label: '星辰客户' })
-  await outputPanel.getByRole('combobox', { name: '事项' }).selectOption({ label: '方案编制' })
+  await chooseColumn(page, '项目', '外部编辑项目')
+  await chooseColumn(page, '事项', '方案编制')
   await expect(outputPanel.locator('.output-library-table tbody tr')).toHaveCount(1)
 
   // Clearing the custom label reverts back to the default Version 1 display.

@@ -1,6 +1,6 @@
 import { normalizeSearchText, searchTerms } from '../../shared/search-text'
 import { isSupportedDocumentName, localDateInput } from '../../shared/model'
-import type { OutputStage, OutputVersion, Project, ProjectOutput } from '../../shared/model'
+import type { OutputVersion, Project, ProjectOutput } from '../../shared/model'
 import type { VersionTechnical } from './version-technical'
 
 export function visibleVersionCount(output: ProjectOutput) {
@@ -39,7 +39,6 @@ export interface OutputHistoryEntry {
   technical: VersionTechnical
   name: string
   createdAt: string
-  stages?: readonly OutputStage[]
   current: boolean
   final: boolean
   canOpen: boolean
@@ -54,7 +53,6 @@ export function outputHistoryEntries(output: ProjectOutput): OutputHistoryEntry[
       details: version.details,
       technical: { fileName: version.fileName, originalName: version.originalName, gitCommit: version.gitCommit, sha256: version.sha256 },
       name: version.originalName || version.fileName, createdAt: version.createdAt,
-      stages: version.status === 'confirmed' ? version.stages ?? [] : undefined,
       current: version.version === output.currentVersion,
       final: version.id === output.finalVersionId,
       // Opening the current version reads the live file. Export can still use the saved Git bytes.
@@ -83,7 +81,6 @@ export interface OutputLibraryRow {
   currentVersion: number
   currentVersionLabel?: string
   currentId?: string
-  stages?: readonly OutputStage[]
   canExportCurrent?: boolean
   final?: { id: string; version: number; canExport: boolean }
   files?: readonly OutputFileName[]
@@ -116,26 +113,19 @@ export interface OutputLibraryFilters {
   keyword?: string
   updatedFrom?: string
   updatedTo?: string
-  stage?: '' | 'pending' | OutputStage
   finalStatus?: '' | 'assigned' | 'unset'
   projectId: string
-  customer: string
   eventId: string
 }
 
 export function defaultOutputLibraryFilters(): OutputLibraryFilters {
-  return { keyword: '', projectId: '', customer: '', eventId: '', updatedFrom: '', updatedTo: '', stage: '', finalStatus: '' }
+  return { keyword: '', projectId: '', eventId: '', updatedFrom: '', updatedTo: '', finalStatus: '' }
 }
 
-type OutputScope = Pick<OutputLibraryFilters, 'projectId' | 'customer'>
-
-function matchesScope(item: { projectId: string; customer: string }, scope: OutputScope) {
-  return (!scope.projectId || item.projectId === scope.projectId) &&
-    (!scope.customer || item.customer.trim() === scope.customer)
-}
-
-export function outputEventOptions(projects: readonly Project[], scope: OutputScope) {
-  return projects.filter(project => matchesScope({ projectId: project.id, customer: project.customer }, scope))
+// Pending also narrows events by customer. Outputs keep customer names searchable only.
+export function outputEventOptions(projects: readonly Project[], scope: { projectId: string; customer?: string }) {
+  return projects.filter(project => (!scope.projectId || project.id === scope.projectId) &&
+    (!scope.customer || project.customer.trim() === scope.customer))
     .flatMap(project => project.events.map(event => ({
       id: event.id,
       name: scope.projectId ? event.name : `${project.name} · ${event.name}`
@@ -176,13 +166,12 @@ export function filterOutputLibrary(rows: readonly OutputLibraryRow[], filters: 
   const terms = searchTerms(filters.keyword ?? '')
   const result: OutputLibraryRow[] = []
   for (const row of rows) {
-    if (filters.stage === 'pending' ? row.stages?.length !== 0 : filters.stage && !row.stages?.includes(filters.stage)) continue
     if (filters.finalStatus && (filters.finalStatus === 'assigned') !== Boolean(row.final)) continue
     if (filters.updatedFrom || filters.updatedTo) {
       const day = outputLocalDay(row.updatedAt)
       if (!day || (filters.updatedFrom && day < filters.updatedFrom) || (filters.updatedTo && day > filters.updatedTo)) continue
     }
-    if (!matchesScope(row, filters) || (filters.eventId && row.eventId !== filters.eventId)) continue
+    if ((filters.projectId && row.projectId !== filters.projectId) || (filters.eventId && row.eventId !== filters.eventId)) continue
     if (!terms.length) { result.push(row); continue }
     const { matchesRow, files } = outputSearchMatch(row, terms)
     // Prefer a historical filename in the hint. Actions still target the current version.
@@ -193,7 +182,38 @@ export function filterOutputLibrary(rows: readonly OutputLibraryRow[], filters: 
   return result
 }
 
-export type OutputGroupBy = 'none' | 'project' | 'customer' | 'event'
+/** Count each project as it will appear after switching to it: an event selected in another project is cleared there. */
+export function outputProjectCounts(rows: readonly OutputLibraryRow[], projects: readonly Project[], filters: OutputLibraryFilters) {
+  const selectedEvent = filters.eventId
+  const eventProject = selectedEvent ? projects.find(project => project.events.some(event => event.id === selectedEvent))?.id : undefined
+  const eventValid = Boolean(selectedEvent && eventProject)
+  const pool = filterOutputLibrary(rows, { ...filters, projectId: '', eventId: '' })
+  const counts = new Map<string, number>()
+  let total = 0
+  for (const row of pool) {
+    if (!eventValid || row.eventId === selectedEvent) total++
+    const eventApplies = eventValid && row.projectId === eventProject
+    if (!eventApplies || row.eventId === selectedEvent) counts.set(row.projectId, (counts.get(row.projectId) ?? 0) + 1)
+  }
+  counts.set('', total)
+  return counts
+}
+
+export type OutputGroupBy = 'none' | 'project' | 'event'
+export type OutputSort = { column: 'name' | 'projectName' | 'eventName' | 'updatedAt'; direction: 'ascending' | 'descending' }
+
+const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
+export function sortedOutputs(rows: OutputLibraryRow[], sort: OutputSort | null) {
+  if (!sort) return rows
+  const { column, direction } = sort
+  const sign = direction === 'ascending' ? 1 : -1
+  return [...rows].sort((a, b) => {
+    if (column !== 'updatedAt') return sign * collator.compare(a[column], b[column])
+    const left = Date.parse(a.updatedAt ?? ''), right = Date.parse(b.updatedAt ?? '')
+    if (!Number.isFinite(left) || !Number.isFinite(right)) return Number.isFinite(left) ? -1 : Number.isFinite(right) ? 1 : 0
+    return sign * (left - right)
+  })
+}
 
 export const outputDisplayBatch = 30
 export type OutputListFocus = { rowId: string; control: number } | { more: true }
@@ -215,8 +235,8 @@ export function groupOutputLibrary(rows: readonly OutputLibraryRow[], by: Output
   if (by === 'none') return [{ key: 'all', label: '', rows: [...rows] }]
   const groups = new Map<string, { key: string; label: string; rows: OutputLibraryRow[] }>()
   for (const row of rows) {
-    const key = by === 'project' ? row.projectId : by === 'customer' ? row.customer.trim() : JSON.stringify([row.projectId, row.eventId])
-    const label = by === 'project' ? row.projectName : by === 'customer' ? row.customer.trim() || '未填写客户' : `${row.projectName} · ${row.eventName}`
+    const key = by === 'project' ? row.projectId : JSON.stringify([row.projectId, row.eventId])
+    const label = by === 'project' ? row.projectName : `${row.projectName} · ${row.eventName}`
     let group = groups.get(key)
     if (!group) {
       group = { key, label, rows: [] }

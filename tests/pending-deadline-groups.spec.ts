@@ -1,3 +1,4 @@
+import { setStatus, setGroup } from './header-controls'
 import { _electron, expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -49,11 +50,8 @@ test('待处理按资料截止日分组并在重启后恢复', async ({}, info) 
     await page.reload()
     const nav = page.getByRole('navigation', { name: '主导航' })
     await nav.getByRole('button', { name: /待处理/ }).click()
-    const grouping = page.getByRole('group', { name: '分组', exact: true })
-    const deadline = grouping.getByRole('button', { name: '截止日' })
-    await deadline.focus()
-    await page.keyboard.press('Enter')
-    await expect(deadline).toHaveAttribute('aria-pressed', 'true')
+    await setGroup(page, 'deadline')
+    await expect(page.locator('.pending-group-by')).toHaveValue('deadline')
     const heads = page.locator('.pending-group-head')
     await expect(heads).toHaveCount(4)
     await expect(heads.nth(0)).toContainText(formatDate(past, today))
@@ -62,15 +60,25 @@ test('待处理按资料截止日分组并在重启后恢复', async ({}, info) 
     await expect(heads.nth(2)).toContainText(formatDate(future, today))
     await expect(heads.nth(2)).toContainText('2 项')
     await expect(heads.nth(3)).toContainText('未设截止')
-    await page.getByRole('group', { name: '完成状态' }).getByRole('button', { name: '已完成' }).click()
+    await setStatus(page, '已完成')
     await expect(heads).toHaveCount(1)
     await expect(heads.first()).toContainText(formatDate(past, today))
     await expect(heads.first()).not.toContainText('已逾期')
-    await page.getByRole('group', { name: '完成状态' }).getByRole('button', { name: '未完成' }).click()
+    await setStatus(page, '未完成')
     for (const [width, height] of [[1050, 700], [1280, 800], [1600, 1000]]) {
       await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [width, height])
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
-      expect(await page.locator('.list-tools').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      expect(await page.locator('.pending-toolbar').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      const heading = (await page.locator('.pending-page .page-heading').boundingBox())!
+      const group = (await page.locator('.pending-group-by').boundingBox())!
+      const more = (await page.locator('.pending-more').boundingBox())!
+      const search = (await page.locator('.pending-filters .filter-search').boundingBox())!
+      expect(group.y).toBeGreaterThanOrEqual(heading.y + heading.height)
+      expect(search.x).toBeCloseTo(heading.x)
+      expect(group.x - search.x - search.width).toBeCloseTo(8, 0)
+      expect(more.x - group.x - group.width).toBeCloseTo(8, 0)
+      expect(more.y).toBeCloseTo(group.y, 0)
+      expect(search.y).toBeCloseTo(group.y, 0)
       await page.screenshot({ path: info.outputPath('deadline-groups-' + width + '.png'), scale: 'css' })
     }
     const search = page.getByRole('searchbox', { name: '搜索待处理' })
@@ -83,11 +91,11 @@ test('待处理按资料截止日分组并在重启后恢复', async ({}, info) 
     page = await app.firstWindow()
     const navAfter = page.getByRole('navigation', { name: '主导航' })
     await navAfter.getByRole('button', { name: /待处理/ }).click()
-    await expect(page.getByRole('button', { name: '截止日' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.locator('.pending-group-by')).toHaveValue('deadline')
     await expect(page.getByRole('searchbox', { name: '搜索待处理' })).toHaveValue('未来文件')
     await navAfter.getByRole('button', { name: '工作台' }).click()
     await page.locator('.overview-row').filter({ hasText: '待准备文件' }).click()
-    await expect(page.getByRole('button', { name: '截止日' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.locator('.pending-group-by')).toHaveValue('deadline')
     await page.getByRole('button', { name: '取消筛选 待准备文件' }).click()
     await expect(page.getByRole('searchbox', { name: '搜索待处理' })).toHaveValue('未来文件')
   } finally {

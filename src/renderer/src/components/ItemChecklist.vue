@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { confirmUnsaved } from '../confirm-unsaved'
+import FileProgress from './FileProgress.vue'
 import VersionDetails from './VersionDetails.vue'
 import VersionTechnicalInfo from './VersionTechnicalInfo.vue'
 import { computed, nextTick, reactive, ref } from 'vue'
-import { finalVersion, formatOutputVersion, outputStageText, isSupportedDocumentName, type DetectedEditor, type EditSession, type Item, type OutputVersion, type ProjectOutput, type ResolveOutputVersionInput, type Template } from '../../../shared/model'
+import { finalVersion, formatOutputVersion, isSupportedDocumentName, type DetectedEditor, type EditSession, type Item, type OutputVersion, type ProjectOutput, type ResolveOutputVersionInput, type Template } from '../../../shared/model'
 import { visibleVersionCount, outputDeleteLabel, canDeleteOutputVersion, canExportSavedVersion } from '../output-library'
 import { draftBadge as sessionBadge, hasSupportedDraft } from '../draft-inbox'
 import UiIcon from './UiIcon.vue'
@@ -37,7 +38,6 @@ const emit = defineEmits<{
   openOutput: [id: string]
   openOutputVersion: [versionId: string]
   exportOutputVersion: [versionId: string]
-  editStages: [versionId: string]
   setOutputFinal: [output: ProjectOutput, version: OutputVersion | null]
   exportOutputFinal: [outputId: string, versionId: string]
   restoreOutputVersion: [version: OutputVersion]
@@ -508,6 +508,7 @@ function toggle(id: string, event: Event) {
             <UiIcon name="chevron-down" />
           </button>
           <h4>{{ item.name }}</h4>
+          <FileProgress :item="item" />
         </div>
         <div class="inline-actions"><button type="button" class="button secondary small" :disabled="busy" title="选择文件，或将文件拖到此卡片" @click="emit('addAttachments', item.id)"><UiIcon name="plus" /><span>{{ dropTarget === item.id ? '松开添加' : '添加附件' }}</span></button><ActionMenu :label="`${item.name}操作`" :disabled="busy"><button @click="emit('edit', item)"><UiIcon name="edit" />编辑</button><template v-if="pendingOutputsForItem(item.id).length || hasReversibleHistoryForItem(item.id)"><hr><button @click="emit('reconcileOutputBackup')">用备份核对历史版本</button><button v-for="entry in missingVersionsForItem(item.id).filter(row => row.version.reversible)" :key="entry.version.id" @click="emit('resolveOutputVersion', { action: 'unlink', versionId: entry.version.id })">撤回 {{ entry.output.name }} {{ formatOutputVersion(entry.version.version, entry.version.label) }} 的缺失标记</button></template><hr><button class="danger" @click="emit('remove', item)">{{ retainedItemIds.has(item.id) ? '移除文件项' : '删除文件项' }}</button></ActionMenu></div></div>
       <div :id="`item-body-${item.id}`" class="document-card-body" :inert="collapsedItems.has(item.id)">
@@ -630,11 +631,6 @@ function toggle(id: string, event: Event) {
                   <small v-if="row.info?.version.restoredFrom" class="muted">从 V{{ row.info.version.restoredFrom }} 恢复</small>
                   <VersionDetails v-if="row.info?.version.details" :details="row.info.version.details" />
                   <VersionTechnicalInfo v-if="row.info?.hasVersionRecord" :version="row.info.version" />
-                  <button v-if="row.info?.hasVersionRecord && row.info.version.status === 'confirmed'" type="button"
-                    class="version-stages" :disabled="busy" :aria-label="`设置 V${row.info.version.version} 阶段，${outputStageText(row.info.version.stages)}`"
-                    @click="emit('editStages', row.info.version.id)">
-                    {{ outputStageText(row.info.version.stages) }}<UiIcon name="edit" />
-                  </button>
                 </div>
                 <input
                   v-if="row.info?.hasVersionRecord && editingVersionId === row.info.version.id"

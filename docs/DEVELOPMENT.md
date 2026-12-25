@@ -45,6 +45,14 @@ Vue 3 与 TypeScript 负责界面，Electron 主进程通过固定 IPC 接口操
 
 版本 11 增加 `linear_project_overrides`。项目编辑保存时记录本地改过的字段。同步时同时写入已选字段、来源快照及保留标记，来源短暂与本地相同也不清除标记。
 
+## Codeac 代码质量报告
+
+在 GitHub 的 PR 检查列表中打开 Codeac，或进入 [WorkPack 分析页](https://app.codeac.io/github/Vyenkor/WorkPack) 选择对应的分支或 PR。审查时先看本次新增和修复的问题。当前未设置问题数量或覆盖率阈值，分析完成后仍需查看报告中的具体问题。
+
+`npm run lint` 按 `eslint.config.mjs` 检查 JavaScript、TypeScript 和 Vue 组件。只检查改动文件时可运行 `npm exec -- eslint src/main/service.ts`。ESLint 发现错误时会返回非零退出码，现有 CI 未将此命令列为合并条件。
+
+`.codeac.yml` 管理分析工具，`.jscpd.json` 调整重复代码检测的文件大小和行数上限。重复代码检测会跳过构建产物、工作资料和锁文件，OSV 仍可检查依赖。修改规则后可运行 `npm test` 验证配置和 Vue 解析。
+
 ## 依赖与审计
 
 Windows 安装版使用 `electron-updater`，从 `Vyenkor/WorkPack` 的 GitHub Releases 获取更新。应用启动后检查稳定版，用户可选择接收预发布版。开发环境及设置了 `WORKPACK_TEST_DATA` 的隔离测试环境不发起更新请求。偏好保存在 Electron 用户数据目录的 `software-update.json`，切换工作空间时保持不变。

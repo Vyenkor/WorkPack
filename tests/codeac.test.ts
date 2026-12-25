@@ -16,6 +16,16 @@ it('Codeac 启用代码、重复和依赖检查，默认只报告问题', () => 
   })
 })
 
+it('重复代码检测可容纳主进程服务源码，并跳过工作资料', () => {
+  const config = JSON.parse(readFileSync('.jscpd.json', 'utf8'))
+  const service = readFileSync('src/main/service.ts', 'utf8')
+  expect(config.maxLines).toBeGreaterThanOrEqual(service.split('\n').length)
+  const [, amount, unit] = /^(\d+)(kb|mb)$/.exec(config.maxSize) ?? []
+  const maxBytes = Number(amount) * (unit === 'mb' ? 1_000_000 : 1_000)
+  expect(maxBytes).toBeGreaterThanOrEqual(Buffer.byteLength(service))
+  expect(config.ignore).toContain('**/Agent/**')
+})
+
 it('ESLint 检查 TypeScript、Vue 脚本和模板，忽略打包产物', async () => {
   const eslint = new ESLint()
   const script = 'const code: string = "1"; eval(code)'

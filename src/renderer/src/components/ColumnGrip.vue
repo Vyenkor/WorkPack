@@ -71,7 +71,7 @@ function keydown(event: KeyboardEvent) {
 <template>
   <span ref="grip" class="column-grip" role="separator" tabindex="0" aria-orientation="vertical"
     :aria-label="label + '列宽'" :aria-valuenow="width" :aria-valuemin="layout.minimums[index]" :aria-valuemax="maxColumnWidth"
-    :aria-valuetext="width + ' 像素'" title="拖动或按左右方向键调整列宽"
+    :aria-valuetext="width + ' 像素'" aria-description="拖动或按左右方向键调整列宽，按住 Shift 加大调整幅度"
     @pointerdown.prevent="begin" @pointermove="move" @pointerup="finish"
     @pointercancel="cancel" @lostpointercapture="cancel" @click.stop @keydown="keydown" />
 </template>

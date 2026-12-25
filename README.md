@@ -10,6 +10,10 @@
 </p>
 
 <p align="center">
+  <a href="https://app.codeac.io/github/Vyenkor/WorkPack"><img src="https://static.codeac.io/badges/2-1384790561.svg" alt="Codeac 代码质量报告" title="Codeac"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/Vyenkor/WorkPack/releases/latest">下载 Windows x64 稳定版</a> ·
   <a href="https://github.com/Vyenkor/WorkPack/releases">更新日志</a> ·
   <a href="docs/USAGE.md">使用指南</a> ·

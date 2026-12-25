@@ -1,0 +1,13 @@
+version: '1'
+
+# Only report findings. Leave issue and coverage thresholds unset.
+tools:
+  eslint:
+    enabled: true
+    version: 10
+  jscpd:
+    enabled: true
+  osvScanner:
+    enabled: true
+  tslint:
+    enabled: false

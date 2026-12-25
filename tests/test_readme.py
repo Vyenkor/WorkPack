@@ -61,10 +61,14 @@ class ReadmeTest(unittest.TestCase):
     def test_centered_preview_logo_and_guides_precede_introduction(self):
         header, intro = README.split("在 Windows 上管理项目资料、文件待办和文档版本。", 1)
         blocks = re.findall(r'<p align="center">(.*?)</p>', header, re.S)
-        self.assertEqual(len(blocks), 3)
+        self.assertEqual(len(blocks), 4)
         self.assertIn("docs/assets/social-preview.png", blocks[0])
         self.assertIn("src/renderer/src/assets/workpack-logo.png", blocks[1])
-        self.assertEqual(re.findall(r'<a href="([^"]+)">', blocks[2]), [
+        self.assertRegex(blocks[2], (
+            r'<a href="https://app\.codeac\.io/github/Vyenkor/WorkPack">\s*'
+            r'<img [^>]*src="https://static\.codeac\.io/badges/2-1384790561\.svg"[^>]*>\s*</a>'
+        ))
+        self.assertEqual(re.findall(r'<a href="([^"]+)">', blocks[3]), [
             "https://github.com/Vyenkor/WorkPack/releases/latest",
             "https://github.com/Vyenkor/WorkPack/releases",
             "docs/USAGE.md", "docs/DEVELOPMENT.md",

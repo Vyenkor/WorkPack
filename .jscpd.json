@@ -1,0 +1,18 @@
+{
+  "minLines": 8,
+  "minTokens": 80,
+  "maxLines": 10000,
+  "maxSize": "1mb",
+  "mode": "mild",
+  "gitignore": true,
+  "ignore": [
+    "**/node_modules/**",
+    "**/out/**",
+    "**/release/**",
+    "**/coverage/**",
+    "**/test-results/**",
+    "**/.workpack-test/**",
+    "**/Agent/**",
+    "**/package-lock.json"
+  ]
+}

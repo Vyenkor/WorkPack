@@ -33,6 +33,7 @@ import { sidebarLabels, type SidebarPage } from './sidebar-order'
 import OutputStageOptions from './components/OutputStageOptions.vue'
 import OutputStageEditor from './components/OutputStageEditor.vue'
 import OutputLibraryPanel from './components/OutputLibraryPanel.vue'
+import { useColumnWidths } from './column-widths'
 import UiIcon from './components/UiIcon.vue'
 import Workbench from './components/Workbench.vue'
 import EventDates from './components/EventDates.vue'
@@ -322,6 +323,7 @@ const librarySearchField = ref<HTMLInputElement | null>(null)
 const libraryCategory = ref<string | null>(null)
 const libraryHealth = ref<TemplateHealthFilter>('all')
 const libraryOrder = ref<TemplateSort | null>(null)
+const templateColumns = useColumnWidths('templates', () => storageLocations.value.workspace)
 watch(libraryCategory, value => {
   if (value !== null && libraryOrder.value?.column === 'category') libraryOrder.value = null
 })
@@ -2201,8 +2203,8 @@ onBeforeUnmount(() => {
             <div v-show="libraryTab === 'templates'" id="library-panel-templates" v-fade-on-change="libraryTab" role="tabpanel" aria-labelledby="library-tab-templates">
             <template v-if="libraryTab === 'templates'">
             <div v-fade-on-change="libraryTransition" class="table-wrap">
-              <table class="library-table">
-                <TemplateLibraryHead v-model:category="libraryCategory" v-model:health="libraryHealth" v-model:order="libraryOrder"
+              <table class="library-table" :style="templateColumns.tableStyle">
+                <TemplateLibraryHead :layout="templateColumns" v-model:category="libraryCategory" v-model:health="libraryHealth" v-model:order="libraryOrder"
                   :library="library" :selected="selectedCategory" @rename="openCategoryModal" @remove="deleteCategory" />
                 <tbody><tr v-for="file in filteredLibrary" :key="file.id" :data-flip-key="file.id"><td><div class="library-name"><span class="file-tile"><UiIcon name="file" /></span><button class="title-button" :title="file.purpose || file.name" @click="openTemplateModal(file)">{{ file.name }}</button></div></td><td><button type="button" class="tag neutral category-tag" :title="categoryName(file.categoryId)" :aria-label="'只看分类「' + categoryName(file.categoryId) + '」'" @click="libraryCategory = file.categoryId ?? ''">{{ categoryName(file.categoryId) }}</button></td><td><span v-for="asset in file.assets" :key="asset.id" class="library-asset" :aria-label="asset.name" :class="{ 'asset-missing': !asset.exists }" :title="asset.path"><UiIcon name="file" />{{ templateAssetLabel(file.name, asset.name) }}<small v-if="!asset.exists">失效</small></span><span v-if="!file.assets.length" class="muted">未导入</span></td><td><span class="availability" :class="{ ok: templateFileHealth(file) === 'available', warning: ['partial', 'missing'].includes(templateFileHealth(file)) }"><i></i>{{ templateHealthLabels[templateFileHealth(file)] }}</span></td><td><div class="inline-actions"><button class="button secondary small" :disabled="busy || !file.assets.length || file.assets.some(asset => !asset.exists)" @click="exportTemplate(file)"><span>导出</span></button><ActionMenu :label="`${file.name}操作`" :disabled="busy"><button @click="openTemplateModal(file)"><UiIcon name="edit" />编辑模板</button><button @click="importTemplateAssets(file)"><UiIcon name="upload" />导入模板</button><button v-if="file.assets.some(asset => asset.exists)" :disabled="!file.assets.some(asset => asset.exists && isSupportedDocumentName(asset.name))" :title="file.assets.some(asset => asset.exists && isSupportedDocumentName(asset.name)) ? '创建并打开草稿' : '不支持的文件类型请在项目文件夹中编辑'" @click="openTemplateEditModal(file)"><UiIcon name="edit" />用模板新建草稿</button><button v-for="asset in file.assets" :key="asset.id" @click="removeTemplateAsset(asset.id)"><UiIcon name="file" />{{ file.assets.length > 1 ? `移除 ${asset.name}` : '移除模板文件' }}</button><hr><button class="danger" @click="deleteTemplate(file)">删除模板</button></ActionMenu></div></td></tr></tbody>
               </table>
@@ -2214,11 +2216,12 @@ onBeforeUnmount(() => {
             <div class="list-footer inline-actions">
               <span aria-live="polite">共 {{ filteredLibrary.length }} 个模板</span>
               <button v-if="libraryOrder" class="link" @click="libraryOrder = null"><UiIcon name="refresh" />恢复默认排序</button>
+              <button v-if="templateColumns.widths.length" class="link" @click="templateColumns.save([])"><UiIcon name="refresh" />恢复默认列宽</button>
             </div>
             </template>
             </div>
             <div v-show="libraryTab === 'outputs'" id="library-panel-outputs" v-fade-on-change="libraryTab" role="tabpanel" aria-labelledby="library-tab-outputs">
-              <OutputLibraryPanel ref="outputLibraryPanel" @focus-target="outputListFocus = $event" v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" v-model:group-by="outputGroupBy" v-model:display-limit="outputDisplayLimit" v-model:selected-ids="outputSelectedIds" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @open-version="openOutputVersion" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" @remove-output="removeOutput" @rename-output="openOutputName" @export-current="exportOutputVersion" @export-final="exportOutputFinal" @edit-stages="openOutputStages" @batch-export="openBatchExport" />
+              <OutputLibraryPanel :workspace="storageLocations.workspace" ref="outputLibraryPanel" @focus-target="outputListFocus = $event" v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" v-model:group-by="outputGroupBy" v-model:display-limit="outputDisplayLimit" v-model:selected-ids="outputSelectedIds" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @open-version="openOutputVersion" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" @remove-output="removeOutput" @rename-output="openOutputName" @export-current="exportOutputVersion" @export-final="exportOutputFinal" @edit-stages="openOutputStages" @batch-export="openBatchExport" />
             </div>
           </section>
 

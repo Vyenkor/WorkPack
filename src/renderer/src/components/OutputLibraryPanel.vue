@@ -7,6 +7,8 @@ import { sortedProjectOptions } from '../project-filter-options'
 import { motionEnabled, inertOnLeave, flipRows, vFadeOnChange, vSlideIndicator } from '../motion'
 import { outputStages, outputStageLabels, outputStageText, type LibraryContentScope, type Project } from '../../../shared/model'
 import ActionMenu from './ActionMenu.vue'
+import ColumnGrip from './ColumnGrip.vue'
+import { useColumnWidths } from '../column-widths'
 import UiIcon from './UiIcon.vue'
 import {
   defaultOutputLibraryFilters,
@@ -26,7 +28,9 @@ import {
   type OutputLibraryRow
 } from '../output-library'
 
-const props = defineProps<{ rows: readonly OutputLibraryRow[]; projects: readonly Project[]; busy?: boolean }>()
+const props = defineProps<{ workspace: string; rows: readonly OutputLibraryRow[]; projects: readonly Project[]; busy?: boolean }>()
+const headings = ['产出名称', '项目', '客户', '事项', '当前版本', '当前阶段', '更新时间', '操作']
+const columns = useColumnWidths('outputs', () => props.workspace)
 const emit = defineEmits<{
   open: [id: string]
   openVersion: [id: string]
@@ -234,8 +238,12 @@ function clearFilters() {
     <button type="button" class="button secondary small" :disabled="busy || !selectedRows.length" @click="emit('batchExport', selectedRows)"><span>批量导出</span></button>
   </div>
   <div v-if="visibleRows.length" ref="outputTable" v-fade-on-change="filterKey" class="table-wrap">
-    <table class="library-table output-library-table" aria-label="产出文件列表">
-      <thead><tr><th scope="col">产出名称</th><th scope="col">项目</th><th scope="col">客户</th><th scope="col">事项</th><th scope="col">当前版本</th><th scope="col">当前阶段</th><th scope="col">更新时间</th><th scope="col">操作</th></tr></thead>
+    <table class="library-table output-library-table" :style="columns.tableStyle" aria-label="产出文件列表">
+      <thead><tr>
+        <th v-for="(heading, index) in headings" :key="heading" scope="col" :style="columns.columnStyle(index)">
+          {{ heading }}<ColumnGrip :layout="columns" :index="index" :label="heading" />
+        </th>
+      </tr></thead>
       <tbody v-for="group in displayedGroups" :key="group.key">
         <tr v-if="groupBy !== 'none'">
           <th colspan="8" scope="rowgroup">
@@ -341,5 +349,8 @@ function clearFilters() {
   </div>
   <div v-if="displayedCount < visibleRows.length" class="output-list-more">
     <button ref="moreButton" type="button" class="button secondary small" @focus="emit('focusTarget', { more: true })" @click="showMore"><span>显示更多（剩余 {{ visibleRows.length - displayedCount }} 份）</span></button>
+  </div>
+  <div v-if="columns.widths.length && visibleRows.length" class="list-footer">
+    <button class="link" @click="columns.save([])"><UiIcon name="refresh" />恢复默认列宽</button>
   </div>
 </template>

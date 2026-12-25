@@ -3,9 +3,12 @@ import type { LibraryCategory } from '../../../shared/model'
 import type { TemplateHealthFilter } from '../template-health'
 import { healthFilters, type templateLibrary, type TemplateSort } from '../template-library'
 import ActionMenu from './ActionMenu.vue'
+import ColumnGrip from './ColumnGrip.vue'
+import type { ColumnWidths } from '../column-widths'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{
+  layout: ColumnWidths
   library: ReturnType<typeof templateLibrary>
   selected?: LibraryCategory
 }>()
@@ -31,10 +34,11 @@ function label(column: TemplateSort['column']) {
 
 <template>
   <thead><tr>
-    <template v-for="(heading, key) in columns" :key="key">
-      <th v-if="key === 'assets' || key === 'actions'" scope="col">{{ heading }}</th>
-      <th v-else scope="col" :aria-sort="library.sort?.column === key ? library.sort.direction : undefined">
-        <ActionMenu column class="template-column" :class="{ filtered: key === 'category' ? category !== null : key === 'health' && health !== 'all' }" :label="label(key)">
+    <th v-for="(heading, key, index) in columns" :key="key" scope="col"
+      :style="layout.columnStyle(index)"
+      :aria-sort="library.sort?.column === key ? library.sort.direction : undefined">
+        <template v-if="key === 'assets' || key === 'actions'">{{ heading }}</template>
+        <ActionMenu v-else column class="template-column" :class="{ filtered: key === 'category' ? category !== null : key === 'health' && health !== 'all' }" :label="label(key)">
           <template #trigger>
             <span class="column-name" :title="label(key)">{{ title(key) }}</span>
             <UiIcon v-if="library.sort?.column === key" class="sort-direction" :class="library.sort.direction" name="arrow" />
@@ -66,7 +70,7 @@ function label(column: TemplateSort['column']) {
             <button class="danger" @click="$emit('remove', selected)"><UiIcon name="trash" />删除分类</button>
           </template>
         </ActionMenu>
-      </th>
-    </template>
+        <ColumnGrip :layout="layout" :index="index" :label="heading" />
+    </th>
   </tr></thead>
 </template>

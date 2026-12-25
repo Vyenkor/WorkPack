@@ -423,6 +423,55 @@ async function typeField(name: string, text: string) {
   await expect(field).toHaveValue('WP-' + text)
 }
 
+test('拖动模板表头只调整当前列，可取消、记忆和恢复列宽', async () => {
+  await addTemplate()
+  const headers = page.locator('.library-table thead th')
+  const widths = () => headers.evaluateAll(cells => cells.map(cell => Math.round(cell.getBoundingClientRect().width)))
+  const grips = headers.getByRole('separator')
+  await expect(grips).toHaveCount(5)
+  const initial = await widths()
+  async function dragBy(delta: number) {
+    const box = (await grips.nth(1).boundingBox())!
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + delta, y + 45, { steps: 5 })
+  }
+  await dragBy(80)
+  const wider = initial.slice()
+  wider[1] += 80
+  await expect.poll(widths).toEqual(wider)
+  await page.mouse.up()
+  await expect(categoryHeader()).toHaveAttribute('aria-expanded', 'false')
+  expect(await page.locator('.table-wrap').evaluate(el => el.scrollWidth - el.clientWidth)).toBeCloseTo(80, -1)
+  expect(await page.locator('.view').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  expect(await page.locator('.library-table tbody td').nth(1).evaluate(cell => cell.getBoundingClientRect().width)).toBeCloseTo(wider[1], 0)
+  await dragBy(-55)
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect.poll(widths).toEqual(wider)
+  await categoryHeader().click()
+  await expect(page.getByRole('group', { name: '文件分类' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.reload()
+  await nav('文件库').click()
+  await expect.poll(widths).toEqual(wider)
+  await grips.first().press('ArrowLeft')
+  wider[0] -= 8
+  await expect.poll(widths).toEqual(wider)
+  await page.getByRole('button', { name: '恢复默认列宽' }).click()
+  await expect.poll(widths).toEqual(initial)
+  await expect(page.getByRole('button', { name: '恢复默认列宽' })).toHaveCount(0)
+  await dragBy(-250)
+  await page.mouse.up()
+  expect((await widths())[1]).toBe(80)
+  await selectCategory('未分类 1')
+  await expect(categoryHeader()).toHaveText('未分类')
+  await page.getByRole('button', { name: '恢复默认列宽' }).click()
+  await expect(categoryHeader()).toHaveText('未分类')
+})
+
 test('模板表头切换分类、排序和改名时保留搜索及焦点', async ({}, info) => {
   await page.evaluate(async () => {
     const api = window.workpack

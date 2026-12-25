@@ -34,21 +34,11 @@ export interface EditSession {
   createdAt: string; updatedAt: string
 }
 export type OutputVersionStatus = 'confirmed' | 'unverified' | 'missing' | 'deleted'
-export const outputStages = ['filled', 'signed', 'stamped', 'filed'] as const
-export type OutputStage = typeof outputStages[number]
-export const outputStageLabels: Record<OutputStage, string> = { filled: '已填写', signed: '已签字', stamped: '已盖章', filed: '已归档' }
-export function outputStageText(stages?: readonly OutputStage[]) {
-  return stages?.length ? stages.map(stage => outputStageLabels[stage]).join('、') : '待处理'
-}
 export interface LibraryContentScope { outputIds: string[]; historyId: string | null }
-export interface OutputStageChange { revision: number; stages: OutputStage[]; changedAt: string }
-export interface SetOutputStagesInput { versionId: string; expectedRevision: number; stages: OutputStage[] }
 export interface OutputVersionDetails { note: string; operator: string }
 export interface OutputVersion {
   restoredFrom?: number
   details?: OutputVersionDetails
-  stages?: OutputStage[]
-  stageRevision?: number
   archived?: boolean
   gitCommit?: string
   archiveMissing?: boolean
@@ -94,7 +84,6 @@ export interface CommitEditSessionInput { sessionId: string; selectedFile?: stri
 export interface OutputUploadConfirmation {
   details?: OutputVersionDetails
   displayName?: string
-  stages?: OutputStage[]
   tasks: { id: string; name: string }[]
   expectedCurrentVersionId?: string
 }
@@ -194,8 +183,6 @@ export interface WorkPackAPI {
   exportOutputBatch(input: OutputBatchInput): Promise<OutputBatchResult[] | null>
   exportOutputVersion(id: string): Promise<boolean>
   setOutputFinal(input: SetOutputFinalInput): Promise<void>
-  setOutputStages(input: SetOutputStagesInput): Promise<void>
-  outputStageHistory(versionId: string): Promise<OutputStageChange[]>
   exportOutputFinal(input: { outputId: string; versionId: string }): Promise<boolean>
   restoreOutputVersion(id: string): Promise<number>
   relocateAttachment(id: string): Promise<boolean>
@@ -256,7 +243,8 @@ export function unfinished(items: Item[]): number { return items.filter(item => 
 export type CompletionFilter = 'all' | 'open' | 'done'
 export type PendingDeadlineFilter = 'all' | 'overdue' | 'today' | 'next7' | 'unset'
 export type PendingUrgencyFilter = 'all' | Urgency | 'inherit' | 'custom'
-export interface PendingFilterQuery { deadline: PendingDeadlineFilter; urgency: PendingUrgencyFilter; keyword: string; projectId: string; eventId: string; customer: string; owner: string; status: CompletionFilter }
+// owner 为空字符串时匹配所有经办人，null 专指未填写经办人的事项。
+export interface PendingFilterQuery { deadline: PendingDeadlineFilter; urgency: PendingUrgencyFilter; keyword: string; projectId: string; eventId: string; customer: string; owner: string | null; status: CompletionFilter }
 /** Uses the same gaps as the pending page; the rounded percentage is for display only. */
 export function projectComplete(project: Project) {
   return project.events.length > 0 && project.events.every(event =>
@@ -320,14 +308,14 @@ export function matchesPendingQuery(row: { project: Project; event: BusinessEven
   if (query.projectId && row.project.id !== query.projectId) return false
   if (query.eventId && row.event.id !== query.eventId) return false
   if (query.customer.trim() && row.project.customer.trim() !== query.customer.trim()) return false
-  if (query.owner.trim() && row.event.owner.trim() !== query.owner.trim()) return false
+  if (query.owner === null ? row.event.owner.trim() !== '' : query.owner.trim() && row.event.owner.trim() !== query.owner.trim()) return false
   if (query.urgency === 'inherit' || query.urgency === 'custom') {
     const inherited = !row.event.urgency || row.event.urgency === 'inherit'
     if (inherited !== (query.urgency === 'inherit')) return false
   } else if (query.urgency && query.urgency !== 'all' && effectiveUrgency(row.event, row.project) !== query.urgency) return false
   const unfinished = query.status !== 'all' || query.deadline === 'overdue' ? gaps(row.item).length > 0 : false
   if (!matchesPendingDeadline(row.event.deadline, unfinished, query.deadline, today)) return false
-  if (query.status !== 'all' && (query.status === 'done' ? unfinished : !unfinished)) return false
+  if (query.status !== 'all' && (query.status === 'done' ? unfinished || !row.item.tasks.length : !unfinished)) return false
   const terms = searchTerms(query.keyword)
   if (!terms.length) return true
   const fields = [
@@ -361,7 +349,7 @@ export function parsePendingViewState(raw: unknown): PendingViewState {
   const filter = record.filter && typeof record.filter === 'object' && !Array.isArray(record.filter) ? record.filter as Record<string, unknown> : {}
   return {
     filter: {
-      keyword: storedString(filter.keyword), projectId: storedString(filter.projectId), eventId: storedString(filter.eventId), customer: storedString(filter.customer), owner: storedString(filter.owner),
+      keyword: storedString(filter.keyword), projectId: storedString(filter.projectId), eventId: storedString(filter.eventId), customer: storedString(filter.customer), owner: filter.owner === null ? null : storedString(filter.owner),
       deadline: filter.deadline === 'overdue' || filter.deadline === 'today' || filter.deadline === 'next7' || filter.deadline === 'unset' ? filter.deadline : 'all',
       urgency: filter.urgency === 'inherit' || filter.urgency === 'custom' || urgencyLevels.some(level => level === filter.urgency) ? filter.urgency as PendingUrgencyFilter : 'all',
       status: filter.status === 'all' || filter.status === 'open' || filter.status === 'done' ? filter.status : fallback.filter.status

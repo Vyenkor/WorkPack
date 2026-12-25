@@ -2,19 +2,21 @@ import { computed, reactive, shallowRef, watch } from 'vue'
 
 const minimums = {
   templates: [108, 80, 96, 88, 112],
-  outputs: [144, 72, 52, 52, 76, 76, 84, 124]
+  outputs: [144, 90, 90, 104, 108, 124],
+  pending: [132, 100, 100, 116, 80, 108]
 }
 export const maxColumnWidth = 10000
 
-export function useColumnWidths(view: keyof typeof minimums, workspace: () => string) {
-  const key = computed(() => 'workpack.columns.v1:' + view + ':' + workspace().toLowerCase())
+export function useColumnWidths(view: keyof typeof minimums, workspace: () => string, hiddenIndex: () => number = () => -1) {
+  const limits = computed(() => minimums[view].filter((_, i) => i !== hiddenIndex()))
+  const key = computed(() => 'workpack.columns.v1:' + view + ':' + workspace().toLowerCase() + (view === 'pending' ? ':' + hiddenIndex() : ''))
   const widths = shallowRef<number[]>([])
   watch(key, value => {
     widths.value = []
     try {
       const saved = JSON.parse(localStorage.getItem(value) ?? 'null')
-      if (Array.isArray(saved) && saved.length === minimums[view].length &&
-          saved.every((w, i) => Number.isFinite(w) && w >= minimums[view][i] - 1 && w <= maxColumnWidth)) widths.value = saved
+      if (Array.isArray(saved) && saved.length === limits.value.length &&
+          saved.every((w, i) => Number.isFinite(w) && w >= limits.value[i] - 1 && w <= maxColumnWidth)) widths.value = saved
     } catch { /* 无法读取偏好时沿用响应式布局。 */ }
   }, { immediate: true })
 
@@ -27,7 +29,7 @@ export function useColumnWidths(view: keyof typeof minimums, workspace: () => st
   }
 
   return reactive({
-    widths, minimums: minimums[view], save,
+    widths, minimums: limits, save,
     columnStyle: (index: number) => widths.value.length ? { width: widths.value[index] + 'px' } : undefined,
     // 固定整表宽度，避免浏览器把缩短一列腾出的空间平摊给其他列。
     tableStyle: computed(() => widths.value.length

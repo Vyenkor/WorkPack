@@ -17,8 +17,8 @@ onBeforeUnmount(() => { observer.disconnect(); cancel() })
 
 function measure() {
   if (props.layout.widths.length) return props.layout.widths
-  const row = grip.value!.closest('tr')!
-  return Array.from(row.cells, cell => cell.getBoundingClientRect().width)
+  const row = grip.value!.parentElement!.parentElement!
+  return Array.from(row.children, cell => cell.getBoundingClientRect().width)
 }
 function resized(start: number[], delta: number) {
   const next = start.slice()

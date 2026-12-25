@@ -1,3 +1,4 @@
+import { header } from './header-controls'
 import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -134,13 +135,12 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
   await filter.click()
   await expect(filter).toHaveCSS('outline-style', 'none')
   await clip('.pending-filters', 'pending-search-focus.png', info)
-  const projectSelect = page.getByRole('combobox', { name: '项目', exact: true })
+  const projectSelect = header(page, '项目')
   await expect(projectSelect).toHaveCSS('font-size', '13px')
-  await expect(page.locator('.group-control > span')).toHaveCSS('font-size', '13px')
-  await expect(projectSelect).toHaveCSS('appearance', 'base-select')
+  await expect(page.locator('.pending-group-by')).toHaveCSS('font-size', '13px')
   await projectSelect.click()
-  const picker = await projectSelect.evaluate(select => ({ open: select.matches(':open'), radius: getComputedStyle(select, '::picker(select)').borderTopLeftRadius }))
-  expect(picker).toEqual({ open: true, radius: '12px' })
+  await expect(projectSelect).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.locator('.pending-toolbar .action-menu-panel')).toHaveCSS('border-radius', '12px')
   const view = (await page.locator('.view').boundingBox())!
   await page.waitForTimeout(250)
   await page.screenshot({ path: info.outputPath('select-open.png'), clip: { x: view.x, y: view.y, width: view.width, height: 420 }, scale: 'css' })

@@ -16,9 +16,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import {
   formatOutputVersion,
-  outputStages,
   type LibraryContentScope,
-  type OutputStageChange,
   urgencyLevels,
   isSupportedDocumentName,
   EDITOR_PREFERENCE_KEY,
@@ -224,9 +222,6 @@ function unlinkProjectFile(filePath: string) {
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
 export const currentSchemaVersion = 15
-export const stageSelection = z.array(z.enum(outputStages)).max(outputStages.length).refine(
-  values => new Set(values).size === values.length, '请勿重复选择同一阶段。'
-)
 export type ArchiveLocator = { projectId: string; outputId: string; version: number; commit: string; sha256: string }
 export type OutputFileTarget = { archive?: ArchiveLocator; sourceFile: string; expectedSha256: string; version: number }
 export type OutputCopy = { attachmentId: string; path: string; fingerprint: string | null }
@@ -2153,13 +2148,11 @@ export class WorkPackService {
   // Keep file checks and project lookups within the requested output or event.
   private loadOutputs(eventId?: string, selection?: string | string[]): ProjectOutput[] {
     // The outer cursor already applies visibility. Only read versions of those IDs.
-    const readVersions = this.db.prepare<[string], Row>(`SELECT v.*, s.revision AS stage_revision, s.stages, d.note, d.operator_name,
+    const readVersions = this.db.prepare<[string], Row>(`SELECT v.*, d.note, d.operator_name,
         (SELECT source_number FROM output_restore_sources WHERE version_id=v.id) AS restored_from
       FROM output_versions v
       LEFT JOIN output_version_details d ON d.version_id=v.id
-      LEFT JOIN output_stage_changes s ON s.revision=(
-        SELECT revision FROM output_stage_changes WHERE version_id=v.id AND sha256=v.sha256 ORDER BY revision DESC LIMIT 1
-      ) WHERE v.output_id IN (SELECT value FROM json_each(?)) ORDER BY v.output_id, v.version`)
+      WHERE v.output_id IN (SELECT value FROM json_each(?)) ORDER BY v.output_id, v.version`)
     const projectFolders = new Map<string, string | undefined>()
     const projectById = this.db.prepare<[string], Row>('SELECT id, folder FROM projects WHERE id=?')
     const projectFolder = (id: string) => {
@@ -2210,8 +2203,6 @@ export class WorkPackService {
           version: versionNum,
           restoredFrom: ver.restored_from ?? undefined,
           details: ver.note || ver.operator_name ? { note: ver.note, operator: ver.operator_name } : undefined,
-          stages: ver.stages ? stageSelection.parse(JSON.parse(ver.stages)) : [],
-          stageRevision: ver.stage_revision ?? 0,
           label: typeof ver.label === 'string' ? ver.label : '',
           attachmentId: ver.attachment_id ?? null,
           fileName: ver.file_name,
@@ -2309,26 +2300,6 @@ export class WorkPackService {
     const version = this.get('output_versions', data.versionId)
     if (version.source === 'deleted') throw new Error('该版本已删除。')
     this.db.prepare('UPDATE output_versions SET label=? WHERE id=?').run(data.label || null, data.versionId)
-  }
-  outputStageHistory(versionId: string): OutputStageChange[] {
-    const version = this.get('output_versions', id.parse(versionId))
-    const records = this.db.prepare(`SELECT revision, stages, changed_at FROM output_stage_changes
-      WHERE version_id=? AND sha256=? ORDER BY revision DESC`).all(version.id, version.sha256) as Row[]
-    return records.map(row => ({ revision: row.revision, stages: stageSelection.parse(JSON.parse(row.stages)), changedAt: row.changed_at }))
-  }
-  setOutputStages(input: unknown): void {
-    const data = z.object({ versionId: id, expectedRevision: z.number().int().nonnegative(), stages: stageSelection }).strict().parse(input)
-    this.db.transaction(() => {
-      const version = this.get('output_versions', data.versionId)
-      if (this.mapVersionStatus(version.source) !== 'confirmed' || !version.sha256) throw new Error('请先核对该版本的原件。')
-      const previous = this.db.prepare(`SELECT revision, stages FROM output_stage_changes
-        WHERE version_id=? AND sha256=? ORDER BY revision DESC LIMIT 1`).get(version.id, version.sha256) as Row | undefined
-      if ((previous?.revision ?? 0) !== data.expectedRevision) throw new Error('阶段已变更，请重新打开后核对。')
-      const stages = JSON.stringify(outputStages.filter(stage => data.stages.includes(stage)))
-      if ((previous?.stages ?? '[]') === stages) return
-      this.db.prepare(`INSERT INTO output_stage_changes (output_id, version_id, version, sha256, stages, changed_at)
-        VALUES (?, ?, ?, ?, ?, ?)`).run(version.output_id, version.id, version.version, version.sha256, stages, new Date().toISOString())
-    })()
   }
   outputFinalState(outputId: string) {
     const output = this.get('outputs', outputId)
@@ -3032,7 +3003,7 @@ export class WorkPackService {
       const details = outputVersionDetails.optional().parse(confirmation?.details)
       if (confirmation) {
         if (displayName && version !== 1) throw new Error('只能为新增产出填写显示名称。')
-        if (!details && !displayName && !confirmation.tasks.length && !confirmation.stages?.length) throw new Error('请至少选择一个阶段、一项待办或填写版本信息。')
+        if (!details && !displayName && !confirmation.tasks.length) throw new Error('请至少选择一项待办或填写版本信息。')
         if (new Set(confirmation.tasks.map(task => task.id)).size !== confirmation.tasks.length) throw new Error('待办不能重复。')
         if (version > 1) {
           const current = this.db.prepare(`SELECT v.id FROM active_outputs o JOIN output_versions v
@@ -3094,9 +3065,6 @@ export class WorkPackService {
         }
         this.db.prepare('INSERT INTO output_restore_sources (version_id, source_id, source_number) VALUES (?, ?, ?)')
           .run(versionId, source.id, source.version)
-      }
-      if (confirmation?.stages?.length) {
-        this.setOutputStages({ versionId, expectedRevision: 0, stages: confirmation.stages })
       }
       if (prepared) {
         // The current file switches atomically with its history record. If cleanup

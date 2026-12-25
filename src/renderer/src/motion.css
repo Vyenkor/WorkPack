@@ -220,6 +220,12 @@ select:open::picker(select) {
 /* Data: progress fills and numbers follow the change; first paint shows the final value. */
 .progress-arc { transition: stroke-dashoffset var(--motion-duration-data) var(--motion-ease-standard); }
 .progress-track > i { transition: width var(--motion-duration-data) var(--motion-ease-standard); }
+.file-progress .arc { transition: stroke-dashoffset var(--motion-duration-data) var(--motion-ease-standard); }
+.file-progress.done path { stroke-dasharray: 1; animation: wp-draw var(--motion-duration-draw) var(--motion-ease-standard) both; }
+:root[data-motion="reduce"] .file-progress :is(.arc, path) { transition: none; animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .file-progress :is(.arc, path) { transition: none; animation: none; }
+}
 @keyframes wp-number-roll { from { opacity: 0; transform: translateY(var(--motion-shift-sm)); } }
 .motion-number { display: inline-block; }
 .motion-number.is-rolled { animation: wp-number-roll var(--motion-duration-moderate-1) var(--motion-ease-enter); }

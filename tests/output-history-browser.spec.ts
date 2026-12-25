@@ -42,7 +42,6 @@ test('文件库查看历史版本并只读打开和导出匹配版本', async ({
     const outputId = await page.evaluate(async () => {
       const output = (await window.workpack.snapshot()).outputs[0]
       await window.workpack.setOutputFinal({ outputId: output.id, versionId: output.versions[0].id, expectedFinalId: null })
-      await window.workpack.setOutputStages({ versionId: output.versions[0].id, expectedRevision: 0, stages: ['signed'] })
       return output.id
     })
     await choose(second)
@@ -53,7 +52,7 @@ test('文件库查看历史版本并只读打开和导出匹配版本', async ({
     await page.getByRole('tab', { name: '产出文件' }).click()
     const panel = page.getByRole('tabpanel', { name: '产出文件' })
     await panel.getByRole('checkbox', { name: '全选当前结果' }).check()
-    await panel.getByRole('searchbox', { name: '搜索产出文件' }).fill('客户签字原稿')
+    await page.getByRole('searchbox', { name: '搜索产出文件' }).fill('客户签字原稿')
     const toggle = panel.getByRole('button', { name: /版本历史/ })
     await toggle.press('Enter')
     await expect(toggle).toHaveAttribute('aria-expanded', 'true')
@@ -61,7 +60,7 @@ test('文件库查看历史版本并只读打开和导出匹配版本', async ({
     await expect(history.locator('li')).toHaveCount(2)
     const old = history.locator('li').filter({ hasText: '客户签字原稿.docx' })
     await expect(old).toContainText('最终版')
-    await expect(old).toContainText('已签字')
+    await expect(old).not.toContainText('已签字')
     await expect(old).toContainText('搜索匹配')
     await expect(history.locator('li').first()).toContainText('当前版')
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
@@ -76,7 +75,7 @@ test('文件库查看历史版本并只读打开和导出匹配版本', async ({
       return { section: element.getBoundingClientRect().width, cell: cell.getBoundingClientRect().width,
         span: cell.colSpan, table: table.getBoundingClientRect().width, cells: table.rows[0].cells.length }
     })
-    expect(geometry.span).toBe(8)
+    expect(geometry.span).toBe(6)
     expect(geometry.cell, JSON.stringify(geometry)).toBeGreaterThan(700)
     await history.scrollIntoViewIfNeeded()
     await panel.locator('.table-wrap').evaluate(element => { element.scrollLeft = 0 })
@@ -86,7 +85,7 @@ test('文件库查看历史版本并只读打开和导出匹配版本', async ({
     const wrapper = panel.locator('.table-wrap')
     expect(await wrapper.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
     await page.screenshot({ path: info.outputPath('output-history-browser.png'), scale: 'css' })
-    const query = panel.getByRole('searchbox', { name: '搜索产出文件' })
+    const query = page.getByRole('searchbox', { name: '搜索产出文件' })
     await query.fill('交付项目　验收  原稿 ＤＯＣＸ')
     await expect(panel.locator('.output-filename-match')).toHaveText('匹配 V1 · 客户签字原稿.docx')
     await expect(history.getByText('搜索匹配')).toHaveCount(1)

@@ -5,12 +5,12 @@ import { describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { listRetainedCopies, retainedCopyFolder } from '../src/main/retained-copies'
 import { WorkPackService } from '../src/main/service'
-import { defaultOutputLibraryFilters, filterOutputLibrary, groupOutputLibrary, formatOutputUpdatedAt, outputLocalDay, outputDateRangeError, outputEventOptions, outputHistoryEntries, outputLibraryActionState, outputSearchMatch, type OutputLibraryRow } from '../src/renderer/src/output-library'
+import { sortedOutputs, defaultOutputLibraryFilters, filterOutputLibrary, groupOutputLibrary, formatOutputUpdatedAt, outputLocalDay, outputDateRangeError, outputEventOptions, outputHistoryEntries, outputLibraryActionState, outputSearchMatch, type OutputLibraryRow } from '../src/renderer/src/output-library'
 import { recentActivity, summarizePending } from '../src/renderer/src/workbench'
 import { gaps, progress, type Project, type ProjectOutput, type OutputVersion } from '../src/shared/model'
 
 describe('file library and event checklists', () => {
-  it('lists versions by number and identifies current, final, stages and available files', () => {
+  it('lists versions by number and identifies current, final and available files', () => {
     const version = (number: number, extra: Partial<OutputVersion> = {}): OutputVersion => ({
       id: `v${number}`, outputId: 'output', version: number, attachmentId: null,
       fileName: `stored-${number}.docx`, originalName: `original-${number}.docx`,
@@ -18,12 +18,12 @@ describe('file library and event checklists', () => {
       reversible: false, createdAt: '2026-12-01T00:00:00Z', ...extra
     })
     const output = { currentVersion: 3, finalVersionId: 'v1',
-      versions: [version(1, { stages: ['signed'] }), version(2, { status: 'missing' }), version(3), version(4, { status: 'deleted' })] } as ProjectOutput
+      versions: [version(1), version(2, { status: 'missing' }), version(3), version(4, { status: 'deleted' })] } as ProjectOutput
     const history = outputHistoryEntries(output)
     expect(history.map(v => v.version)).toEqual([3, 2, 1])
-    expect(history[0]).toMatchObject({ current: true, final: false, canOpen: true, canExport: true, stages: [] })
-    expect(history[1]).toMatchObject({ canOpen: false, canExport: false, warning: '缺少原件', stages: undefined })
-    expect(history[2]).toMatchObject({ name: 'original-1.docx', final: true, stages: ['signed'] })
+    expect(history[0]).toMatchObject({ current: true, final: false, canOpen: true, canExport: true })
+    expect(history[1]).toMatchObject({ canOpen: false, canExport: false, warning: '缺少原件' })
+    expect(history[2]).toMatchObject({ name: 'original-1.docx', final: true })
     const current = (overrides: Partial<OutputVersion>) => outputHistoryEntries({
       ...output, versions: [version(3, { archived: true, ...overrides })]
     })[0]
@@ -221,17 +221,11 @@ describe('output file library', () => {
     expect(outputLibraryActionState({ ...first, supported: false })).toMatchObject({ canOpen: false, canEdit: false })
   })
 
-  it('filters confirmed current stages independently of earlier versions and final assignments', () => {
-    const signed: OutputLibraryRow = { ...first, stages: ['signed', 'stamped'], final: { id: 'v1', version: 1, canExport: true } }
-    const pending = { ...outputs[1], stages: [] }
-    const rows = [signed, pending, outputs[2]]
-    const filters = defaultOutputLibraryFilters()
-    expect(filterOutputLibrary(rows, filters)).toEqual(rows)
-    expect(filterOutputLibrary(rows, { ...filters, stage: 'pending' })).toEqual([pending])
-    expect(filterOutputLibrary(rows, { ...filters, stage: 'signed' })).toEqual([signed])
-    expect(filterOutputLibrary(rows, { ...filters, stage: 'stamped', finalStatus: 'assigned', keyword: '客户甲' })).toEqual([signed])
-    expect(filterOutputLibrary(rows, { ...filters, stage: 'signed', finalStatus: 'unset' })).toEqual([])
-    expect(filterOutputLibrary(rows, { ...filters, stage: 'filed' })).toEqual([])
+  it('sorts names naturally and places undated files last without mutating the default order', () => {
+    const rows = [{ ...first, name: '清单10', updatedAt: '' }, { ...first, name: '清单2', updatedAt: '2026-01-01' }]
+    expect(sortedOutputs(rows, { column: 'name', direction: 'ascending' })).toEqual([rows[1], rows[0]])
+    expect(sortedOutputs(rows, { column: 'updatedAt', direction: 'descending' })).toEqual([rows[1], rows[0]])
+    expect(sortedOutputs(rows, null).map(row => row.name)).toEqual(['清单10', '清单2'])
   })
 
   it('filters by final selection independently of the current version and file availability', () => {
@@ -244,15 +238,15 @@ describe('output file library', () => {
     expect(filterOutputLibrary(rows, filters)).toEqual(rows)
   })
 
-  it('combines the project, customer and matter filters', () => {
+  it('combines the project, customer keyword and matter filters', () => {
     const filters = defaultOutputLibraryFilters()
     expect(filterOutputLibrary(outputs, filters)).toEqual(outputs)
     expect(filterOutputLibrary(outputs, { ...filters, projectId: 'alpha' }).map(row => row.id)).toEqual(['one', 'two'])
-    expect(filterOutputLibrary(outputs, { ...filters, customer: '客户甲' }).map(row => row.id)).toEqual(['one', 'two', 'three'])
+    expect(filterOutputLibrary(outputs, { ...filters, keyword: '客户甲' }).map(row => row.id)).toEqual(['one', 'two', 'three'])
     expect(filterOutputLibrary(outputs, { ...filters, eventId: 'alpha-delivery' })).toEqual([first])
-    const scope = { projectId: 'alpha', customer: '客户甲', eventId: 'alpha-delivery' }
+    const scope = { projectId: 'alpha', eventId: 'alpha-delivery' }
     expect(filterOutputLibrary(outputs, scope)).toEqual([first])
-    expect(filterOutputLibrary(outputs, { ...scope, customer: '客户丙' })).toEqual([])
+    expect(filterOutputLibrary(outputs, { ...scope, keyword: '客户丙' })).toEqual([])
     expect(filterOutputLibrary([], scope)).toEqual([])
   })
 
@@ -284,7 +278,7 @@ describe('output file library', () => {
     expect(search('项目乙')).toEqual([rows[2]])
     expect(search('客户丙')).toEqual([rows[3]])
     expect(search('  ')).toEqual(rows)
-    expect(filterOutputLibrary(rows, { projectId: 'beta', customer: '', eventId: '', keyword: 'Draft' })).toEqual([])
+    expect(filterOutputLibrary(rows, { projectId: 'beta', eventId: '', keyword: 'Draft' })).toEqual([])
     expect(rows[0]).not.toHaveProperty('matchedFile')
   })
 
@@ -379,16 +373,13 @@ describe('产出分组', () => {
       expect(new Set(groups.map(group => group.label)).size).toBe(3)
       expect(groups[1].label).toBe(by === 'event' ? '同名项目 · 同名事项（2）' : '同名项目（2）')
     }
-    expect(groupOutputLibrary(rows, 'customer').map(group => group.label)).toEqual(['客户甲', '客户乙', '未填写客户'])
-    const same = [rows[3], { ...rows[1], customer: '未填写客户' }, { ...rows[2], customer: '未填写客户（2）' }]
-    expect(new Set(groupOutputLibrary(same, 'customer').map(group => group.label)).size).toBe(3)
   })
   it('筛选后分组且切换分组不修改原数据', () => {
-    const filters = { projectId: 'p1', customer: '客户甲', eventId: 'e1' }
+    const filters = { projectId: 'p1', eventId: 'e1' }
     const filtered = filterOutputLibrary(rows, filters)
     expect(groupOutputLibrary(filtered, 'none')[0].rows).toEqual(filtered)
     expect(groupOutputLibrary(filtered, 'event')[0].rows).toEqual(filtered)
-    expect(filters).toEqual({ projectId: 'p1', customer: '客户甲', eventId: 'e1' })
+    expect(filters).toEqual({ projectId: 'p1', eventId: 'e1' })
     expect(rows).toHaveLength(4)
   })
 })

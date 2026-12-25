@@ -1,3 +1,4 @@
+import { header, setStatus } from './header-controls'
 import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -445,9 +446,9 @@ test('restoring system motion slides both selections between their endpoints aft
   await page.reload()
   await expect(page.locator('html')).not.toHaveAttribute('data-motion')
 
-  for (const [view, name] of [['项目', '项目完成状态'], ['待处理', '完成状态']]) {
+  for (const [view, name, role] of [['项目', '项目完成状态', 'group'], ['文件库', '文件库视图', 'tablist']] as const) {
     await page.locator('.nav').getByRole('button', { name: view, exact: true }).click()
-    const group = page.getByRole('group', { name, exact: true })
+    const group = page.getByRole(role, { name, exact: true })
     await expect(group).toHaveAttribute('data-indicator', 'ready')
     const edges = await group.evaluate(el => {
       const position = () => getComputedStyle(el, '::after').clipPath
@@ -576,7 +577,8 @@ test('selected backgrounds and underlines end at the button edges at 150% DPI', 
   await page.locator('.nav button').nth(1).click()
   await check('项目完成状态', '进行中')
   await page.locator('.nav button').nth(2).click()
-  await check('完成状态', '已完成', true)
+  await setStatus(page, '已完成')
+  await expect(header(page, '待办状态')).toHaveText('已完成')
   await page.locator('.workspace-switch').click()
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.getByRole('tab', { name: '界面' }).click()

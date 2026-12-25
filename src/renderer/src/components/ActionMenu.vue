@@ -40,6 +40,7 @@ function keys(event: KeyboardEvent) {
   if (!open.value && props.column && event.key === 'ArrowDown') { event.preventDefault(); void show(); return }
   if (!open.value) return
   if (event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); close(true); return }
+  if (event.target instanceof HTMLInputElement && (event.target.type !== 'search' || event.key !== 'ArrowDown')) return
   const buttons = Array.from(panel.value?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])
   if (!buttons.length || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
   event.preventDefault(); event.stopPropagation()
@@ -65,12 +66,13 @@ function reposition(event?: Event) {
   const titlebarHeight = Number.parseFloat(getComputedStyle(anchor).getPropertyValue('--topbar-height')) || 0
   if (box.bottom <= titlebarHeight || box.top >= innerHeight) { close(panel.value.contains(document.activeElement)); return }
   const height = panel.value.offsetHeight
+  const width = panel.value.offsetWidth
   const below = box.bottom + height + 14 <= innerHeight
   const top = below ? box.bottom + 6 : box.top - height - 6
   opensUp.value = !below
   position.value = {
     top: `${Math.max(titlebarHeight + 4, top)}px`,
-    left: `${Math.max(8, Math.min(props.column ? box.left : box.right - 224, innerWidth - 232))}px`
+    left: `${Math.max(8, Math.min(props.column ? box.left : box.right - width, innerWidth - width - 8))}px`
   }
 }
 function listen(active: boolean) {

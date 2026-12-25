@@ -244,46 +244,38 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(service.listOutputs()[0].currentVersion).toBe(2)
       expect(readTasks().find(t => t.id === next.id)!.done).toBe(true)
       expect(service.listOutputs()[0].finalVersionId).toBeFalsy()
-      expect(service.listOutputs()[0].versions.every(v => !v.stages?.length)).toBe(true)
     } finally { manager.close() }
   })
-  it('commits initial stages with each upload independently of task confirmation and rolls back both on failure', async () => {
+  it('commits version details and tasks atomically without writing retired stage records', async () => {
     const { itemId } = makeFixture()
     const source = path.join(root, '验收签收.pdf')
     fs.writeFileSync(source, '签字盖章件')
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
     const prep = () => service.snapshot().projects[0].events[0].items[0].tasks[0]
     try {
-      await manager.history.importFile(itemId, null, source, { tasks: [], stages: ['stamped', 'signed'] })
+      await manager.history.importFile(itemId, null, source, { tasks: [], details: { note: '原稿', operator: '' } })
       const output = service.listOutputs()[0]
       const version = output.versions[0]
-      expect(version.stages).toEqual(['signed', 'stamped'])
-      expect(service.outputStageHistory(version.id)).toMatchObject([{ stages: ['signed', 'stamped'] }])
+      expect(version.details?.note).toBe('原稿')
       expect(prep().done).toBe(false)
       const task = { id: prep().id, name: prep().name }
       const upload = () => manager.history.importFile(itemId, output.id, source,
-        { tasks: [task], stages: ['filed'], expectedCurrentVersionId: version.id })
-      service.db.exec(`CREATE TRIGGER fail_initial_stage BEFORE INSERT ON output_stage_changes
-        BEGIN SELECT RAISE(ABORT, 'stage failure'); END`)
-      await expect(upload()).rejects.toThrow('stage failure')
-      expect(prep().done).toBe(false)
-      expect(service.listOutputs()[0].versions).toHaveLength(1)
-      service.db.exec('DROP TRIGGER fail_initial_stage')
-      service.db.exec(`CREATE TRIGGER fail_after_stage BEFORE UPDATE OF done ON document_tasks
+        { tasks: [task], details: { note: '签收', operator: '' }, expectedCurrentVersionId: version.id })
+      service.db.exec(`CREATE TRIGGER fail_task BEFORE UPDATE OF done ON document_tasks
         WHEN NEW.done=1 BEGIN SELECT RAISE(ABORT, 'task failure'); END`)
       await expect(upload()).rejects.toThrow('task failure')
-      expect(service.db.prepare('SELECT COUNT(*) AS n FROM output_stage_changes').get()).toEqual({ n: 1 })
+      expect(service.db.prepare('SELECT COUNT(*) AS n FROM output_stage_changes').get()).toEqual({ n: 0 })
       expect(service.listOutputs()[0].versions).toHaveLength(1)
       expect(prep().done).toBe(false)
-      service.db.exec('DROP TRIGGER fail_after_stage')
+      service.db.exec('DROP TRIGGER fail_task')
       await upload()
       expect(prep().done).toBe(true)
       const saved = service.listOutputs()[0]
-      expect(saved.versions.find(row => row.version === 2)?.stages).toEqual(['filed'])
-      expect(saved.versions.find(row => row.version === 1)?.stages).toEqual(['signed', 'stamped'])
+      expect(saved.versions.map(v => v.details?.note)).toEqual(['原稿', '签收'])
+      expect(service.db.prepare('SELECT COUNT(*) AS n FROM output_stage_changes').get()).toEqual({ n: 0 })
       expect(saved.finalVersionId).toBeFalsy()
       await expect(manager.history.importFile(itemId, saved.id, source, {
-        tasks: [], stages: ['filled'], expectedCurrentVersionId: version.id
+        tasks: [], details: { note: '旧版本', operator: '' }, expectedCurrentVersionId: version.id
       })).rejects.toThrow('版本已变化')
       expect(service.listOutputs()[0].versions).toHaveLength(2)
     } finally { manager.close() }
@@ -390,7 +382,6 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       await manager.history.importFile(itemId, null, source)
       const first = service.listOutputs()[0], version = first.versions[0]
       await manager.history.setFinal({ outputId: first.id, versionId: version.id, expectedFinalId: null })
-      service.setOutputStages({ versionId: version.id, expectedRevision: 0, stages: ['signed', 'stamped'] })
       fs.writeFileSync(source, 'v2')
       await manager.history.importFile(itemId, first.id, source)
       const output = service.listOutputs()[0]
@@ -452,7 +443,6 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(restored.path).not.toBe(output.path)
       expect(fs.readFileSync(path.join(projectFolder, restored.path), 'utf8')).toBe('v2')
       expect(restored.finalVersionId).toBe(version.id)
-      expect(restored.versions.find(row => row.id === version.id)?.stages).toEqual(['signed', 'stamped'])
       const exported = path.join(root, '交付最终版.docx')
       await manager.history.exportFinal(output.id, version.id, async () => exported)
       expect(fs.readFileSync(exported, 'utf8')).toBe('v1')
@@ -489,10 +479,6 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const v1 = original.versions[0]
       await manager.history.importFile(itemId, original.id, pdf)
       await manager.history.setFinal({ outputId: original.id, versionId: v1.id, expectedFinalId: null })
-      service.setOutputStages({ versionId: v1.id, expectedRevision: 0, stages: ['signed'] })
-      const revision = service.outputStageHistory(v1.id)[0].revision
-      service.setOutputStages({ versionId: v1.id, expectedRevision: revision, stages: ['signed', 'stamped'] })
-      const changes = service.outputStageHistory(v1.id)
       manager.close()
       service.db.exec('DROP TABLE record_removals; PRAGMA user_version = 7;')
       service.close()
@@ -500,7 +486,6 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       manager = new EditSessionManager(service, editor)
       expect(service.db.pragma('user_version', { simple: true })).toBe(currentSchemaVersion)
       expect(service.snapshot().removed).toEqual([])
-      expect(service.outputStageHistory(v1.id)).toEqual(changes)
       const current = service.listOutputs()[0]
       const currentPath = path.join(projectFolder, current.path)
       const extra = path.join(path.dirname(currentPath), '手工复核记录.txt')
@@ -523,7 +508,6 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(() => service.setDocumentTaskDone({ id: task.id, done: true })).toThrow('记录不存在')
       expect(() => service.removeAttachment(attachment.id)).toThrow('记录不存在')
       expect(() => service.updateOutputVersionLabel({ versionId: v1.id, label: '误改' })).toThrow('记录不存在')
-      expect(() => service.setOutputStages({ versionId: v1.id, expectedRevision: changes[0].revision, stages: [] })).toThrow('记录不存在')
       await expect(manager.history.importFile(itemId, current.id, doc)).rejects.toThrow('记录不存在')
       await expect(manager.history.removeRecord(item)).rejects.toThrow('记录不存在')
       expect(() => service.deleteEvent(eventId)).toThrow()
@@ -555,7 +539,6 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(service.snapshot().projects[0].events[0].items[0]).toEqual(checklist)
       expect(service.listOutputs()[0].versions).toEqual(current.versions)
       expect(finalVersion(service.listOutputs()[0])?.id).toBe(v1.id)
-      expect(service.outputStageHistory(v1.id)).toEqual(changes)
       await manager.history.exportVersion(v1.id, async () => path.join(root, '原件.docx'))
       expect(fs.readFileSync(path.join(root, '原件.docx'), 'utf8')).toBe('first')
       await manager.history.removeRecord(item)
@@ -774,7 +757,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(fs.readFileSync(source, 'utf8')).toBe('original')
     } finally { manager.close() }
   })
-  it('tracks independent version stages and corrections without changing labels, tasks or the selected final', async () => {
+  it('upgrades a pre-stage workspace without exposing or recording stages', async () => {
     const { itemId, eventId } = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
     let manager = new EditSessionManager(service, detector)
@@ -787,7 +770,6 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const output = service.listOutputs()[0]
       const v1 = output.versions[0]
       const current = () => service.listOutputs(eventId)[0]
-      const mark = (stages: string[], expectedRevision = 0) => service.setOutputStages({ versionId: v1.id, stages, expectedRevision })
       await manager.history.setFinal({ outputId: output.id, versionId: v1.id, expectedFinalId: null })
       service.updateOutputVersionLabel({ versionId: v1.id, label: '留档原稿' })
       manager.close()
@@ -795,46 +777,13 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       service.close()
       service = new WorkPackService(dataDir, undefined, { projectRoot })
       manager = new EditSessionManager(service, detector)
-      expect(current().versions[0]).toMatchObject({ stages: [], stageRevision: 0 })
-      expect(service.outputStageHistory(v1.id)).toEqual([])
-      expect(() => mark(['invented'])).toThrow()
-      expect(() => mark(['filled', 'filled'])).toThrow()
-      mark(['filled'])
-      const revision = current().versions[0].stageRevision!
-      expect(revision).toBeGreaterThan(0)
-      expect(() => mark(['signed'])).toThrow('阶段已变更')
-      mark(['filled'], revision)
-      expect(service.outputStageHistory(v1.id)).toHaveLength(1)
+      expect(current().versions[0]).toMatchObject({ label: '留档原稿', sha256: v1.sha256 })
+      expect(current().versions[0]).not.toHaveProperty('stages')
       await manager.history.importFile(itemId, output.id, signed)
       const v2 = current().versions[1]
-      expect(v2.stages).toEqual([])
-      service.setOutputStages({ versionId: v2.id, expectedRevision: 0, stages: ['stamped', 'signed'] })
-      expect(current().versions[1].stages).toEqual(['signed', 'stamped'])
-      expect(current().versions[0].stages).toEqual(['filled'])
-      const task = service.snapshot().projects[0].events[0].items[0].tasks[0]
-      expect(task.done).toBe(false)
-      service.setDocumentTaskDone({ id: task.id, done: true })
-      service.setDocumentTaskDone({ id: task.id, done: false })
-      expect(current().versions[1].stages).toEqual(['signed', 'stamped'])
-      mark(['filed', 'filled'], revision)
-      mark([], current().versions[0].stageRevision)
-      expect(service.outputStageHistory(v1.id).map(entry => entry.stages)).toEqual([[], ['filled', 'filed'], ['filled']])
-      expect(current().versions[0]).toMatchObject({ label: '留档原稿', stages: [], sha256: v1.sha256 })
-      await manager.history.restore(v2.id)
-      expect(current().versions[2]).toMatchObject({ stages: [], restoredFrom: 2 })
-      expect(current().versions[0].restoredFrom).toBeUndefined()
-      expect(current().versions[1].restoredFrom).toBeUndefined()
+      expect(v2).not.toHaveProperty('stageRevision')
       expect(current().finalVersionId).toBe(v1.id)
-      expect(fs.readFileSync(service.outputPath(output.id), 'utf8')).toBe('signed and stamped')
-      manager.close()
-      service.close()
-      service = new WorkPackService(dataDir, undefined, { projectRoot })
-      manager = new EditSessionManager(service, detector)
-      expect(service.snapshot().outputs[0].versions[1].stages).toEqual(['signed', 'stamped'])
-      expect(service.snapshot().outputs[0].versions[2].restoredFrom).toBe(2)
-      expect(service.outputStageHistory(v1.id)).toHaveLength(3)
-      await manager.history.deleteVersion({ outputId: output.id, versionId: v2.id })
-      expect(() => service.setOutputStages({ versionId: v2.id, expectedRevision: 0, stages: ['filed'] })).toThrow('核对')
+      expect(service.db.prepare('SELECT COUNT(*) AS n FROM output_stage_changes').get()).toEqual({ n: 0 })
     } finally { manager.close() }
   }, 60_000)
 

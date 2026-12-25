@@ -1,3 +1,4 @@
+import { header, chooseColumn } from './header-controls'
 import { _electron, expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -50,7 +51,7 @@ test('工作台逾期文件跳转保留普通待处理筛选与历史', async ({
     await nav.getByRole('button', { name: '待处理' }).click()
     const search = page.getByRole('searchbox', { name: '搜索待处理' })
     await search.fill('原有搜索')
-    await page.getByLabel('资料截止', { exact: true }).selectOption('unset')
+    await chooseColumn(page, '资料截止', '未设截止')
     await expect.poll(() => page.evaluate(async () => (await window.workpack.snapshot()).pendingView.filter.keyword)).toBe('原有搜索')
     await nav.getByRole('button', { name: '工作台' }).click()
     const link = page.getByRole('button', { name: '已逾期 2 份' })
@@ -65,9 +66,9 @@ test('工作台逾期文件跳转保留普通待处理筛选与历史', async ({
     await page.keyboard.press('Enter')
     const exit = page.getByRole('button', { name: '取消筛选 已逾期' })
     await expect(exit).toBeVisible()
-    const deadline = page.getByLabel('资料截止', { exact: true })
+    const deadline = header(page, '资料截止')
     await expect(deadline).toBeDisabled()
-    await expect(deadline).toHaveValue('overdue')
+    await expect(deadline).toHaveText('已逾期')
     await expect(search).toHaveValue('')
     await expect(page.locator('.pending-row')).toHaveCount(2)
     await expect(page.locator('.pending-row').filter({ hasText: '失效附件' })).toBeVisible()
@@ -82,7 +83,7 @@ test('工作台逾期文件跳转保留普通待处理筛选与历史', async ({
     await exit.click()
     await expect(deadline).toBeEnabled()
     await expect(search).toHaveValue('原有搜索')
-    await expect(page.getByLabel('资料截止', { exact: true })).toHaveValue('unset')
+    await expect(deadline).toHaveText('未设截止')
     await expect.poll(() => page.evaluate(async () => (await window.workpack.snapshot()).pendingView.filter.keyword)).toBe('原有搜索')
   } finally {
     await app.close()

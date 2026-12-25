@@ -193,7 +193,6 @@ async function capture() {
     await window.workpack.startTemplateEdit({ itemId: item.id, fileName: '青禾实验室 · 设备交付清单.docx', editorId: 'system' })
     const delivery = projects.find(p => p.customer === '云岚科技')
     const version = outputs.find(o => o.projectId === delivery.id).versions.find(v => v.version === 2)
-    await window.workpack.setOutputStages({ versionId: version.id, expectedRevision: 0, stages: ['signed'] })
     await window.workpack.setOutputFinal({ outputId: version.outputId, versionId: version.id, expectedFinalId: null })
   })
   await page.reload()
@@ -252,7 +251,7 @@ async function capture() {
   await expect(page.locator('.output-library-table tbody tr')).toHaveCount(examples.length)
   const delivery = page.locator('.output-library-table tbody tr').filter({ hasText: '云岚科技' })
   await delivery.getByRole('button', { name: /版本历史/ }).click()
-  await expect(page.getByRole('region', { name: /的版本历史/ })).toContainText('已签字')
+  await expect(page.getByRole('region', { name: /的版本历史/ })).toContainText('最终版')
   await shot('output-library.png')
   // Remove sample records, after all other project screenshots.
   await page.evaluate(async () => {

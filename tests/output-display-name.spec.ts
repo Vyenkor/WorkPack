@@ -67,7 +67,7 @@ test('产出显示名称可从文件库及事项修改并保留原件', async ({
     await page.reload()
     await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '文件库' }).click()
     await page.getByRole('tab', { name: '产出文件' }).click()
-    const search = panel.getByRole('searchbox', { name: '搜索产出文件' })
+    const search = page.getByRole('searchbox', { name: '搜索产出文件' })
     await search.fill('原稿')
     await expect(panel.getByRole('button', { name: '客户签收单', exact: true })).toBeVisible()
     await search.fill('客户签收单')

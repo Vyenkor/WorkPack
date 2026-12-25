@@ -39,7 +39,6 @@ describe('output display names', () => {
       expect(service.snapshot().outputs[0].versions).toHaveLength(1)
       const first = service.snapshot().outputs[0].versions[0]
       service.recordOutputFinal({ outputId, versionId: first.id, expectedFinalId: null }, first.sha256)
-      service.setOutputStages({ versionId: first.id, expectedRevision: 0, stages: ['signed'] })
       const sessionId = randomUUID()
       service.createEditSession({ id: sessionId, projectId, eventId: event.id, itemId, sourceKind: 'output',
         sourceId: outputId, outputId, fileName: '原稿.docx', draftPath: `.workpack/editing/${sessionId}/原稿.docx`,
@@ -64,7 +63,6 @@ describe('output display names', () => {
       const outputs = service.snapshot().outputs
       expect(outputs.map(output => output.name)).toEqual(['客户签收单', '客户签收单'])
       expect(outputs[0]).toMatchObject({ currentVersion: 2, finalVersionId: first.id })
-      expect(outputs[0].versions.find(version => version.id === first.id)).toMatchObject({ stages: ['signed'] })
       expect(fs.readFileSync(path.join(service.projectPath(projectId), outputs[0].path), 'utf8')).toBe('第二版')
     } finally { service.close() }
   })

@@ -30,8 +30,11 @@ import MotionNumber from './components/MotionNumber.vue'
 import NavIcon from './components/NavIcon.vue'
 import SidebarNav from './components/SidebarNav.vue'
 import { sidebarLabels, type SidebarPage } from './sidebar-order'
-import OutputStageOptions from './components/OutputStageOptions.vue'
-import OutputStageEditor from './components/OutputStageEditor.vue'
+import ColumnGrip from './components/ColumnGrip.vue'
+import ColumnFilter from './components/ColumnFilter.vue'
+import ColumnOptions from './components/ColumnOptions.vue'
+import { columnCounts } from './column-counts'
+import FileProgress from './components/FileProgress.vue'
 import OutputLibraryPanel from './components/OutputLibraryPanel.vue'
 import { useColumnWidths } from './column-widths'
 import FilterSearch from './components/FilterSearch.vue'
@@ -44,7 +47,7 @@ import workpackLogo from './assets/workpack-logo.png'
 import polyformLogo from './assets/polyform-logo.png'
 import { formatDate } from './date-format'
 import { sortedProjectOptions } from './project-filter-options'
-import { visibleVersionCount, outputDeleteLabel, canDeleteOutputVersion, canExportSavedVersion, defaultOutputLibraryFilters, outputDisplayBatch, outputEventOptions, outputHistoryEntries, outputLibraryActionState, type OutputLibraryRow, type OutputGroupBy, type OutputListFocus } from './output-library'
+import { visibleVersionCount, outputDeleteLabel, canDeleteOutputVersion, canExportSavedVersion, defaultOutputLibraryFilters, outputDisplayBatch, outputEventOptions, outputHistoryEntries, outputLibraryActionState, type OutputSort, type OutputLibraryRow, type OutputGroupBy, type OutputListFocus } from './output-library'
 import { LICENSE_INFO } from './license'
 import { motionEase, flipRows, highlightAddedRows, inertOnLeave, motionEnabled, motionPreference, nudge, pointerMotion, reducedMotion, setMotionPreference, type MotionPreference, vFadeOnChange, vSlideIndicator, token } from './motion'
 import {
@@ -53,6 +56,7 @@ import {
   type ProjectOutput,
   compareUrgency,
   effectiveUrgency,
+  eventOverdue,
   urgencyLevels,
   urgencyLabels,
   urgencyText,
@@ -70,6 +74,7 @@ import {
   matchesCompletionFilter,
   matchesProjectTargetDate,
   matchesPendingQuery,
+  matchesPendingDeadline,
   linearIdentifierMatched,
   pendingKeywordTarget,
   progress,
@@ -91,8 +96,6 @@ import {
   type RemovalKind,
   type Project,
   type OutputVersion,
-  type OutputStage,
-  type OutputStageChange,
   type ResolveOutputVersionInput,
   type Snapshot,
   type StorageLocations,
@@ -113,7 +116,7 @@ type PageLocation = {
   agendaScrollTop?: number
   calendarListScrollTop?: number
 }
-type ModalName = 'linearIssues' | 'outputName' | 'outputTasks' | 'outputStages' | 'batchExport' | 'retainedCopies' | 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | 'license' | 'settings' | null
+type ModalName = 'linearIssues' | 'outputName' | 'outputTasks' | 'batchExport' | 'retainedCopies' | 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | 'license' | 'settings' | null
 
 const props = defineProps<{ workspaceNotice?: string }>()
 const emit = defineEmits<{ workspaceChanged: [message: string] }>()
@@ -371,7 +374,6 @@ const outputLibraryRows = computed<OutputLibraryRow[]>(() => {
       currentVersion: output.currentVersion,
       currentVersionLabel: current?.label ?? '',
       currentId: current?.id,
-      stages: current?.status === 'confirmed' ? current.stages ?? [] : undefined,
       canExportCurrent: canExportSavedVersion(current),
       history: outputHistoryEntries(output),
       final: selected && { id: selected.id, version: selected.version, canExport: canExportSavedVersion(selected) },
@@ -388,12 +390,17 @@ const outputLibraryRows = computed<OutputLibraryRow[]>(() => {
   })
 })
 const outputLibraryFilters = ref(defaultOutputLibraryFilters())
+const outputSort = ref<OutputSort | null>(null)
+const outputFilterCount = computed(() => {
+  const f = outputLibraryFilters.value
+  return [f.projectId, f.eventId, f.finalStatus, f.updatedFrom || f.updatedTo].filter(Boolean).length
+})
 const outputGroupBy = ref<OutputGroupBy>('none')
 const outputDisplayLimit = ref(outputDisplayBatch)
 const outputSelectedIds = ref(new Set<string>())
 const outputListFocus = ref<OutputListFocus | null>(null)
 const outputLibraryPanel = ref<InstanceType<typeof OutputLibraryPanel> | null>(null)
-watch([outputLibraryFilters, outputGroupBy], () => {
+watch([outputLibraryFilters, outputGroupBy, outputSort], () => {
   outputDisplayLimit.value = outputDisplayBatch
   outputListFocus.value = null
 }, { deep: true, flush: 'sync' })
@@ -506,7 +513,7 @@ watch([view, motionEnabled, reducedMotion], ([next, enabled, reduced], [previous
 })
 const pendingGroupBy = ref<PendingGroupBy>('project')
 const pendingTable = ref<HTMLElement | null>(null)
-const pendingListKey = computed(() => [visibleFilter.value.status, visibleFilter.value.projectId, visibleFilter.value.eventId, visibleFilter.value.customer, visibleFilter.value.owner, visibleFilter.value.deadline, visibleFilter.value.urgency].join('\n'))
+const pendingListKey = computed(() => JSON.stringify([visibleFilter.value.status, visibleFilter.value.projectId, visibleFilter.value.eventId, visibleFilter.value.customer, visibleFilter.value.owner, visibleFilter.value.deadline, visibleFilter.value.urgency]))
 function setPendingGroupBy(groupBy: PendingGroupBy) {
   if (groupBy !== pendingGroupBy.value) void flipRows(pendingTable.value, () => { pendingGroupBy.value = groupBy })
 }
@@ -582,7 +589,7 @@ const drawerUrgency = computed(() => {
   const event = activeEvent.value, project = drawerProject.value
   if (!event || !project) return ''
   const level = effectiveUrgency(event, project)
-  return level === 'none' && event.urgency !== 'none' ? '' : urgencyText(level)
+  return level === 'high' || level === 'urgent' ? level : ''
 })
 
 function restorePendingFilter(saved: PendingFilterQuery) {
@@ -741,32 +748,100 @@ const pendingProjectOptions = computed(() => {
   return sortedProjectOptions(snapshot.value.projects.filter(project => ids.has(project.id)))
 })
 const pendingProjectLabels = computed(() => new Map(pendingProjectOptions.value.map(({ id, label }) => [id, label])))
-const morePendingFilters = ref(false)
-watch([() => visibleFilter.value.customer, () => visibleFilter.value.urgency], ([customer, urgency]) => {
-  if (customer || urgency !== 'all') morePendingFilters.value = true
-})
 const pendingEventOptions = computed(() => outputEventOptions(snapshot.value.projects, visibleFilter.value))
 watch(pendingEventOptions, options => {
   if (visibleFilter.value.eventId && !options.some(option => option.id === visibleFilter.value.eventId)) visibleFilter.value.eventId = ''
 })
 const pendingCustomerOptions = computed(() => withSelected(sortedUnique(itemRows.value.map(row => row.project.customer)), visibleFilter.value.customer))
-const pendingOwnerOptions = computed(() => withSelected(sortedUnique(itemRows.value.map(row => row.event.owner)), visibleFilter.value.owner))
+const pendingOwnerOptions = computed(() => withSelected(sortedUnique(itemRows.value.map(row => row.event.owner)), visibleFilter.value.owner ?? ''))
+const groupLabels = { none: '不分组', project: '按项目分组', event: '按事项分组', owner: '按经办人分组', deadline: '按截止日分组' }
+const pendingHeadings = { file: '文件', event: '事项', project: '项目', status: '待办状态', owner: '经办人', deadline: '资料截止' }
+const pendingKeys = Object.keys(pendingHeadings) as (keyof typeof pendingHeadings)[]
+const visibleColumns = computed(() => pendingKeys.filter(key => key !== pendingGroupBy.value))
+const pendingWidths = useColumnWidths('pending', () => storageLocations.value.workspace,
+  () => pendingGroupBy.value === 'none' ? -1 : pendingKeys.indexOf(pendingGroupBy.value))
+const deadlineOptions: { value: PendingDeadlineFilter; label: string }[] = [
+  { value: 'all', label: '全部截止日期' }, { value: 'overdue', label: '已逾期' }, { value: 'today', label: '今天到期' },
+  { value: 'next7', label: '未来7天到期' }, { value: 'unset', label: '未设截止' }
+]
+function ownerKey(name: string | null) {
+  return name === null ? 'unassigned' : name ? 'owner:' + name : ''
+}
+function pendingRowsFor(filter: PendingFilterQuery) {
+  const scope = shortcut.value
+  return itemRows.value.filter(row => (!scope || scope.kind === 'overdue' || row.gaps.includes(scope.label))
+    && matchesPendingQuery(row, filter, today.value))
+}
+function pendingCounts(column: 'projectId' | 'eventId' | 'status' | 'owner' | 'deadline' | 'customer' | 'urgency') {
+  const pool = pendingRowsFor({ ...visibleFilter.value, [column]: defaultPendingFilter()[column] })
+  if (column === 'deadline') {
+    return new Map(deadlineOptions.map(({ value }) => [value, pool.filter(row =>
+      matchesPendingDeadline(row.event.deadline, row.gaps.length > 0, value, today.value)).length]))
+  }
+  if (column === 'urgency') {
+    const counts = columnCounts(pool, row => effectiveUrgency(row.event, row.project))
+    const inherited = pool.filter(row => !row.event.urgency || row.event.urgency === 'inherit').length
+    return counts.set('all', pool.length).set('inherit', inherited).set('custom', pool.length - inherited)
+  }
+  return columnCounts(pool, row => {
+    if (column === 'customer') return row.project.customer.trim()
+    if (column === 'projectId') return row.project.id
+    if (column === 'eventId') return row.event.id
+    if (column === 'owner') return ownerKey(row.event.owner.trim() || null)
+    return row.gaps.length ? 'open' : row.item.tasks.length ? 'done' : undefined
+  })
+}
+const pendingControls = computed(() => {
+  const filter = visibleFilter.value
+  function control<T extends string>(column: Parameters<typeof pendingCounts>[0], label: string, value: T, reset: T, options: { value: T; label: string }[], set: (value: T) => void, disabled = false) {
+    const activeLabel = value === reset ? '' : options.find(option => option.value === value)?.label
+    return { label, value, activeLabel, options, disabled, counts: () => pendingCounts(column), onClear: () => set(reset), onSelect: (key: string) => {
+      const selected = options.find(option => option.value === key)
+      if (selected) set(selected.value)
+    } }
+  }
+  return {
+    project: control('projectId', '项目', filter.projectId, '', [{ value: '', label: '全部项目' },
+      ...pendingProjectOptions.value.map(p => ({ value: p.id, label: p.label }))], value => { filter.projectId = value }),
+    event: control('eventId', '事项', filter.eventId, '', [{ value: '', label: '全部事项' },
+      ...pendingEventOptions.value.map(e => ({ value: e.id, label: e.name }))], value => { filter.eventId = value }),
+    owner: control('owner', '经办人', ownerKey(filter.owner), '', [{ value: '', label: '全部经办人' },
+      ...pendingOwnerOptions.value.map(owner => ({ value: ownerKey(owner), label: owner })),
+      { value: 'unassigned', label: '未填写经办人' }], value => { filter.owner = value === 'unassigned' ? null : value.slice('owner:'.length) }),
+    deadline: control('deadline', '资料截止', filter.deadline, 'all', deadlineOptions, value => { filter.deadline = value }, shortcut.value?.kind === 'overdue'),
+    status: control('status', '待办状态', filter.status, 'all', statusOptions.filter(option => option.value !== 'all'),
+      value => { filter.status = value }, Boolean(shortcut.value))
+  }
+})
+const customerChoices = computed(() => [{ value: '', label: '全部客户' },
+  ...pendingCustomerOptions.value.map(customer => ({ value: customer, label: customer }))])
+const urgencyChoices: { value: PendingFilterQuery['urgency']; label: string }[] = [
+  { value: 'all', label: '全部紧急程度' }, ...urgencyLevels.map(value => ({ value, label: urgencyLabels[value] })),
+  { value: 'inherit', label: '继承项目' }, { value: 'custom', label: '独立设置' }
+]
+function selectUrgency(value: string) {
+  const choice = urgencyChoices.find(option => option.value === value)
+  if (choice) visibleFilter.value.urgency = choice.value
+}
+function clearPendingExtras() {
+  visibleFilter.value.customer = ''
+  visibleFilter.value.urgency = 'all'
+}
+const pendingExtraLabel = computed(() => {
+  const { customer, urgency } = visibleFilter.value
+  return [customer, urgency === 'custom' ? '独立设置' : urgency === 'all' ? '' : urgencyLabels[urgency]].filter(Boolean).join('、')
+})
 const pendingFilterCount = computed(() => {
   const f = visibleFilter.value
-  return [f.projectId, f.eventId, f.customer, f.owner, f.deadline !== 'all', f.urgency !== 'all',
-    f.status !== defaultPendingFilter().status].filter(Boolean).length
+  return [f.projectId, f.eventId, f.customer, f.owner !== '', f.deadline !== 'all', f.urgency !== 'all',
+    f.status !== 'all'].filter(Boolean).length
 })
-const pendingFiltersActive = computed(() => Boolean(shortcut.value || pendingFilterCount.value || visibleFilter.value.keyword.trim()))
+const pendingFiltersActive = computed(() => Boolean(shortcut.value || pendingFilterCount.value > Number(visibleFilter.value.status === 'open') || visibleFilter.value.keyword.trim()))
 function clearPendingFilters() {
   if (shortcut.value) { shortcut.value = null; return }
   Object.assign(pendingFilter, defaultPendingFilter())
 }
-const filteredPending = computed(() => {
-  const scope = shortcut.value
-  return itemRows.value.filter(row => scope
-    ? (scope.kind === 'overdue' || row.gaps.includes(scope.label)) && matchesPendingQuery(row, scope.filter, today.value)
-    : matchesPendingQuery(row, pendingFilter, today.value))
-})
+const filteredPending = computed(() => pendingRowsFor(visibleFilter.value))
 const pendingGroups = computed(() => groupPendingRows(filteredPending.value, pendingGroupBy.value).map(group => ({
   ...group,
   label: pendingGroupBy.value === 'project' ? pendingProjectLabels.value.get(group.key) ?? group.label : group.label,
@@ -787,8 +862,7 @@ const modalDirty = computed(() => (modal.value === 'settings' || modal.value ===
 function clone<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T }
 function currentModalData() {
   if (modal.value === 'outputName') return clone(outputNameForm)
-  if (modal.value === 'outputTasks') return [outputTaskForm.outputId, uploadDisplayName.value, uploadDetails.value, outputTaskForm.stages.slice().sort(), outputTaskForm.selected.slice().sort()]
-  if (modal.value === 'outputStages') return [...stageForm.stages].sort()
+  if (modal.value === 'outputTasks') return [outputTaskForm.outputId, uploadDisplayName.value, uploadDetails.value, outputTaskForm.selected.slice().sort()]
   if (modal.value === 'project') return clone(projectForm)
   if (modal.value === 'event') return clone(eventForm)
   if (modal.value === 'template') return clone(templateForm)
@@ -822,7 +896,7 @@ function projectUnsavedDetails(nextProjectId: string | null) {
   return [`项目「${activeProject.value.name}」的来源字段勾选${sourceFieldSuffix(projectSource.value.dirtyFields)}`]
 }
 const modalFormTitles: Record<string, string> = {
-  outputName: '产出显示名称', outputTasks: '版本信息上传', outputStages: '版本阶段', batchExport: '批量导出',
+  outputName: '产出显示名称', outputTasks: '版本信息上传', batchExport: '批量导出',
   project: '项目表单', event: '事项表单', template: '文件模板', category: '分类', task: '待办', item: '文件项', templateEdit: '新建草稿'
 }
 const modalFieldLabels: Record<string, Record<string, string>> = {
@@ -1532,7 +1606,7 @@ async function importOutput(itemId: string, outputId: string | null, file?: File
   if (typeof number === 'number') showToast(outputId ? `已添加为第 ${number} 版` : '已新增产出文件')
 }
 const outputTaskForm = reactive({
-  itemId: '', outputId: '', displayName: '', note: '', operator: '', selected: [] as string[], stages: [] as OutputStage[],
+  itemId: '', outputId: '', displayName: '', note: '', operator: '', selected: [] as string[],
   tasks: [] as { id: string; name: string }[],
   outputs: [] as { id: string; name: string; currentId?: string }[]
 })
@@ -1543,14 +1617,14 @@ const uploadDetails = computed(() => {
   return note || operator ? { note, operator } : undefined
 })
 const uploadReady = computed(() => Boolean(uploadDisplayName.value || uploadDetails.value ||
-  outputTaskForm.selected.length || outputTaskForm.stages.length))
+  outputTaskForm.selected.length))
 const outputTaskFile = shallowRef<File>()
 function openOutputTasks(itemId: string, file?: File) {
   const item = snapshot.value.projects.flatMap(project => project.events.flatMap(event => event.items)).find(item => item.id === itemId)
   if (!item) return
   outputTaskFile.value = file
   Object.assign(outputTaskForm, {
-    itemId, outputId: '', displayName: '', note: '', operator: '', selected: [], stages: [],
+    itemId, outputId: '', displayName: '', note: '', operator: '', selected: [],
     tasks: item.tasks.filter(task => !task.done).map(({ id, name }) => ({ id, name })),
     outputs: snapshot.value.outputs.filter(output => output.itemId === itemId).map(output => ({
       id: output.id, name: `${output.name} · ${output.fileName} · V${output.currentVersion}`,
@@ -1566,11 +1640,10 @@ async function submitOutputTasks() {
   const outputId = outputTaskForm.outputId || null
   const tasks = outputTaskForm.tasks.filter(task => outputTaskForm.selected.includes(task.id)).map(({ id, name }) => ({ id, name }))
   const currentId = outputTaskForm.outputs.find(output => output.id === outputId)?.currentId
-  const stages = [...outputTaskForm.stages]
   const displayName = uploadDisplayName.value || undefined
   if (!uploadReady.value) return
   const number = await saveOutputVersion(() => window.workpack.importOutput(outputTaskForm.itemId, outputId, outputTaskFile.value,
-    { tasks, stages, displayName, details: uploadDetails.value, expectedCurrentVersionId: currentId }))
+    { tasks, displayName, details: uploadDetails.value, expectedCurrentVersionId: currentId }))
   if (typeof number !== 'number') return
   modal.value = null
   outputTaskFile.value = undefined
@@ -1598,26 +1671,6 @@ async function submitBatchExport() {
 
 async function exportOutputVersion(id: string) {
   await run(() => window.workpack.exportOutputVersion(id), '已导出此版本', { readOnly: true })
-}
-const stageForm = reactive({ versionId: '', version: 0, name: '', stages: [] as OutputStage[], changes: [] as OutputStageChange[] })
-async function openOutputStages(versionId: string) {
-  const version = snapshot.value.outputs.flatMap(output => output.versions).find(entry => entry.id === versionId)
-  if (!version || version.status !== 'confirmed') return
-  const changes = await run(() => window.workpack.outputStageHistory(versionId), undefined, { readOnly: true })
-  if (!Array.isArray(changes)) return
-  Object.assign(stageForm, {
-    versionId, version: version.version, name: version.originalName || version.fileName,
-    stages: [...(changes[0]?.stages ?? [])], changes
-  })
-  modal.value = 'outputStages'
-  markModalClean()
-}
-async function saveOutputStages() {
-  if (!modalDirty.value) return
-  const saved = await run(() => window.workpack.setOutputStages({
-    versionId: stageForm.versionId, expectedRevision: stageForm.changes[0]?.revision ?? 0, stages: [...stageForm.stages]
-  }), '已更新版本阶段')
-  if (saved) modal.value = null
 }
 async function setOutputFinal(output: ProjectOutput, version: OutputVersion | null) {
   const previous = finalVersion(output)
@@ -2140,36 +2193,40 @@ onBeforeUnmount(() => {
           </section>
 
           <section v-else-if="view === 'pending'" key="pending" class="page-section pending-page">
-            <div class="page-heading"><div class="title-with-count"><h1>待处理事项</h1><span>{{ filteredPending.length }} 项</span></div></div>
-            <div v-if="!shortcut" v-slide-indicator class="status-tabs" role="group" aria-label="完成状态"><button v-for="option in statusOptions" :key="option.value" :aria-pressed="visibleFilter.status === option.value" :class="{ active: visibleFilter.status === option.value }" @click="visibleFilter.status = option.value">{{ option.label }}</button></div>
-            <FilterSearch class="filter-bar pending-filters" v-model="visibleFilter.keyword" label="搜索待处理" placeholder="搜索项目、事项、文件、待办或附件" :other-filters="shortcut ? undefined : pendingFilterCount" @reset="clearPendingFilters">
-              <FilterSelect v-model="visibleFilter.projectId" label="项目" reset=""><option value="">全部项目</option><option v-for="option in pendingProjectOptions" :key="option.id" :value="option.id">{{ option.label }}</option></FilterSelect>
-              <FilterSelect v-model="visibleFilter.eventId" label="事项" reset=""><option value="">全部事项</option><option v-for="option in pendingEventOptions" :key="option.id" :value="option.id">{{ option.name }}</option></FilterSelect>
-              <FilterSelect v-model="visibleFilter.deadline" label="资料截止" reset="all" :disabled="shortcut?.kind === 'overdue'" :title="shortcut?.kind === 'overdue' ? '取消「已逾期」后可选择其他截止日期' : '逾期指仍有缺口且截止日早于今天，未来7天为明日至第7天'"><option value="all">全部截止日期</option><option value="overdue">已逾期</option><option value="today">今天到期</option><option value="next7">未来7天到期</option><option value="unset">未设截止</option></FilterSelect>
-              <FilterSelect v-model="visibleFilter.owner" label="经办人" reset="" title="事项经办人"><option value="">全部经办人</option><option v-for="owner in pendingOwnerOptions" :key="owner" :value="owner">{{ owner }}</option></FilterSelect>
-              <template #actions>
-                <button class="button secondary" :aria-expanded="morePendingFilters" aria-controls="pending-extra" @click="morePendingFilters = !morePendingFilters">
-                  <span>更多筛选</span><UiIcon name="chevron-down" />
-                </button>
-              </template>
-            </FilterSearch>
-            <div v-show="morePendingFilters" id="pending-extra" class="filter-bar pending-extra">
-              <FilterSelect v-model="visibleFilter.customer" label="客户" reset=""><option value="">全部客户</option><option v-for="customer in pendingCustomerOptions" :key="customer" :value="customer">{{ customer }}</option></FilterSelect>
-              <FilterSelect v-model="visibleFilter.urgency" label="紧急程度" reset="all"><option value="all">全部紧急程度</option><optgroup label="有效等级"><option v-for="level in urgencyLevels" :key="level" :value="level">{{ urgencyLabels[level] }}</option></optgroup><optgroup label="设置来源"><option value="inherit">继承项目</option><option value="custom">独立设置</option></optgroup></FilterSelect>
+            <div class="page-heading pending-toolbar">
+              <div class="title-with-count"><h1>待处理事项</h1><span>{{ filteredPending.length }} 项</span></div>
+              <button v-if="shortcut" class="shortcut-filter" :aria-label="'取消筛选 ' + shortcut.label" @click="shortcut = null">{{ shortcut.label }}<UiIcon name="close" /></button>
+              <select class="pending-group-by" aria-label="分组" :value="pendingGroupBy" @change="setPendingGroupBy(($event.target as HTMLSelectElement).value as PendingGroupBy)">
+                <option v-for="(label, key) in groupLabels" :key="key" :value="key">{{ label }}</option>
+              </select>
+              <ColumnFilter v-if="pendingGroupBy !== 'none'" :key="pendingGroupBy" :placeholder="pendingControls[pendingGroupBy].options[0].label" v-bind="pendingControls[pendingGroupBy]" />
+              <ColumnFilter class="pending-more" label="更多筛选" clear-label="清除客户和紧急程度筛选" :active-label="pendingExtraLabel" @clear="clearPendingExtras">
+                <div class="pending-extra">
+                  <div><strong>客户</strong>
+                    <ColumnOptions label="客户" :value="visibleFilter.customer" :options="customerChoices" :counts="() => pendingCounts('customer')" @select="visibleFilter.customer = $event" />
+                  </div>
+                  <div><strong>紧急程度</strong>
+                    <ColumnOptions label="紧急程度" :value="visibleFilter.urgency" :options="urgencyChoices" :searchable="false" :counts="() => pendingCounts('urgency')" @select="selectUrgency" />
+                  </div>
+                </div>
+              </ColumnFilter>
+              <FilterSearch class="pending-filters" v-model="visibleFilter.keyword" label="搜索待处理" placeholder="搜索项目、事项、文件或待办"
+                :other-filters="shortcut ? undefined : pendingFilterCount" @reset="clearPendingFilters" />
             </div>
-            <div class="list-tools"><button v-if="shortcut" class="shortcut-filter" :aria-label="'取消筛选 ' + shortcut.label" @click="shortcut = null">{{ shortcut.label }}<UiIcon name="close" /></button>
-              <template v-if="!morePendingFilters">
-                <span v-if="visibleFilter.customer" class="tag neutral">客户 {{ visibleFilter.customer }}</span>
-                <span v-if="visibleFilter.urgency !== 'all'" class="tag neutral">紧急程度 {{ visibleFilter.urgency === 'custom' ? '独立设置' : urgencyLabels[visibleFilter.urgency] }}</span>
-              </template>
-              <div class="group-control"><span>分组方式</span><div v-slide-indicator class="pending-group-by segmented" role="group" aria-label="分组"><button :aria-pressed="pendingGroupBy === 'project'" :class="{ active: pendingGroupBy === 'project' }" @click="setPendingGroupBy('project')">项目</button><button :aria-pressed="pendingGroupBy === 'event'" :class="{ active: pendingGroupBy === 'event' }" @click="setPendingGroupBy('event')">事项</button><button :aria-pressed="pendingGroupBy === 'owner'" :class="{ active: pendingGroupBy === 'owner' }" @click="setPendingGroupBy('owner')">经办人</button><button :aria-pressed="pendingGroupBy === 'deadline'" :class="{ active: pendingGroupBy === 'deadline' }" @click="setPendingGroupBy('deadline')">截止日</button><button :aria-pressed="pendingGroupBy === 'none'" :class="{ active: pendingGroupBy === 'none' }" @click="setPendingGroupBy('none')">不分组</button></div></div></div>
-            <div ref="pendingTable" v-fade-on-change="pendingListKey" class="pending-table" :data-group-by="pendingGroupBy" tabindex="-1"><div v-if="!filteredPending.length" class="empty"><UiIcon name="clock" class="empty-icon" /><h3>{{ pendingFiltersActive ? '没有符合条件的待处理事项' : '暂无待处理事项' }}</h3><button v-if="shortcut" class="button secondary" @click="clearPendingFilters"><span>清除筛选</span></button><button v-else-if="!pendingFiltersActive" class="button secondary accent" @click="go('projects')"><span>查看项目</span><UiIcon name="arrow" /></button></div><template v-else><div class="pending-table-head">
-                <span>文件</span>
-                <span v-if="pendingGroupBy !== 'event'">事项</span>
-                <span v-if="pendingGroupBy !== 'project'">项目</span>
-                <span>待办状态</span>
-                <span v-if="pendingGroupBy !== 'owner'" title="事项经办人">经办人</span>
-                <span v-if="pendingGroupBy !== 'deadline'">资料截止</span>
+            <div ref="pendingTable" v-fade-on-change="pendingListKey" class="pending-table" :data-group-by="pendingGroupBy" tabindex="-1"
+              :style="pendingWidths.widths.length ? { ...pendingWidths.tableStyle, '--pending-columns': pendingWidths.widths.map(width => width + 'px').join(' ') } : undefined">
+              <div class="pending-table-head" :key="pendingGroupBy">
+                <div v-for="(key, index) in visibleColumns" :key="key" class="pending-heading-cell">
+                  <span v-if="key === 'file'">文件</span>
+                  <ColumnFilter v-else v-bind="pendingControls[key]" />
+                  <ColumnGrip :layout="pendingWidths" :index="index" :label="pendingHeadings[key]" />
+                </div>
+              </div>
+              <div v-if="!filteredPending.length" class="empty">
+                <UiIcon name="clock" class="empty-icon" />
+                <h3>{{ pendingFiltersActive ? '没有符合条件的待处理事项' : itemRows.length ? '没有未完成的文件' : '暂无待处理事项' }}</h3>
+                <button v-if="shortcut" class="button secondary" @click="clearPendingFilters"><span>清除筛选</span></button>
+                <button v-else-if="!itemRows.length" class="button secondary accent" @click="go('projects')"><span>查看项目</span><UiIcon name="arrow" /></button>
               </div>
               <section v-for="group in pendingGroups" :key="`${pendingGroupBy}:${group.key}`" class="pending-group"><h2 v-if="pendingGroupBy !== 'none'" class="pending-group-head">
                   <UiIcon v-if="pendingGroupBy === 'project'" name="cube" class="project-mark" />
@@ -2177,13 +2234,15 @@ onBeforeUnmount(() => {
                   <button v-if="pendingGroupBy === 'deadline' && group.key" type="button" class="pending-date-link" :data-pending-date="group.key" :aria-label="`在日历查看资料截止：${group.key}`" @click="openPendingCalendar(group.key)">{{ formatDate(group.key, today) }}</button><span v-else>{{ group.label }}</span>
                   <span v-if="group.identifier" class="pending-identifier">Linear · {{ group.identifier }}</span>
                   <span v-if="group.deadlineStatus" class="tag" :class="group.deadlineStatus === '已逾期' ? 'orange' : 'neutral'">{{ group.deadlineStatus }}</span><span class="pending-group-count">{{ group.rows.length }} 项</span></h2>
-                <button v-for="row in group.rows" :key="row.item.id" :data-flip-key="row.item.id" class="pending-row" :title="row.event.name" @click="openPendingFile(row.project, row.event, row.item)"><span class="pending-file"><UiIcon name="file" /><strong>{{ row.item.name }}</strong></span>
+                <button v-for="row in group.rows" :key="row.item.id" :data-flip-key="row.item.id" class="pending-row" :title="row.event.name" @click="openPendingFile(row.project, row.event, row.item)"><span class="pending-file" :title="row.item.name"><UiIcon name="file" /><strong>{{ row.item.name }}</strong></span>
                   <span v-if="pendingGroupBy !== 'event'" class="pending-event"><UiIcon name="event" /><span>{{ row.event.name }}<small v-if="linearIdentifierMatched(row.event.linear?.identifier, visibleFilter.keyword)">Linear · {{ row.event.linear?.identifier }}</small></span></span>
-                  <span v-if="pendingGroupBy !== 'project'" class="project-title"><UiIcon name="cube" class="project-mark" /><strong>{{ pendingProjectLabels.get(row.project.id) ?? row.project.name }}</strong></span><span class="pending-gaps"><span v-for="gap in row.gaps" :key="gap" class="tag orange">{{ gap }}</span><span v-if="!row.gaps.length" class="tag green">已完成</span></span>
-                  <span v-if="pendingGroupBy !== 'owner'">{{ row.event.owner || '未填写经办人' }}</span>
+                  <span v-if="pendingGroupBy !== 'project'" class="project-title" :title="pendingProjectLabels.get(row.project.id) ?? row.project.name"><UiIcon name="cube" class="project-mark" /><strong>{{ pendingProjectLabels.get(row.project.id) ?? row.project.name }}</strong></span>
+                  <FileProgress :item="row.item" />
+                  <span v-if="pendingGroupBy !== 'owner'" :title="row.event.owner">{{ row.event.owner || '未填写经办人' }}</span>
                   <span v-if="pendingGroupBy !== 'deadline'" class="pending-deadline" :class="{ overdue: row.event.deadline && row.event.deadline < today && row.gaps.length }">{{ row.event.deadline ? formatDate(row.event.deadline, today) : '未设截止' }}<small v-if="row.event.deadline && row.event.deadline < today && row.gaps.length">已逾期</small></span></button>
               </section>
-            </template></div>
+            </div>
+            <div v-if="pendingWidths.widths.length" class="list-footer"><button class="link" @click="pendingWidths.save([])"><UiIcon name="refresh" />恢复默认列宽</button></div>
           </section>
 
           <CalendarPage v-else-if="view === 'calendar'" ref="calendarPage" key="calendar" v-model="calendarView" :projects="snapshot.projects" :outputs="snapshot.outputs"
@@ -2202,6 +2261,8 @@ onBeforeUnmount(() => {
               <template v-if="libraryTab === 'templates'">
                 <FilterSearch v-model="librarySearch" label="搜索文件模板" placeholder="搜索文件模板" :other-filters="libraryFilterCount" @reset="clearLibraryFilters" />
               </template>
+              <FilterSearch v-else :model-value="outputLibraryFilters.keyword ?? ''" @update:model-value="outputLibraryFilters.keyword = $event" class="output-library-filters" label="搜索产出文件"
+                placeholder="搜索产出文件、项目或事项" :other-filters="outputFilterCount" @reset="outputLibraryFilters = defaultOutputLibraryFilters()" />
             </div>
             <div v-show="libraryTab === 'templates'" id="library-panel-templates" v-fade-on-change="libraryTab" role="tabpanel" aria-labelledby="library-tab-templates">
             <template v-if="libraryTab === 'templates'">
@@ -2223,7 +2284,7 @@ onBeforeUnmount(() => {
             </template>
             </div>
             <div v-show="libraryTab === 'outputs'" id="library-panel-outputs" v-fade-on-change="libraryTab" role="tabpanel" aria-labelledby="library-tab-outputs">
-              <OutputLibraryPanel :workspace="storageLocations.workspace" ref="outputLibraryPanel" @focus-target="outputListFocus = $event" v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" v-model:group-by="outputGroupBy" v-model:display-limit="outputDisplayLimit" v-model:selected-ids="outputSelectedIds" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @open-version="openOutputVersion" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" @remove-output="removeOutput" @rename-output="openOutputName" @export-current="exportOutputVersion" @export-final="exportOutputFinal" @edit-stages="openOutputStages" @batch-export="openBatchExport" />
+              <OutputLibraryPanel :workspace="storageLocations.workspace" ref="outputLibraryPanel" @focus-target="outputListFocus = $event" v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" v-model:sort="outputSort" v-model:group-by="outputGroupBy" v-model:display-limit="outputDisplayLimit" v-model:selected-ids="outputSelectedIds" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @open-version="openOutputVersion" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" @remove-output="removeOutput" @rename-output="openOutputName" @export-current="exportOutputVersion" @export-final="exportOutputFinal" @batch-export="openBatchExport" />
             </div>
           </section>
 
@@ -2280,11 +2341,30 @@ onBeforeUnmount(() => {
 
     <Transition name="wp-drawer" :css="motionEnabled" @before-leave="inertOnLeave"><div v-if="drawerOpen && drawerProject && activeEvent" ref="drawerCard" class="event-drawer" role="dialog" aria-modal="true" aria-labelledby="event-drawer-title" :aria-hidden="modal ? 'true' : undefined" tabindex="-1" @keydown="handleDrawerKeydown">
       <div class="event-detail">
-        <div class="event-actions"><button class="back-button small-back" @click="requestCloseDrawer"><UiIcon name="back" class="back-icon" />返回事项</button><button class="button secondary small" @click="openEventModal(drawerProject, activeEvent)"><UiIcon name="edit" /><span>编辑</span></button><ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">{{ retainedOwners.event.has(activeEvent.id) ? '移除事项' : '删除事项' }}</button></ActionMenu></div><div class="event-detail-heading"><div class="event-title"><h2 id="event-drawer-title">{{ activeEvent.name }}</h2><p v-if="drawerUrgency || activeEvent.date || activeEvent.deadline || activeEvent.owner" class="drawer-event-meta">
-            <span v-if="drawerUrgency" class="tag neutral" title="事项紧急程度">{{ drawerUrgency }}</span>
-            <EventDates :event="activeEvent" :today="today" />
-            <span v-if="activeEvent.owner">{{ activeEvent.owner }}</span>
-          </p></div><div :key="activeEvent.id" class="event-progress-large"><strong><DoneCheck :done="eventProgress(activeEvent).percent === 100 && !eventPending(activeEvent)" /><MotionNumber :value="eventProgress(activeEvent).percent" />%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div><AttachmentHealth :count="eventMissingAttachments(activeEvent)" /></div></div><LinearIssueSource ref="issueSource" v-if="activeEvent.linear" :key="activeEvent.id" :event="activeEvent" :busy="busy" :run="withBusyFocus" :refresh="() => refresh(false)" /><ItemChecklist ref="checklist" @add-item="openItemModal(activeEvent)" :saving-session-id="savingSessionId" :items="activeEvent.items" :retained-item-ids="retainedOwners.item" @remove-output="removeOutput" @rename-output="openOutputName" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @add-attachments="importAttachments" @import-output="importOutput" @import-with-tasks="openOutputTasks" @drop-error="message => showToast(message, 'error')" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @set-output-final="setOutputFinal" @edit-stages="openOutputStages" @export-output-final="exportOutputFinal" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
+        <div class="event-actions">
+          <div class="drawer-project" :title="drawerProject.name + (drawerProject.customer ? '，客户 ' + drawerProject.customer : '')">
+            <UiIcon name="cube" class="project-mark" />
+            <span class="column-name">{{ drawerProject.name }}</span>
+          </div>
+          <span v-if="drawerUrgency" class="tag" :class="drawerUrgency === 'urgent' ? 'orange' : 'green'"
+            :title="!activeEvent.urgency || activeEvent.urgency === 'inherit' ? '紧急程度继承项目' : '事项单独设置的紧急程度'">{{ urgencyText(drawerUrgency) }}</span>
+          <button class="icon-button drawer-close" title="关闭（Esc）" aria-label="返回事项" @click="requestCloseDrawer"><UiIcon name="close" /></button>
+          <button class="icon-button" title="编辑事项" aria-label="编辑" @click="openEventModal(drawerProject, activeEvent)"><UiIcon name="edit" /></button>
+          <ActionMenu label="事项操作" :disabled="busy"><button class="danger" @click="removeEvent(activeEvent)">{{ retainedOwners.event.has(activeEvent.id) ? '移除事项' : '删除事项' }}</button></ActionMenu>
+        </div>
+        <div class="event-detail-heading">
+          <div class="event-title">
+            <h2 id="event-drawer-title" :title="activeEvent.name">{{ activeEvent.name }}</h2>
+            <div class="drawer-event-meta">
+              <span :class="{ overdue: eventOverdue(activeEvent, today) }" :title="eventOverdue(activeEvent, today) ? '资料已逾期' : '资料截止日期'">
+                <UiIcon name="event" />
+                <time v-if="activeEvent.deadline" :datetime="activeEvent.deadline">{{ formatDate(activeEvent.deadline, today) }}截止</time>
+                <template v-else>未设截止</template>
+              </span>
+              <span role="group" :aria-label="'经办人，' + (activeEvent.owner || '未指派')" :title="'经办人，' + (activeEvent.owner || '未指派')"><UiIcon name="person" /><span class="column-name">{{ activeEvent.owner || '未指派' }}</span></span>
+            </div>
+          </div>
+          <div :key="activeEvent.id" class="event-progress-large"><strong><DoneCheck :done="eventProgress(activeEvent).percent === 100 && !eventPending(activeEvent)" /><MotionNumber :value="eventProgress(activeEvent).percent" />%</strong><div class="progress-track"><i :style="{ width: `${eventProgress(activeEvent).percent}%` }"></i></div><AttachmentHealth :count="eventMissingAttachments(activeEvent)" /></div></div><LinearIssueSource ref="issueSource" v-if="activeEvent.linear" :key="activeEvent.id" :event="activeEvent" :busy="busy" :run="withBusyFocus" :refresh="() => refresh(false)" /><ItemChecklist ref="checklist" @add-item="openItemModal(activeEvent)" :saving-session-id="savingSessionId" :items="activeEvent.items" :retained-item-ids="retainedOwners.item" @remove-output="removeOutput" @rename-output="openOutputName" :busy="busy" :templates="snapshot.templates" :edit-sessions="snapshot.editSessions" :outputs="snapshot.outputs" :editors="editors" @task="toggleTask" @add-task="openTaskModal" @remove-task="removeTask" @edit="item => openItemModal(activeEvent!, item)" @remove="removeItem" @add-attachments="importAttachments" @import-output="importOutput" @import-with-tasks="openOutputTasks" @drop-error="message => showToast(message, 'error')" @open="openAttachment" @open-output="openOutput" @open-output-version="openOutputVersion" @export-output-version="exportOutputVersion" @set-output-final="setOutputFinal" @export-output-final="exportOutputFinal" @restore-output-version="restoreOutputVersion" @relocate="relocateAttachment" @relocate-output-version="relocateOutputVersion" @detach="removeAttachment" @delete-output-version="deleteOutputVersion" @start-template-edit="startTemplateEdit" @start-attachment-edit="startAttachmentEdit" @start-output-edit="startOutputEdit" @reopen-session="reopenEditSession" @open-session-folder="openEditSessionFolder" @refresh-session="refreshEditSession" @commit-session="commitEditSession" @discard-session="discardEditSession" @resolve-output-version="resolveOutputVersion" @update-output-version-label="updateOutputVersionLabel" @reconcile-output-backup="reconcileOutputHistoryFromBackup" />
       </div>
     </div></Transition>
 
@@ -2331,7 +2411,6 @@ onBeforeUnmount(() => {
             <label class="full-width">版本说明
               <textarea v-model="outputTaskForm.note" rows="2" maxlength="500" placeholder="本次修改了哪些内容"></textarea>
             </label>
-            <OutputStageOptions v-model="outputTaskForm.stages" :busy="busy" legend="本版已完成的阶段" />
             <div v-if="outputTaskForm.tasks.length" class="full-width output-task-options" role="group" aria-label="同时完成的待办">
               <span class="form-label">同时完成的待办</span>
               <label v-for="task in outputTaskForm.tasks" :key="task.id"><input v-model="outputTaskForm.selected" type="checkbox" :value="task.id">{{ task.name }}</label>
@@ -2344,7 +2423,6 @@ onBeforeUnmount(() => {
           </fieldset>
         </form>
       </template>
-      <OutputStageEditor v-else-if="modal === 'outputStages'" v-model="stageForm.stages" :name="stageForm.name" :version="stageForm.version" :changes="stageForm.changes" :busy="busy" :dirty="modalDirty" @close="requestCloseModal" @save="saveOutputStages" />
       <RetainedCopies :busy="busy" :run="withBusyFocus" v-else-if="modal === 'retainedCopies' && activeProject" :key="activeProject.id" :project-id="activeProject.id" @close="requestCloseModal" />
       <template v-else-if="modal === 'project'"><div class="modal-heading"><div><h2 id="modal-title">{{ projectForm.id ? '编辑项目' : '新建项目' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveProject"><fieldset class="form-grid" :disabled="busy"><label>项目名称<input v-model="projectForm.name" required maxlength="100"></label><label>客户名称<input v-model="projectForm.customer" required maxlength="100"></label><label>负责人<input v-model="projectForm.owner" required maxlength="100"></label><label>联系方式<input v-model="projectForm.contact" maxlength="4000"></label><label>紧急程度<select v-model="projectForm.urgency"><option v-for="level in urgencyLevels" :key="level" :value="level">{{ urgencyLabels[level] }}</option></select></label><label>计划开始<input v-model="projectForm.plannedStart" type="date" max="9999-12-31"></label><label>目标完成<input v-model="projectForm.targetDate" type="date" max="9999-12-31"></label><label class="full-width">项目备注<textarea v-model="projectForm.note" rows="3" maxlength="4000"></textarea></label><div class="full-width folder-picker"><div><span class="form-label">项目存储位置</span><span class="selected-path" :title="storageLocations.project">{{ projectForm.id ? projectForm.directoryPath : storageLocations.project }}</span></div></div><div class="modal-actions"><button type="button" class="button secondary" @click="requestCloseModal"><span>取消</span></button><button type="submit" class="button primary" :class="{ 'is-busy': busy }" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '保存中…' : '保存' }}</span></button></div></fieldset></form></template>
 

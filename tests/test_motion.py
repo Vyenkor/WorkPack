@@ -180,7 +180,8 @@ class PageAndDataMotionTest(unittest.TestCase):
         self.assertNotIn("view-transition-name", MOTION)
 
     def test_selection_marks_slide_and_keyboard_jumps(self):
-        self.assertGreaterEqual(APP.count("v-slide-indicator"), 6)
+        for label in ("项目完成状态", "文件库视图", "设置分类", "界面动效"):
+            self.assertRegex(APP, rf'v-slide-indicator[^>]*aria-label="{label}"')
         self.assertIn("clip-path: inset(0 calc(100% - var(--indicator-end)) 0 var(--indicator-x))", MOTION)
         self.assertIn(':root[data-motion-input="keyboard"] :is(.status-tabs, .segmented)[data-indicator="ready"]::after { transition: none; }', MOTION)
 

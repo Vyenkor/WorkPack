@@ -10,9 +10,9 @@ function item(id: string, done = false, exists = false): Item {
   }
 }
 
-function project(id: string, eventId: string, items: Item[]): Project {
+function project(id: string, eventId: string, items: Item[], customer = ''): Project {
   const event: BusinessEvent = { id: eventId, projectId: id, templateId: '', templateIds: [], name: '事项' + eventId, date: '', owner: '', items }
-  return { id, name: '项目' + id, customer: '', contact: '', owner: '', note: '', folder: '', folderExists: true, events: [event] }
+  return { id, name: '项目' + id, customer, contact: '', owner: '', note: '', folder: '', folderExists: true, events: [event] }
 }
 
 function rows(project: Project): PendingCountRow[] {
@@ -38,6 +38,17 @@ describe('pending filter menu counts', () => {
     const counts = pendingColumnCounts(allRows, [alpha, beta], filter, 'projectId', '2026-12-25', [])
     expect(counts.get('alpha')).toBe(1)
     expect(counts.get('beta')).toBe(2)
+    expect(counts.get('')).toBe(1)
+  })
+
+  it('counts another customer without keeping an event selected under the current customer', () => {
+    const alpha = project('alpha', 'alpha-event', [item('alpha-open')], '客户甲')
+    const beta = project('beta', 'beta-event', [item('beta-one'), item('beta-two')], '客户乙')
+    const allRows = [...rows(alpha), ...rows(beta)]
+    const filter = { ...defaultPendingFilter(), eventId: 'alpha-event' }
+    const counts = pendingColumnCounts(allRows, [alpha, beta], filter, 'customer', '2026-12-25', [])
+    expect(counts.get('客户甲')).toBe(1)
+    expect(counts.get('客户乙')).toBe(2)
     expect(counts.get('')).toBe(1)
   })
 })

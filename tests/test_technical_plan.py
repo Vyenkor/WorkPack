@@ -133,10 +133,12 @@ class TechnicalPlanTest(unittest.TestCase):
         self.assertIn("当前版本已移除阶段编辑和筛选", phase_one)
         self.assertIn("阶段表只保留旧数据", architecture)
         self.assertIn("按项目、事项或不分组显示", phase_one)
+        self.assertIn("选择「查看事项」后，可在事项清单对应版本菜单中恢复为新版本", phase_one)
         for phrase in [
             "勾选阶段",
             "按项目、客户、事项或不分组显示",
             "写入附件、产出、版本、说明、阶段、待办",
+            "导出此版本、恢复为新版本",
         ]:
             with self.subTest(phrase=phrase):
                 self.assertNotIn(phrase, phase_one)

@@ -26,7 +26,7 @@
 .calendar-mode button { min-width: 40px; }
 .calendar-mode button:focus-visible { outline-offset: -3px; }
 .calendar-filters { flex-wrap: wrap; max-width: 100%; gap: var(--spacing-md); font-size: var(--font-body-sm); }
-.calendar-filters select { width: clamp(146px, 16vw, 220px); text-overflow: ellipsis; }
+.calendar-filters .filter-select { width: clamp(146px, 16vw, 220px); text-overflow: ellipsis; }
 .calendar-filters label { cursor: pointer; min-height: var(--control-height); white-space: nowrap; }
 .calendar-filters input { margin: 0; accent-color: var(--color-primary); }
 .calendar-body {
@@ -212,10 +212,9 @@
 }
 
 .calendar-search-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-xs); margin-bottom: var(--spacing-sm); }
-.calendar-search { flex: 0 1 320px; min-width: min(100%, 200px); max-width: 100%; }
-.calendar-kind-filter { width: 146px; max-width: 100%; height: var(--control-height); }
-.calendar-search input::-webkit-search-cancel-button { display: none; }
-.calendar-search-clear { min-height: var(--control-height); }
+.calendar-search { display: contents; }
+.calendar-search :deep(.filter-search) { flex: 0 1 320px; min-width: min(100%, 200px); max-width: 100%; }
+.calendar-search .filter-select { width: 146px; max-width: 100%; }
 .calendar-search-count { color: var(--color-ink-muted); font-size: var(--font-body-sm); }
 
 .calendar-match-detail { color: var(--color-primary); overflow-wrap: anywhere; }

@@ -61,7 +61,7 @@ test('草稿箱跨项目定位草稿，搜索、返回及保存后更新', async
     await expect(page.locator('.draft-row')).toHaveCount(1)
     await search.fill('不存在')
     await expect(page.getByText('没有符合条件的草稿')).toBeVisible()
-    await page.getByRole('button', { name: '清除筛选' }).click()
+    await page.getByRole('button', { name: '清除搜索' }).click()
     await search.fill('陶瓷项目')
     const workspace = path.join(root, 'other-workspace')
     fs.mkdirSync(workspace)

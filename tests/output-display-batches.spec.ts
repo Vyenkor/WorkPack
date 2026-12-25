@@ -99,7 +99,7 @@ test('产出按批显示并保留完整分组、筛选与批量选择范围', as
     await expect(dialog.getByText('成功 12 份，失败 0 份')).toBeVisible()
     expect(fs.readdirSync(destination).sort()).toEqual(expectedFiles)
     await dialog.getByRole('button', { name: '关闭', exact: true }).click()
-    await panel.getByRole('button', { name: '清除筛选' }).click()
+    await panel.getByRole('button', { name: '清除搜索' }).click()
     await expect(rows).toHaveCount(30)
     await expect(panel.getByText('已选 12 份')).toBeVisible()
     await expect(panel.locator('th[scope="rowgroup"]')).toContainText('90 份')

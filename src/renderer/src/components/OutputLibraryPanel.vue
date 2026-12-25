@@ -9,6 +9,8 @@ import { outputStages, outputStageLabels, outputStageText, type LibraryContentSc
 import ActionMenu from './ActionMenu.vue'
 import ColumnGrip from './ColumnGrip.vue'
 import { useColumnWidths } from '../column-widths'
+import FilterSearch from './FilterSearch.vue'
+import FilterSelect from './FilterSelect.vue'
 import UiIcon from './UiIcon.vue'
 import {
   defaultOutputLibraryFilters,
@@ -91,7 +93,10 @@ function selectRow(id: string, checked: boolean) {
 function selectAll(checked: boolean) {
   selectedIds.value = new Set(checked ? visibleRows.value.map(row => row.id) : [])
 }
-const filtersActive = computed(() => Object.values(filters.value).some(Boolean))
+const otherFilters = computed(() => {
+  const { keyword, ...criteria } = filters.value
+  return Object.values(criteria).filter(Boolean).length
+})
 
 watch([() => props.projects, filters], ([projects, current]) => {
   const projectId = projects.some(project => project.id === current.projectId) ? current.projectId : ''
@@ -110,6 +115,8 @@ function filterControl(key: keyof OutputLibraryFilters) {
   })
 }
 
+const fromInput = ref<HTMLInputElement>()
+const toInput = ref<HTMLInputElement>()
 const updatedFrom = filterControl('updatedFrom')
 const updatedTo = filterControl('updatedTo')
 const finalStatus = filterControl('finalStatus')
@@ -177,25 +184,20 @@ function clearFilters() {
 </script>
 
 <template>
-  <div class="filter-bar output-library-filters" role="group" aria-label="产出筛选">
-    <label class="filter-search">
-      <UiIcon name="search" />
-      <input v-model="keyword" type="search" aria-label="搜索产出文件" placeholder="搜索文件名、项目、客户或事项">
-    </label>
-    <select v-model="selectedProject" aria-label="项目">
+  <FilterSearch class="filter-bar output-library-filters" role="group" aria-label="产出筛选" v-model="keyword" label="搜索产出文件" placeholder="搜索文件名、项目、客户或事项" :other-filters="otherFilters" @reset="clearFilters">
+    <FilterSelect v-model="selectedProject" label="项目" reset="">
       <option value="">全部项目</option>
       <option v-for="project in projectOptions" :key="project.id" :value="project.id">{{ project.label }}</option>
-    </select>
-    <select v-model="selectedCustomer" aria-label="客户">
+    </FilterSelect>
+    <FilterSelect v-model="selectedCustomer" label="客户" reset="">
       <option value="">全部客户</option>
       <option v-for="customer in customers" :key="customer" :value="customer">{{ customer }}</option>
-    </select>
-    <select v-model="selectedEvent" aria-label="事项">
+    </FilterSelect>
+    <FilterSelect v-model="selectedEvent" label="事项" reset="">
       <option value="">全部事项</option>
       <option v-for="event in events" :key="event.id" :value="event.id">{{ event.name }}</option>
-    </select>
-    <button v-if="filtersActive" type="button" class="link" @click="clearFilters">清除筛选</button>
-  </div>
+    </FilterSelect>
+  </FilterSearch>
 
   <details ref="advancedFilters" class="output-advanced-filters" @toggle="keepDateErrorVisible">
     <summary @click="dateError && advancedFilters?.open && $event.preventDefault()">更多筛选
@@ -206,18 +208,26 @@ function clearFilters() {
     <div class="output-date-filters">
       <div class="output-date-scope" role="group" aria-label="更新时间">
         <span>更新时间</span>
-        <input v-model="updatedFrom" type="date" aria-label="更新开始日期" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined">
+        <span class="filter-date">
+          <input ref="fromInput" v-model="updatedFrom" type="date" aria-label="更新开始日期" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined">
+          <button type="button" class="filter-clear" title="清除更新开始日期"
+            :disabled="!updatedFrom" @click="updatedFrom = ''; fromInput?.focus()"><UiIcon name="close" /><span class="visually-hidden">清除更新开始日期</span></button>
+        </span>
         <span aria-hidden="true">至</span>
-        <input v-model="updatedTo" type="date" aria-label="更新结束日期" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined">
+        <span class="filter-date">
+          <input ref="toInput" v-model="updatedTo" type="date" aria-label="更新结束日期" :aria-invalid="Boolean(dateError)" :aria-describedby="dateError ? 'output-date-error' : undefined">
+          <button type="button" class="filter-clear" title="清除更新结束日期"
+            :disabled="!updatedTo" @click="updatedTo = ''; toInput?.focus()"><UiIcon name="close" /><span class="visually-hidden">清除更新结束日期</span></button>
+        </span>
       </div>
-      <label>最终版<select v-model="finalStatus" aria-label="最终版">
+      <div class="output-option"><span>最终版</span><FilterSelect v-model="finalStatus" label="最终版" reset="">
         <option value="">全部</option><option value="assigned">已指定最终版</option><option value="unset">未指定最终版</option>
-      </select></label>
-      <label>当前阶段<select v-model="selectedStage" aria-label="当前阶段">
+      </FilterSelect></div>
+      <div class="output-option"><span>当前阶段</span><FilterSelect v-model="selectedStage" label="当前阶段" reset="">
         <option value="">全部阶段</option>
         <option value="pending">待处理</option>
         <option v-for="stage in outputStages" :key="stage" :value="stage">{{ outputStageLabels[stage] }}</option>
-      </select></label>
+      </FilterSelect></div>
       <p v-if="dateError" id="output-date-error" role="alert" class="file-warning">{{ dateError }}</p>
     </div>
   </details>

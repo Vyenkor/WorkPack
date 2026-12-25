@@ -109,6 +109,13 @@
 input:not([type="checkbox"]), textarea, select, .global-search, .filter-search {
   transition: border-color var(--motion-duration-fast-2) var(--motion-ease-hover), box-shadow var(--motion-duration-fast-2) var(--motion-ease-hover);
 }
+.filter-clear, .filter-reset {
+  transition: opacity var(--motion-duration-fast-2) var(--motion-ease-enter), background-color var(--motion-duration-fast-2) var(--motion-ease-hover);
+}
+.filter-clear:disabled, .filter-reset:disabled {
+  transition: opacity var(--motion-duration-fast-1) var(--motion-ease-exit), visibility 0s var(--motion-duration-fast-1);
+}
+.column-controls .filter-clear { animation: wp-fade-in var(--motion-duration-fast-2) var(--motion-ease-enter); }
 .button-label { animation: wp-fade-in var(--motion-duration-fast-2) var(--motion-ease-enter); }
 .button.is-busy::before {
   content: "";

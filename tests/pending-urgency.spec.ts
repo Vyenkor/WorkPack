@@ -94,7 +94,7 @@ test('待处理按有效紧急程度和来源筛选，保留普通与快捷视�
     await nav.getByRole('button', { name: /待处理/ }).click()
     urgency = page.getByRole('combobox', { name: '紧急程度' })
     await expect(urgency).toHaveValue('high')
-    await page.getByRole('button', { name: '清除', exact: true }).click()
+    await page.getByRole('button', { name: '清除筛选', exact: true }).click()
     await expect(urgency).toHaveValue('all')
   } finally {
     await app.close()

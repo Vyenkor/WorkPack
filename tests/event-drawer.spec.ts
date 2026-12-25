@@ -173,7 +173,9 @@ test('逐版确认和更正阶段，文件库仅按当前版本筛选', async ({
   await current.click()
   await editor.getByRole('checkbox', { name: '已归档' }).uncheck()
   await save.click()
-  await panel.getByRole('button', { name: '清除筛选' }).click()
+  await summary.click()
+  await panel.getByRole('button', { name: '清除当前阶段筛选' }).click()
+  await expect(filter).toBeFocused()
   await expect(current).toHaveText('待处理')
 })
 

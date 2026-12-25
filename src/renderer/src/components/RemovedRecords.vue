@@ -4,6 +4,8 @@ import { matchesSearchTerms, searchTerms } from '../../../shared/search-text'
 import { removalLabels, removalContextText, type RemovedRecord } from '../../../shared/model'
 import { formatOutputUpdatedAt } from '../output-library'
 import { vFadeOnChange } from '../motion'
+import FilterSearch from './FilterSearch.vue'
+import FilterSelect from './FilterSelect.vue'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ entries: RemovedRecord[]; busy: boolean; restoringId: string }>()
@@ -68,14 +70,12 @@ watch(() => focused.value, record => {
   <section class="page-section removed-records">
     <div class="page-heading"><div class="title-with-count"><h1 ref="heading" tabindex="-1">{{ focused ? '所属' + removalLabels[focused.kind] : '已移除' }}</h1><span v-if="!focused">{{ visible.length }} 项</span></div></div>
     <button v-if="focused" type="button" class="button secondary small removed-back" @click="back"><UiIcon name="back" /><span>{{ trail.length > 1 ? '返回上一级' : '返回已移除列表' }}</span></button>
-    <div v-else class="filter-bar">
-      <label class="filter-search"><UiIcon name="search" /><input v-model="query" type="search" aria-label="搜索已移除记录" placeholder="搜索项目、事项、文件项或产出"></label>
-      <select v-model="kind" aria-label="记录类型">
+    <FilterSearch v-else class="filter-bar" v-model="query" label="搜索已移除记录" placeholder="搜索项目、事项、文件项或产出" :other-filters="kind ? 1 : 0" @reset="query = ''; kind = ''">
+      <FilterSelect v-model="kind" label="记录类型" reset="">
         <option value="">全部类型</option>
         <option v-for="(label, type) in removalLabels" :key="type" :value="type">{{ label }}</option>
-      </select>
-      <button v-if="query || kind" type="button" class="link" @click="query = ''; kind = ''">清除筛选</button>
-    </div>
+      </FilterSelect>
+    </FilterSearch>
     <div v-if="!visible.length" class="empty">
       <UiIcon name="restore" class="empty-icon" />
       <h3>{{ entries.length ? '没有符合条件的记录' : '暂无已移除记录' }}</h3>

@@ -62,7 +62,7 @@ test('pending deadlines combine with filters, persist and preserve workbench sho
     await expect(page.locator('.pending-file')).toHaveText(['未设事项文件'])
     await page.getByRole('button', { name: '取消筛选 待准备文件' }).click()
     await expect(page.getByLabel('资料截止')).toHaveValue('next7')
-    await page.getByRole('button', { name: '清除', exact: true }).click()
+    await page.getByRole('button', { name: '清除筛选', exact: true }).click()
     await expect(page.getByLabel('资料截止')).toHaveValue('all')
     await expect(page.locator('.pending-row')).toHaveCount(6)
   } finally {

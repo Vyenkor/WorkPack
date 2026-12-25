@@ -76,7 +76,7 @@ test('pending filters match the custom checklist model', async () => {
     await page.keyboard.press('Escape')
     await page.getByRole('searchbox', { name: '搜索待处理' }).fill('不匹配')
     await expect(page.locator('.pending-row')).toHaveCount(0)
-    await page.getByRole('button', { name: '清除', exact: true }).click()
+    await page.getByRole('button', { name: '清除筛选', exact: true }).click()
     await expect(page.locator('.pending-row')).toHaveCount(1)
     await expect(eventFilter).toHaveValue('')
     const more = page.getByRole('button', { name: '更多筛选' })

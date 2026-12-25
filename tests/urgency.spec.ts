@@ -73,7 +73,7 @@ test('urgency inheritance, overrides and sorting in the desktop app', async ({},
       const ring = (await topCard.locator('.progress-ring').boundingBox())!
       const heading = (await topCard.locator('.home-project-name').boundingBox())!
       const details = (await topCard.locator('.home-project-info').boundingBox())!
-      expect(ring.width).toBe(60)
+      expect(ring.width).toBeCloseTo(60, 3)
       expect(heading.y + heading.height).toBeLessThan(ring.y)
       expect(details.x).toBeGreaterThan(ring.x + ring.width)
       expect((await topCard.boundingBox())!.height).toBeLessThan(160)

@@ -47,6 +47,8 @@ test('pending filters match the custom checklist model', async () => {
     await expect(columns).toHaveText(['文件', '事项', '未完成', '经办人', '资料截止'])
     await expect(page.locator('.pending-group-head')).toContainText('筛选甲')
     await expect(page.locator('.pending-group-head')).toHaveCSS('position', 'sticky')
+    await expect(page.locator('.pending-group-head')).toHaveCSS('background-color', 'rgb(248, 248, 249)')
+    await expect(page.locator('.pending-group')).toHaveCSS('background-color', 'rgb(255, 255, 255)')
     async function checkFileInset(grouped: boolean) {
       const left = (await page.locator('.pending-group').boundingBox())!.x
       const selectors = ['.pending-heading-cell:first-child span', '.pending-file svg']

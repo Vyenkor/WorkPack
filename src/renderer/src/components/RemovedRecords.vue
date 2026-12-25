@@ -39,14 +39,15 @@ const visible = computed(() => {
   return props.entries.filter(record => (!kind.value || record.kind === kind.value) &&
     matchesSearchTerms([record.name, record.projectName, record.eventName, record.customer, record.itemName, record.fileName], terms))
 })
-const datedRecords = computed(() => {
-  let last = ''
-  return visible.value.map(record => {
-    const section = localDateInput(new Date(record.removedAt)) === props.today ? '今天' : '更早'
-    const period = last === section || focused.value ? '' : section
-    last = section
-    return { record, period }
-  })
+const recordGroups = computed(() => {
+  const groups = new Map<string, RemovedRecord[]>()
+  for (const record of visible.value) {
+    const period = focused.value ? '' : localDateInput(new Date(record.removedAt)) === props.today ? '今天' : '更早'
+    const entries = groups.get(period)
+    if (entries) entries.push(record)
+    else groups.set(period, [record])
+  }
+  return Array.from(groups, ([period, records]) => ({ period, records }))
 })
 function viewport() { return document.querySelector<HTMLElement>('main.view') }
 async function locate(record: RemovedRecord, parent: RemovedRecord) {
@@ -89,36 +90,35 @@ watch(() => focused.value, record => {
       <UiIcon name="restore" class="empty-icon" />
       <h3>{{ entries.length ? '没有符合条件的记录' : '暂无已移除记录' }}</h3>
     </div>
-    <ul v-else v-fade-on-change="kind" class="removed-list">
-      <li v-for="{ record, period } in datedRecords" :key="record.id" :class="{ 'period-start': period }" :data-flip-key="record.id" :data-removed-id="record.id" tabindex="-1">
+    <div v-else v-fade-on-change="kind" class="removed-list">
+      <section v-for="{ period, records } in recordGroups" :key="period" class="removed-group">
         <h2 v-if="period" class="removed-period">{{ period }}</h2>
-        <div class="removed-row">
-          <div>
-            <span class="tag neutral">{{ removalLabels[record.kind] }}</span>
-            <strong>{{ record.name }}</strong>
-            <p>{{ removalContextText(record) }}</p>
-            <p v-if="child" class="removed-child">来自{{ removalLabels[child.kind] }}「{{ child.name }}」</p>
-            <time :datetime="record.removedAt">移除于 {{ formatOutputUpdatedAt(record.removedAt) }}</time>
-          </div>
-          <div v-if="record.blockedBy" class="removed-actions">
-            <span class="blocked">先恢复{{ removalLabels[record.blockedBy] }}</span>
-            <button v-for="parent in parents(record)" :key="parent.id" type="button" class="button secondary small"
-              :data-parent-id="parent.id" @click="locate(record, parent)"><span>查看{{ removalLabels[parent.kind] }}</span></button>
-          </div>
-          <button v-else type="button" :class="{ 'is-busy': restoringId === record.id }" class="button secondary small" :disabled="busy"
-            :aria-label="`恢复${removalLabels[record.kind]}「${record.name}」`" @click="emit('restore', record)"><span :key="String(restoringId === record.id)" class="button-label">{{ restoringId === record.id ? '正在恢复…' : '恢复' }}</span></button>
-        </div>
-      </li>
-    </ul>
+        <ul>
+          <li v-for="record in records" :key="record.id" class="removed-row" :data-flip-key="record.id" :data-removed-id="record.id" tabindex="-1">
+            <div>
+              <span class="tag neutral">{{ removalLabels[record.kind] }}</span>
+              <strong>{{ record.name }}</strong>
+              <p>{{ removalContextText(record) }}</p>
+              <p v-if="child" class="removed-child">来自{{ removalLabels[child.kind] }}「{{ child.name }}」</p>
+              <time :datetime="record.removedAt">移除于 {{ formatOutputUpdatedAt(record.removedAt) }}</time>
+            </div>
+            <div v-if="record.blockedBy" class="removed-actions">
+              <span class="blocked">先恢复{{ removalLabels[record.blockedBy] }}</span>
+              <button v-for="parent in parents(record)" :key="parent.id" type="button" class="button secondary small"
+                :data-parent-id="parent.id" @click="locate(record, parent)"><span>查看{{ removalLabels[parent.kind] }}</span></button>
+            </div>
+            <button v-else type="button" :class="{ 'is-busy': restoringId === record.id }" class="button secondary small" :disabled="busy"
+              :aria-label="`恢复${removalLabels[record.kind]}「${record.name}」`" @click="emit('restore', record)"><span :key="String(restoringId === record.id)" class="button-label">{{ restoringId === record.id ? '正在恢复…' : '恢复' }}</span></button>
+          </li>
+        </ul>
+      </section>
+    </div>
   </section>
 </template>
 
 <style scoped>
-.removed-list { padding: 0; margin: 0; list-style: none; font-size: var(--font-body-sm); }
-.removed-list li { background: var(--color-surface-raised); }
-.removed-list li:first-child, .period-start { border-radius: var(--radius-xl) var(--radius-xl) 0 0; }
-.removed-list li:last-child, .removed-list li:has(+ .period-start) { border-bottom-left-radius: var(--radius-xl); border-bottom-right-radius: var(--radius-xl); }
-.removed-list li + .period-start { margin-top: var(--spacing-md); }
+.removed-list { display: grid; gap: var(--spacing-md); font-size: var(--font-body-sm); }
+.removed-list ul { padding: 0; margin: 0; list-style: none; }
 .removed-period { padding: var(--spacing-xs) var(--sheet-inset); font-size: var(--font-caption); color: var(--color-ink-muted); background: var(--group-tint); border-radius: var(--radius-xl) var(--radius-xl) 0 0; }
 .removed-row { display: flex; justify-content: space-between; align-items: center; gap: var(--spacing-md); padding: var(--spacing-sm) var(--sheet-inset); border-radius: var(--radius-md); }
 .removed-row:hover { background: var(--color-surface-hover); }

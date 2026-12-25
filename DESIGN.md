@@ -12,6 +12,7 @@ colors:
   canvas: "#ededee"
   surface: "#f8f8f9"
   surface-raised: "#ffffff"
+  sheet-edge: "#eaeaed"
   surface-subtle: "#efeff1"
   surface-hover: "#e9e9ed"
   nav-selected: "#e1e1e2"
@@ -297,7 +298,7 @@ components:
 
 ## Colors
 
-灰色 `canvas` 与 `sidebar` 包围较亮的 `surface`。工作台面板使用 `surface`，日历、编辑器选项、工作空间悬停背景和更新卡片使用白色 `surface-raised`。蓝紫色 `primary` 用于主操作、焦点及当前资料进度。`primary-soft` 用于轻量选中状态，侧栏当前项使用 `nav-selected` 中性底，悬停使用 `surface-hover`。工作台用绿色 `progress-complete` 标记已完成的圆环和动态。蓝紫色 `status-done` 表示完成，琥珀色表示待办或路径异常，红色表示错误或删除。状态同时显示文字、图形或数值。
+灰色 `canvas` 与 `sidebar` 包围较亮的 `surface`。各页面和事项抽屉沿用灰白色 `surface`。工作台、列表和详情卡片使用纯白 `surface-raised`，分组标题使用中性浅灰色 `surface`。蓝紫色 `primary` 用于主操作、焦点及当前资料进度。`primary-soft` 用于轻量选中状态，侧栏当前项使用 `nav-selected` 中性底，悬停使用 `surface-hover`。工作台用绿色 `progress-complete` 标记已完成的圆环和动态。蓝紫色 `status-done` 表示完成，琥珀色表示待办或路径异常，红色表示错误或删除。状态同时显示文字、图形或数值。
 
 正文与背景对比度至少 4.5，控件边框和焦点至少 3。装饰分隔线使用更浅的 `hairline`，仅保留必要的表头与状态边界；数据行、详情统计及分区优先用间距组织。输入边界使用 `control-border`。
 
@@ -421,7 +422,7 @@ Level 0 为窗口和灰色侧栏。Level 1 为单一浅色工作面板，`rounde
 
 ## Elevation & Depth
 
-窗口面板及列表用浅色背景、轻阴影和细线区分。弹窗、抽屉和下拉菜单使用浮层阴影。打开模态交互时隔离背景，浮层保持在视口内。
+卡片使用 1px 的 `sheet-edge` 外描边和中性灰轻阴影。悬停可点击的项目或事项卡片时阴影加深。弹窗、抽屉和下拉菜单使用浮层阴影。打开模态交互时隔离背景，浮层保持在视口内。
 
 ## Shapes
 

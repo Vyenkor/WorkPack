@@ -56,7 +56,7 @@ class EventDrawerTest(unittest.TestCase):
         self.assertIn("width: 720px", drawer)
         self.assertIn("var(--floating-shadow)", drawer)
         self.assertIn("var(--color-hairline)", drawer)
-        self.assertIn("var(--page-wash)", drawer)
+        self.assertIn("var(--color-surface)", drawer)
         self.assertIn("border-radius: var(--radius-xl) 0 0 var(--radius-xl)", drawer)
         self.assertNotIn("box-shadow", css_block(".event-detail"))
         self.assertIn("var(--color-overlay)", css_block(".drawer-scrim"))

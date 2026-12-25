@@ -31,6 +31,7 @@ test('empty messages, plain breadcrumbs and selection feedback stay consistent a
   for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '已移除']) {
     const selected = nav(name)
     await selected.click()
+    await expect(page.locator('main.view')).toHaveCSS('background-color', 'rgb(248, 248, 249)')
     if (name !== '工作台') {
       await expect(page.locator('.page-heading h1')).toHaveCSS('font-size', '16px')
       if (name === '日历') {
@@ -150,6 +151,10 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
 
   await nav('工作台').click()
   const card = page.locator('.home-project')
+  for (const sheet of [card, ...await page.locator('.workbench-panels section').all()]) {
+    await expect(sheet).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+    await expect(sheet).toHaveCSS('box-shadow', /rgb\(234, 234, 237\) 0px 0px 0px 1px/)
+  }
   await expect(card).toContainText('圆角检查')
   await expect(card.locator('.progress-ring')).toHaveText('—')
   await expect(card.locator('.progress-arc')).toHaveCount(0)

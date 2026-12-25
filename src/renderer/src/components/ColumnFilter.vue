@@ -7,7 +7,6 @@ import UiIcon from './UiIcon.vue'
 const props = defineProps<{
   label: string
   value?: string
-  placeholder?: string
   options?: readonly { value: string; label: string }[]
   counts?: () => Map<string, number>
   activeLabel?: string
@@ -32,7 +31,7 @@ function clear() {
   <div ref="root" class="column-controls" :class="{ filtered: activeLabel }">
     <ActionMenu column class="template-column" :label="description" :disabled="disabled">
       <template #trigger>
-        <span class="column-name" :title="description">{{ activeLabel || placeholder || label }}</span>
+        <span class="column-name" :title="description">{{ activeLabel || label }}</span>
         <UiIcon v-if="direction" class="sort-direction" :class="direction" name="arrow" />
         <UiIcon v-if="!disabled" class="column-caret" name="chevron-down" />
       </template>

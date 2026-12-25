@@ -312,21 +312,21 @@ small { font-size: var(--font-body-sm); }
 .status-tabs { display: flex; align-items: stretch; gap: var(--spacing-lg); border-bottom: 1px solid var(--color-hairline); margin-bottom: var(--spacing-md); }
 .status-tabs button, .status-tabs > span { padding: var(--spacing-xs) var(--spacing-sm); border-bottom: 2px solid transparent; }
 .status-tabs .active { color: var(--color-primary); border-bottom-color: var(--color-primary); font-weight: 600; }
-.pending-toolbar { flex-wrap: wrap; gap: var(--spacing-xs); font-size: var(--font-body-sm); }
-.pending-toolbar .title-with-count { margin-right: auto; }
+.pending-toolbar .filter-search { flex: 0 1 320px; }
+.pending-group-by, .pending-toolbar .column-controls { height: var(--control-height); }
 .pending-toolbar .column-controls { width: 128px; border-radius: var(--radius-md); }
 .pending-toolbar .column-controls:not(.filtered) { border: 1px solid var(--color-hairline-strong); }
-.pending-toolbar .column-trigger { min-height: 32px; justify-content: space-between; padding-inline: var(--spacing-xs); }
-.pending-toolbar .column-controls.filtered .column-trigger { min-height: 34px; padding-right: 0; }
-.pending-filters { display: flex; flex-direction: row-reverse; gap: var(--spacing-xs); flex: 0 1 364px; }
-.pending-filters .filter-search { min-width: 0; }
+.pending-toolbar .template-column { height: 100%; }
+.pending-toolbar .column-trigger { min-height: 0; height: 100%; justify-content: space-between; padding-inline: var(--spacing-xs); }
+.pending-toolbar .column-controls.filtered .column-trigger { padding-right: 0; }
 .pending-more .action-menu-panel { width: min(420px, calc(100vw - 16px)); }
-.pending-extra { display: grid; grid-template-columns: 1fr 1fr; gap: var(--spacing-xs); }
+.pending-more .action-menu-panel:has(.pending-extra > :nth-child(3)) { width: min(640px, calc(100vw - 16px)); }
+.pending-extra { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--spacing-xs); }
 .pending-extra > div { min-width: 0; }
 .pending-extra .column-options { max-height: min(320px, 50vh); }
 .pending-extra strong { display: block; padding: var(--spacing-xs) var(--spacing-sm); font-weight: 500; color: var(--color-ink-muted); }
 @media (max-width: 1260px) {
-  .pending-toolbar .pending-filters { flex-basis: 236px; }
+  .pending-toolbar .filter-search { flex-basis: 280px; }
   .pending-filters .filter-reset span { position: absolute; clip-path: inset(50%); }
 }
 .pending-table {

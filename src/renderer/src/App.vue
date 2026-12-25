@@ -823,13 +823,19 @@ function selectUrgency(value: string) {
   const choice = urgencyChoices.find(option => option.value === value)
   if (choice) visibleFilter.value.urgency = choice.value
 }
+const groupedFilter = computed(() => {
+  if (pendingGroupBy.value === 'none') return
+  const control = pendingControls.value[pendingGroupBy.value]
+  if (!control.disabled) return control
+})
 function clearPendingExtras() {
+  groupedFilter.value?.onClear()
   visibleFilter.value.customer = ''
   visibleFilter.value.urgency = 'all'
 }
 const pendingExtraLabel = computed(() => {
   const { customer, urgency } = visibleFilter.value
-  return [customer, urgency === 'custom' ? '独立设置' : urgency === 'all' ? '' : urgencyLabels[urgency]].filter(Boolean).join('、')
+  return [groupedFilter.value?.activeLabel, customer, urgency === 'custom' ? '独立设置' : urgency === 'all' ? '' : urgencyLabels[urgency]].filter(Boolean).join('、')
 })
 const pendingFilterCount = computed(() => {
   const f = visibleFilter.value
@@ -2193,15 +2199,21 @@ onBeforeUnmount(() => {
           </section>
 
           <section v-else-if="view === 'pending'" key="pending" class="page-section pending-page">
-            <div class="page-heading pending-toolbar">
+            <div class="page-heading">
               <div class="title-with-count"><h1>待处理事项</h1><span>{{ filteredPending.length }} 项</span></div>
               <button v-if="shortcut" class="shortcut-filter" :aria-label="'取消筛选 ' + shortcut.label" @click="shortcut = null">{{ shortcut.label }}<UiIcon name="close" /></button>
+            </div>
+            <FilterSearch class="filter-bar pending-toolbar pending-filters" v-model="visibleFilter.keyword" label="搜索待处理" placeholder="搜索项目、事项、文件或待办"
+              :other-filters="shortcut ? undefined : pendingFilterCount" @reset="clearPendingFilters">
               <select class="pending-group-by" aria-label="分组" :value="pendingGroupBy" @change="setPendingGroupBy(($event.target as HTMLSelectElement).value as PendingGroupBy)">
                 <option v-for="(label, key) in groupLabels" :key="key" :value="key">{{ label }}</option>
               </select>
-              <ColumnFilter v-if="pendingGroupBy !== 'none'" :key="pendingGroupBy" :placeholder="pendingControls[pendingGroupBy].options[0].label" v-bind="pendingControls[pendingGroupBy]" />
-              <ColumnFilter class="pending-more" label="更多筛选" clear-label="清除客户和紧急程度筛选" :active-label="pendingExtraLabel" @clear="clearPendingExtras">
+              <ColumnFilter class="pending-more" label="更多筛选" clear-label="清除更多筛选" :active-label="pendingExtraLabel" @clear="clearPendingExtras">
                 <div class="pending-extra">
+                  <div v-if="groupedFilter" :key="groupedFilter.label"><strong>{{ groupedFilter.label }}</strong>
+                    <ColumnOptions :label="groupedFilter.label" :value="groupedFilter.value" :options="groupedFilter.options"
+                      :counts="groupedFilter.counts" @select="groupedFilter.onSelect" />
+                  </div>
                   <div><strong>客户</strong>
                     <ColumnOptions label="客户" :value="visibleFilter.customer" :options="customerChoices" :counts="() => pendingCounts('customer')" @select="visibleFilter.customer = $event" />
                   </div>
@@ -2210,9 +2222,7 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
               </ColumnFilter>
-              <FilterSearch class="pending-filters" v-model="visibleFilter.keyword" label="搜索待处理" placeholder="搜索项目、事项、文件或待办"
-                :other-filters="shortcut ? undefined : pendingFilterCount" @reset="clearPendingFilters" />
-            </div>
+            </FilterSearch>
             <div ref="pendingTable" v-fade-on-change="pendingListKey" class="pending-table" :data-group-by="pendingGroupBy" tabindex="-1"
               :style="pendingWidths.widths.length ? { ...pendingWidths.tableStyle, '--pending-columns': pendingWidths.widths.map(width => width + 'px').join(' ') } : undefined">
               <div class="pending-table-head" :key="pendingGroupBy">

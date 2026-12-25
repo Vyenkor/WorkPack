@@ -190,7 +190,7 @@ for (const withEvent of [false, true]) test(`普通待处理返回时清除已�
     await nav.getByRole('button', { name: '待处理' }).click()
     const project = header(page, '项目')
     const event = header(page, '事项')
-    await chooseColumn(page, '项目', '待删项目')
+    await chooseColumn(page, '更多筛选', '待删项目')
     if (withEvent) await chooseColumn(page, '事项', '待删项目验收')
     await page.getByRole('searchbox', { name: '搜索待处理' }).fill('资料')
     await setGroup(page, 'deadline')

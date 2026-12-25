@@ -699,7 +699,7 @@ test('mouse controls stay active after dialogs, filters and event drawers with m
   await expect(drawer).toHaveCount(0)
 
   await nav('待处理').click()
-  await chooseColumn(page, '项目', '山职陶瓷展会')
+  await chooseColumn(page, '更多筛选', '山职陶瓷展会')
   await expect(page.locator('.pending-row .file-progress')).toHaveAccessibleName(/鼠标回归待办/)
   const pendingRow = page.locator('.pending-row').filter({ hasText: '鼠标回归事项' })
   await pendingRow.click()

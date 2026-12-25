@@ -69,6 +69,16 @@ test('待处理按资料截止日分组并在重启后恢复', async ({}, info) 
       await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [width, height])
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
       expect(await page.locator('.pending-toolbar').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      const heading = (await page.locator('.pending-page .page-heading').boundingBox())!
+      const group = (await page.locator('.pending-group-by').boundingBox())!
+      const more = (await page.locator('.pending-more').boundingBox())!
+      const search = (await page.locator('.pending-filters .filter-search').boundingBox())!
+      expect(group.y).toBeGreaterThanOrEqual(heading.y + heading.height)
+      expect(search.x).toBeCloseTo(heading.x)
+      expect(group.x - search.x - search.width).toBeCloseTo(8, 0)
+      expect(more.x - group.x - group.width).toBeCloseTo(8, 0)
+      expect(more.y).toBeCloseTo(group.y, 0)
+      expect(search.y).toBeCloseTo(group.y, 0)
       await page.screenshot({ path: info.outputPath('deadline-groups-' + width + '.png'), scale: 'css' })
     }
     const search = page.getByRole('searchbox', { name: '搜索待处理' })

@@ -576,6 +576,8 @@ small { font-size: var(--font-body-sm); }
 }
 .project-metadata { margin-top: var(--spacing-xs); flex-wrap: wrap; row-gap: var(--spacing-xs); font-size: var(--font-body-sm); color: var(--color-ink-muted); }
 .project-metadata > * + * { border-left: 1px solid var(--color-hairline-strong); padding-left: var(--spacing-sm); }
+.customer-name { min-height: 28px; text-align: left; overflow-wrap: anywhere; border-radius: var(--radius-sm); }
+.customer-name:hover, .customer-name:focus-visible { color: var(--color-primary); text-decoration: underline; }
 .detail-owner { display: flex; align-items: center; gap: var(--spacing-xs); min-width: 0; color: var(--color-ink); }
 .owner-avatar { display: grid; flex: none; place-items: center; border-radius: 50%; background: var(--color-primary-soft); width: 32px; height: 32px; }
 .project-note { margin-top: var(--spacing-md); white-space: pre-wrap; overflow-wrap: anywhere; }

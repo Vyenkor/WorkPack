@@ -214,7 +214,8 @@ it('rejects tampered source metadata and cross-project links before activating a
   expect(() => service.linearIssueSource(events()[0].id)).toThrow('不一致')
 })
 
-it.each([11, 12, 13, 14, 15, 16])('restores version %i backups and reopens the original working copy independently', async version => {
+it.each([11, 12, 13, 14, 15, 16, 17])('restores version %i backups and reopens the original working copy independently', async version => {
+  if (version < 17) service.db.exec('DROP TABLE customers')
   if (version < 16) service.db.exec('DROP TABLE project_archives')
   if (version < 15) service.db.exec('DROP TABLE output_version_details')
   if (version < 14) service.db.exec('DROP TRIGGER detach_changed_restore_source; DROP TABLE output_restore_sources')
@@ -227,6 +228,7 @@ it.each([11, 12, 13, 14, 15, 16])('restores version %i backups and reopens the o
     if (version === 13) service.db.exec('PRAGMA user_version=13')
     if (version === 14) service.db.exec('PRAGMA user_version=14')
     if (version === 15) service.db.exec('PRAGMA user_version=15')
+    if (version === 16) service.db.exec('PRAGMA user_version=16')
   }
   const git = developmentGit()
   const backup = await createWorkspaceBackup(service, git, root)

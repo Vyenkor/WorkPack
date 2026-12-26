@@ -199,6 +199,8 @@ function registerIPC(editSessions: EditSessionManager) {
     await shell.openExternal(EXTERNAL_LINKS[kind])
   })
   handle('savePendingView', value => service.savePendingView(value))
+  handle('saveCustomer', input => service.saveCustomer(input))
+  handle('deleteCustomer', name => service.deleteCustomer(name))
   handle('saveProject', input => service.saveProject(input))
   handle('setProjectArchived', input => service.setProjectArchived(input))
   handle('removeRecord', value => editSessions.history.removeRecord(value))

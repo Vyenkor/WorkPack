@@ -2,8 +2,8 @@
 import { useId } from 'vue'
 
 const openingId = 'nav-inbox-opening-' + useId()
-defineProps<{ name: 'home' | 'projects' | 'pending' | 'calendar' | 'drafts' | 'library' | 'removed' }>()
-const icons = { home: 'inbox', projects: 'cube', pending: 'clock', calendar: 'event', drafts: 'edit', library: 'library', removed: 'restore' } as const
+defineProps<{ name: 'home' | 'projects' | 'pending' | 'calendar' | 'drafts' | 'library' | 'customers' | 'removed' }>()
+const icons = { home: 'inbox', projects: 'cube', pending: 'clock', calendar: 'event', drafts: 'edit', library: 'library', customers: 'customers', removed: 'restore' } as const
 </script>
 
 <!-- Each icon draws its closed (idle) form; the open (current page) form lives in motion.css so the two can morph. -->
@@ -40,6 +40,12 @@ const icons = { home: 'inbox', projects: 'cube', pending: 'clock', calendar: 'ev
       <path d="M12 21H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h7m-5 0V5a2 2 0 0 1 2-2h7" />
       <path class="nav-library-line" d="M6 18h3" pathLength="1" />
       <g class="nav-library-pen"><path d="m11 14 8-8 2 2-8 8-3 1 1-3Zm6-6 2 2" /></g>
+    </template>
+    <template v-else-if="name === 'customers'">
+      <rect class="nav-fill" x="5" y="3.5" width="15" height="17" rx="2.5" />
+      <rect x="5" y="3.5" width="15" height="17" rx="2.5" />
+      <path d="M3 8h3M3 12h3M3 16h3M9.5 16.5c0-3.5 6.5-3.5 6.5 0" />
+      <circle cx="12.75" cy="9.25" r="2" />
     </template>
     <template v-else-if="name === 'removed'">
       <path class="nav-fill" d="M4 8h16v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" />

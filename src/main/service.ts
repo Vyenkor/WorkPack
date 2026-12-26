@@ -20,6 +20,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { installCustomers, savedCustomers, saveCustomer, deleteCustomer } from './customers'
 import { ProjectMoves } from './project-moves'
 import { descendant, folderPresent, inside, isSameOrInside, matchesProjectMarker, projectMarkerId, sameEntry } from './project-paths'
 import { hasInvalidWindowsCharacter } from './windows-characters'
@@ -257,7 +258,7 @@ function unlinkProjectFile(filePath: string) {
   }
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
-export const currentSchemaVersion = 16
+export const currentSchemaVersion = 17
 export type ArchiveLocator = { projectId: string; outputId: string; version: number; commit: string; sha256: string }
 export type OutputFileTarget = { archive?: ArchiveLocator; sourceFile: string; expectedSha256: string; version: number }
 export type OutputCopy = { attachmentId: string; path: string; fingerprint: string | null }
@@ -510,6 +511,10 @@ export class WorkPackService {
         archived_at TEXT NOT NULL
       )`)
       this.db.pragma('user_version = 16')
+    }
+    if (version < 17) {
+      installCustomers(this.db)
+      this.db.pragma('user_version = 17')
     }
     // A reconciled legacy row can keep its ID while its bytes change.
     this.db.exec(`CREATE TRIGGER IF NOT EXISTS detach_changed_restore_source
@@ -935,7 +940,7 @@ export class WorkPackService {
       if (project && source) record.linear = { workspaceId: project.workspaceId, externalId: source.externalId }
       return record
     })
-    return { projects, removed, templates: this.listTemplates(), categories: this.all('library_categories'), pendingView: this.reconcilePendingView(options.persistPendingView), editSessions: this.listEditSessions(), outputs }
+    return { projects, customers: savedCustomers(this.db), removed, templates: this.listTemplates(), categories: this.all('library_categories'), pendingView: this.reconcilePendingView(options.persistPendingView), editSessions: this.listEditSessions(), outputs }
   }
   savePendingView(input: unknown): PendingViewState {
     const normalized = this.normalizePendingView(input)
@@ -1159,6 +1164,8 @@ export class WorkPackService {
       return data.id
     }
   }
+  saveCustomer(input: unknown) { return saveCustomer(this.db, input) }
+  deleteCustomer(name: unknown) { deleteCustomer(this.db, name) }
   // Archiving only changes daily visibility. Keep the project tree, its drafts and its Linear link intact.
   setProjectArchived(input: unknown) {
     const { projectId, archived } = z.object({ projectId: id, archived: z.boolean() }).strict().parse(input)

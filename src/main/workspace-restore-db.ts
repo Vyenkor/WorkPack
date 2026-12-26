@@ -7,11 +7,19 @@ import { parseImportBatch } from './linear-import-history'
 import { parseIssueLink, verifyIssueProjects } from './linear-issue-links'
 import type { WorkPackService } from './service'
 import { portablePath } from './workspace-backup-paths'
+import { customerProfile } from './customers'
 import { outputVersionDetails } from './output-version-details'
 
 type Column = { name: string; type: string }
 type Row = Record<string, string | number | null>
 const uuid = z.string().uuid()
+
+function normalizeCustomer(row: Row) {
+  const profile = customerProfile.safeParse(row)
+  if (!profile.success || profile.data.name !== row.name) throw new Error('备份中的客户档案无效。')
+  row.contact = profile.data.contact
+  row.note = profile.data.note
+}
 
 function normalizeRow(table: string, row: Row, projectFolders: Map<string, string>) {
   if ('id' in row && !uuid.safeParse(row.id).success) throw new Error('备份记录标识无效。')
@@ -24,6 +32,7 @@ function normalizeRow(table: string, row: Row, projectFolders: Map<string, strin
     row.note = parsed.data.note
     row.operator_name = parsed.data.operator
   }
+  if (table === 'customers') normalizeCustomer(row)
   if (table === 'project_archives' && !z.iso.datetime().safeParse(row.archived_at).success) {
     throw new Error('备份中的项目归档时间无效。')
   }
@@ -72,6 +81,7 @@ export function importWorkspaceRows(file: string, service: WorkPackService, proj
       .filter(name => schema >= 14 || name !== 'output_restore_sources')
       .filter(name => schema >= 15 || name !== 'output_version_details')
       .filter(name => schema >= 16 || name !== 'project_archives')
+      .filter(name => schema >= 17 || name !== 'customers')
     const available = source.prepare<[], { name: string; type: string }>(
       "SELECT name, type FROM pragma_table_list WHERE schema='main' AND name NOT LIKE 'sqlite_%'"
     ).all()

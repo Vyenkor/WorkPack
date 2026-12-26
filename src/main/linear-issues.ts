@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { LinearPage } from '../shared/linear'
 import type { LinearIssue } from '../shared/linear-issues'
-import { linearId, linearLabel, linearProjectSchema, linearResponseLabel, projectsInput } from './linear-projects'
+import { linearId, linearLabel, linearProjectSchema, linearProjectResponseSchema, linearResponseLabel, projectsInput } from './linear-projects'
 
 export const issuesInput = projectsInput.extend({ projectId: z.uuid() }).strict()
 const priority = ['none', 'urgent', 'high', 'normal', 'low'] as const
@@ -14,10 +14,11 @@ export const issueSchema = z.object({
   dueDate: z.iso.date().nullable(), archivedAt: z.iso.datetime({ offset: true }).nullable(),
   trashed: z.boolean().nullable()
 })
+const incoming = linearProjectResponseSchema.shape
 const issueResponseSchema = issueSchema.extend({
   identifier: linearResponseLabel, title: linearResponseLabel,
-  assignee: z.object({ id: linearId, displayName: linearResponseLabel }).nullable(),
-  state: z.object({ id: linearId, name: linearResponseLabel, type: linearResponseLabel })
+  description: incoming.description.nullable(), url: incoming.url,
+  assignee: incoming.lead, state: incoming.status
 })
 const response = z.object({
   issues: z.object({

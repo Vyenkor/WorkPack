@@ -2,21 +2,17 @@ import { z } from 'zod'
 import type { LinearCustomer, LinearPage, LinearProject } from '../shared/linear'
 
 export const linearId = z.string().min(1).max(128).regex(/^[\w-]+$/)
-function safeLabelCharacters(value: string, requireUnicodeScalars: boolean) {
+export const linearLabel = z.string().trim().min(1).max(512).refine(value => {
   for (let index = 0; index < value.length; index++) {
-    const code = value.charCodeAt(index)
-    if (code <= 0x1f || code === 0x7f || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)) return false
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = value.charCodeAt(index + 1)
-      if (!(next >= 0xdc00 && next <= 0xdfff)) {
-        if (requireUnicodeScalars) return false
-      } else index++
-    } else if (requireUnicodeScalars && code >= 0xdc00 && code <= 0xdfff) return false
+    if (value.charCodeAt(index) < 32) return false
   }
-  return true
-}
-export const linearLabel = z.string().trim().min(1).max(512).refine(value => safeLabelCharacters(value, false))
-export const linearResponseLabel = linearLabel.refine(value => safeLabelCharacters(value, true))
+  return !/[\u007f\u202a-\u202e\u2066-\u2069]/u.test(value)
+})
+
+// JSON permits lone surrogates, which SQLite and native paths would replace
+// with U+FFFD. Keep saved source records readable and check new responses.
+function wellFormed(value: string) { return !/\p{Surrogate}/u.test(value) }
+export const linearResponseLabel = linearLabel.refine(wellFormed)
 const cursor = z.string().min(1).max(4096).nullable()
 const resolution = z.enum(['month', 'quarter', 'halfYear', 'year']).nullable()
 const pageInfo = z.object({ hasNextPage: z.boolean(), endCursor: cursor })
@@ -38,7 +34,9 @@ export const linearProjectSchema = z.object({
   targetDate: z.iso.date().nullable(), targetDateResolution: resolution,
   updatedAt: z.iso.datetime({ offset: true })
 })
-const linearProjectResponseSchema = linearProjectSchema.extend({
+export const linearProjectResponseSchema = linearProjectSchema.extend({
+  description: linearProjectSchema.shape.description.refine(wellFormed),
+  url: linearProjectSchema.shape.url.refine(wellFormed),
   name: linearResponseLabel,
   lead: z.object({ id: linearId, displayName: linearResponseLabel }).nullable(),
   status: z.object({ id: linearId, name: linearResponseLabel, type: linearResponseLabel })

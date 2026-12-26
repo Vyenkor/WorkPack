@@ -7,6 +7,7 @@ import { computed, nextTick, reactive, ref } from 'vue'
 import { finalVersion, formatOutputVersion, isSupportedDocumentName, type DetectedEditor, type EditSession, type Item, type OutputVersion, type ProjectOutput, type ResolveOutputVersionInput, type Template } from '../../../shared/model'
 import { visibleVersionCount, outputDeleteLabel, canDeleteOutputVersion, canExportSavedVersion } from '../output-library'
 import { draftBadge as sessionBadge, hasSupportedDraft } from '../draft-inbox'
+import { groupChecklistFiles } from '../checklist-files'
 import UiIcon from './UiIcon.vue'
 import ActionMenu from './ActionMenu.vue'
 
@@ -135,13 +136,11 @@ function itemTemplate(item: Item) {
   return props.templates.find(template => template.id === item.templateId)
 }
 
-function itemSessions(itemId: string) {
-  return props.editSessions.filter(session => session.itemId === itemId)
-}
+const sessionsByItem = computed(() => groupChecklistFiles(props.items, props.editSessions))
+const outputsByItem = computed(() => groupChecklistFiles(props.items, props.outputs))
 
-function itemOutputs(itemId: string) {
-  return props.outputs.filter(output => output.itemId === itemId)
-}
+function itemSessions(itemId: string) { return sessionsByItem.value.get(itemId) ?? [] }
+function itemOutputs(itemId: string) { return outputsByItem.value.get(itemId) ?? [] }
 
 function pendingOutputsForItem(itemId: string) {
   return itemOutputs(itemId).filter(output => output.pendingVersions.length > 0 || output.versions.some(ver => ver.status === 'unverified'))

@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3'
 import fs from 'node:fs'
 import path from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { GitOutputStore, sha256File, type ManagedGit } from './git-output-store'
 import { listRetainedCopies } from './retained-copies'
@@ -108,10 +108,30 @@ export async function collectSources(service: WorkPackService, projects: Project
   return sources
 }
 
-async function describeFile(root: string, name: string): Promise<BackupFile> {
+// A sync client can replace an early file while later files are being hashed.
+// Record its identity before hashing, then recheck without yielding before rename.
+export function stagedFileChecks(root: string) {
+  const watched = new Map<string, string>()
+  const changed = '临时目录中的文件已变化，请暂停同步或更换位置后重试。'
+  return {
+    watch(file: string) {
+      const fingerprint = fileFingerprint(file)
+      if (!fingerprint) throw new Error(changed)
+      watched.set(path.relative(root, file), fingerprint)
+    },
+    verify() {
+      for (const [name, fingerprint] of watched) {
+        if (fileFingerprint(inside(root, name, '临时目录')) !== fingerprint) throw new Error(changed)
+      }
+    }
+  }
+}
+
+async function describeFile(root: string, name: string, checks?: ReturnType<typeof stagedFileChecks>): Promise<BackupFile> {
   const full = inside(root, name, '备份')
   const stat = await files.lstat(full)
-  if (!stat.isFile()) throw new Error(`备份包含无效文件。\n${name}`)
+  if (!stat.isFile() || stat.nlink !== 1) throw new Error(`备份包含无效文件。\n${name}`)
+  checks?.watch(full)
   return { path: name, bytes: stat.size, sha256: await sha256File(full) }
 }
 
@@ -178,26 +198,30 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
   const stage = await files.mkdtemp(path.join(destination, '.workpack-backup-'))
   try {
     const schema = snapshotDatabase(service, path.join(stage, backupDatabaseName))
-    const entries = [await describeFile(stage, backupDatabaseName)]
+    const contents = [await describeFile(stage, backupDatabaseName)]
     let done = 0
     for (const [name, source] of sources) {
       report({ phase: 'copy', done: done++, total: sources.size })
-      entries.push(await copySource(stage, name, source))
+      contents.push(await copySource(stage, name, source))
     }
-    verifyPhysicalOutputs(outputChecks, entries)
+    verifyPhysicalOutputs(outputChecks, contents)
     const histories = projects.filter(project => project.repository)
     for (const [index, project] of histories.entries()) {
       report({ phase: 'history', done: index, total: histories.length })
-      await copyHistory(stage, git, project, entries)
+      await copyHistory(stage, git, project, contents)
     }
     report({ phase: 'check', done: 0, total: 0 })
     const index = {
       format: 'workpack-backup', version: 1, createdAt, schema,
       projects: projects.map(({ id, name, head }) => ({ id, name, head })),
-      files: entries.sort((a, b) => a.path.localeCompare(b.path))
+      files: contents.sort((a, b) => a.path.localeCompare(b.path))
     }
     const manifest = JSON.stringify(index, null, 2)
-    if (Buffer.byteLength(manifest) > maxIndexBytes) throw new Error('备份清单过大，无法生成可恢复的备份。')
+    const bytes = Buffer.byteLength(manifest)
+    if (bytes > maxIndexBytes) throw new Error('备份清单过大，无法生成可恢复的备份。')
+    const checks = stagedFileChecks(stage)
+    // Check the index too, without listing it in itself or counting it as user data.
+    const entries = [...contents, { path: backupIndexName, bytes, sha256: createHash('sha256').update(manifest).digest('hex') }]
     await files.writeFile(path.join(stage, backupIndexName), manifest, { flag: 'wx' })
     // A changed draft or a newly saved extra file must not be silently left out.
     const current = await collectSources(service, projects)
@@ -206,15 +230,16 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
     }
     for (const [i, entry] of entries.entries()) {
       report({ phase: 'check', done: i, total: entries.length })
-      const actual = await describeFile(stage, entry.path)
+      const actual = await describeFile(stage, entry.path, checks)
       if (actual.bytes !== entry.bytes || actual.sha256 !== entry.sha256) throw new Error(`备份文件校验失败。\n${entry.path}`)
     }
     report({ phase: 'check', done: entries.length, total: entries.length })
     assertRevision(service, starting)
     for (const source of sources.values()) sourcePath(source)
+    checks.verify()
     if (fs.existsSync(folder)) throw new Error('备份目录已存在，请重试。')
     fs.renameSync(stage, folder)
-    return { folder, projects: projects.length, files: entries.length, bytes: entries.reduce((sum, file) => sum + file.bytes, 0), createdAt }
+    return { folder, projects: projects.length, files: contents.length, bytes: contents.reduce((sum, file) => sum + file.bytes, 0), createdAt }
   } catch (error) {
     try { await files.rm(stage, { recursive: true, force: true }) }
     catch { throw new Error(`备份未完成，临时目录未能清理。请检查存储设备。\n${stage}`, { cause: error }) }

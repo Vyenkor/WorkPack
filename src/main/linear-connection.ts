@@ -87,7 +87,9 @@ export class LinearConnection {
           catch {
             // Keep a binding that was decrypted successfully when atomic migration leaves the original file intact.
             const remaining = fs.lstatSync(this.file, { throwIfNoEntry: false })
-            if (!remaining?.isFile() || !fs.readFileSync(this.file).equals(saved)) throw new Error('Saved connection changed during migration.')
+            if (!remaining?.isFile() || remaining.size !== saved.length || !fs.readFileSync(this.file).equals(saved)) {
+              return { state: 'unreadable' }
+            }
           }
         }
         this.active = { ...binding, remembered: true }

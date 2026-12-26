@@ -16,7 +16,7 @@ afterEach(() => {
 function fixture() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-linear-'))
   directories.push(directory)
-  const request = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ data }))
+  const request = vi.fn<ConstructorParameters<typeof LinearReader>[0]>(async () => Response.json({ data }))
   const confirm = vi.fn(async () => true)
   // A fake OS vault. Exercise the real Windows protection in the desktop suite.
   const vault: string[] = []
@@ -87,6 +87,25 @@ describe('optional Linear connection', () => {
     expect(fs.existsSync(f.file)).toBe(false)
     expect(fs.existsSync(f.file + '.tmp')).toBe(false)
     expect(f.request).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['removed', 'changed', 'oversized'] as const)('does not reactivate a %s binding after a failed migration', async change => {
+    const f = fixture()
+    await f.client.connect({ key, remember: true })
+    f.client.close()
+    f.protection.decryptStringAsync.mockResolvedValueOnce({ result: JSON.stringify({ key, identity }), shouldReEncrypt: true })
+    const replacement = change === 'changed' ? Buffer.from('2') : Buffer.alloc(65537)
+    f.protection.encryptStringAsync.mockImplementationOnce(async () => {
+      if (change === 'removed') fs.unlinkSync(f.file)
+      else fs.writeFileSync(f.file, replacement)
+      throw new Error(key)
+    })
+    const reopened = f.open()
+    expect(await reopened.status()).toEqual({ state: 'unreadable' })
+    if (change === 'removed') expect(fs.existsSync(f.file)).toBe(false)
+    else expect(fs.readFileSync(f.file)).toEqual(replacement)
+    expect(f.request).toHaveBeenCalledTimes(1)
+    reopened.close()
   })
 
   it('refuses to persist without encryption, supports session-only use and clears unreadable bindings', async () => {

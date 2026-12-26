@@ -102,6 +102,19 @@ describe('current service and disk boundaries', () => {
       expect(f.service.listEditSessions()).toMatchObject([{ id: sessionId, fileExists: true }])
     } finally { f.close() }
   })
+  it('编辑文件项时指出事项归属错误，保留原事项中的文件项', () => {
+    const f = fixture()
+    try {
+      const projectId = f.service.saveProject({ name: '项目', customer: '客户', contact: '', owner: '经办', note: '' })
+      const first = f.service.createLibraryEvent({ projectId, name: '签收' })
+      const second = f.service.createLibraryEvent({ projectId, name: '回访' })
+      f.service.saveItem({ eventId: first, name: '签收单', note: '' })
+      const item = () => f.service.snapshot().projects[0].events.find(event => event.id === first)!.items[0]
+      const id = item().id
+      expect(() => f.service.saveItem({ id, eventId: second, name: '回访表', note: '' })).toThrow('文件项不属于此事项')
+      expect(item()).toMatchObject({ id, name: '签收单' })
+    } finally { f.close() }
+  })
   it('rejects reserved names and cannot mark preparation done without a file', () => {
     const f = fixture()
     try {

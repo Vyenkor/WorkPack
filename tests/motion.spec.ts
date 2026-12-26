@@ -506,10 +506,21 @@ test('sidebar slides linearly without blocking the toggle or search', async () =
   const button = page.locator('.sidebar-toggle')
   const box = (await button.boundingBox())!
   const toggle = () => page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
-  // Hold the transition mid-flight. Locator.click() would wait for stability and mask dropped clicks.
-  const sample = () => page.locator('.app-shell').evaluate(shell => {
-    const slide = shell.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === '--sidebar-fold')!
-    slide.pause()
+  // Pause on the class change. A round trip to the test process can outlast the entire transition.
+  const shell = page.locator('.app-shell')
+  const holdNextCollapse = () => shell.evaluate(el => {
+    const observer = new MutationObserver(() => {
+      if (!el.classList.contains('sidebar-collapsed')) return
+      observer.disconnect()
+      el.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === '--sidebar-fold')?.pause()
+    })
+    observer.observe(el, { attributes: true, attributeFilter: ['class'] })
+  })
+  const sample = () => shell.evaluate(async shell => {
+    const slide = shell.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === '--sidebar-fold')
+    if (!slide) throw new Error('Missing sidebar collapse transition')
+    await slide.ready
+    if (slide.playState !== 'paused') throw new Error('Sidebar transition was not paused')
     const duration = Number(slide.effect!.getTiming().duration)
     return [0, .5, .9].map(progress => {
       slide.currentTime = duration * progress
@@ -519,6 +530,8 @@ test('sidebar slides linearly without blocking the toggle or search', async () =
       return { x: rect.x, width: panel.right, live: icon.contains(document.elementFromPoint(rect.x + 5, rect.y + 5)) }
     })
   })
+  // Locator.click() would wait for stability and mask dropped clicks.
+  await holdNextCollapse()
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
   await page.mouse.down()
   await expect(button.locator('svg')).toHaveCSS('scale', 'none')
@@ -531,7 +544,8 @@ test('sidebar slides linearly without blocking the toggle or search', async () =
   expect([start, mid, end].every(frame => frame.live)).toBe(true)
   await toggle()
   await expect(button).toHaveAttribute('aria-expanded', 'true')
-  await page.locator('.app-shell').evaluate(el => el.getAnimations().forEach(a => a.finish()))
+  await shell.evaluate(el => el.getAnimations().forEach(a => a.finish()))
+  await holdNextCollapse()
   await toggle()
   await sample()
   const search = page.locator('.global-search input')

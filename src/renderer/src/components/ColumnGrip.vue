@@ -32,10 +32,16 @@ function begin(event: PointerEvent) {
   handle.focus({ preventScroll: true })
   handle.setPointerCapture(event.pointerId)
   drag.value = { id: event.pointerId, x: event.clientX, start: measure() }
+  // The release may reach another element before the grip gets pointer capture.
+  window.addEventListener('pointermove', move, true)
+  window.addEventListener('pointerup', finish, true)
+  window.addEventListener('pointercancel', cancelPointer, true)
   window.addEventListener('blur', cancel)
 }
 function move(event: PointerEvent) {
   if (drag.value?.id !== event.pointerId) return
+  // If capture moved elsewhere and release happened outside the window, discard the preview on return.
+  if (!(event.buttons & 1)) return cancel()
   const delta = Math.round(event.clientX - drag.value.x)
   props.layout.preview(delta ? resized(drag.value.start, delta) : undefined)
 }
@@ -45,11 +51,21 @@ function finish(event: PointerEvent) {
   if (delta) props.layout.save(resized(drag.value.start, delta))
   cancel()
 }
+function cancelPointer(event: PointerEvent) {
+  if (drag.value?.id === event.pointerId) cancel()
+}
+function lostCapture(event: PointerEvent) {
+  // A parent can claim capture mid-drag. The window still receives moves and release.
+  if (!(event.buttons & 1)) cancelPointer(event)
+}
 function cancel() {
   if (!drag.value) return
   const id = drag.value.id
   drag.value = undefined
   props.layout.preview()
+  window.removeEventListener('pointermove', move, true)
+  window.removeEventListener('pointerup', finish, true)
+  window.removeEventListener('pointercancel', cancelPointer, true)
   window.removeEventListener('blur', cancel)
   if (grip.value?.hasPointerCapture(id)) grip.value.releasePointerCapture(id)
 }
@@ -69,6 +85,6 @@ function keydown(event: KeyboardEvent) {
   <span ref="grip" class="column-grip" :data-dragging="drag ? '' : undefined" role="separator" tabindex="0" aria-orientation="vertical"
     :aria-label="label + '列宽'" :aria-valuenow="width" :aria-valuemin="layout.minimums[index]" :aria-valuemax="maxColumnWidth"
     :aria-valuetext="width + ' 像素'" aria-description="拖动或按左右方向键调整列宽，按住 Shift 加大调整幅度"
-    @pointerdown.prevent="begin" @pointermove="move" @pointerup="finish"
-    @pointercancel="cancel" @lostpointercapture="cancel" @blur="cancel" @click.stop @keydown="keydown" />
+    @pointerdown.prevent="begin" @lostpointercapture="lostCapture"
+    @blur="cancel" @click.stop @keydown="keydown" />
 </template>

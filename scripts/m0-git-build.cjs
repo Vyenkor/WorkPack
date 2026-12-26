@@ -19,9 +19,7 @@ function stageApp(directory) {
   fs.copyFileSync(entry, path.join(directory, 'main.cjs'))
   if (!process.env.npm_execpath) throw new Error('Run the installer build via npm run dist:m0-git')
   command(process.execPath, [process.env.npm_execpath, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], directory)
-  const binary = 'node_modules/better-sqlite3/build/Release/better_sqlite3.node'
-  fs.mkdirSync(path.join(directory, path.dirname(binary)), { recursive: true })
-  fs.copyFileSync(binary, path.join(directory, binary))
+  fs.accessSync(path.join(directory, 'node_modules/better-sqlite3/prebuilds/win32-x64.node'))
 }
 
 async function makeInstaller(directory, mingit, variant) {
@@ -36,10 +34,10 @@ async function makeInstaller(directory, mingit, variant) {
       directories: { ...manifest.build.directories, app: directory, output },
       fileOptions: {
         ...manifest.build.fileOptions,
-        files: ['main.cjs', 'package.json', '!node_modules/better-sqlite3/{deps,src}/**'],
+        files: ['main.cjs', 'package.json', ...manifest.build.fileOptions.files.filter(pattern => pattern.startsWith('!'))],
         extraResources: mingit ? [{ from: mingit, to: 'mingit' }] : []
       },
-      electronDist: path.resolve('node_modules/electron/dist'), npmRebuild: false,
+      electronDist: path.resolve('node_modules/electron/dist'),
       nsis, artifactName: name
     }
   })

@@ -2,7 +2,9 @@
 
 ## 本地运行
 
-项目使用 Node.js 26 和 npm，依赖版本由 `package-lock.json` 锁定。`npm ci` 会触发 `postinstall`，为 Electron 编译 better-sqlite3 原生模块；本机需要能运行 node-gyp 的 Python 和 C++ 构建环境。
+开发工具使用 Node.js 26 和 npm，桌面运行时为 Electron 45。依赖版本由 `package-lock.json` 锁定。首次运行测试或启动桌面应用时需要下载对应版本的 Electron。Python 3.9 及以上用于运行仓库测试。
+
+better-sqlite3 13 随 npm 包提供 Node-API 二进制文件。Windows x64、Linux x64 等受支持平台无需按 Electron ABI 重新编译 SQLite。当前安装包仅面向 Windows x64，构建时关闭 `nativeModules.npmRebuild`，只打包 `prebuilds/win32-x64.node`。引入其他原生依赖或新增目标架构时，需重新核对模块兼容性、文件筛选和安装冒烟测试。
 
 ```bash
 npm ci
@@ -65,7 +67,7 @@ Windows 安装版使用 `electron-updater`，从 `Vyenkor/WorkPack` 的 GitHub R
 
 本地构建保留 `--publish never`。构建生成安装包、差分块映射和更新清单。应用内置的 Ed25519 公钥来自 `build.updateManifest.publicKey`。更新器先验签，差分下载不可用时回退到完整安装包。主进程在安装前再次核对 SHA-512。清单签名与 Windows Authenticode 分开管理，当前安装包没有 Windows 发布者证书。
 
-`electron-builder` 固定为 `27.0.0-alpha.17`，以使用修复了已知漏洞的 `tar 8`、`minimatch 11` 和 `@electron/asar 4` 依赖线；配置已迁移到 v27 的 `fileOptions` 和 `asar.unpack`，并明确保留 `win.sign: false`。每次升级都必须通过 Windows 安装、启动和卸载检查。
+`electron-builder` 和 `electron-updater` 分别固定为 `27.0.0-alpha.17` 与 `7.0.0-alpha.17`，一起使用修复了已知漏洞的 `tar 8`、`minimatch 11` 和 `@electron/asar 4` 依赖线；v27 的 `fileOptions`、`asar.unpack`、更新清单 Ed25519 签名配置和 v7 运行时验证接口与稳定版不兼容，必须成对升级。`win.sign: false` 保持不变。`tests/software-update-offline.test.ts` 用临时 Ed25519 密钥调用真实 `electron-builder sign-update-manifest`/`--verify`，再用真实 `NsisUpdater` 和项目 `SoftwareUpdates` 访问 loopback 清单。测试通过 `builder-util-runtime` 的实际 `doDownload` 管线检查文件 SHA-512，覆盖签名清单篡改、传输中等长安装包篡改、下载后安装前文件改动三种拒绝路径，并验证合法更新进入就绪状态。Node HTTP 适配器只允许 loopback；安装调用由 spy 截断，测试不启动安装器，也不覆盖 ElectronHttpExecutor 的 Electron 网络会话或 Windows Authenticode 检查。每次升级仍须通过 Windows 安装、启动和卸载检查。
 
 构建依赖有两项定向覆盖。`@electron/rebuild` 请求的 `node-gyp 12` 使用 `13.2.0`，`app-builder-lib` 请求的 `semver ~7.7.3` 使用 `7.8.6`。直接给 `node-gyp 12` 替换 `tar 8` 会导致首次下载头文件时解压失败。`node-gyp 13` 已适配新接口。测试会检查实际加载的版本，并验证头文件的流式解压和过滤。
 
@@ -171,7 +173,7 @@ Windows 可选用 [Electron safeStorage](https://www.electronjs.org/docs/latest/
 
 数据库版本 13 增加 `linear_issue_imports` 表。每次确认导入或重试在同一事务中保存事项、来源和一份批次记录，每项使用独立保存点。单项失败时，其余事项可继续写入。整笔事务中断或批次记录写入失败时，撤销本批变更。每批记录导入或重试时间，明细只保留来源 ID、编号、当时的标题、固定结果和另填的字段名。异常文本、密钥、预览凭据及事项说明不进入批次记录。项目页按序号倒序每次读取 5 批，快照不携带导入历史。
 
-事项更新按工作空间和来源事项 ID 精确查询，包含已归档记录。读取时核对项目归属，区分归档、移入回收站、转移及无法访问。预览凭据只对应本次读取的来源和本地值，关闭或断开连接后清除。主进程在同一事务中复查来源及本地字段，只写入名称、经办人、资料截止日和紧急程度，更新来源快照与保留字段。业务日期和文件树保持原样。
+事项更新按工作空间和来源事项 ID 精确查询，包含已归档记录。读取时核对项目归属，区分归档、移入回收站、转移及无法访问。预览凭据只对应本次读取的来源和本地值，关闭或断开连接后清除。主进程在同一事务中复查来源及本地字段，只写入名称、经办人、资料截止日和紧急程度，更新来源快照与保留字段。事项日期和文件树保持原样。
 
 项目更新按工作空间、来源项目 ID 及已选客户 ID 精确读取。确认更新时接收本次预览编号和跟随字段列表。改选客户时，只接受本次预览中明确属于该项目的客户 ID。主进程在事务中再次比较本地字段、来源、名称冲突及日期关系。取消、预览过期及来源不可用时不会保存。变更项目显示名时不移动磁盘目录。
 
@@ -198,7 +200,7 @@ npm run pack
 npm run dist
 ```
 
-`pack` 在 `release` 下生成程序目录，`dist` 生成 `WorkPack-<版本>-Setup.exe`。在 Windows 上构建，以保证 better-sqlite3 原生模块与目标系统一致。
+`pack` 在 `release` 下生成程序目录，`dist` 生成 `WorkPack-<版本>-Setup.exe`。在 Windows x64 上构建和验证。安装冒烟测试会检查 SQLite 模块的架构和数量，并用安装后的程序写入、重启和读取工作空间。
 
 安装向导支持安装范围、目录和桌面快捷方式选项。自动部署示例：
 

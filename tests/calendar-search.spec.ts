@@ -115,7 +115,7 @@ test('日历搜索保留焦点和日期，组合筛选并跳转匹配日', async
     const drawer = page.locator('.event-drawer')
     await expect(drawer.locator('h2').first()).toHaveText('交付核对')
     await drawer.locator('.event-actions').getByRole('button', { name: '编辑', exact: true }).click()
-    const edit = page.getByRole('dialog', { name: '编辑业务事项' })
+    const edit = page.getByRole('dialog', { name: '编辑事项' })
     await edit.getByLabel('事项名称').fill('签收复查')
     await edit.getByRole('button', { name: '保存' }).click()
     await expect(drawer.locator('h2').first()).toHaveText('签收复查')

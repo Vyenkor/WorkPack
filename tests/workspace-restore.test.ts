@@ -48,6 +48,19 @@ function fixture() {
 }
 
 describe('isolated workspace recovery', { timeout: 60_000 }, () => {
+  it('accepts both supported schema bounds and rejects manifests outside them', async () => {
+    const { folder } = await createWorkspaceBackup(live, git, root)
+    const index = await readBackupIndex(folder)
+    expect(index.schema).toBe(currentSchemaVersion)
+    const writeSchema = (schema: number) => fs.writeFileSync(path.join(folder, backupIndexName), JSON.stringify({ ...index, schema }))
+    writeSchema(8)
+    await expect(readBackupIndex(folder)).resolves.toMatchObject({ schema: 8 })
+    for (const schema of [7, currentSchemaVersion + 1]) {
+      writeSchema(schema)
+      await expect(readBackupIndex(folder)).rejects.toThrow('备份数据库版本不匹配')
+    }
+  })
+
   it('verifies the selected source at save and keeps its number after removal and backup', async () => {
     const { itemId, source } = fixture()
     const original = manager(live)

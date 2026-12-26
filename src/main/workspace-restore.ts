@@ -10,6 +10,7 @@ import { backupDatabaseName, backupIndexName, backupProjects, collectSources, re
 import { importWorkspaceRows } from './workspace-restore-db'
 import { maxIndexBytes, validateBackupPaths } from './workspace-backup-paths'
 import { physicalOutputChecks, verifyPhysicalOutputs } from './workspace-output-check'
+import { createWorkspaceStage } from './workspace-stage'
 
 const files = fs.promises
 const indexSchema = z.object({
@@ -62,11 +63,11 @@ function makeFolders(index: Index, projectsRoot: string) {
   return folders
 }
 
-async function copyFiles(index: Index, root: string, stage: string, folders: Map<string, string>, report: Report) {
+async function copyFiles(index: Index, root: string, staging: ReturnType<typeof createWorkspaceStage>, folders: Map<string, string>, report: Report) {
+  const stage = staging.root
   const packs = new Map<string, string>()
   const ordinary = new Set<string>()
-  const temporary = inside(stage, '.restore-data')
-  await files.mkdir(temporary)
+  const temporary = staging.createInputs()
   for (const [i, entry] of index.files.entries()) {
     report({ phase: 'copy', done: i, total: index.files.length })
     const source = sourceFile(root, entry.path)
@@ -149,13 +150,15 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
   const index = await readBackupIndex(root)
   if (confirmed && JSON.stringify(index) !== JSON.stringify(confirmed)) throw new Error('备份清单已变化，请重新选择。')
   const published = locations(path.join(destination, 'WorkPack-恢复-' + index.createdAt.slice(0, 10) + '-' + randomUUID().slice(0, 8)))
-  const stage = await files.mkdtemp(path.join(destination, '.workpack-restore-'))
+  const staging = createWorkspaceStage(destination, 'restore')
+  const stage = staging.root
   try {
     const paths = locations(stage)
     await files.mkdir(paths.project)
     await files.mkdir(paths.template)
     const folders = makeFolders(index, paths.project)
-    const { ordinary, packs, temporary } = await copyFiles(index, root, stage, folders, report)
+    const { ordinary, packs, temporary } = await copyFiles(index, root, staging, folders, report)
+    staging.verify()
     const service = new WorkPackService(stage, undefined, { projectRoot: paths.project, templateRoot: paths.template })
     try {
       importWorkspaceRows(path.join(temporary, backupDatabaseName), service, folders, index.schema)
@@ -181,14 +184,13 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
       })()
       if (service.db.pragma('quick_check', { simple: true }) !== 'ok') throw new Error('恢复后的工作空间未通过检查。')
     } finally { service.close() }
-    await files.rm(temporary, { recursive: true })
+    await staging.removeInputs()
     report({ phase: 'check', done: 1, total: 1 })
     if (fs.existsSync(published.workspace)) throw new Error('恢复目录已存在，请重试。')
+    staging.verify()
     fs.renameSync(stage, published.workspace)
     return published
   } catch (error) {
-    try { await files.rm(stage, { recursive: true, force: true, maxRetries: 3 }) }
-    catch { throw new Error(`恢复未完成，请检查临时目录。\n${stage}`, { cause: error }) }
-    throw error
+    return staging.rollback(error)
   }
 }

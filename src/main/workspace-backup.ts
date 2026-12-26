@@ -9,6 +9,7 @@ import { maxIndexBytes, validateBackupPaths } from './workspace-backup-paths'
 import { physicalOutputChecks, verifyPhysicalOutputs } from './workspace-output-check'
 import { fileFingerprint, inside, isSameOrInside, matchesProjectMarker, type WorkPackService } from './service'
 import type { WorkspaceBackupResult, WorkspaceBackupProgress } from '../shared/model'
+import { createWorkspaceStage } from './workspace-stage'
 
 const files = fs.promises
 const projectId = z.string().uuid()
@@ -175,7 +176,8 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
   const createdAt = new Date().toISOString()
   const name = 'WorkPack-' + createdAt.slice(0, 19).replace(/[-:]/g, '') + 'Z-' + randomUUID().slice(0, 8)
   const folder = path.join(destination, name)
-  const stage = await files.mkdtemp(path.join(destination, '.workpack-backup-'))
+  const staging = createWorkspaceStage(destination, 'backup')
+  const stage = staging.root
   try {
     const schema = snapshotDatabase(service, path.join(stage, backupDatabaseName))
     const entries = [await describeFile(stage, backupDatabaseName)]
@@ -213,11 +215,10 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
     assertRevision(service, starting)
     for (const source of sources.values()) sourcePath(source)
     if (fs.existsSync(folder)) throw new Error('备份目录已存在，请重试。')
+    staging.verify()
     fs.renameSync(stage, folder)
     return { folder, projects: projects.length, files: entries.length, bytes: entries.reduce((sum, file) => sum + file.bytes, 0), createdAt }
   } catch (error) {
-    try { await files.rm(stage, { recursive: true, force: true }) }
-    catch { throw new Error(`备份未完成，临时目录未能清理。请检查存储设备。\n${stage}`, { cause: error }) }
-    throw error
+    return staging.rollback(error)
   }
 }

@@ -215,14 +215,59 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     } finally { original.close() }
   })
 
-  it('rejects a reserved path during backup before publishing an unusable directory', async () => {
+  it('rejects Windows device names for new uploads and drafts while preserving the existing draft', async () => {
     const { itemId } = fixture()
+    for (const name of ['COM¹.docx', 'lpt².extra.docx', 'Com³.docx', 'CONIN$.docx', 'conout$.docx', 'NuL .docx']) {
+      expect(() => live.outputImportTarget(itemId, null, path.join(root, name))).toThrow('Windows 保留')
+    }
+    expect(live.outputImportTarget(itemId, null, path.join(root, 'COM¹签收.docx'))).toBeTruthy()
+    const editor = manager(live)
+    try {
+      await expect(editor.startTemplateEdit({ itemId, fileName: 'LPT³' })).rejects.toThrow('Windows 保留')
+      const draft = await editor.startTemplateEdit({ itemId, fileName: '可用名称' })
+      fs.writeFileSync(draft.draftFullPath, '保留编辑内容')
+      await expect(editor.commit({ sessionId: draft.id, targetName: 'COM².docx' })).rejects.toThrow('Windows 保留')
+      expect(fs.readFileSync(draft.draftFullPath, 'utf8')).toBe('保留编辑内容')
+      expect(live.listOutputs()).toEqual([])
+      await editor.commit({ sessionId: draft.id, targetName: '合规名称.docx' })
+      expect(fs.readFileSync(live.outputPath(live.listOutputs()[0].id), 'utf8')).toBe('保留编辑内容')
+    } finally { editor.close() }
+  })
+
+  it('allows metadata edits and renaming a legacy project with a reserved display name', () => {
+    const { projectId, project } = fixture()
+    const input = { name: 'LPT¹', owner: '甲', customer: '客户', contact: '乙', note: '' }
+    expect(() => live.saveProject(input)).toThrow('Windows 保留')
+    expect(() => live.saveProject({ id: projectId, ...input })).toThrow('Windows 保留')
+    live.db.prepare('UPDATE projects SET name=? WHERE id=?').run(input.name, projectId)
+    live.saveProject({ id: projectId, ...input })
+    expect(live.snapshot().projects[0]).toMatchObject({ folder: project.folder, contact: '乙' })
+    live.saveProject({ id: projectId, ...input, name: '新名称' })
+    expect(path.basename(live.projectPath(projectId))).toBe('新名称')
+  })
+
+  it('rejects reserved imports before they block backup and still checks legacy records', async () => {
+    const { project, itemId, source, templateId } = fixture()
     const reserved = path.join(root, '.git')
     fs.writeFileSync(reserved, 'ordinary data')
-    live.importAttachments(itemId, [reserved])
+    live.removeTemplateAsset(live.listTemplates()[0].assets[0].id)
+    expect(() => live.importLibraryFile(templateId, [reserved])).toThrow('备份')
+    expect(() => live.importAttachments(itemId, [source, reserved])).toThrow('备份')
+    expect(live.snapshot().projects[0].events[0].items[0].attachments).toEqual([])
+    await expect(createWorkspaceBackup(live, git, root)).resolves.toMatchObject({ projects: 1 })
+
+    // Recreate a record from a release that allowed this attachment name.
+    live.importAttachments(itemId, [source])
+    const attachment = live.snapshot().projects[0].events[0].items[0].attachments[0]
+    const legacy = path.join(path.dirname(attachment.path), '.git')
+    fs.renameSync(path.join(project.folder, attachment.path), path.join(project.folder, legacy))
+    live.db.prepare('UPDATE attachments SET path=?, name=? WHERE id=?').run(legacy, '.git', attachment.id)
     await expect(createWorkspaceBackup(live, git, destination)).rejects.toThrow('不安全的文件路径')
     expect(fs.readdirSync(destination)).toHaveLength(0)
     expect(fs.readFileSync(reserved, 'utf8')).toBe('ordinary data')
+    live.relocateAttachment(attachment.id, source)
+    expect(fs.readFileSync(live.attachmentPath(attachment.id), 'utf8')).toBe('template')
+    await expect(createWorkspaceBackup(live, git, destination)).resolves.toMatchObject({ projects: 1 })
   })
 
   it('rejects unsafe or changed backups and never replaces an existing workspace or file', async () => {

@@ -17,7 +17,7 @@ import { reportOutputCleanupFailure, withOutputSpace } from './output-space'
 import type { ManagedGit } from './git-output-store'
 import { EditorDetector } from './editor-detector'
 import { fileDigest } from './file-digest'
-import { fileFingerprint, inside, isSameOrInside, safeFileName, type OutputFileTarget, type WorkPackService } from './service'
+import { fileFingerprint, inside, isSameOrInside, managedFileName, safeFileName, type OutputFileTarget, type WorkPackService } from './service'
 import { extraDraftFiles, isEditorLockFileName } from './draft-files'
 
 export { isEditorLockFileName } from './draft-files'
@@ -360,7 +360,10 @@ export class EditSessionManager {
       const projectRoot = this.service.projectPath(params.projectId)
       const editingRoot = inside(projectRoot, path.join('.workpack', 'editing'))
       sessionDir = inside(projectRoot, path.join('.workpack', 'editing', sessionId))
-      const safeName = normalizeDraftFileName(params.fileName, path.basename(params.sourceFile))
+      const originalName = path.basename(params.sourceFile)
+      const safeName = normalizeDraftFileName(params.fileName, originalName)
+      // Older drafts can still be opened and saved under a different name.
+      if (safeName !== originalName) managedFileName(safeName)
       if (!isSupportedDocumentName(safeName)) throw new Error('请在项目文件夹中核对并打开此文件。')
       const draftFile = inside(projectRoot, path.join('.workpack', 'editing', sessionId, safeName))
       const draftRelativePath = path.relative(projectRoot, draftFile)

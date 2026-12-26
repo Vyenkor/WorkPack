@@ -4,7 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { developmentGit } from '../src/main/output-history'
 import { WorkPackService } from '../src/main/service'
-import { createWorkspaceBackup } from '../src/main/workspace-backup'
+import { backupDatabaseName, backupIndexName, createWorkspaceBackup } from '../src/main/workspace-backup'
 import { restoreWorkspaceBackup } from '../src/main/workspace-restore'
 import type { WorkspaceBackupProgress } from '../src/shared/model'
 
@@ -97,4 +97,53 @@ it.each(['backup', 'restore'])('cleans the original staging directory on cancell
     : restoreWorkspaceBackup(live, git, backup, destination, cancel)
   await expect(operation).rejects.toThrow(/^用户取消$/)
   expect(fs.readdirSync(destination)).toEqual([])
+})
+
+it.each(['backup', 'restore', 'inputs'])('preserves extra files and removes owned copies on cancellation: %s', async mode => {
+  const cancel = (progress: WorkspaceBackupProgress) => {
+    if (progress.phase !== 'check' || progress.total) return
+    const directory = mode === 'inputs' ? path.join(stage(), '.restore-data') : stage()
+    fs.mkdirSync(path.join(directory, '另存'))
+    fs.writeFileSync(path.join(directory, '另存', '草稿.txt'), '保留')
+    throw new Error('用户取消')
+  }
+  const operation = mode === 'backup'
+    ? createWorkspaceBackup(live, git, destination, cancel)
+    : restoreWorkspaceBackup(live, git, backup, destination, cancel)
+  await expect(operation).rejects.toThrow(/用户取消.*未加密/)
+  await expect(operation).rejects.toThrow(fs.realpathSync.native(stage()))
+  const directory = mode === 'inputs' ? path.join(stage(), '.restore-data') : stage()
+  expect(fs.readdirSync(stage())).toEqual([mode === 'inputs' ? '.restore-data' : '另存'])
+  expect(fs.readdirSync(directory)).toEqual(['另存'])
+  expect(fs.readFileSync(path.join(directory, '另存', '草稿.txt'), 'utf8')).toBe('保留')
+})
+
+it.each(['backup', 'restore', 'inputs'])('does not publish or discard unexpected files: %s', async mode => {
+  const add = (progress: WorkspaceBackupProgress) => {
+    if (progress.phase !== 'check' || progress.done !== progress.total || Boolean(progress.total) === (mode === 'inputs')) return
+    const directory = mode === 'inputs' ? path.join(stage(), '.restore-data') : stage()
+    fs.writeFileSync(path.join(directory, '另存.txt'), '保留')
+  }
+  const operation = mode === 'backup'
+    ? createWorkspaceBackup(live, git, destination, add)
+    : restoreWorkspaceBackup(live, git, backup, destination, add)
+  await expect(operation).rejects.toThrow('临时目录')
+  expect(fs.readdirSync(destination)).toEqual([expect.stringMatching(/^\.workpack-/)])
+  const directory = mode === 'inputs' ? path.join(stage(), '.restore-data') : stage()
+  expect(fs.readdirSync(directory)).toEqual(['另存.txt'])
+  expect(fs.readFileSync(path.join(directory, '另存.txt'), 'utf8')).toBe('保留')
+})
+
+it.each(['manifest', 'input'])('keeps a competing exclusive creation at the target path: %s', async mode => {
+  let target = ''
+  const collide = (progress: WorkspaceBackupProgress) => {
+    if (target || progress.phase !== (mode === 'manifest' ? 'check' : 'copy')) return
+    target = mode === 'manifest' ? path.join(stage(), backupIndexName) : path.join(stage(), '.restore-data', backupDatabaseName)
+    fs.writeFileSync(target, '其他文件', { flag: 'wx' })
+  }
+  const operation = mode === 'manifest'
+    ? createWorkspaceBackup(live, git, destination, collide)
+    : restoreWorkspaceBackup(live, git, backup, destination, collide)
+  await expect(operation).rejects.toThrow('临时目录')
+  expect(fs.readFileSync(target, 'utf8')).toBe('其他文件')
 })

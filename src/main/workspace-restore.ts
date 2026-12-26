@@ -10,7 +10,7 @@ import { backupDatabaseName, backupIndexName, backupProjects, collectSources, re
 import { importWorkspaceRows } from './workspace-restore-db'
 import { maxIndexBytes, validateBackupPaths } from './workspace-backup-paths'
 import { physicalOutputChecks, verifyPhysicalOutputs } from './workspace-output-check'
-import { createWorkspaceStage } from './workspace-stage'
+import { createWorkspaceStage, type WorkspaceStage } from './workspace-stage'
 
 const files = fs.promises
 const indexSchema = z.object({
@@ -64,13 +64,12 @@ function makeFolders(index: Index, projectsRoot: string) {
 }
 
 async function copyCheckedEntry(root: string, entry: Index['files'][number], target: string | undefined,
-  checks: ReturnType<typeof stagedFileChecks>) {
+  checks: ReturnType<typeof stagedFileChecks>, staging: WorkspaceStage, document: boolean) {
   const source = sourceFile(root, entry.path)
   const before = fileFingerprint(source.full)
   if (!before || source.bytes !== entry.bytes) throw new Error(`备份文件大小不符。\n${entry.path}`)
   if (target) {
-    await files.mkdir(path.dirname(target), { recursive: true })
-    await files.copyFile(source.full, target, fs.constants.COPYFILE_EXCL)
+    await staging.copy(source.full, target, document)
     checks.watch(target)
   }
   if (await sha256File(target ?? source.full) !== entry.sha256 ||
@@ -79,7 +78,7 @@ async function copyCheckedEntry(root: string, entry: Index['files'][number], tar
   }
 }
 
-async function copyFiles(index: Index, root: string, staging: ReturnType<typeof createWorkspaceStage>, folders: Map<string, string>, report: Report) {
+async function copyFiles(index: Index, root: string, staging: WorkspaceStage, folders: Map<string, string>, report: Report) {
   const stage = staging.root
   const packs = new Map<string, string>()
   const ordinary = new Set<string>()
@@ -114,14 +113,16 @@ async function copyFiles(index: Index, root: string, staging: ReturnType<typeof 
         ordinary.add(entry.path)
       }
     } else throw new Error('文件与备份清单中的项目不匹配。')
-    await copyCheckedEntry(root, entry, target, ordinary.has(entry.path) ? checks : inputs)
+    const document = ordinary.has(entry.path)
+    await copyCheckedEntry(root, entry, target, document ? checks : inputs, staging, document)
   }
   // The database and packs are consumed during import, then removed before publication.
   inputs.verify()
+  staging.verifyTree(temporary)
   return { packs, ordinary, temporary, checks }
 }
 
-async function restoreHistories(service: WorkPackService, git: ManagedGit, projects: ProjectRow[], packs: Map<string, string>, report: Report) {
+async function restoreHistories(service: WorkPackService, git: ManagedGit, projects: ProjectRow[], packs: Map<string, string>, staging: WorkspaceStage, report: Report) {
   const versions = service.db.prepare<[string], { commitId: string; outputId: string; version: number; sha256: string }>(`
     SELECT v.git_commit AS commitId, v.output_id AS outputId, v.version, v.sha256
     FROM output_versions v JOIN outputs o ON o.id = v.output_id
@@ -135,8 +136,8 @@ async function restoreHistories(service: WorkPackService, git: ManagedGit, proje
       throw new Error(`项目「${project.name}」缺少对应的版本存档。`)
     }
     if (!project.repository) continue
-    const store = await GitOutputStore.open(git, project.folder, project.id)
-    if (project.head && pack) await store.restorePack(pack, project.head)
+    const store = await GitOutputStore.open(git, project.folder, project.id, staging)
+    if (project.head && pack) await store.restorePack(pack, project.head, staging)
     for (const row of saved) {
       report({ phase: 'history', done: i, total: projects.length })
       await store.checkVersion(row.commitId, row)
@@ -189,17 +190,15 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
   const staging = createWorkspaceStage(destination, 'restore')
   const stage = staging.root
   const databaseFile = path.join(stage, libraryDatabaseFile)
-  let created: fs.BigIntStats | undefined
   try {
     const paths = locations(stage)
-    await files.mkdir(paths.project)
-    await files.mkdir(paths.template)
+    staging.mkdir(paths.project)
+    staging.mkdir(paths.template)
     const folders = makeFolders(index, paths.project)
     const { ordinary, packs, temporary, checks } = await copyFiles(index, root, staging, folders, report)
     staging.verify()
     verifyDatabaseFiles(databaseFile)
-    const fd = fs.openSync(databaseFile, 'wx', 0o600)
-    try { created = fs.fstatSync(fd, { bigint: true }) } finally { fs.closeSync(fd) }
+    const created = staging.write(databaseFile, '')
     if (verifyDatabaseFiles(databaseFile, created)?.size !== 0n) throw new Error(databaseChanged)
     const service = new WorkPackService(stage, undefined, {
       projectRoot: paths.project, templateRoot: paths.template, databaseMustExist: true
@@ -221,7 +220,7 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
       // copyFiles has checked each file against the manifest. Compare those digests
       // with the imported database before publishing the workspace.
       verifyPhysicalOutputs(physicalOutputChecks(service), index.files)
-      await restoreHistories(service, git, projects, packs, progress => {
+      await restoreHistories(service, git, projects, packs, staging, progress => {
         report(progress)
         staging.verify()
       })
@@ -242,9 +241,10 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
     if (fs.existsSync(published.workspace)) throw new Error('恢复目录已存在，请重试。')
     staging.verify()
     if (closedDatabaseFingerprint(databaseFile, created) !== database) throw new Error(databaseChanged)
+    staging.verifyTree()
     fs.renameSync(stage, published.workspace)
     return published
   } catch (error) {
-    return staging.rollback(error, () => verifyDatabaseFiles(databaseFile, created))
+    return staging.rollback(error)
   }
 }

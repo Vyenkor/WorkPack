@@ -73,7 +73,7 @@ function clearFilters() {
         <div class="draft-main">
           <div class="draft-title"><UiIcon name="file" /><strong>{{ row.session.fileName }}</strong><span class="tag" :class="row.badge.tone"><i v-if="row.badge.live" class="editing-dot" aria-hidden="true"></i>{{ row.badge.label }}</span></div>
           <span v-if="hasCompetingDraft(row.session, sessions)" class="tag orange">同一目标有多份草稿</span>
-          <div class="draft-context"><span>{{ row.project.name }}</span><span>{{ row.event.name }}</span><span>{{ row.item.name }}</span></div>
+          <div class="draft-context"><span>{{ row.project.name }}{{ row.project.archivedAt ? ' · 已归档' : '' }}</span><span>{{ row.event.name }}</span><span>{{ row.item.name }}</span></div>
           <time :datetime="row.session.updatedAt">更新于 {{ formatTimestamp(row.session.updatedAt) }}</time>
         </div>
         <div class="draft-actions">

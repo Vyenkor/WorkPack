@@ -200,6 +200,7 @@ function registerIPC(editSessions: EditSessionManager) {
   })
   handle('savePendingView', value => service.savePendingView(value))
   handle('saveProject', input => service.saveProject(input))
+  handle('setProjectArchived', input => service.setProjectArchived(input))
   handle('removeRecord', value => editSessions.history.removeRecord(value))
   handle('restoreRecord', value => service.restoreRecord(stringId.parse(value)))
   handle('deleteProject', value => { service.deleteProject(stringId.parse(value)); editSessions?.pruneWatchers() })

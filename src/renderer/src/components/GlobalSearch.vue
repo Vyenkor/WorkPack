@@ -125,7 +125,7 @@ watch(visible, (shown, _, onCleanup) => {
           <div v-for="{ result, index } in rows" :id="`global-search-option-${index}`" :key="result.key"
             role="option" :aria-posinset="index + 1" :aria-setsize="results.length" :aria-selected="index === active" class="search-result"
             @pointermove="($event.movementX || $event.movementY) && (active = index)" @mousedown.prevent @click="choose(result)">
-            <div class="search-result-title"><span class="search-result-kind">{{ kindLabels[result.kind] }}</span><strong><SearchHighlight :text="result.title" :terms="terms" /></strong></div>
+            <div class="search-result-title"><span class="search-result-kind">{{ kindLabels[result.kind] }}</span><span v-if="result.project.archivedAt" class="tag neutral">已归档</span><strong><SearchHighlight :text="result.title" :terms="terms" /></strong></div>
             <div v-if="result.context" class="search-result-context"><SearchHighlight :text="result.context" :terms="terms" /></div>
             <div v-if="result.matchedText !== result.title" class="search-result-match">匹配{{ result.matchedField }} · <SearchHighlight :text="result.matchedText" :terms="terms" /></div>
           </div>

@@ -13,15 +13,15 @@ import UiIcon from './UiIcon.vue'
 
 defineOptions({ name: 'WorkbenchPage' })
 
-const props = defineProps<{ busy: boolean; retryRecovery: (projectId: string) => Promise<void>; snapshot: Snapshot; rows: { event: BusinessEvent; gaps: string[] }[]; today: string }>()
+const props = defineProps<{ busy: boolean; retryRecovery: (projectId: string) => Promise<void>; snapshot: Snapshot; currentProjects: Project[]; rows: { event: BusinessEvent; gaps: string[] }[]; today: string }>()
 const emit = defineEmits<{ removed: []; project: [project: Project]; event: [project: Project, event: BusinessEvent]; pending: [label: string]; overdue: []; agenda: [day: string]; unplanned: [] }>()
 const dateSort = defineModel<DateUrgencySort>('sort', { required: true })
 const expanded = defineModel<boolean>('expanded', { required: true })
-const schedule = computed(() => workbenchSchedule(props.snapshot.projects, props.today))
+const schedule = computed(() => workbenchSchedule(props.currentProjects, props.today))
 const agenda = computed(() => schedule.value.agenda)
 const unplanned = computed(() => schedule.value.unplanned)
 const tomorrow = computed(() => offsetDay(props.today, 1))
-const projects = computed(() => props.snapshot.projects.map(project => {
+const projects = computed(() => props.currentProjects.map(project => {
   const pendingEvent = nextPendingEvent(project)
   const items = project.events.flatMap(event => event.items)
   const summary = progress(items)
@@ -51,7 +51,7 @@ async function retryProject(id: string, event: MouseEvent) {
 }
 const columns = ref(4)
 const visibleProjects = computed(() => expanded.value ? projects.value : projects.value.slice(0, columns.value * 2))
-const activity = computed(() => recentActivity(props.snapshot))
+const activity = computed(() => recentActivity({ ...props.snapshot, projects: props.currentProjects }))
 const pending = computed(() => summarizePending(props.rows))
 const pendingFiles = computed(() => props.rows.filter(row => row.gaps.length).length)
 const overdueFiles = computed(() => overduePendingCount(props.rows, props.today))
@@ -126,7 +126,7 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
     </section>
     <div class="page-heading">
       <div class="title-with-count"><h2>项目进度</h2><span v-if="projects.length" class="count-badge"><MotionNumber :value="projects.length" mode="roll" /></span></div>
-      <label v-if="snapshot.projects.length > 1 && snapshot.projects.some(p => p.targetDate || (p.urgency && p.urgency !== 'none'))" class="date-sort"><select v-model="dateSort" aria-label="工作台排序"><option value="default">默认排序</option><option value="date">按目标日期排序</option><option value="urgency">按紧急程度排序</option></select></label>
+      <label v-if="currentProjects.length > 1 && currentProjects.some(p => p.targetDate || (p.urgency && p.urgency !== 'none'))" class="date-sort"><select v-model="dateSort" aria-label="工作台排序"><option value="default">默认排序</option><option value="date">按目标日期排序</option><option value="urgency">按紧急程度排序</option></select></label>
       <button v-if="projects.length > columns * 2" class="link" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起' : '查看全部' }}</button>
     </div>
     <div v-if="projects.length" class="home-projects" :class="{ balanced: columns === 3 && projects.length === 4 }">
@@ -174,7 +174,7 @@ onBeforeUnmount(() => { resize.disconnect(); window.clearInterval(timer) })
         </span>
       </button>
     </div>
-    <div v-else class="empty"><UiIcon name="cube" class="empty-icon" /><h3>暂无项目</h3></div>
+    <div v-else class="empty"><UiIcon name="cube" class="empty-icon" /><h3>{{ snapshot.projects.length ? '项目均已归档' : '暂无项目' }}</h3></div>
     <div v-if="projects.length" class="workbench-panels">
       <section aria-label="最近动态">
         <h2>最近动态</h2>

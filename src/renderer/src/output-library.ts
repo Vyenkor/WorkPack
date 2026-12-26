@@ -77,6 +77,7 @@ export interface OutputLibraryRow {
   name: string
   projectId: string
   projectName: string
+  projectArchived?: boolean
   customer: string
   eventId: string
   eventName: string
@@ -122,6 +123,7 @@ export function buildOutputLibraryRows(projects: readonly Project[], outputs: re
       name: output.name,
       projectId: project.id,
       projectName: project.name,
+      projectArchived: Boolean(project.archivedAt),
       customer: project.customer,
       eventId: event.id,
       eventName: event.name,

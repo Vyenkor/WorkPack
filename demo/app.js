@@ -521,7 +521,7 @@ async function createProjectFolder(projectName, selectedTemplates) {
   if (selectedDirectoryHandle.mock || !selectedDirectoryHandle.getDirectoryHandle) return result;
   try {
     await selectedDirectoryHandle.getDirectoryHandle(folderName);
-    throw new Error("项目文件夹已存在");
+    return null;
   } catch (error) {
     if (error.name !== "NotFoundError") throw error;
   }
@@ -534,11 +534,12 @@ async function createProjectFolder(projectName, selectedTemplates) {
       const outputName = storedFile ? asset.name : asset.name + "_演示说明.txt";
       try {
         await typeDirectory.getFileHandle(outputName);
-        throw new Error("模板文件已存在");
+        return null;
       } catch (error) {
         if (error.name !== "NotFoundError") throw error;
       }
       const outputFile = await typeDirectory.getFileHandle(outputName, { create:true });
+      if ((await outputFile.getFile()).size > 0) return null;
       const writable = await outputFile.createWritable();
       const content = storedFile || new Blob([
         "这是 WorkPack 前端 Demo 的演示模板占位文件。\n",
@@ -726,6 +727,10 @@ document.addEventListener("submit", async function (event) {
         folderResult = await createProjectFolder(data.get("name"), selectedTemplates);
       } catch {
         toast("项目文件夹创建失败，请检查文件夹权限");
+        return;
+      }
+      if (!folderResult) {
+        toast("项目文件夹或模板文件已存在，请更换项目名称或保存位置");
         return;
       }
     }

@@ -1,37 +1,73 @@
-import { _electron, expect, test } from '@playwright/test'
+import { _electron, expect, test, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-type DemoFileState = { writes: number; content: string; race: boolean }
+type DemoFileState = { writes: number; content: string; folderRace: boolean; fileRace: boolean }
+type DemoFileHandle = {
+  name: string
+  getFile(): Promise<{ size: number }>
+  createWritable(): Promise<{ write(value: Blob | string): Promise<void>; close(): Promise<void> }>
+}
+type DemoDirectoryHandle = {
+  name: string
+  directories: Map<string, DemoDirectoryHandle>
+  files: Map<string, DemoFileHandle>
+  getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<DemoDirectoryHandle>
+  getFileHandle(name: string, options?: { create?: boolean }): Promise<DemoFileHandle>
+}
 
-async function openDemo(page: import('@playwright/test').Page, existingProject: boolean, raceAtCreate = false) {
-  await page.addInitScript(({ existingProject, raceAtCreate }) => {
-    const state: DemoFileState = { writes: 0, content: 'user-owned file bytes', race: raceAtCreate }
-    function file(name: string) {
-      return { name, async createWritable() {
-        state.writes++
-        return { async write(value: Blob | string) { state.content = typeof value === 'string' ? value : await value.text() }, async close() {} }
-      } }
+async function installFileSystemMock(page: Page) {
+  await page.addInitScript(() => {
+    const query = new URL(location.href).searchParams
+    const existingProject = query.get('existing') === 'true'
+    const state: DemoFileState = {
+      writes: 0,
+      content: 'user-owned file bytes',
+      folderRace: query.get('folderRace') === 'true',
+      fileRace: query.get('fileRace') === 'true'
     }
-    function directory(name: string) {
-      const directories = new Map<string, ReturnType<typeof directory>>()
-      const files = new Map<string, ReturnType<typeof file>>()
+    function file(name: string, content = ''): DemoFileHandle {
+      let currentContent = content
+      return {
+        name,
+        async getFile() { return { size: currentContent.length } },
+        async createWritable() {
+          state.writes++
+          return {
+            async write(value) {
+              currentContent = typeof value === 'string' ? value : await value.text()
+              state.content = currentContent
+            },
+            async close() {}
+          }
+        }
+      }
+    }
+    function directory(name: string): DemoDirectoryHandle {
+      const directories = new Map<string, DemoDirectoryHandle>()
+      const files = new Map<string, DemoFileHandle>()
       return {
         name,
         directories,
         files,
-        async getDirectoryHandle(childName: string, options?: { create?: boolean }) {
+        async getDirectoryHandle(childName, options) {
           if (directories.has(childName)) return directories.get(childName)!
           if (!options?.create) throw new DOMException('missing', 'NotFoundError')
           const created = directory(childName)
           directories.set(childName, created)
           return created
         },
-        async getFileHandle(fileName: string, options?: { create?: boolean }) {
+        async getFileHandle(fileName, options) {
           if (files.has(fileName)) return files.get(fileName)!
           if (!options?.create) throw new DOMException('missing', 'NotFoundError')
+          if (state.fileRace && fileName === '发货清单模板.docx_演示说明.txt') {
+            state.fileRace = false
+            const collided = file(fileName, state.content)
+            files.set(fileName, collided)
+            return collided
+          }
           const created = file(fileName)
           files.set(fileName, created)
           return created
@@ -41,20 +77,28 @@ async function openDemo(page: import('@playwright/test').Page, existingProject: 
     const root = directory('用户资料')
     const collided = directory('避免覆盖')
     const typeFolder = directory('发货资料')
-    typeFolder.files.set('发货清单模板.docx_演示说明.txt', file('发货清单模板.docx_演示说明.txt'))
+    typeFolder.files.set('发货清单模板.docx_演示说明.txt', file('发货清单模板.docx_演示说明.txt', state.content))
     collided.directories.set('发货资料', typeFolder)
     if (existingProject) root.directories.set('避免覆盖', collided)
-    if (raceAtCreate) {
+    if (state.folderRace) {
       const original = root.getDirectoryHandle.bind(root)
       root.getDirectoryHandle = async (name, options) => {
-        if (name === '避免覆盖' && options?.create && state.race) { state.race = false; return collided }
+        if (name === '避免覆盖' && options?.create && state.folderRace) {
+          state.folderRace = false
+          return collided
+        }
         return original(name, options)
       }
     }
     Object.defineProperty(window, 'showDirectoryPicker', { configurable: true, value: async () => root })
     Object.defineProperty(window, '__demoFileState', { configurable: true, value: state })
-  }, { existingProject, raceAtCreate })
-  await page.goto(pathToFileURL(path.resolve('demo/index.html')).href)
+  })
+}
+
+async function openDemo(page: Page, params: { existing: string; folderRace: string; fileRace: string }) {
+  const url = pathToFileURL(path.resolve('demo/index.html'))
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value)
+  await page.goto(url.href)
   await page.locator('button[data-view="projects"]').click()
   await page.getByRole('button', { name: /新建项目/ }).click()
   await page.locator('#projectNameInput').fill('避免覆盖')
@@ -62,27 +106,30 @@ async function openDemo(page: import('@playwright/test').Page, existingProject: 
   await page.locator('button[data-action=select-folder]').click()
 }
 
-test('creating a project refuses to overwrite an existing folder or template file', async () => {
+test('creating a project refuses existing files and keeps fresh folder creation', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-demo-folder-safety-'))
   const app = await _electron.launch({ executablePath: require('electron'), args: ['.'],
     env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') } })
   try {
     const page = await app.firstWindow()
-    for (const scenario of [
-      { existingProject: true, raceAtCreate: false, shouldWrite: false },
-      { existingProject: false, raceAtCreate: true, shouldWrite: false },
-      { existingProject: false, raceAtCreate: false, shouldWrite: true }
-    ]) {
-      await openDemo(page, scenario.existingProject, scenario.raceAtCreate)
+    await installFileSystemMock(page)
+    const scenarios = [
+      { existing: 'true', folderRace: 'false', fileRace: 'false', shouldWrite: false },
+      { existing: 'false', folderRace: 'true', fileRace: 'false', shouldWrite: false },
+      { existing: 'false', folderRace: 'false', fileRace: 'true', shouldWrite: false },
+      { existing: 'false', folderRace: 'false', fileRace: 'false', shouldWrite: true }
+    ]
+    for (const scenario of scenarios) {
+      await openDemo(page, scenario)
       await page.getByRole('button', { name: '创建项目' }).click()
-      const state = await page.evaluate(() => (window as Window & { __demoFileState: DemoFileState }).__demoFileState)
       if (scenario.shouldWrite) {
-        await expect(page.locator('#toastRoot')).not.toContainText('项目文件夹创建失败')
-        expect(state.writes).toBeGreaterThan(0)
+        await expect(page.locator('#toastRoot')).toContainText('项目已创建')
       } else {
-        await expect(page.locator('#toastRoot')).toContainText('项目文件夹创建失败')
-        expect(state).toEqual({ writes: 0, content: 'user-owned file bytes', race: false })
+        await expect(page.locator('#toastRoot')).toContainText('更换项目名称或保存位置')
       }
+      const state = await page.evaluate(() => (window as unknown as { __demoFileState: DemoFileState }).__demoFileState)
+      if (scenario.shouldWrite) expect(state.writes).toBeGreaterThan(0)
+      else expect(state).toMatchObject({ writes: 0, content: 'user-owned file bytes', folderRace: false, fileRace: false })
     }
   } finally {
     await app.close()

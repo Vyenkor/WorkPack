@@ -337,7 +337,7 @@ export type PendingGroupBy = 'project' | 'event' | 'owner' | 'deadline' | 'none'
 export interface PendingGroup<T> { key: string; label: string; rows: T[] }
 export interface PendingViewState { filter: PendingFilterQuery; groupBy: PendingGroupBy }
 export const PENDING_VIEW_PREFERENCE_KEY = 'pending.view'
-export function defaultPendingFilter(): PendingFilterQuery { return { deadline: 'all', urgency: 'all', keyword: '', projectId: '', eventId: '', customer: '', owner: '', status: 'open' } }
+export function defaultPendingFilter(): PendingFilterQuery { return { deadline: 'all', urgency: 'all', keyword: '', projectId: '', eventId: '', customer: '', owner: '', status: 'all' } }
 export function defaultPendingViewState(): PendingViewState { return { filter: defaultPendingFilter(), groupBy: 'project' } }
 function storedString(value: unknown) { return typeof value === 'string' ? value : '' }
 export function parsePendingViewState(raw: unknown): PendingViewState {

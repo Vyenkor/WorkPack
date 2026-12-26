@@ -5,7 +5,7 @@ import path from 'node:path'
 import { localDateInput } from '../src/shared/model'
 import { offsetDay } from '../src/renderer/src/calendar'
 
-test('月历预览待办，月周列表悬停展示文件缺口', async ({}, info) => {
+test('月历格内只显示安排，月周列表悬停展示文件缺口', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-gap-preview-'))
   const projects = path.join(root, 'projects')
   fs.mkdirSync(projects)
@@ -38,14 +38,11 @@ test('月历预览待办，月周列表悬停展示文件缺口', async ({}, inf
     await expect(day).toHaveAttribute('aria-label', /1 项/)
     await expect(day).toHaveAttribute('title', /验收记录.*待准备文件/)
     await expect(day).toHaveAttribute('title', /客户签字/)
-    await expect(day.locator('.calendar-day-preview')).toHaveText('待客户签字')
-    await expect(page.locator(`.calendar-day[data-date="${tomorrow}"] .calendar-day-preview`)).toHaveCount(0)
+    await expect(day).not.toContainText('待客户签字')
     for (const [width, height] of [[1050, 700], [1280, 800], [1600, 1000]]) {
       await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [width, height])
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
-      const visible = await day.locator('.calendar-day-preview').evaluate(el => getComputedStyle(el).display !== 'none')
-      const cellHeight = await day.evaluate(el => el.parentElement!.clientHeight)
-      expect(visible).toBe(cellHeight >= 76)
+      await expect(day).toHaveCSS('border-radius', '8px')
       await page.screenshot({ path: info.outputPath(`task-preview-${width}.png`), scale: 'css' })
     }
     await page.getByRole('button', { name: '周视图' }).click()

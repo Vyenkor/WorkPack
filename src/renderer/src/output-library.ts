@@ -2,6 +2,7 @@ import { normalizeSearchText, searchTerms } from '../../shared/search-text'
 import { isSupportedDocumentName, localDateInput } from '../../shared/model'
 import type { OutputVersion, Project, ProjectOutput } from '../../shared/model'
 import type { VersionTechnical } from './version-technical'
+import { compareNames } from './name-sort'
 
 export function visibleVersionCount(output: ProjectOutput) {
   return Math.max(1, output.versions.filter(v => v.status !== 'missing' && v.status !== 'deleted').length)
@@ -202,13 +203,12 @@ export function outputProjectCounts(rows: readonly OutputLibraryRow[], projects:
 export type OutputGroupBy = 'none' | 'project' | 'event'
 export type OutputSort = { column: 'name' | 'projectName' | 'eventName' | 'updatedAt'; direction: 'ascending' | 'descending' }
 
-const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
 export function sortedOutputs(rows: OutputLibraryRow[], sort: OutputSort | null) {
   if (!sort) return rows
   const { column, direction } = sort
   const sign = direction === 'ascending' ? 1 : -1
   return [...rows].sort((a, b) => {
-    if (column !== 'updatedAt') return sign * collator.compare(a[column], b[column])
+    if (column !== 'updatedAt') return compareNames(a[column], b[column], direction)
     const left = Date.parse(a.updatedAt ?? ''), right = Date.parse(b.updatedAt ?? '')
     if (!Number.isFinite(left) || !Number.isFinite(right)) return Number.isFinite(left) ? -1 : Number.isFinite(right) ? 1 : 0
     return sign * (left - right)

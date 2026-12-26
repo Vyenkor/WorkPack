@@ -1,4 +1,4 @@
-import { header, chooseColumn, setGroup } from './header-controls'
+import { header, chooseColumn, setGroup, setStatus } from './header-controls'
 import { _electron, expect, test } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -65,6 +65,7 @@ test('待处理按有效紧急程度和来源筛选，保留普通与快捷视�
     await page.reload()
     await nav.getByRole('button', { name: /待处理/ }).click()
     await expect(header(page, '更多筛选')).toHaveText('今天到期、高')
+    await setStatus(page, '未完成')
     await rows.first().click()
     const prep = page.locator('.event-drawer').getByRole('checkbox', { name: '准备文件' })
     await prep.check()

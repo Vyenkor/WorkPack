@@ -44,14 +44,14 @@ test('pending filters match the custom checklist model', async () => {
     await nav.getByRole('button', { name: /待处理/ }).click()
     await expect(page.locator('.pending-row')).toHaveCount(1)
     const columns = page.locator('.pending-heading-cell')
-    await expect(columns).toHaveText(['文件', '事项', '未完成', '经办人', '资料截止'])
+    await expect(columns).toHaveText(['文件', '事项', '待办状态', '经办人', '资料截止'])
     await expect(page.locator('.pending-group-head')).toContainText('筛选甲')
     await expect(page.locator('.pending-group-head')).toHaveCSS('position', 'sticky')
     await expect(page.locator('.pending-group-head')).toHaveCSS('background-color', 'rgb(248, 248, 249)')
     await expect(page.locator('.pending-group')).toHaveCSS('background-color', 'rgb(255, 255, 255)')
     async function checkFileInset(grouped: boolean) {
       const left = (await page.locator('.pending-group').boundingBox())!.x
-      const selectors = ['.pending-heading-cell:first-child span', '.pending-file svg']
+      const selectors = ['.pending-heading-cell:first-child .column-name', '.pending-file svg']
       if (grouped) selectors.push('.pending-group-head svg')
       for (const selector of selectors) {
         const icon = page.locator(selector).first()
@@ -66,7 +66,7 @@ test('pending filters match the custom checklist model', async () => {
     await chooseColumn(page, '更多筛选', '筛选甲')
     await expect(more).toHaveText('筛选甲')
     await setGroup(page, 'deadline')
-    await expect(columns).toHaveText(['文件', '事项', '筛选甲', '未完成', '经办人'])
+    await expect(columns).toHaveText(['文件', '事项', '筛选甲', '待办状态', '经办人'])
     await expect(more).toHaveText('更多筛选')
     await setGroup(page, 'project')
     await expect(more).toHaveText('筛选甲')
@@ -74,9 +74,9 @@ test('pending filters match the custom checklist model', async () => {
     await expect(more).toBeFocused()
     await expect(more).toHaveText('更多筛选')
     await setGroup(page, 'owner')
-    await expect(columns).toHaveText(['文件', '事项', '项目', '未完成', '资料截止'])
+    await expect(columns).toHaveText(['文件', '事项', '项目', '待办状态', '资料截止'])
     await setGroup(page, 'none')
-    await expect(columns).toHaveText(['文件', '事项', '项目', '未完成', '经办人', '资料截止'])
+    await expect(columns).toHaveText(['文件', '事项', '项目', '待办状态', '经办人', '资料截止'])
     await expect(page.locator('.pending-row > span').nth(1)).toHaveText('第一批')
     await expect(page.locator('.pending-row > span').nth(2)).toHaveText('筛选甲')
     await expect(page.locator('.pending-file strong')).toHaveCSS('font-size', '13px')
@@ -96,7 +96,7 @@ test('pending filters match the custom checklist model', async () => {
     await expect.poll(() => page.evaluate(async () => (await window.workpack.snapshot()).pendingView))
       .toMatchObject({ filter: { eventId }, groupBy: 'event' })
     await expect(eventCell).toHaveCount(0)
-    await expect(columns).toHaveText(['文件', '项目', '未完成', '经办人', '资料截止'])
+    await expect(columns).toHaveText(['文件', '项目', '待办状态', '经办人', '资料截止'])
     await page.locator('.pending-file').click()
     await expect(page.locator('.event-drawer h2').first()).toHaveText('第一批')
     await page.keyboard.press('Escape')

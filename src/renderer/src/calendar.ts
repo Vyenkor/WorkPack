@@ -84,11 +84,10 @@ export function calendarChecklistHint(entry: CalendarEntry, today: string): stri
     ? '已过截止日，尚未添加文件项' : '尚未添加文件项'
 }
 
-/** The month cell and the hover summary should refer to the same matching task. */
-export function calendarTaskPreview(entry: CalendarEntry, today: string, query: string) {
-  if (!entry.event || entry.complete) return { cell: '', lines: [] as string[] }
+export function calendarTaskPreview(entry: CalendarEntry, today: string, query: string): string[] {
+  if (!entry.event || entry.complete) return []
   const hint = calendarChecklistHint(entry, today)
-  if (hint) return { cell: hint, lines: [hint] }
+  if (hint) return [hint]
   const files = entry.files
   let first = 0, gapIndex = -1
   if (query.trim()) {
@@ -110,14 +109,11 @@ export function calendarTaskPreview(entry: CalendarEntry, today: string, query: 
     }
   }
   const selected = first > 0 ? [files[first], files[0]] : files.slice(0, 2)
-  const lines = selected.map((file, i) => {
+  return selected.map((file, i) => {
     const gaps = file.gaps
     const visible = i === 0 && gapIndex > 1 ? [gaps[gapIndex], gaps[0]] : gaps.slice(0, 2)
     return `${file.name} · ${visible.join('、')}${gaps.length > 2 ? ` 等 ${gaps.length} 项` : ''}`
   })
-  const gaps = files[first]?.gaps
-  const cell = gapIndex !== -1 ? gaps[gapIndex] : gaps?.[0] === '待准备文件' ? gaps[1] ?? gaps[0] : gaps?.[0]
-  return { cell: cell ?? '', lines }
 }
 
 // Use local noon for date arithmetic, including the days when daylight saving time changes.

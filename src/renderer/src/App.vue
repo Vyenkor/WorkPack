@@ -23,6 +23,7 @@ import type { GlobalSearchResult } from '../../shared/global-search'
 import { canSaveDraftDirectly, draftRows } from './draft-inbox'
 import { templateFileHealth, templateHealthLabels, type TemplateHealthFilter } from './template-health'
 import { matchesSearchTerms, normalizeSearchText, searchTerms } from '../../shared/search-text'
+import { compareNames, type NameDirection } from './name-sort'
 import { templateLibrary, type TemplateSort } from './template-library'
 import TemplateLibraryHead from './components/TemplateLibraryHead.vue'
 import { matchesProjectMatter } from './project-matter-search'
@@ -327,9 +328,6 @@ const libraryCategory = ref<string | null>(null)
 const libraryHealth = ref<TemplateHealthFilter>('all')
 const libraryOrder = ref<TemplateSort | null>(null)
 const templateColumns = useColumnWidths('templates', () => storageLocations.value.workspace)
-watch(libraryCategory, value => {
-  if (value !== null && libraryOrder.value?.column === 'category') libraryOrder.value = null
-})
 const showingTemplateFiles = computed(() => view.value === 'templates' && libraryTab.value === 'templates')
 async function refreshTemplateHealth() {
   const current = snapshot.value
@@ -449,7 +447,11 @@ function searchShortcut(event: KeyboardEvent) {
   }
 }
 
-const dateSort = ref<DateUrgencySort>('default')
+const projectSort = ref<DateUrgencySort | NameDirection>('default')
+const projectNameDirection = computed(() => {
+  const order = projectSort.value
+  return order === 'ascending' || order === 'descending' ? order : undefined
+})
 const eventDateSort = ref<DateUrgencySort>('default')
 const projectHeading = ref<HTMLHeadingElement | null>(null)
 const matterSearch = ref('')
@@ -473,7 +475,15 @@ function refreshCalendar() {
 }
 onMounted(() => { refreshCalendar(); window.addEventListener('focus', refreshCalendar) })
 onBeforeUnmount(() => { window.clearTimeout(calendarTimer); window.removeEventListener('focus', refreshCalendar) })
-const sortedProjects = computed(() => dateSort.value === 'default' ? filteredProjects.value : [...filteredProjects.value].sort((a, b) => dateSort.value === 'date' ? compareDates(a.targetDate, b.targetDate) : compareUrgency(a.urgency, b.urgency)))
+const sortedProjects = computed(() => {
+  const order = projectSort.value
+  if (order === 'default') return filteredProjects.value
+  return [...filteredProjects.value].sort((a, b) => {
+    if (order === 'date') return compareDates(a.targetDate, b.targetDate)
+    if (order === 'urgency') return compareUrgency(a.urgency, b.urgency)
+    return compareNames(a.name, b.name, order)
+  })
+})
 const sortedEvents = computed(() => {
   const events = activeProject.value?.events ?? []
   const project = activeProject.value
@@ -517,10 +527,10 @@ const pendingFilter = reactive<PendingFilterQuery>(defaultPendingFilter())
 const shortcut = ref<PendingShortcut | null>(null)
 const visibleFilter = computed(() => shortcut.value?.filter ?? pendingFilter)
 function openPendingGroup(label: string) {
-  void go('pending', { label, filter: defaultPendingFilter() })
+  void go('pending', { label, filter: { ...defaultPendingFilter(), status: 'open' } })
 }
 function openPendingOverdue() {
-  void go('pending', { label: '已逾期', kind: 'overdue', filter: { ...defaultPendingFilter(), deadline: 'overdue' } })
+  void go('pending', { label: '已逾期', kind: 'overdue', filter: { ...defaultPendingFilter(), status: 'open', deadline: 'overdue' } })
 }
 watch(view, next => { if (next !== 'pending') shortcut.value = null })
 // Remember how the page was entered. A later click in the list must not replay the clock.
@@ -530,7 +540,8 @@ watch([view, motionEnabled, reducedMotion], ([next, enabled, reduced], [previous
 })
 const pendingGroupBy = ref<PendingGroupBy>('project')
 const pendingTable = ref<HTMLElement | null>(null)
-const pendingListKey = computed(() => JSON.stringify([visibleFilter.value.status, visibleFilter.value.projectId, visibleFilter.value.eventId, visibleFilter.value.customer, visibleFilter.value.owner, visibleFilter.value.deadline, visibleFilter.value.urgency]))
+const fileDirection = ref<NameDirection>()
+const pendingListKey = computed(() => JSON.stringify([fileDirection.value, visibleFilter.value.status, visibleFilter.value.projectId, visibleFilter.value.eventId, visibleFilter.value.customer, visibleFilter.value.owner, visibleFilter.value.deadline, visibleFilter.value.urgency]))
 function setPendingGroupBy(groupBy: PendingGroupBy) {
   if (groupBy !== pendingGroupBy.value) void flipRows(pendingTable.value, () => { pendingGroupBy.value = groupBy })
 }
@@ -850,24 +861,31 @@ const pendingFilterCount = computed(() => {
   return [f.projectId, f.eventId, f.customer, f.owner !== '', f.deadline !== 'all', f.urgency !== 'all',
     f.status !== 'all'].filter(Boolean).length
 })
-const pendingFiltersActive = computed(() => Boolean(shortcut.value || pendingFilterCount.value > Number(visibleFilter.value.status === 'open') || visibleFilter.value.keyword.trim()))
+const pendingFiltersActive = computed(() => Boolean(shortcut.value || pendingFilterCount.value || visibleFilter.value.keyword.trim()))
 function clearPendingFilters() {
   if (shortcut.value) { shortcut.value = null; return }
   Object.assign(pendingFilter, defaultPendingFilter())
 }
 const filteredPending = computed(() => pendingRowsFor(visibleFilter.value))
-const pendingGroups = computed(() => groupPendingRows(filteredPending.value, pendingGroupBy.value).map(group => ({
-  ...group,
-  label: pendingGroupBy.value === 'project' ? pendingProjectLabels.value.get(group.key) ?? group.label : group.label,
-  identifier: pendingGroupBy.value === 'event' && linearIdentifierMatched(group.rows[0].event.linear?.identifier, visibleFilter.value.keyword)
-    ? group.rows[0].event.linear?.identifier : '',
-  deadlineStatus: pendingGroupBy.value !== 'deadline' || !group.key ? ''
-    : group.key === today.value ? '今天到期'
-      : group.key < today.value && group.rows.some(row => row.gaps.length) ? '已逾期' : ''
-})))
+const pendingGroups = computed(() => {
+  const groups = groupPendingRows(filteredPending.value, pendingGroupBy.value)
+  const direction = fileDirection.value
+  if (direction) {
+    for (const group of groups) group.rows.sort((a, b) => compareNames(a.item.name, b.item.name, direction))
+  }
+  return groups.map(group => ({
+    ...group,
+    label: pendingGroupBy.value === 'project' ? pendingProjectLabels.value.get(group.key) ?? group.label : group.label,
+    identifier: pendingGroupBy.value === 'event' && linearIdentifierMatched(group.rows[0].event.linear?.identifier, visibleFilter.value.keyword)
+      ? group.rows[0].event.linear?.identifier : '',
+    deadlineStatus: pendingGroupBy.value !== 'deadline' || !group.key ? ''
+      : group.key === today.value ? '今天到期'
+        : group.key < today.value && group.rows.some(row => row.gaps.length) ? '已逾期' : ''
+  }))
+})
 const showingOutputs = computed(() => view.value === 'templates' && libraryTab.value === 'outputs')
 const currentBreadcrumb = computed(() => {
-  if (showingOutputs.value) return '产出文件'
+  if (view.value === 'templates') return showingOutputs.value ? '产出文件' : '模板文件'
   if (view.value !== 'project') return sidebarLabels[view.value]
   return activeProject.value?.name ?? '项目详情'
 })
@@ -2171,8 +2189,9 @@ onBeforeUnmount(() => {
           <NavIcon class="breadcrumb-icon" :name="view === 'project' ? 'projects' : view === 'templates' ? 'library' : view" />
           <button v-if="view === 'project'" class="breadcrumb-link" @click="go('projects')">项目</button>
           <button v-else-if="showingOutputs" class="breadcrumb-link" @click="libraryTab = 'templates'">文件库</button>
-          <UiIcon v-if="view === 'project' || showingOutputs" name="back" class="breadcrumb-divider" />
-          <UiIcon v-if="showingOutputs" name="file" class="breadcrumb-icon" />
+          <span v-else-if="view === 'templates'">文件库</span>
+          <UiIcon v-if="view === 'project' || view === 'templates'" name="back" class="breadcrumb-divider" />
+          <UiIcon v-if="view === 'templates'" name="file" class="breadcrumb-icon" />
           <component :is="view === 'home' && !loading && !errorMessage ? 'h1' : 'span'" class="breadcrumb-current" :title="currentBreadcrumb">{{ currentBreadcrumb }}</component>
         </div>
         <div class="topbar-actions"><GlobalSearch ref="globalSearch" :key="storageLocations.workspace" :projects="snapshot.projects" :outputs="snapshot.outputs" :disabled="drawerOpen || Boolean(modal) || busy"
@@ -2200,12 +2219,12 @@ onBeforeUnmount(() => {
             <FilterSearch class="filter-bar project-filters" v-model="projectFilter.keyword" label="搜索项目" placeholder="搜索项目、客户或负责人" :other-filters="projectFilterCount" @reset="clearProjectFilters">
               <div v-slide-indicator class="segmented" role="group" aria-label="项目完成状态"><button v-for="option in statusOptions" :key="option.value" :aria-pressed="projectFilter.status === option.value" :class="{ active: projectFilter.status === option.value }" @click="projectFilter.status = option.value">{{ option.value === 'open' ? '进行中' : option.label }}</button></div>
               <FilterSelect v-model="projectFilter.targetDate" label="目标日期" reset="all" title="已逾期指目标日期已过且仍有资料缺口。未来7天为明日至第7天。"><option value="all">目标日期：全部</option><option value="overdue">目标日期：已逾期</option><option value="today">目标日期：今天</option><option value="next7">目标日期：未来7天</option><option value="unset">目标日期：未设置</option></FilterSelect>
-              <label v-if="snapshot.projects.length > 1 && snapshot.projects.some(p => p.targetDate || (p.urgency && p.urgency !== 'none'))" class="date-sort"><select v-model="dateSort" aria-label="项目排序"><option value="default">默认排序</option><option value="date">按目标日期排序</option><option value="urgency">按紧急程度排序</option></select></label>
+              <label v-if="snapshot.projects.length > 1 && snapshot.projects.some(p => p.targetDate || (p.urgency && p.urgency !== 'none'))" class="date-sort"><select v-model="projectSort" aria-label="项目排序"><option value="default">默认排序</option><option value="ascending">按名称 A–Z</option><option value="descending">按名称 Z–A</option><option value="date">按目标日期排序</option><option value="urgency">按紧急程度排序</option></select></label>
             </FilterSearch>
-            <div v-fade-on-change="[projectCards, projectFilter.status, projectFilter.targetDate, projectFilter.customer, projectFilter.owner].join('|')"
+            <div v-fade-on-change="[projectCards, projectSort, projectFilter.status, projectFilter.targetDate, projectFilter.customer, projectFilter.owner].join('|')"
               class="project-list" :class="{ 'project-grid': projectCards }">
               <div v-if="snapshot.projects.length || projectFilter.customer || projectFilter.owner" class="project-columns">
-                <span v-if="!projectCards">名称</span>
+                <span><ColumnFilter label="名称" sortable :direction="projectNameDirection" @sort="projectSort = $event ?? 'default'" /></span>
                 <span v-for="column in projectColumns" :key="column.label"><ColumnFilter v-bind="column" /></span>
                 <template v-if="!projectCards"><span>事项</span><span>进度</span><span>操作</span></template>
               </div>
@@ -2270,14 +2289,14 @@ onBeforeUnmount(() => {
               :style="pendingWidths.widths.length ? { ...pendingWidths.tableStyle, '--pending-columns': pendingWidths.widths.map(width => width + 'px').join(' ') } : undefined">
               <div class="pending-table-head" :key="pendingGroupBy">
                 <div v-for="(key, index) in visibleColumns" :key="key" class="pending-heading-cell">
-                  <span v-if="key === 'file'">文件</span>
+                  <ColumnFilter v-if="key === 'file'" label="文件" sortable :direction="fileDirection" @sort="fileDirection = $event ?? undefined" />
                   <ColumnFilter v-else v-bind="pendingControls[key]" />
                   <ColumnGrip :layout="pendingWidths" :index="index" :label="pendingHeadings[key]" />
                 </div>
               </div>
               <div v-if="!filteredPending.length" class="empty">
                 <UiIcon name="clock" class="empty-icon" />
-                <h3>{{ pendingFiltersActive ? '没有符合条件的待处理事项' : itemRows.length ? '没有未完成的文件' : '暂无待处理事项' }}</h3>
+                <h3>{{ pendingFiltersActive ? '没有符合条件的待处理事项' : '暂无待处理事项' }}</h3>
                 <button v-if="shortcut" class="button secondary" @click="clearPendingFilters"><span>清除筛选</span></button>
                 <button v-else-if="!itemRows.length" class="button secondary accent" @click="go('projects')"><span>查看项目</span><UiIcon name="arrow" /></button>
               </div>
@@ -2297,7 +2316,10 @@ onBeforeUnmount(() => {
                   <span v-if="pendingGroupBy !== 'deadline'" class="pending-deadline" :class="{ overdue: row.event.deadline && row.event.deadline < today && row.gaps.length }">{{ row.event.deadline ? formatDate(row.event.deadline, today) : '未设截止' }}<small v-if="row.event.deadline && row.event.deadline < today && row.gaps.length">已逾期</small></span></button>
               </section>
             </div>
-            <div v-if="pendingWidths.widths.length" class="list-footer"><button class="link" @click="pendingWidths.save([])"><UiIcon name="refresh" />恢复默认列宽</button></div>
+            <div v-if="fileDirection || pendingWidths.widths.length" class="list-footer">
+              <button v-if="fileDirection" class="link" @click="fileDirection = undefined"><UiIcon name="refresh" />恢复默认排序</button>
+              <button v-if="pendingWidths.widths.length" class="link" @click="pendingWidths.save([])"><UiIcon name="refresh" />恢复默认列宽</button>
+            </div>
           </section>
 
           <CalendarPage v-else-if="view === 'calendar'" ref="calendarPage" key="calendar" v-model="calendarView" :projects="snapshot.projects" :outputs="snapshot.outputs"

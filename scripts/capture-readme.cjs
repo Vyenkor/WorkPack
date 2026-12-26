@@ -242,7 +242,7 @@ async function capture() {
   await page.keyboard.press('Escape')
   await page.keyboard.press('Escape')
   await nav('待处理').click()
-  await expect(page.locator('.pending-row')).toHaveCount(7)
+  await expect(page.locator('.pending-row')).toHaveCount(9)
   await shot('pending.png')
   await nav('文件库').click()
   await expect(page.locator('.library-table tbody tr')).toHaveCount(5)

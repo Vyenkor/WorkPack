@@ -66,7 +66,7 @@ const eventFields = z.object({ projectId: id, name, date: dateSchema.or(z.litera
 const eventCreateSchema = eventFields.partial({ date: true, owner: true }).extend({ templateIds: distinctTemplateIds.default([]) })
 const eventUpdateSchema = eventFields.extend({ id, addTemplateIds: distinctTemplateIds.optional() })
 const itemSchema = z.object({ id: id.optional(), eventId: id, name, note: text })
-type Row = Record<string, unknown>
+type Row = { id: string } & Record<string, unknown>
 type BackupOutput = Pick<OutputRow, 'id' | 'attachment_id' | 'current_version' | 'file_name' | 'path' | 'sha256' | 'created_at' | 'updated_at'>
 type BackupVersion = Pick<VersionRow, 'output_id' | 'version' | 'attachment_id' | 'file_name' | 'path' | 'sha256' | 'created_at'> & { source?: string }
 type DeletionProof = { sha256: string; files: ReadonlyMap<string, string> }
@@ -135,7 +135,7 @@ function sameEntry(a: string, b: string) {
   } catch { return false }
 }
 /** Keep the active output cursor open while reading one page of its history. */
-function* outputPages<T>(rows: Iterable<T>) {
+function* outputPages<T extends Row>(rows: Iterable<T>) {
   let page: T[] = []
   for (const row of rows) {
     page.push(row)

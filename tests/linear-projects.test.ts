@@ -17,7 +17,7 @@ describe('Linear project previews', () => {
   it('uses a fixed query and passes search text and paging as variables', async () => {
     const one = { ...project, name: '同名', lead: null }
     const two = { ...one, id: 'project-two', priority: 0 }
-    const fetch = vi.fn(async (_url: string, _init: RequestInit) => response({ projects: pageOf([one, two], 'more') }))
+    const fetch = vi.fn<ConstructorParameters<typeof LinearReader>[0]>(async () => response({ projects: pageOf([one, two], 'more') }))
     const reader = new LinearReader(fetch)
     const search = '同名 " } 案例'
     const result = await reader.projects(binding, { search, after: 'old' }, signal)

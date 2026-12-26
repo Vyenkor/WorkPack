@@ -16,7 +16,7 @@ afterEach(() => {
 function fixture() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-linear-'))
   directories.push(directory)
-  const request = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ data }))
+  const request = vi.fn<ConstructorParameters<typeof LinearReader>[0]>(async () => Response.json({ data }))
   const confirm = vi.fn(async () => true)
   // A fake OS vault. Exercise the real Windows protection in the desktop suite.
   const vault: string[] = []

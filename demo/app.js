@@ -512,6 +512,34 @@ async function chooseProjectFolder() {
   }
 }
 
+function planTemplateFiles(assets) {
+  const files = assets.map(function (asset) {
+    const storedFile = asset.fileKey ? uploadedTemplateFiles.get(asset.fileKey) : null;
+    return { asset, storedFile, outputName:storedFile ? asset.name : asset.name + "_演示说明.txt" };
+  });
+  // Reserve originals first so a repeated file cannot take a later upload's numbered name.
+  const key = name => name.normalize("NFC").toLowerCase();
+  const reserved = new Set(files.map(file => key(file.outputName)));
+  const counts = new Map();
+  for (const file of files) {
+    const name = file.outputName;
+    const base = key(name);
+    let count = counts.get(base) || 0;
+    if (count) {
+      const dot = name.lastIndexOf(".");
+      const stem = dot > 0 ? name.slice(0, dot) : name;
+      const extension = dot > 0 ? name.slice(dot) : "";
+      do {
+        count++;
+        file.outputName = stem + " (" + count + ")" + extension;
+      } while (reserved.has(key(file.outputName)));
+      reserved.add(key(file.outputName));
+    }
+    counts.set(base, count || 1);
+  }
+  return files;
+}
+
 async function createProjectFolder(projectName, selectedTemplates) {
   const folderName = safeFolderName(projectName);
   const result = {
@@ -519,6 +547,10 @@ async function createProjectFolder(projectName, selectedTemplates) {
     importedFiles:selectedTemplates.reduce(function (sum,type) { return sum + templateMap[type].assets.length; }, 0)
   };
   if (selectedDirectoryHandle.mock || !selectedDirectoryHandle.getDirectoryHandle) return result;
+  const groups = selectedTemplates.map(function (type) {
+    const template = templateMap[type];
+    return { folder:template.label + "资料", files:planTemplateFiles(template.assets) };
+  });
   try {
     await selectedDirectoryHandle.getDirectoryHandle(folderName);
     return null;
@@ -526,12 +558,9 @@ async function createProjectFolder(projectName, selectedTemplates) {
     if (error.name !== "NotFoundError") throw error;
   }
   const projectDirectory = await selectedDirectoryHandle.getDirectoryHandle(folderName, { create:true });
-  for (const type of selectedTemplates) {
-    const template = templateMap[type];
-    const typeDirectory = await projectDirectory.getDirectoryHandle(template.label + "资料", { create:true });
-    for (const asset of template.assets) {
-      const storedFile = asset.fileKey ? uploadedTemplateFiles.get(asset.fileKey) : null;
-      const outputName = storedFile ? asset.name : asset.name + "_演示说明.txt";
+  for (const group of groups) {
+    const typeDirectory = await projectDirectory.getDirectoryHandle(group.folder, { create:true });
+    for (const { asset, storedFile, outputName } of group.files) {
       try {
         await typeDirectory.getFileHandle(outputName);
         return null;

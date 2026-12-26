@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-type DemoFileState = { writes: number; content: string; folderRace: boolean; fileRace: boolean }
+type DemoFileState = { writes: number; content: string; written: [string, string][]; folderRace: boolean; fileRace: boolean }
 type DemoFileHandle = {
   name: string
   getFile(): Promise<{ size: number }>
@@ -24,6 +24,7 @@ async function installFileSystemMock(page: Page) {
     const existingProject = query.get('existing') === 'true'
     const state: DemoFileState = {
       writes: 0,
+      written: [],
       content: 'user-owned file bytes',
       folderRace: query.get('folderRace') === 'true',
       fileRace: query.get('fileRace') === 'true'
@@ -39,6 +40,7 @@ async function installFileSystemMock(page: Page) {
             async write(value) {
               currentContent = typeof value === 'string' ? value : await value.text()
               state.content = currentContent
+              state.written.push([name, currentContent])
             },
             async close() {}
           }
@@ -95,10 +97,17 @@ async function installFileSystemMock(page: Page) {
   })
 }
 
-async function openDemo(page: Page, params: { existing: string; folderRace: string; fileRace: string }) {
+async function openDemo(page: Page, params: { existing: string; folderRace: string; fileRace: string }, uploadDuplicates = false) {
   const url = pathToFileURL(path.resolve('demo/index.html'))
   for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value)
   await page.goto(url.href)
+  if (uploadDuplicates) {
+    await page.locator('button[data-view="templates"]').click()
+    const template = (name: string, text: string) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(text) })
+    await page.locator('[data-template-upload="shipping"]').setInputFiles([
+      template('签收.txt', '第一份'), template('签收.txt', '第二份'), template('签收 (2).txt', '已编号')
+    ])
+  }
   await page.locator('button[data-view="projects"]').click()
   await page.getByRole('button', { name: /新建项目/ }).click()
   await page.locator('#projectNameInput').fill('避免覆盖')
@@ -131,6 +140,13 @@ test('creating a project refuses existing files and keeps fresh folder creation'
       if (scenario.shouldWrite) expect(state.writes).toBeGreaterThan(0)
       else expect(state).toMatchObject({ writes: 0, content: 'user-owned file bytes', folderRace: false, fileRace: false })
     }
+    await openDemo(page, { existing: 'false', folderRace: 'false', fileRace: 'false' }, true)
+    await page.getByRole('button', { name: '创建项目' }).click()
+    await expect(page.locator('#toastRoot')).toContainText('项目已创建')
+    const written = await page.evaluate(() => (window as unknown as { __demoFileState: DemoFileState }).__demoFileState.written)
+    expect(written).toEqual(expect.arrayContaining([
+      ['签收.txt', '第一份'], ['签收 (3).txt', '第二份'], ['签收 (2).txt', '已编号']
+    ]))
   } finally {
     await app.close()
     fs.rmSync(root, { recursive: true, force: true })

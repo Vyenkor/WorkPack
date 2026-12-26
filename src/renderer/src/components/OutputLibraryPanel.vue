@@ -73,7 +73,8 @@ function order(column: OutputSort['column'], direction: OutputSort['direction'] 
   sort.value = direction ? { column, direction } : null
 }
 const filterKey = computed(() => {
-  const { keyword, ...criteria } = filters.value
+  const criteria = { ...filters.value }
+  delete criteria.keyword
   return JSON.stringify(criteria)
 })
 const visibleRows = computed(() => sortedOutputs(filterOutputLibrary(props.rows, filters.value), sort.value))

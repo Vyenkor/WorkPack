@@ -2755,7 +2755,7 @@ onBeforeUnmount(() => {
               </div>
             </section>
             <WorkspaceBackup :busy="busy" :copied="copiedPath" :run="withBusyFocus" @copy="copyPath" @switched="emit('workspaceChanged', $event)" />
-            <div class="migration-notice"><UiIcon name="info" /><details><summary>工作空间数据迁移会保留原数据。如何迁回原目录？</summary><p>迁回前，请先备份并移走原目录中的 workpack-v3.sqlite 及同名的 -wal、-shm 文件。</p></details></div>
+            <div class="migration-notice"><UiIcon name="info" /><details><summary>工作空间数据迁移会保留原数据。如何迁回原目录？</summary><p>迁回前，请先备份并移走原目录中的 workpack-v3.sqlite 及同名的 -wal、-shm、-journal 文件。</p></details></div>
           </div>
           <div v-else-if="settingsTab === 'updates'" id="settings-panel-updates" role="tabpanel" aria-labelledby="settings-tab-updates" class="settings-panel">
             <SoftwareUpdate v-if="update" :state="update" :busy="busy || updating" v-on="updateActions" />

@@ -801,6 +801,7 @@ small { font-size: var(--font-body-sm); }
 .settings-modal-tabs { flex-shrink: 0; margin-bottom: 0; padding: 0 var(--spacing-ml); gap: var(--spacing-md); background: var(--color-surface); }
 .settings-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--spacing-md); min-width: 0; }
 .settings-panel .warning-banner { margin: 0; }
+.settings-panel .warning-banner > span { min-width: 0; overflow-wrap: anywhere; white-space: pre-line; }
 .modal-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--spacing-lg); margin-bottom: var(--spacing-md); }
 .modal-close { display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--radius-sm); }
 .modal-close:hover { background: var(--color-surface-hover); }

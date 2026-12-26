@@ -36,9 +36,10 @@ export function createWorkspaceStage(parent: string, kind: 'backup' | 'restore')
       await fs.promises.rm(inputs, { recursive: true, maxRetries: 3 })
       inputDirectory = undefined
     },
-    async rollback(error: unknown): Promise<never> {
+    async rollback(error: unknown, verifyContents?: () => void): Promise<never> {
       try {
         verify()
+        verifyContents?.()
         await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3 })
       } catch (cleanupError) {
         const reason = error instanceof Error ? error.message : String(error)

@@ -51,7 +51,9 @@ Write-Host '== 默认安装：创建桌面快捷方式 =='
 Install-WorkPack ''
 Assert-True (Test-Path $exe) "程序安装到自定义目录 $installDir"
 Assert-True (Test-Path $uninstaller) '安装目录中有卸载程序'
-Assert-True (Test-Path (Join-Path $installDir 'resources\app.asar.unpacked\node_modules\better-sqlite3\build\Release\better_sqlite3.node')) 'better-sqlite3 原生模块已解包'
+$sqliteRoot = Join-Path $installDir 'resources\app.asar.unpacked\node_modules\better-sqlite3'
+$nativeModules = @(Get-ChildItem $sqliteRoot -Recurse -File -Filter '*.node')
+Assert-True ($nativeModules.Count -eq 1 -and $nativeModules[0].FullName -eq (Join-Path $sqliteRoot 'prebuilds\win32-x64.node')) '安装目录中仅保留 Windows x64 的 SQLite 模块'
 node scripts/check-installer-asar.cjs (Join-Path $installDir 'resources\app.asar')
 if ($LASTEXITCODE -ne 0) { throw '安装包检查失败：运行文件仍含旧版入口' }
 Assert-True (Test-Path $desktopLink) '已创建桌面快捷方式'

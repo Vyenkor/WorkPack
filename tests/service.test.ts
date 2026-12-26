@@ -45,6 +45,32 @@ describe('current service and disk boundaries', () => {
     } finally { f.close() }
   })
 
+  it('archives without completing tasks and drops stale pending filters even for event-only selections', () => {
+    const f = fixture(), { service } = f
+    try {
+      const projectId = service.saveProject({ name: '交付', customer: '客户', contact: '', owner: '经办人', note: '' })
+      const eventId = service.createLibraryEvent({ projectId, name: '复核' })
+      service.saveItem({ eventId, name: '验收记录', note: '' })
+      const before = service.snapshot()
+      const filter = { ...before.pendingView.filter, projectId, eventId, keyword: '验收' }
+      service.savePendingView({ groupBy: 'event', filter })
+      expect(() => service.setProjectArchived({ projectId, archived: 'true' })).toThrow()
+      expect(() => service.setProjectArchived({ projectId: randomUUID(), archived: true })).toThrow('记录不存在')
+      expect(service.snapshot().pendingView.filter).toEqual(filter)
+      service.setProjectArchived({ projectId, archived: true })
+      const cleared = { ...filter, projectId: '', eventId: '' }
+      expect(service.snapshot().pendingView).toEqual({ groupBy: 'event', filter: cleared })
+      expect(service.savePendingView({ filter: { ...filter, projectId: '' } }).filter).toEqual(cleared)
+      expect(service.snapshot().projects[0].events).toEqual(before.projects[0].events)
+      expect(service.snapshot().removed).toEqual([])
+      service.setProjectArchived({ projectId, archived: false })
+      expect(service.snapshot().projects).toEqual(before.projects)
+      service.setProjectArchived({ projectId, archived: true })
+      service.deleteProject(projectId)
+      expect(service.db.prepare('SELECT * FROM project_archives').all()).toEqual([])
+    } finally { f.close() }
+  })
+
   it('starts with an empty library and preserves the retired database file', () => {
     const f = fixture()
     try {

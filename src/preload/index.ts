@@ -56,6 +56,7 @@ const api: WorkPackAPI = {
   confirmUnsavedChanges: input => call('confirmUnsavedChanges', input),
   savePendingView: input => call('savePendingView', input),
   saveProject: input => call('saveProject', input),
+  setProjectArchived: input => call('setProjectArchived', input),
   removeRecord: target => call('removeRecord', target),
   restoreRecord: id => call('restoreRecord', id),
   deleteProject: id => call('deleteProject', id),

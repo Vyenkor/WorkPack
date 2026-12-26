@@ -49,6 +49,38 @@ function fixture() {
 }
 
 describe('isolated workspace recovery', { timeout: 60_000 }, () => {
+  it('keeps archived projects and their files available after restart and backup restore', async () => {
+    const { projectId, itemId, source, project } = fixture()
+    live.importAttachments(itemId, [source])
+    const original = live.snapshot().projects[0]
+    live.setProjectArchived({ projectId, archived: true })
+    const archivedAt = live.snapshot().projects[0].archivedAt
+    expect(archivedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+    live.setProjectArchived({ projectId, archived: true })
+    const backup = await createWorkspaceBackup(live, git, root)
+    live.close()
+    live = new WorkPackService(data, undefined, { projectRoot })
+    expect(live.snapshot().projects).toEqual([{ ...original, archivedAt }])
+    const paths = await restoreWorkspaceBackup(live, git, backup.folder, destination)
+    const copy = new WorkPackService(paths.workspace, undefined, { projectRoot: paths.project, templateRoot: paths.template })
+    try {
+      const saved = copy.snapshot().projects[0]
+      expect(saved).toMatchObject({ archivedAt, id: projectId, events: original.events })
+      expect(saved.folder).not.toBe(project.folder)
+      copy.setProjectArchived({ projectId, archived: false })
+      expect(copy.snapshot().projects).toEqual([{ ...saved, archivedAt: undefined }])
+      expect(live.snapshot().projects[0].archivedAt).toBe(archivedAt)
+    } finally { copy.close() }
+  })
+
+  it('rejects invalid archive timestamps before activating a restored workspace', async () => {
+    const { projectId } = fixture()
+    live.db.prepare('INSERT INTO project_archives VALUES (?, ?)').run(projectId, 'bad date')
+    const backup = await createWorkspaceBackup(live, git, root)
+    await expect(restoreWorkspaceBackup(live, git, backup.folder, destination)).rejects.toThrow('项目归档时间无效')
+    expect(fs.readdirSync(destination)).toEqual([])
+  })
+
   it('accepts both supported schema bounds and rejects manifests outside them', async () => {
     const { folder } = await createWorkspaceBackup(live, git, root)
     const index = await readBackupIndex(folder)
@@ -492,7 +524,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     live.restoreRecord(first.id)
     live.removeRecord(target)
     const second = live.snapshot().removed![0]
-    live.db.exec('DROP TABLE output_version_details; DROP TRIGGER detach_changed_restore_source; DROP TABLE output_restore_sources; DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links')
+    live.db.exec('DROP TABLE project_archives; DROP TABLE output_version_details; DROP TRIGGER detach_changed_restore_source; DROP TABLE output_restore_sources; DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links')
     const backup = await createWorkspaceBackup(live, git, root)
     const manifest = await readBackupIndex(backup.folder)
     expect(manifest.schema).toBe(8)
@@ -522,7 +554,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
 
   it('upgrades a v9 workspace and restores its original backup without a Linear link table', async () => {
     const { projectId } = fixture()
-    live.db.exec('DROP TABLE output_version_details; DROP TRIGGER detach_changed_restore_source; DROP TABLE output_restore_sources; DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links; PRAGMA user_version = 9')
+    live.db.exec('DROP TABLE project_archives; DROP TABLE output_version_details; DROP TRIGGER detach_changed_restore_source; DROP TABLE output_restore_sources; DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links; PRAGMA user_version = 9')
     const backup = await createWorkspaceBackup(live, git, root)
     live.close()
     live = new WorkPackService(data, undefined, { projectRoot })

@@ -258,7 +258,7 @@ function setGroupBy(value: OutputGroupBy) {
             </div>
             <span v-if="outputLibraryActionState(row).warning" class="file-warning">{{ outputLibraryActionState(row).warning }}</span>
           </td>
-          <td><span class="project-title"><UiIcon name="cube" class="project-mark" />{{ row.projectName }}</span></td>
+          <td><span class="project-title"><UiIcon name="cube" class="project-mark" />{{ row.projectName }}{{ row.projectArchived ? ' · 已归档' : '' }}</span></td>
           <td>{{ row.eventName }}</td>
           <td>
             <span class="tag output-current" :class="outputLibraryActionState(row).canEdit ? 'green' : 'orange'">{{ currentVersionText(row) }}</span>

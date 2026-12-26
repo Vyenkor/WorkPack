@@ -257,7 +257,7 @@ function unlinkProjectFile(filePath: string) {
   }
 }
 export const libraryDatabaseFile = 'workpack-v3.sqlite'
-export const currentSchemaVersion = 15
+export const currentSchemaVersion = 16
 export type ArchiveLocator = { projectId: string; outputId: string; version: number; commit: string; sha256: string }
 export type OutputFileTarget = { archive?: ArchiveLocator; sourceFile: string; expectedSha256: string; version: number }
 export type OutputCopy = { attachmentId: string; path: string; fingerprint: string | null }
@@ -504,6 +504,13 @@ export class WorkPackService {
       )`)
       this.db.pragma('user_version = 15')
     })()
+    if (version < 16) {
+      this.db.exec(`CREATE TABLE IF NOT EXISTS project_archives (
+        project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        archived_at TEXT NOT NULL
+      )`)
+      this.db.pragma('user_version = 16')
+    }
     // A reconciled legacy row can keep its ID while its bytes change.
     this.db.exec(`CREATE TRIGGER IF NOT EXISTS detach_changed_restore_source
       AFTER UPDATE OF sha256 ON output_versions WHEN OLD.sha256 IS NOT NEW.sha256 BEGIN
@@ -896,11 +903,14 @@ export class WorkPackService {
     // Outputs and their versions also appear as attachments. Share their checks only for this snapshot.
     const fileStates = new Map<string, ListedFileState>()
     const outputs = this.loadOutputs(undefined, undefined, fileStates)
+    const archives = new Map(this.db.prepare<[], { project_id: string; archived_at: string }>(
+      'SELECT project_id, archived_at FROM project_archives'
+    ).all().map(row => [row.project_id, row.archived_at]))
     const projects: Project[] = this.all('active_projects').map(p => {
       let folderExists = false
       try { this.root(p); folderExists = true } catch { /* A replaced directory is not the original project. */ }
       return {
-      linear: links.get(p.id), urgency: p.urgency, plannedStart: p.planned_start, targetDate: p.target_date, id: p.id, createdAt: activity.get(p.id), name: p.name, customer: p.customer, contact: p.contact, owner: p.owner, note: p.note, folder: p.folder, folderExists,
+      archivedAt: archives.get(p.id), linear: links.get(p.id), urgency: p.urgency, plannedStart: p.planned_start, targetDate: p.target_date, id: p.id, createdAt: activity.get(p.id), name: p.name, customer: p.customer, contact: p.contact, owner: p.owner, note: p.note, folder: p.folder, folderExists,
       events: (allEvents.get(p.id) ?? []).map(e => ({
         linear: issueLinks.get(e.id), urgency: e.urgency, deadline: e.deadline, id: e.id, createdAt: activity.get(e.id), projectId: p.id, templateId: e.template_id, templateIds: (eventTemplates.get(e.id) ?? []).map(link => link.template_id), name: e.name, date: e.date, owner: e.owner,
         items: (allItems.get(e.id) ?? []).map(i => ({
@@ -958,11 +968,14 @@ export class WorkPackService {
   }
   private normalizePendingView(raw: unknown) {
     const state = parsePendingViewState(raw)
-    const projectIds = (this.db.prepare('SELECT id FROM active_projects').all() as Array<{ id: string }>).map(row => row.id)
+    const projectIds = this.db.prepare<[], { id: string }>(
+      'SELECT id FROM active_projects WHERE id NOT IN (SELECT project_id FROM project_archives)'
+    ).all().map(row => row.id)
     const event = state.filter.eventId
       ? this.db.prepare('SELECT project_id FROM active_events WHERE id=?').get(state.filter.eventId) as { project_id: string } | undefined
       : undefined
-    return normalizePendingViewState(state, { projectIds, eventProjectId: event?.project_id })
+    const eventProjectId = event && projectIds.includes(event.project_id) ? event.project_id : undefined
+    return normalizePendingViewState(state, { projectIds, eventProjectId })
   }
   private reconcilePendingView(persist = true): PendingViewState {
     const raw = this.preference(PENDING_VIEW_PREFERENCE_KEY)
@@ -1145,6 +1158,18 @@ export class WorkPackService {
       })
       return data.id
     }
+  }
+  // Archiving only changes daily visibility. Keep the project tree, its drafts and its Linear link intact.
+  setProjectArchived(input: unknown) {
+    const { projectId, archived } = z.object({ projectId: id, archived: z.boolean() }).strict().parse(input)
+    this.db.transaction(() => {
+      this.get('projects', projectId)
+      if (archived) {
+        this.db.prepare('INSERT INTO project_archives VALUES (?, ?) ON CONFLICT(project_id) DO NOTHING')
+          .run(projectId, new Date().toISOString())
+        this.reconcilePendingView()
+      } else this.db.prepare('DELETE FROM project_archives WHERE project_id=?').run(projectId)
+    })()
   }
   removalContext(value: unknown) {
     const { kind, targetId, expectedVersionId } = z.object({

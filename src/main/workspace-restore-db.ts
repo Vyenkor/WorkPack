@@ -24,6 +24,9 @@ function normalizeRow(table: string, row: Row, projectFolders: Map<string, strin
     row.note = parsed.data.note
     row.operator_name = parsed.data.operator
   }
+  if (table === 'project_archives' && !z.iso.datetime().safeParse(row.archived_at).success) {
+    throw new Error('备份中的项目归档时间无效。')
+  }
   if (table === 'projects') {
     const folder = projectFolders.get(String(row.id))
     if (!folder) throw new Error('项目与备份清单不一致。')
@@ -68,6 +71,7 @@ export function importWorkspaceRows(file: string, service: WorkPackService, proj
       .filter(name => schema >= 13 || name !== 'linear_issue_imports')
       .filter(name => schema >= 14 || name !== 'output_restore_sources')
       .filter(name => schema >= 15 || name !== 'output_version_details')
+      .filter(name => schema >= 16 || name !== 'project_archives')
     const available = source.prepare<[], { name: string; type: string }>(
       "SELECT name, type FROM pragma_table_list WHERE schema='main' AND name NOT LIKE 'sqlite_%'"
     ).all()

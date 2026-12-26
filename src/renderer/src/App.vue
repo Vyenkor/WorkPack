@@ -42,10 +42,11 @@ import FilterSearch from './components/FilterSearch.vue'
 import FilterSelect from './components/FilterSelect.vue'
 import UiIcon from './components/UiIcon.vue'
 import Workbench from './components/Workbench.vue'
+import ViewTabs from './components/ViewTabs.vue'
 import EventDates from './components/EventDates.vue'
 import ProjectUrgency from './components/ProjectUrgency.vue'
 import workpackLogo from './assets/workpack-logo.png'
-import { formatDate } from './date-format'
+import { formatDate, formatTimestamp } from './date-format'
 import { createProjectSummaryReader } from './project-list'
 import { sortedProjectOptions } from './project-filter-options'
 import { visibleVersionCount, outputDeleteLabel, buildOutputLibraryRows, defaultOutputLibraryFilters, outputDisplayBatch, outputEventOptions, outputLibraryActionState, type OutputSort, type OutputLibraryRow, type OutputGroupBy, type OutputListFocus } from './output-library'
@@ -110,6 +111,7 @@ type PageLocation = {
   pendingShortcut?: PendingShortcut | null
   pendingView?: PendingViewState
   pendingFocusDate?: string
+  projectScope?: ProjectScope
   scrollTop?: number
   calendar?: CalendarView
   agendaScrollTop?: number
@@ -121,6 +123,8 @@ const props = defineProps<{ workspaceNotice?: string }>()
 const emit = defineEmits<{ workspaceChanged: [message: string] }>()
 const emptySnapshot = (): Snapshot => ({ projects: [], templates: [], categories: [], pendingView: { filter: defaultPendingFilter(), groupBy: 'project' }, editSessions: [], outputs: [] })
 const snapshot = shallowRef<Snapshot>(emptySnapshot())
+// Keep archived files reachable from search, drafts and the library. Only daily views use this subset.
+const currentProjects = computed(() => snapshot.value.projects.filter(project => !project.archivedAt))
 const snapshotGeneration = ref(0)
 const view = ref<MainView>('home')
 const settingsTabs = [{ id: 'storage', label: '存储' }, { id: 'editors', label: '文档编辑器' }, { id: 'interface', label: '界面' }, { id: 'updates', label: '软件更新' }, { id: 'linear', label: 'Linear' }] as const
@@ -338,21 +342,31 @@ function setProjectCards(cards: boolean) {
   projectCards.value = cards
   try { localStorage.setItem(projectLayoutKey, cards ? 'cards' : 'list') } catch { /* Keep the in-session preference. */ }
 }
-const projectFilter = reactive({ keyword: '', customer: '', owner: '', status: 'all' as CompletionFilter, targetDate: 'all' as PendingDeadlineFilter })
+const projectScopes = [{ id: 'current', label: '当前' }, { id: 'archived', label: '已归档' }] as const
+type ProjectScope = typeof projectScopes[number]['id']
+const projectScope = ref<ProjectScope>('current')
+const scopedProjects = computed(() => projectScope.value === 'current' ? currentProjects.value :
+  snapshot.value.projects.filter(project => project.archivedAt).sort((a, b) => b.archivedAt!.localeCompare(a.archivedAt!)))
+const defaultProjectFilter = () => ({ keyword: '', customer: '', owner: '', status: 'all' as CompletionFilter, targetDate: 'all' as PendingDeadlineFilter })
+const projectFilters = reactive({ current: defaultProjectFilter(), archived: defaultProjectFilter() })
+const projectFilter = computed(() => projectFilters[projectScope.value])
 const projectColumns = computed(() => (['customer', 'owner'] as const).map(key => {
   const label = key === 'customer' ? '客户' : '负责人'
-  const value = projectFilter[key]
-  const names = sortedUnique(snapshot.value.projects.map(project => project[key]))
+  const value = projectFilter.value[key]
+  const names = withSelected(sortedUnique(scopedProjects.value.map(project => project[key])), value)
   return {
     label, value, activeLabel: value,
     options: [{ value: '', label: '全部' + label }, ...names.map(name => ({ value: name, label: name }))],
-    onSelect: (next: string) => { projectFilter[key] = next },
-    onClear: () => { projectFilter[key] = '' }
+    onSelect: (next: string) => { projectFilter.value[key] = next },
+    onClear: () => { projectFilter.value[key] = '' }
   }
 }))
-const projectFilterCount = computed(() => Number(projectFilter.status !== 'all') + Number(projectFilter.targetDate !== 'all') + Number(!!projectFilter.customer) + Number(!!projectFilter.owner))
+const projectFilterCount = computed(() => {
+  const { status, targetDate, customer, owner } = projectFilter.value
+  return Number(status !== 'all') + Number(targetDate !== 'all') + Number(!!customer) + Number(!!owner)
+})
 function clearProjectFilters() {
-  Object.assign(projectFilter, { keyword: '', customer: '', owner: '', status: 'all', targetDate: 'all' })
+  Object.assign(projectFilter.value, defaultProjectFilter())
 }
 const pendingFilter = reactive<PendingFilterQuery>(defaultPendingFilter())
 // A workbench shortcut has its own filters so it never overwrites the saved view.
@@ -437,7 +451,7 @@ const taskForm = reactive({ itemId: '', name: '' })
 const itemForm = reactive({ id: '', eventId: '', name: '', note: '' })
 const templateEditForm = reactive({ templateId: '', assetId: '', templateName: '', projectId: '', eventId: '', editorId: 'system', fileName: '' })
 const availableEditors = computed(() => editors.value.filter(editor => editor.available))
-const templateEditProjects = computed(() => snapshot.value.projects.filter(project => project.folderExists && project.events.length > 0))
+const templateEditProjects = computed(() => currentProjects.value.filter(project => project.folderExists && project.events.length > 0))
 const templateProjectOptions = computed(() => sortedProjectOptions(templateEditProjects.value))
 const templateEditEvents = computed(() => snapshot.value.projects.find(project => project.id === templateEditForm.projectId)?.events ?? [])
 
@@ -454,8 +468,8 @@ const drawerUrgency = computed(() => {
 
 function restorePendingFilter(saved: PendingFilterQuery) {
   const filter = { ...saved }
-  if (filter.projectId && !snapshot.value.projects.some(project => project.id === filter.projectId)) filter.projectId = ''
-  if (filter.eventId && !outputEventOptions(snapshot.value.projects, filter).some(event => event.id === filter.eventId)) filter.eventId = ''
+  if (filter.projectId && !currentProjects.value.some(project => project.id === filter.projectId)) filter.projectId = ''
+  if (filter.eventId && !outputEventOptions(currentProjects.value, filter).some(event => event.id === filter.eventId)) filter.eventId = ''
   return filter
 }
 function restorePendingShortcut(saved: PendingShortcut | null | undefined): PendingShortcut | null {
@@ -471,6 +485,7 @@ function capturePageScroll(location: PageLocation) {
   const main = document.querySelector<HTMLElement>('main.view')
   location.scrollTop = main?.scrollTop ?? 0
   if (location.view === 'pending') location.pendingView = currentPendingView()
+  if (location.view === 'projects') location.projectScope = projectScope.value
   if (location.view === 'calendar') {
     location.calendar = { ...calendarView.value }
     location.agendaScrollTop = document.querySelector<HTMLElement>('.calendar-agenda-list')?.scrollTop ?? 0
@@ -562,6 +577,7 @@ async function travelPage(direction: -1 | 1) {
     restoringPage = true
     pageLocationIndex.value = index
     const location = pageLocations.value[index]
+    if (location.projectScope) projectScope.value = location.projectScope
     if (location.view === 'pending' && location.pendingView) {
       applyingPendingView = true
       Object.assign(pendingFilter, restorePendingFilter(location.pendingView.filter))
@@ -583,7 +599,7 @@ function toggleSidebar() {
   sidebarCollapsed.value = !sidebarCollapsed.value
 }
 
-const allEvents = computed(() => snapshot.value.projects.flatMap(project => project.events.map(event => ({ project, event }))))
+const allEvents = computed(() => currentProjects.value.flatMap(project => project.events.map(event => ({ project, event }))))
 const itemRows = computed(() => allEvents.value.flatMap(({ project, event }) => event.items.map(item => ({ project, event, item, gaps: gaps(item) }))))
 const navPending = computed(() => itemRows.value.filter(row => row.gaps.length).length)
 const navDrafts = computed(() => draftRows(snapshot.value.projects, snapshot.value.editSessions, '').length)
@@ -593,9 +609,9 @@ const projectRows = computed(() => sortedProjects.value.map(project => {
   return { project, summary, complete: summary.complete, overdue: projectOverdue(project, today.value, summary.hasGaps) }
 }))
 const filteredProjects = computed(() => {
-  const { keyword, customer, owner, status, targetDate } = projectFilter
+  const { keyword, customer, owner, status, targetDate } = projectFilter.value
   const terms = searchTerms(keyword)
-  return snapshot.value.projects.filter(project => {
+  return scopedProjects.value.filter(project => {
     if (customer && project.customer.trim() !== customer) return false
     if (owner && project.owner.trim() !== owner) return false
     if (!matchesSearchTerms([project.name, project.customer, project.owner], terms)) return false
@@ -614,10 +630,10 @@ function withSelected(options: string[], selected: string) {
 const pendingProjectOptions = computed(() => {
   const ids = new Set(itemRows.value.map(row => row.project.id))
   if (visibleFilter.value.projectId) ids.add(visibleFilter.value.projectId)
-  return sortedProjectOptions(snapshot.value.projects.filter(project => ids.has(project.id)))
+  return sortedProjectOptions(currentProjects.value.filter(project => ids.has(project.id)))
 })
 const pendingProjectLabels = computed(() => new Map(pendingProjectOptions.value.map(({ id, label }) => [id, label])))
-const pendingEventOptions = computed(() => outputEventOptions(snapshot.value.projects, visibleFilter.value))
+const pendingEventOptions = computed(() => outputEventOptions(currentProjects.value, visibleFilter.value))
 watch(pendingEventOptions, options => {
   if (visibleFilter.value.eventId && !options.some(option => option.id === visibleFilter.value.eventId)) visibleFilter.value.eventId = ''
 })
@@ -648,7 +664,7 @@ function pendingCounts(column: 'projectId' | 'eventId' | 'status' | 'owner' | 'd
   const rows = scope && scope.kind !== 'overdue'
     ? itemRows.value.filter(row => row.gaps.includes(scope.label))
     : itemRows.value
-  return pendingColumnCounts(rows, snapshot.value.projects, visibleFilter.value, column, today.value, deadlineOptions)
+  return pendingColumnCounts(rows, currentProjects.value, visibleFilter.value, column, today.value, deadlineOptions)
 }
 const pendingControls = computed(() => {
   const filter = visibleFilter.value
@@ -985,7 +1001,7 @@ async function refresh(showLoading: boolean | Event = true) {
       applyingPendingView = false
       pendingViewReady = true
     }
-    if (pendingFilter.projectId && !snapshot.value.projects.some(project => project.id === pendingFilter.projectId)) pendingFilter.projectId = ''
+    if (pendingFilter.projectId || pendingFilter.eventId) Object.assign(pendingFilter, restorePendingFilter(pendingFilter))
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '无法读取本地数据'
   } finally {
@@ -1059,7 +1075,7 @@ function openAgenda(day: string) {
 async function openPendingCalendar(day: string) {
   const group = pendingGroups.value.find(group => group.key === day)
   if (!group) return
-  const destination = pendingCalendarDestination(day, visibleFilter.value, snapshot.value.projects, group.rows.map(row => row.item.id))
+  const destination = pendingCalendarDestination(day, visibleFilter.value, currentProjects.value, group.rows.map(row => row.item.id))
   if (!destination) return
   const location = pageLocations.value[pageLocationIndex.value]
   if (location.view === 'pending') location.pendingFocusDate = day
@@ -1104,6 +1120,7 @@ async function go(next: MainView, pendingShortcut: PendingShortcut | null = null
   if (next === 'pending') shortcut.value = pendingShortcut
   workspaceMenu.value = false
   const update = () => {
+    if (next === 'projects' && activeProject.value) projectScope.value = activeProject.value.archivedAt ? 'archived' : 'current'
     view.value = next
     if (next !== 'project') activeProjectId.value = null
   }
@@ -1252,7 +1269,7 @@ async function saveCalendarReschedule() {
 }
 function newCalendarEvent(date: string, projectId: string) {
   calendarScheduling = false
-  const projects = snapshot.value.projects
+  const projects = currentProjects.value
   const project = projects.length === 1 ? projects[0] : projects.find(item => item.id === projectId)
   clearToast()
   const deadline = calendarView.value.kind === 'deadline' && Boolean(date)
@@ -1263,7 +1280,7 @@ function newCalendarEvent(date: string, projectId: string) {
 }
 function chooseEventProject(id: string) {
   eventForm.projectId = id
-  if (!eventOwnerEdited) eventForm.owner = snapshot.value.projects.find(project => project.id === id)?.owner ?? ''
+  if (!eventOwnerEdited) eventForm.owner = currentProjects.value.find(project => project.id === id)?.owner ?? ''
 }
 async function saveEvent() {
   if (calendarReschedule.value) { await saveCalendarReschedule(); return }
@@ -1363,6 +1380,29 @@ async function deleteCategory(category: { id: string; name: string }) {
   if (!await confirmAction('删除分类', `删除分类“${category.name}”？${detail}`)) return
   const deleted = await run(() => window.workpack.deleteLibraryCategory(category.id), '已删除')
   if (deleted) libraryCategory.value = null
+}
+async function toggleProjectArchive(project: Project) {
+  const archived = !project.archivedAt
+  const action = archived ? '归档项目' : '取消归档'
+  const summary = projectSummary(project)
+  const incomplete = summary.total - summary.done
+  const note = incomplete ? `${incomplete} 项待办未完成。` : ''
+  const message = archived
+    ? `归档「${project.name}」？${note}\n项目将从工作台、待处理和日历隐藏。资料保留，可在「已归档」中恢复。`
+    : `将「${project.name}」移回当前项目？`
+  if (!await confirmAction(action, message)) return
+  const list = document.querySelector<HTMLElement>('.project-list')
+  const index = list ? projectRows.value.findIndex(row => row.project.id === project.id) : -1
+  const saved = await flipRows(pointerMotion() ? list : null, () =>
+    run(() => window.workpack.setProjectArchived({ projectId: project.id, archived }), archived ? '项目已归档' : '已取消归档'))
+  if (view.value === 'project' && activeProjectId.value === project.id) {
+    document.querySelector<HTMLElement>('.detail-title-row .menu-trigger')?.focus({ preventScroll: true })
+  } else if (list?.isConnected) {
+    const triggers = list.querySelectorAll<HTMLElement>('.project-card .menu-trigger')
+    const next = triggers[Math.min(index, triggers.length - 1)]
+    const tab = document.querySelector<HTMLElement>('.projects-page [role="tab"][aria-selected="true"]')
+    if (saved || document.activeElement === document.body) (next ?? tab)?.focus()
+  }
 }
 async function deleteProject(project: Project) {
   const removed = await removeEntry('project', project, () => window.workpack.deleteProject(project.id),
@@ -2094,11 +2134,14 @@ onBeforeUnmount(() => {
 
         <template v-else>
           <Workbench v-if="view === 'home'" key="home" v-model:sort="homeSort" v-model:expanded="homeExpanded"
-            :snapshot="snapshot" :rows="itemRows" :today="today" :busy="busy" :retry-recovery="retryOutputRecovery" @removed="go('removed')"
+            :snapshot="snapshot" :current-projects="currentProjects" :rows="itemRows" :today="today" :busy="busy" :retry-recovery="retryOutputRecovery" @removed="go('removed')"
             @project="openProject" @event="openEvent" @pending="openPendingGroup" @overdue="openPendingOverdue" @agenda="openAgenda" @unplanned="openUnplanned" />
           <section v-else-if="view === 'projects'" key="projects" class="page-section projects-page">
             <div class="page-heading">
-              <h1>项目</h1>
+              <div class="project-scope">
+                <h1>项目</h1>
+                <ViewTabs v-model="projectScope" label="项目归档状态" panel="project-results" :tabs="projectScopes" />
+              </div>
               <div class="heading-actions">
                 <div class="segmented project-layout" role="group" aria-label="项目视图" v-slide-indicator>
                   <button :aria-pressed="projectCards" :class="{ active: projectCards }" @click="setProjectCards(true)">卡片</button>
@@ -2107,14 +2150,15 @@ onBeforeUnmount(() => {
                 <button class="button primary" @click="openProjectModal()"><UiIcon name="plus" /><span>新建项目</span></button>
               </div>
             </div>
+            <div id="project-results" role="tabpanel" :aria-labelledby="'project-results-' + projectScope">
             <FilterSearch class="filter-bar project-filters" v-model="projectFilter.keyword" label="搜索项目" placeholder="搜索项目、客户或负责人" :other-filters="projectFilterCount" @reset="clearProjectFilters">
               <div v-slide-indicator class="segmented" role="group" aria-label="项目完成状态"><button v-for="option in statusOptions" :key="option.value" :aria-pressed="projectFilter.status === option.value" :class="{ active: projectFilter.status === option.value }" @click="projectFilter.status = option.value">{{ option.value === 'open' ? '进行中' : option.label }}</button></div>
               <FilterSelect v-model="projectFilter.targetDate" label="目标日期" reset="all" title="已逾期指目标日期已过且仍有资料缺口。未来7天为明日至第7天。"><option value="all">目标日期：全部</option><option value="overdue">目标日期：已逾期</option><option value="today">目标日期：今天</option><option value="next7">目标日期：未来7天</option><option value="unset">目标日期：未设置</option></FilterSelect>
-              <label v-if="snapshot.projects.length > 1 && snapshot.projects.some(p => p.targetDate || (p.urgency && p.urgency !== 'none'))" class="date-sort"><select v-model="projectSort" aria-label="项目排序"><option value="default">默认排序</option><option value="ascending">按名称 A–Z</option><option value="descending">按名称 Z–A</option><option value="date">按目标日期排序</option><option value="urgency">按紧急程度排序</option></select></label>
+              <label v-if="scopedProjects.length > 1 && scopedProjects.some(p => p.targetDate || (p.urgency && p.urgency !== 'none'))" class="date-sort"><select v-model="projectSort" aria-label="项目排序"><option value="default">默认排序</option><option value="ascending">按名称 A–Z</option><option value="descending">按名称 Z–A</option><option value="date">按目标日期排序</option><option value="urgency">按紧急程度排序</option></select></label>
             </FilterSearch>
-            <div v-fade-on-change="[projectCards, projectSort, projectFilter.status, projectFilter.targetDate, projectFilter.customer, projectFilter.owner].join('|')"
+            <div v-fade-on-change="[projectScope, projectCards, projectSort, projectFilter.status, projectFilter.targetDate, projectFilter.customer, projectFilter.owner].join('|')"
               class="project-list" :class="{ 'project-grid': projectCards }">
-              <div v-if="snapshot.projects.length || projectFilter.customer || projectFilter.owner" class="project-columns">
+              <div v-if="scopedProjects.length || projectFilter.customer || projectFilter.owner" class="project-columns">
                 <span><ColumnFilter label="名称" sortable :direction="projectNameDirection" @sort="projectSort = $event ?? 'default'" /></span>
                 <span v-for="column in projectColumns" :key="column.label"><ColumnFilter v-bind="column" /></span>
                 <template v-if="!projectCards"><span>事项</span><span>进度</span><span>操作</span></template>
@@ -2125,12 +2169,13 @@ onBeforeUnmount(() => {
                     <UiIcon :name="complete ? 'check' : 'cube'" class="project-mark" />
                     <span class="project-title-text">
                       <span class="project-list-name"><strong>{{ project.name }}</strong><ProjectUrgency :level="project.urgency" /></span>
-                      <span v-if="project.customer" class="project-customer">{{ project.customer }}</span>
+                      <span v-if="project.customer" class="project-customer" :title="project.customer">{{ project.customer }}</span>
                     </span>
                   </span>
                   <span class="card-meta">
                     <span class="project-owner"><span class="owner-avatar" aria-hidden="true">{{ project.owner.slice(0, 1) }}</span>{{ project.owner }}</span>
-                    <small v-if="project.targetDate || project.plannedStart" class="project-date-line" :class="{ overdue }">
+                    <small v-if="project.archivedAt" class="project-date-line" :title="'归档时间 ' + formatTimestamp(project.archivedAt)"><UiIcon name="archive" /><span class="visually-hidden">归档</span>{{ formatDate(localDateInput(new Date(project.archivedAt)), today) }}</small>
+                    <small v-else-if="project.targetDate || project.plannedStart" class="project-date-line" :class="{ overdue }">
                       <UiIcon name="event" />{{ project.targetDate ? '目标 ' + formatDate(project.targetDate, today) : '开始 ' + formatDate(project.plannedStart || '', today) }}
                       <span v-if="overdue">已逾期</span>
                     </small>
@@ -2143,12 +2188,13 @@ onBeforeUnmount(() => {
                     <span class="progress-track"><i :style="{ width: summary.percent + '%' }"></i></span>
                   </span>
                 </button>
-                <button v-else class="project-card-main" @click="openProject(project)"><span class="project-title"><UiIcon name="cube" class="project-mark" /><span class="project-title-text"><span class="project-list-name"><strong>{{ project.name }}</strong><ProjectUrgency :level="project.urgency" /></span><small v-if="project.targetDate || project.plannedStart" class="project-date-line" :class="{ overdue }">{{ project.targetDate ? '目标 ' + formatDate(project.targetDate, today) : '开始 ' + formatDate(project.plannedStart || '', today) }}{{ overdue ? ' · 已逾期' : '' }}</small></span></span><span class="project-customer" :title="project.customer">{{ project.customer }}</span><span class="project-owner" :title="`负责人：${project.owner}`">{{ project.owner }}</span><span class="project-events" :title="`${project.events.length} 项事项`">{{ project.events.length }}</span><span class="project-progress"><span class="progress-track"><i :style="{ width: `${summary.percent}%` }"></i></span><strong><MotionNumber :value="summary.percent" />%</strong><AttachmentHealth :count="summary.missingAttachments" /></span></button>
-                <div class="project-card-footer"><button class="icon-button" aria-label="打开文件夹" title="打开文件夹" :disabled="busy" @click="openProjectFolder(project)"><UiIcon name="project" /></button><ActionMenu :label="`${project.name}操作`" :disabled="busy"><button @click="openProjectModal(project)"><UiIcon name="edit" />编辑项目</button><button v-if="!project.folderExists" @click="relocateProject(project)"><UiIcon name="project" />重新定位</button><button class="danger" @click="deleteProject(project)">{{ retainedOwners.project.has(project.id) ? '移除项目' : '删除项目' }}</button></ActionMenu></div>
+                <button v-else class="project-card-main" @click="openProject(project)"><span class="project-title"><UiIcon name="cube" class="project-mark" /><span class="project-title-text"><span class="project-list-name"><strong>{{ project.name }}</strong><ProjectUrgency :level="project.urgency" /></span><small v-if="project.archivedAt" class="project-date-line" :title="'归档时间 ' + formatTimestamp(project.archivedAt)"><UiIcon name="archive" /><span class="visually-hidden">归档</span>{{ formatDate(localDateInput(new Date(project.archivedAt)), today) }}</small><small v-else-if="project.targetDate || project.plannedStart" class="project-date-line" :class="{ overdue }">{{ project.targetDate ? '目标 ' + formatDate(project.targetDate, today) : '开始 ' + formatDate(project.plannedStart || '', today) }}{{ overdue ? ' · 已逾期' : '' }}</small></span></span><span class="project-customer" :title="project.customer">{{ project.customer }}</span><span class="project-owner" :title="`负责人：${project.owner}`">{{ project.owner }}</span><span class="project-events" :title="`${project.events.length} 项事项`">{{ project.events.length }}</span><span class="project-progress"><span class="progress-track"><i :style="{ width: `${summary.percent}%` }"></i></span><strong><MotionNumber :value="summary.percent" />%</strong><AttachmentHealth :count="summary.missingAttachments" /></span></button>
+                <div class="project-card-footer"><button class="icon-button" aria-label="打开文件夹" title="打开文件夹" :disabled="busy" @click="openProjectFolder(project)"><UiIcon name="project" /></button><ActionMenu :label="`${project.name}操作`" :disabled="busy"><button @click="openProjectModal(project)"><UiIcon name="edit" />编辑项目</button><button v-if="!project.folderExists" @click="relocateProject(project)"><UiIcon name="project" />重新定位</button><button @click="toggleProjectArchive(project)"><UiIcon :name="project.archivedAt ? 'restore' : 'archive'" />{{ project.archivedAt ? '取消归档' : '归档项目' }}</button><hr><button class="danger" @click="deleteProject(project)">{{ retainedOwners.project.has(project.id) ? '移除项目' : '删除项目' }}</button></ActionMenu></div>
                 <span v-if="!project.folderExists" class="project-folder-warning"><UiIcon name="warning" />目录不可用<button class="link" @click="relocateProject(project)">重新定位</button></span>
               </article>
-              <div v-if="!filteredProjects.length" class="empty"><UiIcon name="cube" class="empty-icon" /><h3>{{ snapshot.projects.length ? '没有符合条件的项目' : '还没有项目' }}</h3></div>
+              <div v-if="!filteredProjects.length" class="empty"><UiIcon name="cube" class="empty-icon" /><h3>{{ scopedProjects.length ? '没有符合条件的项目' : projectScope === 'archived' ? '暂无已归档项目' : snapshot.projects.length ? '项目均已归档' : '还没有项目' }}</h3></div>
             </div><div class="list-footer">共 {{ filteredProjects.length }} 个项目</div>
+            </div>
           </section>
 
           <section v-else-if="view === 'pending'" key="pending" class="page-section pending-page">
@@ -2213,7 +2259,7 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-          <CalendarPage v-else-if="view === 'calendar'" ref="calendarPage" key="calendar" v-model="calendarView" :projects="snapshot.projects" :outputs="snapshot.outputs"
+          <CalendarPage v-else-if="view === 'calendar'" ref="calendarPage" key="calendar" v-model="calendarView" :projects="currentProjects" :outputs="snapshot.outputs"
             :today="today" :busy="busy" :toggle-task="toggleTask" @project="openProject" @event="openEvent" @locate="locateCalendarItem" @add-item="addCalendarItem" @add-task="openTaskModal" @schedule="scheduleCalendarEvent" @reschedule="rescheduleCalendarEvent" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
           <DraftInbox v-else-if="view === 'drafts'" :key="`drafts:${storageLocations.workspace}`" :projects="snapshot.projects" :sessions="snapshot.editSessions" :busy="busy" :save="saveDraftFromInbox" @locate="locateDraft" @action="draftInboxAction" />
           <RemovedRecords :today="today" :restoring-id="restoringId" v-else-if="view === 'removed'" :key="`removed:${storageLocations.workspace}`" :entries="snapshot.removed ?? []" :busy="busy" @restore="restoreRecord" />
@@ -2261,13 +2307,14 @@ onBeforeUnmount(() => {
               <div class="page-heading detail-title-row">
                 <div class="project-identity">
                   <h1 ref="projectHeading" class="project-heading" tabindex="-1">{{ activeProject.name }}</h1>
+                  <span v-if="activeProject.archivedAt" class="tag neutral" :title="'归档时间 ' + formatTimestamp(activeProject.archivedAt)">已归档</span>
                   <ProjectUrgency :level="activeProject.urgency" />
                 </div>
                 <div class="heading-actions">
                   <button type="button" class="icon-button project-folder" :disabled="busy" aria-label="打开项目文件夹" data-tip="打开项目文件夹" :title="'打开项目文件夹 · ' + activeProject.folder" @click="openProjectFolder(activeProject)">
                     <UiIcon name="project" />
                   </button>
-                  <ActionMenu label="项目操作" :disabled="busy"><button @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button><button @click="openProjectCalendar(activeProject)"><UiIcon name="event" />在日历中查看</button><button @click="showRetainedCopies"><UiIcon name="file" />查看保留稿件</button><button v-if="!activeProject.folderExists" @click="relocateProject(activeProject)">重新定位</button><button class="danger" @click="deleteProject(activeProject)">{{ retainedOwners.project.has(activeProject.id) ? '移除项目' : '删除项目' }}</button></ActionMenu><button class="button secondary" @click="openProjectModal(activeProject)"><UiIcon name="edit" /><span>编辑项目</span></button>
+                  <ActionMenu label="项目操作" :disabled="busy"><button @click="openProjectFolder(activeProject)"><UiIcon name="project" />打开文件夹</button><button v-if="!activeProject.archivedAt" @click="openProjectCalendar(activeProject)"><UiIcon name="event" />在日历中查看</button><button @click="showRetainedCopies"><UiIcon name="file" />查看保留稿件</button><button v-if="!activeProject.folderExists" @click="relocateProject(activeProject)">重新定位</button><button @click="toggleProjectArchive(activeProject)"><UiIcon :name="activeProject.archivedAt ? 'restore' : 'archive'" />{{ activeProject.archivedAt ? '取消归档' : '归档项目' }}</button><hr><button class="danger" @click="deleteProject(activeProject)">{{ retainedOwners.project.has(activeProject.id) ? '移除项目' : '删除项目' }}</button></ActionMenu><button class="button secondary" @click="openProjectModal(activeProject)"><UiIcon name="edit" /><span>编辑项目</span></button>
                 </div>
               </div>
               <div class="project-metadata">
@@ -2283,7 +2330,7 @@ onBeforeUnmount(() => {
                   <template v-else>{{ activeProject.plannedStart ? '开始' : '目标' }}</template>
                   <time v-if="activeProject.plannedStart" :datetime="activeProject.plannedStart" title="计划开始">{{ formatDate(activeProject.plannedStart, today) }}</time>
                   <template v-if="activeProject.plannedStart && activeProject.targetDate">→</template>
-                  <time v-if="activeProject.targetDate" :datetime="activeProject.targetDate" title="目标完成">{{ formatDate(activeProject.targetDate, today) }}<span v-if="projectOverdue(activeProject, today, projectSummary(activeProject).hasGaps)" class="overdue"> · 已逾期</span></time>
+                  <time v-if="activeProject.targetDate" :datetime="activeProject.targetDate" title="目标完成">{{ formatDate(activeProject.targetDate, today) }}<span v-if="!activeProject.archivedAt && projectOverdue(activeProject, today, projectSummary(activeProject).hasGaps)" class="overdue"> · 已逾期</span></time>
                 </span>
               </div>
               <p v-if="activeProject.note" class="project-note">{{ activeProject.note }}</p>
@@ -2313,6 +2360,7 @@ onBeforeUnmount(() => {
           <div class="drawer-project" :title="drawerProject.name + (drawerProject.customer ? '，客户 ' + drawerProject.customer : '')">
             <UiIcon name="cube" class="project-mark" />
             <span class="column-name">{{ drawerProject.name }}</span>
+            <span v-if="drawerProject.archivedAt" class="tag neutral">已归档</span>
           </div>
           <span v-if="drawerUrgency" class="tag" :class="drawerUrgency === 'urgent' ? 'orange' : 'green'"
             :title="!activeEvent.urgency || activeEvent.urgency === 'inherit' ? '紧急程度继承项目' : '事项单独设置的紧急程度'">{{ urgencyText(drawerUrgency) }}</span>
@@ -2413,7 +2461,7 @@ onBeforeUnmount(() => {
             <label v-if="creatingFromCalendar" class="full-width">所属项目
               <select :value="eventForm.projectId" required aria-label="所属项目" @change="chooseEventProject(($event.target as HTMLSelectElement).value)">
                 <option value="" disabled>选择项目</option>
-                <option v-for="project in snapshot.projects" :key="project.id" :value="project.id">{{ project.name }} · {{ project.customer }}</option>
+                <option v-for="project in currentProjects" :key="project.id" :value="project.id">{{ project.name }} · {{ project.customer }}</option>
               </select>
             </label>
             <label class="full-width">事项名称<input v-model="eventForm.name" required maxlength="100"></label>

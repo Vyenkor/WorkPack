@@ -1,6 +1,6 @@
 {
   "name": "workpack",
-  "version": "0.7.5",
+  "version": "0.7.6",
   "description": "WorkPack 项目业务文件管理",
   "main": "out/main/index.js",
   "author": "WorkPack",

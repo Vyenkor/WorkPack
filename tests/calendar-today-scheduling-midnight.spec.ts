@@ -19,7 +19,7 @@ test('Today scheduling follows local midnight while unset and manually chosen da
     const agenda = page.getByRole('complementary', { name: '日历清单' })
     const unplanned = agenda.getByRole('button', { name: /未排期/ })
     const schedule = agenda.locator(`.calendar-entry[data-event-id="${eventId}"]`).getByRole('button', { name: '安排日期：待安排事项' })
-    const dateField = page.getByRole('dialog', { name: '编辑业务事项' }).getByLabel('事项日期（可选）')
+    const dateField = page.getByRole('dialog', { name: '编辑事项', exact: true }).getByLabel('事项日期（可选）')
 
     await unplanned.click()
     await schedule.click()

@@ -6,7 +6,7 @@ import type { StorageLocations, WorkspaceBackupProgress } from '../shared/model'
 import { GitOutputStore, sha256File, type ManagedGit } from './git-output-store'
 import { currentSchemaVersion, fileFingerprint, inside, isSameOrInside, safeName, WorkPackService } from './service'
 import { rejectUnsuitable } from './storage'
-import { backupDatabaseName, backupIndexName, backupProjects, collectSources, requireSeparateDestination, type ProjectRow } from './workspace-backup'
+import { backupDatabaseName, backupIndexName, backupProjects, collectSources, requireSeparateDestination, stagedFileChecks, type ProjectRow } from './workspace-backup'
 import { importWorkspaceRows } from './workspace-restore-db'
 import { maxIndexBytes, validateBackupPaths } from './workspace-backup-paths'
 import { physicalOutputChecks, verifyPhysicalOutputs } from './workspace-output-check'
@@ -63,16 +63,31 @@ function makeFolders(index: Index, projectsRoot: string) {
   return folders
 }
 
+async function copyCheckedEntry(root: string, entry: Index['files'][number], target: string | undefined,
+  checks: ReturnType<typeof stagedFileChecks>) {
+  const source = sourceFile(root, entry.path)
+  const before = fileFingerprint(source.full)
+  if (!before || source.bytes !== entry.bytes) throw new Error(`备份文件大小不符。\n${entry.path}`)
+  if (target) {
+    await files.mkdir(path.dirname(target), { recursive: true })
+    await files.copyFile(source.full, target, fs.constants.COPYFILE_EXCL)
+    checks.watch(target)
+  }
+  if (await sha256File(target ?? source.full) !== entry.sha256 ||
+      fileFingerprint(sourceFile(root, entry.path).full) !== before) {
+    throw new Error(`备份文件校验失败。\n${entry.path}`)
+  }
+}
+
 async function copyFiles(index: Index, root: string, staging: ReturnType<typeof createWorkspaceStage>, folders: Map<string, string>, report: Report) {
   const stage = staging.root
   const packs = new Map<string, string>()
   const ordinary = new Set<string>()
+  const checks = stagedFileChecks(stage)
   const temporary = staging.createInputs()
+  const inputs = stagedFileChecks(temporary)
   for (const [i, entry] of index.files.entries()) {
     report({ phase: 'copy', done: i, total: index.files.length })
-    const source = sourceFile(root, entry.path)
-    const before = fileFingerprint(source.full)
-    if (!before || source.bytes !== entry.bytes) throw new Error(`备份文件大小不符。\n${entry.path}`)
     const [kind, id, ...tail] = entry.path.split('/')
     let target: string | undefined
     if (entry.path === backupDatabaseName) target = inside(temporary, backupDatabaseName)
@@ -98,16 +113,11 @@ async function copyFiles(index: Index, root: string, staging: ReturnType<typeof 
         ordinary.add(entry.path)
       }
     } else throw new Error('文件与备份清单中的项目不匹配。')
-    if (target) {
-      await files.mkdir(path.dirname(target), { recursive: true })
-      await files.copyFile(source.full, target, fs.constants.COPYFILE_EXCL)
-    }
-    if (await sha256File(target ?? source.full) !== entry.sha256 ||
-        fileFingerprint(sourceFile(root, entry.path).full) !== before) {
-      throw new Error(`备份文件校验失败。\n${entry.path}`)
-    }
+    await copyCheckedEntry(root, entry, target, ordinary.has(entry.path) ? checks : inputs)
   }
-  return { packs, ordinary, temporary }
+  // The database and packs are consumed during import, then removed before publication.
+  inputs.verify()
+  return { packs, ordinary, temporary, checks }
 }
 
 async function restoreHistories(service: WorkPackService, git: ManagedGit, projects: ProjectRow[], packs: Map<string, string>, report: Report) {
@@ -157,7 +167,7 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
     await files.mkdir(paths.project)
     await files.mkdir(paths.template)
     const folders = makeFolders(index, paths.project)
-    const { ordinary, packs, temporary } = await copyFiles(index, root, staging, folders, report)
+    const { ordinary, packs, temporary, checks } = await copyFiles(index, root, staging, folders, report)
     staging.verify()
     const service = new WorkPackService(stage, undefined, { projectRoot: paths.project, templateRoot: paths.template })
     try {
@@ -186,6 +196,7 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
     } finally { service.close() }
     await staging.removeInputs()
     report({ phase: 'check', done: 1, total: 1 })
+    checks.verify()
     if (fs.existsSync(published.workspace)) throw new Error('恢复目录已存在，请重试。')
     staging.verify()
     fs.renameSync(stage, published.workspace)

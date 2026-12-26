@@ -262,6 +262,68 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     expect(live.snapshot().projects[0].folder).toBe(project.folder)
   })
 
+  it('does not publish a backup after a sync client replaces a verified template or the manifest', async () => {
+    const { templateId } = fixture()
+    for (const name of [path.join('templates', templateId, '交付.docx'), backupIndexName]) {
+      await expect(createWorkspaceBackup(live, git, destination, progress => {
+        if (progress.phase !== 'check' || !progress.total || progress.done !== progress.total) return
+        const stage = fs.readdirSync(destination).find(file => file.startsWith('.workpack-backup-'))!
+        const target = path.join(destination, stage, name)
+        fs.renameSync(target, target + '.old')
+        fs.writeFileSync(target, 'replaced')
+      })).rejects.toThrow('临时目录')
+      expect(fs.readdirSync(destination)).toEqual([])
+    }
+    const backup = await createWorkspaceBackup(live, git, destination)
+    expect(fs.readFileSync(path.join(backup.folder, 'templates', templateId, '交付.docx'), 'utf8')).toBe('template')
+  })
+
+  it('rejects a hard-linked staged file that the restore reader would refuse', async () => {
+    const { templateId } = fixture()
+    const other = path.join(root, '外部副本.docx')
+    await expect(createWorkspaceBackup(live, git, destination, progress => {
+      if (progress.phase !== 'check' || progress.total) return
+      const stage = fs.readdirSync(destination).find(file => file.startsWith('.workpack-backup-'))!
+      fs.linkSync(path.join(destination, stage, 'templates', templateId, '交付.docx'), other)
+    })).rejects.toThrow('无效文件')
+    expect(fs.readFileSync(other, 'utf8')).toBe('template')
+    expect(fs.readdirSync(destination)).toEqual([])
+  })
+
+  it('does not publish a restored workspace if a copied file changes after its digest check', async () => {
+    const { templateId, project } = fixture()
+    const backup = await createWorkspaceBackup(live, git, root)
+    const relative = path.join('templates', templateId, '交付.docx')
+    await expect(restoreWorkspaceBackup(live, git, backup.folder, destination, progress => {
+      if (progress.phase !== 'check' || !progress.total || progress.done !== progress.total) return
+      const stage = fs.readdirSync(destination).find(file => file.startsWith('.workpack-restore-'))!
+      const target = path.join(destination, stage, relative)
+      fs.renameSync(target, target + '.old')
+      fs.writeFileSync(target, 'replaced')
+    })).rejects.toThrow('临时目录')
+    expect(fs.readdirSync(destination)).toEqual([])
+    expect(live.snapshot().projects[0].folder).toBe(project.folder)
+    expect(fs.readFileSync(path.join(backup.folder, relative), 'utf8')).toBe('template')
+    const restored = await restoreWorkspaceBackup(live, git, backup.folder, destination)
+    expect(fs.readFileSync(path.join(restored.workspace, relative), 'utf8')).toBe('template')
+  })
+
+  it('rejects a changed temporary database before importing the checked records', async () => {
+    const { project } = fixture()
+    const backup = await createWorkspaceBackup(live, git, root)
+    const index = await readBackupIndex(backup.folder)
+    index.files.sort((a, b) => Number(b.path === backupDatabaseName) - Number(a.path === backupDatabaseName))
+    fs.writeFileSync(path.join(backup.folder, backupIndexName), JSON.stringify(index))
+    await expect(restoreWorkspaceBackup(live, git, backup.folder, destination, progress => {
+      if (progress.phase !== 'copy' || progress.done !== 1) return
+      const stage = fs.readdirSync(destination).find(file => file.startsWith('.workpack-restore-'))!
+      const db = new Database(path.join(destination, stage, '.restore-data', backupDatabaseName), { fileMustExist: true })
+      try { db.prepare('UPDATE projects SET customer=?').run('错误客户') } finally { db.close() }
+    })).rejects.toThrow('临时目录')
+    expect(fs.readdirSync(destination)).toEqual([])
+    expect(live.snapshot().projects[0].customer).toBe(project.customer)
+  })
+
   it('migrates v8 removal records in place and from a backup with the same columns', async () => {
     const { itemId, source } = fixture()
     const old = manager(live)

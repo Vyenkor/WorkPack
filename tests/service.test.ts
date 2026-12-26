@@ -1,7 +1,6 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { randomUUID } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { describe, expect, it, vi } from 'vitest'
 import { WorkPackService, safeName, currentSchemaVersion } from '../src/main/service'
@@ -34,10 +33,20 @@ describe('current service and disk boundaries', () => {
       const projectIds = Array.from({ length: 12 }, (_, index) => f.service.saveProject({
         name: `项目${index}`, customer: '客户', owner: '负责人', contact: '', note: ''
       }))
+      const projectFolders = new Set(projectIds.map(id => f.service.projectPath(id)))
+      const folderReads = () => {
+        const stat = vi.spyOn(fs, 'statSync')
+        try {
+          const sessions = f.service.listEditSessions()
+          const reads = stat.mock.calls.map(([location]) => String(location)).filter(file => projectFolders.has(file))
+          return { sessions, reads }
+        } finally { stat.mockRestore() }
+      }
+      expect(folderReads()).toEqual({ sessions: [], reads: [] })
       const eventId = f.service.createLibraryEvent({ projectId: projectIds[0], name: '事项' })
       f.service.saveItem({ eventId, name: '文件项', note: '' })
       const itemId = f.service.snapshot().projects[0].events[0].items[0].id
-      const sessionId = randomUUID()
+      const sessionId = '72222222-2222-4222-8222-222222222222'
       const projectFolder = f.service.projectPath(projectIds[0])
       const draftPath = path.join('.workpack', 'editing', sessionId, '草稿.docx')
       const draftFile = path.join(projectFolder, draftPath)
@@ -47,16 +56,8 @@ describe('current service and disk boundaries', () => {
         sourceKind: 'template', sourceId: templateId, fileName: '草稿.docx', draftPath,
         editorId: 'system', initialSha256: '' })
 
-      const projectFolders = new Set(projectIds.map(id => f.service.projectPath(id)))
-      const stat = vi.spyOn(fs, 'statSync')
-      let sessions: ReturnType<typeof f.service.listEditSessions>
-      let validatedProjects = 0
-      try {
-        sessions = f.service.listEditSessions()
-        validatedProjects = stat.mock.calls.filter(([location]) => projectFolders.has(String(location))).length
-      }
-      finally { stat.mockRestore() }
-      expect(validatedProjects).toBe(2) // One availability check and one canonical-directory check.
+      const { sessions, reads } = folderReads()
+      expect(new Set(reads)).toEqual(new Set([projectFolder]))
       expect(sessions).toMatchObject([{ id: sessionId, fileExists: true, draftFullPath: draftFile }])
 
       fs.unlinkSync(draftFile)
@@ -64,6 +65,10 @@ describe('current service and disk boundaries', () => {
       const moved = path.join(f.root, '项目已离线')
       fs.renameSync(projectFolder, moved)
       expect(f.service.listEditSessions()).toMatchObject([{ id: sessionId, fileExists: false }])
+      expect(f.service.getEditSession(sessionId).fileExists).toBe(false)
+      fs.renameSync(moved, projectFolder)
+      fs.writeFileSync(draftFile, 'restored')
+      expect(f.service.listEditSessions()).toMatchObject([{ id: sessionId, fileExists: true }])
     } finally { f.close() }
   })
   it('rejects reserved names and cannot mark preparation done without a file', () => {

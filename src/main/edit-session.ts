@@ -27,6 +27,30 @@ const DIGEST_RETRY_COUNT = 3
 const DIGEST_RETRY_DELAY_MS = 150
 const BUSY_ERROR_CODES = new Set(['EBUSY', 'EACCES', 'EPERM'])
 
+type DraftCreation = {
+  projectRoot: string
+  file: string
+  directory: fs.BigIntStats
+  copy?: { fingerprint: string; sha256: string }
+}
+
+// Editors and sync clients can save into the new folder before launch returns.
+// Remove only the verified, unchanged copy and then only an empty directory.
+async function undoDraftCreation(created: DraftCreation, source: string, expectedSha256?: string) {
+  const { projectRoot, file, directory, copy } = created
+  try {
+    if (copy && copy.sha256 !== (expectedSha256 ?? await fileDigest(source))) return false
+    inside(projectRoot, path.relative(projectRoot, file))
+    const folder = path.dirname(file)
+    const current = fs.lstatSync(folder, { bigint: true })
+    if (!current.isDirectory() || !directory.ino || current.ino !== directory.ino ||
+      current.dev !== directory.dev || current.birthtimeNs !== directory.birthtimeNs) return false
+    if (copy && fileFingerprint(file) === copy.fingerprint) fs.unlinkSync(file)
+    fs.rmdirSync(folder)
+    return true
+  } catch { return false }
+}
+
 function isBusyError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | undefined)?.code
   return typeof code === 'string' && BUSY_ERROR_CODES.has(code)
@@ -352,7 +376,7 @@ export class EditSessionManager {
   }): Promise<EditSession> {
     const sessionId = randomUUID()
     let sessionDir: string | null = null
-    let createdDir = false
+    let created: DraftCreation | undefined
     let insertedRecord = false
     try {
       const preference = this.service.editorPreference()
@@ -367,12 +391,15 @@ export class EditSessionManager {
 
       await fs.promises.mkdir(editingRoot, { recursive: true })
       await fs.promises.mkdir(sessionDir, { recursive: false })
-      createdDir = true
+      created = { projectRoot, file: draftFile, directory: fs.lstatSync(sessionDir, { bigint: true }) }
       // Copy from template/attachment/output into the project's isolated draft folder and ensure it is writable.
       if (params.outputTarget) await this.history.copy(params.outputTarget, draftFile)
       else await fs.promises.copyFile(params.sourceFile, draftFile, fs.constants.COPYFILE_EXCL)
       await ensureWritable(draftFile)
+      const fingerprint = fileFingerprint(draftFile)
       const initialSha256 = await fileDigest(draftFile)
+      if (!fingerprint || fileFingerprint(draftFile) !== fingerprint) throw new Error('准备期间草稿已变化，请核对后重试。')
+      created.copy = { fingerprint, sha256: initialSha256 }
       if (params.outputTarget) this.service.verifyOutputCopy(params.outputTarget, initialSha256)
       const session = this.service.createEditSession({
         id: sessionId,
@@ -394,15 +421,25 @@ export class EditSessionManager {
       this.extraFilesState.set(session.id, [])
       this.ensureWatcher(session)
       const enriched = this.enrichSession(session)
-      this.onChanged?.(enriched)
+      // The editor already owns a live document. A closed window cannot undo that handoff.
+      try { this.onChanged?.(enriched) } catch { /* The next snapshot includes the session. */ }
       return enriched
     } catch (error) {
       this.stopWatcher(sessionId)
       this.lockedState.delete(sessionId)
       this.extraFilesState.delete(sessionId)
-      if (insertedRecord) try { this.service.deleteEditSessionRecord(sessionId) } catch { /* ignore */ }
-      if (createdDir && sessionDir) await fs.promises.rm(sessionDir, { recursive: true, force: true }).catch(() => {})
+      if (insertedRecord) {
+        try { this.service.deleteEditSessionRecord(sessionId) }
+        catch (cleanupError) {
+          throw new AggregateError([error, cleanupError], '编辑器启动失败，未能清理草稿记录，请在草稿箱中核对。', { cause: cleanupError })
+        }
+      }
+      const retained = created && !await undoDraftCreation(created, params.sourceFile, params.outputTarget?.expectedSha256)
       try { params.rollbackNewItem?.() } catch { /* Keep the original editor error. */ }
+      if (retained) {
+        const reason = error instanceof Error ? error.message : '编辑器启动失败。'
+        throw new Error(`${reason}\n草稿目录仍有文件或无法清理，请在项目操作中查看保留稿件。`, { cause: error })
+      }
       throw error
     }
   }

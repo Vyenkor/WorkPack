@@ -10,6 +10,10 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
   try {
     const page = await application.firstWindow()
     await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible()
+    const deferredScripts: string[] = []
+    page.on('request', request => {
+      if (request.resourceType() === 'script') deferredScripts.push(path.basename(new URL(request.url()).pathname))
+    })
     await expect(page).toHaveTitle('WorkPack')
     expect(await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())).toBe('WorkPack')
     await page.evaluate(() => document.fonts.ready)
@@ -67,6 +71,7 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     const newsModal = page.locator('.modal-card.news-modal')
     await expect(newsBackdrop).toBeVisible()
     await expect(newsModal).toBeVisible()
+    await expect(newsModal.getByRole('button', { name: '关闭弹窗' })).toBeFocused()
     await expect(newsModal).toHaveCSS('transform', 'none')
     const newsModalBox = (await newsModal.boundingBox())!
     const titleBar = (await page.locator('.topbar').boundingBox())!
@@ -75,6 +80,8 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     await expect(newsModal).toBeVisible()
     await expect(newsModal.getByRole('heading', { name: '更新动态' })).toBeVisible()
     await expect(newsModal.locator('.whats-new time')).toContainText('v0.7.6')
+    expect(deferredScripts.some(file => file.startsWith('ReleaseNotes-'))).toBe(true)
+    expect(deferredScripts.some(file => file.startsWith('LicenseDetails-'))).toBe(false)
     await expect(newsModal.locator('.whats-new li')).toContainText(['表头筛选', '待处理默认显示全部文件', '月历日期格'])
     await expect(newsModal.getByText('v0.3.1', { exact: true })).toHaveCount(1)
     const backdropFilter = await newsBackdrop.evaluate(el => getComputedStyle(el).backdropFilter)
@@ -168,6 +175,8 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     await expect(licenseModal.getByRole('heading', { name: '许可说明' })).toBeVisible()
     await expect(licenseModal).toContainText('PolyForm Noncommercial License 1.0.0')
     await expect(licenseModal).toContainText('Required Notice: Copyright 2026 Vyenkor (https://github.com/Vyenkor/WorkPack)')
+    expect(deferredScripts.some(file => file.startsWith('LicenseDetails-'))).toBe(true)
+    await expect(licenseModal.getByRole('button', { name: '关闭弹窗' })).toBeFocused()
     await expect(licenseModal.getByRole('heading', { name: 'Acceptance', exact: true })).toBeVisible()
     await expect(licenseModal.getByRole('heading', { name: 'Definitions', exact: true })).toBeVisible()
     await expect(licenseModal.getByRole('heading', { name: 'PolyForm 非商业许可证 1.0.0', exact: true })).toBeVisible()

@@ -40,6 +40,8 @@ function begin(event: PointerEvent) {
 }
 function move(event: PointerEvent) {
   if (drag.value?.id !== event.pointerId) return
+  // If capture moved elsewhere and release happened outside the window, discard the preview on return.
+  if (!(event.buttons & 1)) return cancel()
   const delta = Math.round(event.clientX - drag.value.x)
   props.layout.preview(delta ? resized(drag.value.start, delta) : undefined)
 }
@@ -51,6 +53,10 @@ function finish(event: PointerEvent) {
 }
 function cancelPointer(event: PointerEvent) {
   if (drag.value?.id === event.pointerId) cancel()
+}
+function lostCapture(event: PointerEvent) {
+  // A parent can claim capture mid-drag. The window still receives moves and release.
+  if (!(event.buttons & 1)) cancelPointer(event)
 }
 function cancel() {
   if (!drag.value) return
@@ -79,6 +85,6 @@ function keydown(event: KeyboardEvent) {
   <span ref="grip" class="column-grip" :data-dragging="drag ? '' : undefined" role="separator" tabindex="0" aria-orientation="vertical"
     :aria-label="label + '列宽'" :aria-valuenow="width" :aria-valuemin="layout.minimums[index]" :aria-valuemax="maxColumnWidth"
     :aria-valuetext="width + ' 像素'" aria-description="拖动或按左右方向键调整列宽，按住 Shift 加大调整幅度"
-    @pointerdown.prevent="begin" @lostpointercapture="cancelPointer"
+    @pointerdown.prevent="begin" @lostpointercapture="lostCapture"
     @blur="cancel" @click.stop @keydown="keydown" />
 </template>

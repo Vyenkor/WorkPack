@@ -6,6 +6,7 @@ import path from 'node:path'
 import { Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { z } from 'zod'
+import type { WorkspaceStage } from './workspace-stage'
 
 const id = z.string().uuid()
 const oid = z.string().regex(/^[0-9a-f]{40}$/)
@@ -120,31 +121,47 @@ function manifestPath(manifest: Pick<OutputManifest, 'outputId' | 'version'>) {
 export class GitOutputStore {
   private constructor(readonly git: ManagedGit, readonly repository: string, readonly projectId: string) {}
 
-  static async open(git: ManagedGit, projectRoot: string, projectId: string, create = true) {
+  static async open(git: ManagedGit, projectRoot: string, projectId: string, create: boolean | WorkspaceStage = true) {
+    const staging = typeof create === 'boolean' ? undefined : create
     const root = await fs.realpath(projectRoot)
     if (await readMarker(path.join(root, '.workpack-project.json')) !== id.parse(projectId)) throw new Error('项目目录与项目标识不匹配')
     const managed = path.join(root, '.workpack'), repository = path.join(managed, 'outputs-repo')
-    if (create) await ensureDirectory(managed)
+    if (staging) staging.mkdir(managed)
+    else if (create) await ensureDirectory(managed)
     const parent = await statIfPresent(managed)
     if (!parent) throw new Error('受管 Git 仓库缺失，请恢复原项目仓库')
     if (!parent.isDirectory()) throw new Error('受管 Git 路径必须是普通目录')
     const current = await statIfPresent(repository)
+    if (current && staging) throw new Error('临时目录已包含其他版本库。')
     if (!current && !create) throw new Error('受管 Git 仓库缺失，请恢复原项目仓库')
     if (!current && create) {
-      const temporary = await fs.mkdtemp(path.join(managed, 'init-'))
-      try {
-        await git.run(['init', '--bare', '--object-format=sha1', '--initial-branch=main', '--template=', '.'], { cwd: temporary })
-        await fs.writeFile(path.join(temporary, 'workpack-owner.json'), JSON.stringify({ id: projectId }), { flag: 'wx' })
-        await fs.rename(temporary, repository)
-      } finally {
-        await fs.rm(temporary, { recursive: true, force: true })
-      }
+      await GitOutputStore.initialize(git, repository, projectId, staging)
     }
     if (!(await fs.lstat(repository)).isDirectory()) throw new Error('受管 Git 仓库必须是普通目录')
     if (await readMarker(path.join(repository, 'workpack-owner.json')) !== projectId) throw new Error('受管 Git 仓库属于其他项目')
     const store = new GitOutputStore(git, repository, projectId)
     if (await store.run(['rev-parse', '--is-bare-repository']) !== 'true') throw new Error('受管 Git 仓库无效')
     return store
+  }
+
+  private static async initialize(git: ManagedGit, repository: string, projectId: string, staging?: WorkspaceStage) {
+    // A workspace stage is already unpublished. Initialize in a fresh,
+    // tracked directory so cancellation never removes unknown Git files.
+    if (staging) staging.mkdir(repository)
+    const temporary = staging ? repository : await fs.mkdtemp(path.join(path.dirname(repository), 'init-'))
+    try {
+      await git.run(['init', '--bare', '--object-format=sha1', '--initial-branch=main', '--template=', '.'], { cwd: temporary })
+      const marker = path.join(temporary, 'workpack-owner.json'), contents = JSON.stringify({ id: projectId })
+      if (staging) {
+        staging.gitEntries(repository, ['HEAD', 'config', 'refs', 'refs/heads', 'refs/tags', 'objects', 'objects/info', 'objects/pack'])
+        staging.write(marker, contents)
+      } else {
+        await fs.writeFile(marker, contents, { flag: 'wx' })
+        await fs.rename(temporary, repository)
+      }
+    } finally {
+      if (!staging) await fs.rm(temporary, { recursive: true, force: true })
+    }
   }
 
   private run(args: string[], options: Omit<GitOptions, 'cwd'> = {}) {
@@ -157,14 +174,17 @@ export class GitOutputStore {
   }
 
   /** Transfer only the registered history. Never copy local config, hooks or unrelated refs. */
-  async backupInto(folder: string, expectedHead: string | null) {
+  async backupInto(folder: string, expectedHead: string | null, staging: WorkspaceStage) {
     if (await this.head() !== expectedHead) throw new Error('版本库与工作空间记录不一致，请先核对项目。')
-    const copy = await GitOutputStore.open(this.git, folder, this.projectId)
+    const copy = await GitOutputStore.open(this.git, folder, this.projectId, staging)
     if (expectedHead) {
       const head = oid.parse(expectedHead)
-      const pack = path.join(copy.repository, 'objects', 'pack', 'pack')
-      await this.run(['pack-objects', '--quiet', '--revs', pack], { input: head + '\n' })
+      const packFolder = path.join(copy.repository, 'objects', 'pack')
+      staging.verifyTree(packFolder)
+      const checksum = oid.parse(await this.run(['pack-objects', '--quiet', '--revs', path.join(packFolder, 'pack')], { input: head + '\n' }))
+      staging.gitEntries(packFolder, ['pack', 'idx', 'rev', 'bitmap'].map(ext => `pack-${checksum}.${ext}`))
       await copy.run(['update-ref', '--no-deref', outputRef, head, noPreviousCommit])
+      staging.gitEntries(copy.repository, [outputRef])
       await copy.run(['fsck', '--strict', '--full', '--no-progress'])
     }
     if (await copy.head() !== expectedHead || await this.head() !== expectedHead) {
@@ -174,16 +194,19 @@ export class GitOutputStore {
   }
 
   /** Import a verified pack into a fresh repository. Build its index locally and ignore all external Git settings. */
-  async restorePack(pack: string, expectedHead: string) {
+  async restorePack(pack: string, expectedHead: string, staging: WorkspaceStage) {
     if (await this.head()) throw new Error('恢复目标版本库已有内容。')
     const head = oid.parse(expectedHead)
     const fileName = path.basename(pack)
     if (!/^pack-[0-9a-f]{40}\.pack$/.test(fileName)) throw new Error('版本存档文件名无效。')
     const destination = path.join(this.repository, 'objects', 'pack', fileName)
-    await fs.copyFile(pack, destination, fs.constants.COPYFILE_EXCL)
+    await staging.copy(pack, destination)
+    staging.verifyTree(path.dirname(destination))
     const checksum = await this.run(['index-pack', '--strict', destination])
+    staging.gitEntries(path.dirname(destination), ['idx', 'rev'].map(ext => fileName.replace(/pack$/, ext)))
     if (fileName !== `pack-${checksum}.pack`) throw new Error('版本存档校验失败。')
     await this.run(['update-ref', '--no-deref', outputRef, head, noPreviousCommit])
+    staging.gitEntries(this.repository, [outputRef])
     await this.run(['fsck', '--strict', '--full', '--no-progress'])
     if (await this.head() !== head) throw new Error('版本库与备份记录不一致。')
   }

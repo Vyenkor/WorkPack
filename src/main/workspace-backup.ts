@@ -9,7 +9,7 @@ import { maxIndexBytes, validateBackupPaths } from './workspace-backup-paths'
 import { physicalOutputChecks, verifyPhysicalOutputs } from './workspace-output-check'
 import { fileFingerprint, inside, isSameOrInside, matchesProjectMarker, type WorkPackService } from './service'
 import type { WorkspaceBackupResult, WorkspaceBackupProgress } from '../shared/model'
-import { createWorkspaceStage } from './workspace-stage'
+import { createWorkspaceStage, type WorkspaceStage } from './workspace-stage'
 
 const files = fs.promises
 const projectId = z.string().uuid()
@@ -49,8 +49,12 @@ function sourcePath(source: Source) {
   return full
 }
 
-function snapshotDatabase(service: WorkPackService, file: string) {
-  service.backupDatabase(file)
+function snapshotDatabase(service: WorkPackService, staging: WorkspaceStage) {
+  const file = path.join(staging.root, backupDatabaseName)
+  const image = service.db.serialize()
+  if (!image?.byteLength) throw new Error('无法生成数据库备份')
+  staging.write(file, image, 'database')
+  staging.verifyTree()
   const db = new Database(file, { fileMustExist: true })
   try {
     // Keep the copy self-contained even on media where WAL sidecars cannot be created.
@@ -59,7 +63,7 @@ function snapshotDatabase(service: WorkPackService, file: string) {
       throw new Error('备份数据库未通过完整性检查。')
     }
     return db.pragma('user_version', { simple: true }) as number
-  } finally { db.close() }
+  } finally { db.close(); staging.seal(file) }
 }
 
 function registeredFiles(service: WorkPackService) {
@@ -136,19 +140,20 @@ async function describeFile(root: string, name: string, checks?: ReturnType<type
   return { path: name, bytes: stat.size, sha256: await sha256File(full) }
 }
 
-async function copySource(root: string, name: string, source: Source) {
+async function copySource(staging: WorkspaceStage, name: string, source: Source) {
+  const root = staging.root
   const target = inside(root, name, '备份')
-  await files.mkdir(path.dirname(target), { recursive: true })
-  await files.copyFile(sourcePath(source), target, fs.constants.COPYFILE_EXCL)
+  await staging.copy(sourcePath(source), target, true)
   const entry = await describeFile(root, name)
   if (entry.sha256 !== await sha256File(sourcePath(source))) throw new Error(`备份文件校验失败。\n${name}`)
   return entry
 }
 
-async function copyHistory(root: string, git: ManagedGit, project: ProjectRow, entries: BackupFile[]) {
+async function copyHistory(staging: WorkspaceStage, git: ManagedGit, project: ProjectRow, entries: BackupFile[]) {
+  const root = staging.root
   const destination = inside(root, 'projects/' + project.id)
   const store = await GitOutputStore.open(git, project.folder, project.id, false)
-  const copy = await store.backupInto(destination, project.head)
+  const copy = await store.backupInto(destination, project.head, staging)
   const walk = async (folder: string) => {
     for (const child of await files.readdir(folder, { withFileTypes: true })) {
       const full = path.join(folder, child.name)
@@ -199,20 +204,20 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
   const staging = createWorkspaceStage(destination, 'backup')
   const stage = staging.root
   try {
-    const schema = snapshotDatabase(service, path.join(stage, backupDatabaseName))
+    const schema = snapshotDatabase(service, staging)
     const contents = [await describeFile(stage, backupDatabaseName)]
     let done = 0
     for (const [name, source] of sources) {
       report({ phase: 'copy', done: done++, total: sources.size })
       staging.verify()
-      contents.push(await copySource(stage, name, source))
+      contents.push(await copySource(staging, name, source))
     }
     verifyPhysicalOutputs(outputChecks, contents)
     const histories = projects.filter(project => project.repository)
     for (const [index, project] of histories.entries()) {
       report({ phase: 'history', done: index, total: histories.length })
       staging.verify()
-      await copyHistory(stage, git, project, contents)
+      await copyHistory(staging, git, project, contents)
     }
     report({ phase: 'check', done: 0, total: 0 })
     staging.verify()
@@ -227,7 +232,7 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
     const checks = stagedFileChecks(stage)
     // Check the index too, without listing it in itself or counting it as user data.
     const entries = [...contents, { path: backupIndexName, bytes, sha256: createHash('sha256').update(manifest).digest('hex') }]
-    await files.writeFile(path.join(stage, backupIndexName), manifest, { flag: 'wx' })
+    staging.write(path.join(stage, backupIndexName), manifest)
     // A changed draft or a newly saved extra file must not be silently left out.
     for (const [i, entry] of entries.entries()) {
       report({ phase: 'check', done: i, total: entries.length })
@@ -244,7 +249,7 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
     for (const source of sources.values()) sourcePath(source)
     checks.verify()
     if (fs.existsSync(folder)) throw new Error('备份目录已存在，请重试。')
-    staging.verify()
+    staging.verifyTree()
     fs.renameSync(stage, folder)
     return { folder, projects: projects.length, files: contents.length, bytes: contents.reduce((sum, file) => sum + file.bytes, 0), createdAt }
   } catch (error) {

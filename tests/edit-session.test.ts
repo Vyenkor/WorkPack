@@ -190,14 +190,21 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const disk = vi.spyOn(fs.promises, 'copyFile').mockRejectedValueOnce(new Error('磁盘空间不足'))
     try { await expect(createWorkspaceBackup(service, git, destination)).rejects.toThrow('空间不足') }
     finally { disk.mockRestore() }
-    await expect(createWorkspaceBackup(service, git, destination, progress => {
+    expect(fs.readdirSync(destination)).toEqual(['不要覆盖'])
+    let modified = ''
+    const damaged = createWorkspaceBackup(service, git, destination, progress => {
       if (progress.phase !== 'check') return
       const stage = fs.readdirSync(destination).find(name => name.startsWith('.workpack-backup-'))!
-      fs.writeFileSync(path.join(destination, stage, backupDatabaseName), 'damaged')
-    })).rejects.toThrow('校验失败')
+      modified = path.join(destination, stage, backupDatabaseName)
+      fs.writeFileSync(modified, 'damaged')
+    })
+    await expect(damaged).rejects.toThrow('校验失败')
+    await expect(damaged).rejects.toThrow('未加密')
     fs.unlinkSync(templateAssetPath)
     await expect(createWorkspaceBackup(service, git, destination)).rejects.toThrow('登记文件')
-    expect(fs.readdirSync(destination)).toEqual(['不要覆盖'])
+    expect(fs.readdirSync(destination).sort()).toEqual([path.basename(path.dirname(modified)), '不要覆盖'])
+    expect(fs.readdirSync(path.dirname(modified))).toEqual([backupDatabaseName])
+    expect(fs.readFileSync(modified, 'utf8')).toBe('damaged')
     expect(fs.readFileSync(path.join(destination, '不要覆盖'), 'utf8')).toBe('keep')
     expect(service.snapshot().projects[0].events[0].items[0].tasks.some(task => task.name === '并发保存')).toBe(true)
   })

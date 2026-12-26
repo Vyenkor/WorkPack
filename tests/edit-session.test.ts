@@ -62,6 +62,21 @@ function legacyManager(detector: EditorDetector) {
   return manager
 }
 
+// Pause after resolving the source and before copying the file, so removal
+// races exercise the same ownership checks regardless of editor discovery.
+function pauseDraftCopy() {
+  let release!: () => void, ready!: () => void
+  const gate = new Promise<void>(r => { release = r })
+  const preparing = new Promise<void>(r => { ready = r })
+  const copyFile = fs.promises.copyFile
+  const copy = vi.spyOn(fs.promises, 'copyFile').mockImplementationOnce(async (...args) => {
+    ready()
+    await gate
+    return copyFile(...args)
+  })
+  return { release, preparing, copy }
+}
+
 // These scenarios launch real Git processes and Windows file-lock probes for multiple versions.
 describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('keeps export names safe, recognizable and within the Windows component limit', () => {
@@ -558,14 +573,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     service.saveLibraryFile({ name: '复核表', purpose: '核对清单' })
     const templateId = service.snapshot().templates.find(template => template.name === '复核表')!.id
     service.importLibraryFile(templateId, [source])
-    const resolve = detector.resolve.bind(detector)
-    let release!: () => void, ready!: () => void, calls = 0
-    const gate = new Promise<void>(r => { release = r })
-    const preparing = new Promise<void>(r => { ready = r })
-    vi.spyOn(detector, 'resolve').mockImplementation(async (...args) => {
-      if (++calls === 2) { ready(); await gate }
-      return resolve(...args)
-    })
+    const { release, preparing, copy } = pauseDraftCopy()
     try {
       const opening = manager.startTemplateEdit({ eventId, templateId })
       await preparing
@@ -580,7 +588,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(restored.items.some(item => item.id === created.id)).toBe(changed)
       if (changed) expect(restored.items.find(item => item.id === created.id)?.tasks.at(-1)?.name).toBe('补发回执')
       expect(service.listEditSessions()).toHaveLength(0)
-    } finally { release(); manager.close() }
+    } finally { release(); copy.mockRestore(); manager.close() }
   })
 
   it('leaves a hidden output intact when a legacy attachment is claimed by a visible backup', async () => {
@@ -1132,6 +1140,26 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     }
   })
 
+  it('selects the editor once per new template, attachment or output draft', async () => {
+    const { itemId } = makeFixture()
+    const file = path.join(root, '源文件.docx')
+    fs.writeFileSync(file, '文件')
+    service.importAttachments(itemId, [file])
+    const attachment = service.snapshot().projects[0].events[0].items[0].attachments[0]
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const resolve = vi.spyOn(detector, 'resolve')
+    const manager = legacyManager(detector)
+    try {
+      await manager.history.importFile(itemId, null, file)
+      const outputId = service.listOutputs()[0].id
+      await manager.startTemplateEdit({ itemId })
+      await manager.startAttachmentEdit({ attachmentId: attachment.id })
+      await manager.startOutputEdit({ outputId })
+      expect(resolve).toHaveBeenCalledTimes(3)
+      expect(service.listEditSessions().map(row => row.editorId)).toEqual(['system', 'system', 'system'])
+    } finally { manager.close() }
+  })
+
   it('rolls back newly created item and tasks when editor detection or rename validation fails from File Library', async () => {
     const fixture = makeFixture()
     const secondTemplateSource = path.join(root, '验收单.docx')
@@ -1256,14 +1284,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('rejects a draft created after its target was removed during editor preparation', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    const resolve = detector.resolve.bind(detector)
-    let release!: () => void, ready!: () => void, calls = 0
-    const gate = new Promise<void>(r => { release = r })
-    const preparing = new Promise<void>(r => { ready = r })
-    vi.spyOn(detector, 'resolve').mockImplementation(async (...args) => {
-      if (++calls === 2) { ready(); await gate }
-      return resolve(...args)
-    })
+    const { release, preparing, copy } = pauseDraftCopy()
     const manager = new EditSessionManager(service, detector)
     try {
       const opening = manager.startTemplateEdit({ itemId: fixture.itemId })
@@ -1273,7 +1294,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       await expect(opening).rejects.toThrow('草稿所属')
       expect(service.listEditSessions()).toHaveLength(0)
       expect(fs.existsSync(fixture.templateAssetPath)).toBe(true)
-    } finally { release(); manager.close() }
+    } finally { release(); copy.mockRestore(); manager.close() }
   })
 
   it('rejects an attachment draft if its source is removed during editor preparation', async () => {
@@ -1287,14 +1308,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       randomUUID(), fixture.itemId, attachment.name, attachment.path, new Date().toISOString()
     )
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    const resolve = detector.resolve.bind(detector)
-    let release!: () => void, ready!: () => void, calls = 0
-    const gate = new Promise<void>(r => { release = r })
-    const preparing = new Promise<void>(r => { ready = r })
-    vi.spyOn(detector, 'resolve').mockImplementation(async (...args) => {
-      if (++calls === 2) { ready(); await gate }
-      return resolve(...args)
-    })
+    const { release, preparing, copy } = pauseDraftCopy()
     const manager = new EditSessionManager(service, detector)
     try {
       const opening = manager.startAttachmentEdit({ attachmentId: attachment.id })
@@ -1303,7 +1317,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       release()
       await expect(opening).rejects.toThrow('草稿来源')
       expect(service.listEditSessions()).toHaveLength(0)
-    } finally { release(); manager.close() }
+    } finally { release(); copy.mockRestore(); manager.close() }
   })
 
   it('persists uncommitted edit sessions across restart and cleans deferred draft folders on recovery', async () => {

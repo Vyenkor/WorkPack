@@ -149,6 +149,22 @@ function locations(root: string): StorageLocations {
   return { workspace: root, project: path.join(root, 'projects'), template: path.join(root, 'templates') }
 }
 
+const databaseChanged = '恢复数据库在校验期间发生变化，请暂停同步或更换存放位置后重试。'
+
+// Closing the last SQLite connection checkpoints the WAL. Only then is the main
+// file stable and ready for publication without a journal or shared-memory file.
+function closedDatabaseFingerprint(file: string, created: fs.BigIntStats) {
+  const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  if (!stat?.isFile() || stat.nlink !== 1n || stat.dev !== created.dev || stat.ino !== created.ino ||
+    stat.birthtimeNs !== created.birthtimeNs ||
+    ['-wal', '-shm', '-journal'].some(suffix => fs.lstatSync(file + suffix, { throwIfNoEntry: false }))) {
+    throw new Error(databaseChanged)
+  }
+  const fingerprint = fileFingerprint(file)
+  if (!fingerprint) throw new Error(databaseChanged)
+  return fingerprint
+}
+
 /** Build a self-contained copy. Only the caller may choose to make it the current workspace. */
 export async function restoreWorkspaceBackup(live: WorkPackService, git: ManagedGit, folder: string, parent: string,
   report: Report = () => {}, confirmed?: Index) {
@@ -172,7 +188,11 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
     const { ordinary, packs, temporary, checks } = await copyFiles(index, root, staging, folders, report)
     staging.verify()
     const service = new WorkPackService(stage, undefined, { projectRoot: paths.project, templateRoot: paths.template })
+    let created: fs.BigIntStats
     try {
+      created = fs.lstatSync(service.db.name, { bigint: true })
+      // SQLite data_version tracks commits by other connections, excluding our own imports.
+      const version = service.db.pragma('data_version', { simple: true })
       importWorkspaceRows(path.join(temporary, backupDatabaseName), service, folders, index.schema)
       const projects = backupProjects(service)
       const expected = new Map(index.projects.map(row => [row.id, row]))
@@ -199,12 +219,15 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
         for (const project of projects) update.run(inside(published.project, path.basename(project.folder)), project.id)
       })()
       if (service.db.pragma('quick_check', { simple: true }) !== 'ok') throw new Error('恢复后的工作空间未通过检查。')
+      if (service.db.pragma('data_version', { simple: true }) !== version) throw new Error(databaseChanged)
     } finally { service.close() }
+    const database = closedDatabaseFingerprint(service.db.name, created)
     await staging.removeInputs()
     report({ phase: 'check', done: 1, total: 1 })
     checks.verify()
     if (fs.existsSync(published.workspace)) throw new Error('恢复目录已存在，请重试。')
     staging.verify()
+    if (closedDatabaseFingerprint(service.db.name, created) !== database) throw new Error(databaseChanged)
     fs.renameSync(stage, published.workspace)
     return published
   } catch (error) {

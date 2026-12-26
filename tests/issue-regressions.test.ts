@@ -4,6 +4,8 @@ import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileDigest, StorageManager, WorkspaceMissingError } from '../src/main/storage'
+import { createWorkspaceBackup } from '../src/main/workspace-backup'
+import { developmentGit } from '../src/main/output-history'
 import { numberedFileName, safeFileName } from '../src/main/service'
 import { findSearchTarget, localDateInput, type BusinessEvent, type Project } from '../src/shared/model'
 
@@ -338,6 +340,110 @@ describe('#47 renames interrupted before the records are saved', () => {
       expect(saved.items[0].attachments[0].exists).toBe(true)
     } finally { w.cleanup() }
   })
+  function interruptedReschedule(w: ReturnType<typeof workspace>) {
+    const { projectId, eventId, eventDir, project } = seedEvent(w.manager, w.root)
+    const update = { id: eventId, projectId, name: '借用', owner: '张三', date: '2026-11-09' }
+    const db = w.manager.service.db
+    crashDuring(() => w.manager.service.updateEvent(update), eventDir, {
+      mock: () => vi.spyOn(db, 'transaction').mockImplementation(() => (() => { throw new Error('进程中断') }) as never)
+    })
+    expect(pendingOperations(w.manager)).toEqual(['move-event'])
+    w.manager.close()
+    fs.renameSync(w.projects, path.join(w.root, '重新连接'))
+    const relocated = fs.realpathSync(path.join(w.root, '重新连接', project.name))
+    w.manager = new StorageManager(w.system, w.projects)
+    expect(w.manager.service.snapshot().projects[0].folderExists).toBe(false)
+    const from = path.join(relocated, '事项', path.basename(eventDir))
+    const to = path.join(relocated, '事项', `2026-11-09_${eventId}`)
+    return { projectId, update, relocated, from, to }
+  }
+  it.each(['immediately', 'after restart'])('recovers a relocated matter %s and allows rescheduling and backup', async timing => {
+    const w = workspace()
+    try {
+      const { projectId, update, relocated, from, to } = interruptedReschedule(w)
+      const rename = fs.renameSync
+      const locked = vi.spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+        if (timing === 'after restart' && String(source) === to) throw new Error('文件夹被占用')
+        rename(source, target)
+      })
+      try { w.manager.service.relocateProject(projectId, relocated) }
+      finally { locked.mockRestore() }
+      if (timing === 'after restart') {
+        expect(pendingOperations(w.manager)).toEqual(['move-event'])
+        reopen(w)
+      }
+      const service = w.manager.service
+      expect(fs.existsSync(from)).toBe(true)
+      expect(fs.existsSync(to)).toBe(false)
+      expect(pendingOperations(w.manager)).toEqual([])
+      const event = service.snapshot().projects[0].events[0]
+      expect(event.date).toBe('2026-11-07')
+      expect(event.items[0].attachments[0].exists).toBe(true)
+      service.updateEvent(update)
+      const saved = reopen(w).snapshot().projects[0].events[0]
+      expect(saved.date).toBe(update.date)
+      const attachment = saved.items[0].attachments[0]
+      expect(attachment.exists).toBe(true)
+      const backup = await createWorkspaceBackup(w.manager.service, developmentGit(), w.root)
+      expect(fs.readFileSync(path.join(backup.folder, 'projects', projectId, attachment.path), 'utf8')).toBe('content')
+    } finally { w.cleanup() }
+  })
+  it('keeps a relocated matter at its new date on disk until the new project location is committed', () => {
+    const w = workspace()
+    try {
+      const { projectId, relocated, from, to } = interruptedReschedule(w)
+      const service = w.manager.service
+      const before = service.snapshot().projects[0].folder
+      service.db.exec("CREATE TEMP TRIGGER block_move BEFORE UPDATE ON pending_operations BEGIN SELECT RAISE(ABORT, '写入失败'); END")
+      expect(() => service.relocateProject(projectId, relocated)).toThrow('写入失败')
+      expect(service.snapshot().projects[0].folder).toBe(before)
+      expect(fs.existsSync(from)).toBe(false)
+      expect(fs.existsSync(to)).toBe(true)
+      reopen(w).relocateProject(projectId, relocated)
+      expect(fs.existsSync(from)).toBe(true)
+      expect(pendingOperations(w.manager)).toEqual([])
+    } finally { w.cleanup() }
+  })
+  it('only rebinds a relocated matter with matching project, original root and date directories', () => {
+    const w = workspace()
+    try {
+      const { projectId, relocated, from } = interruptedReschedule(w)
+      const service = w.manager.service
+      const row = service.db.prepare<[], { payload: string }>('SELECT payload FROM pending_operations').get()!
+      const move = JSON.parse(row.payload)
+      const other = service.saveProject({ name: '其他项目', customer: '客户', owner: '甲', contact: '', note: '' })
+      const eventId = service.createLibraryEvent({ projectId: other, name: '其他事项', date: '2026-11-07' })
+      const unrelated = [
+        { ...move, root: w.root },
+        { ...move, to: path.join(move.root, '事项', `2026-11-09_${eventId}`) },
+        { ...move, eventId, from: path.join(move.root, '事项', `2026-11-07_${eventId}`),
+          to: path.join(move.root, '事项', `2026-11-09_${eventId}`) }
+      ].map(entry => ({ id: randomUUID(), payload: JSON.stringify(entry) }))
+      for (const entry of unrelated) service.db.prepare("INSERT INTO pending_operations VALUES (?, 'move-event', ?)").run(entry.id, entry.payload)
+      service.relocateProject(projectId, relocated)
+      expect(fs.existsSync(from)).toBe(true)
+      expect(service.db.prepare('SELECT id, payload FROM pending_operations ORDER BY rowid').all()).toEqual(unrelated)
+    } finally { w.cleanup() }
+  })
+  it.each(['conflicting destination', 'unregistered file'])('retains a relocated matter and its journal on %s', scenario => {
+    const w = workspace()
+    try {
+      const { projectId, relocated, from, to } = interruptedReschedule(w)
+      const directory = scenario === 'conflicting destination' ? from : to
+      fs.mkdirSync(directory, { recursive: true })
+      const extra = file(directory, '自己的文件.docx', 'keep')
+      w.manager.service.relocateProject(projectId, relocated)
+      reopen(w)
+      expect(fs.readFileSync(extra, 'utf8')).toBe('keep')
+      expect(fs.existsSync(to)).toBe(true)
+      expect(pendingOperations(w.manager)).toEqual(['move-event'])
+      fs.unlinkSync(extra)
+      if (directory === from) fs.rmdirSync(from)
+      expect(reopen(w).snapshot().projects[0].events[0].items[0].attachments[0].exists).toBe(true)
+      expect(pendingOperations(w.manager)).toEqual([])
+    } finally { w.cleanup() }
+  })
+
   it('keeps the new date across a restart after a retry succeeds where the first save could not roll back', () => {
     const w = workspace()
     try {

@@ -512,8 +512,8 @@ export class WorkPackService {
     this.db.prepare(`DELETE FROM pending_operations WHERE kind=? AND json_extract(payload, ?)=? AND json_extract(payload, '$.to')=?`).run(kind, key, id, to)
   }
   /** Settles folder moves interrupted by a crash. Each step can be repeated; an unreachable folder keeps its record for the next launch. */
-  private recoverOperations() {
-    for (const operation of this.all('pending_operations')) {
+  private recoverOperations(operations = this.all('pending_operations')) {
+    for (const operation of operations) {
       let settled = false
       try { settled = this.recover(operation.kind, JSON.parse(operation.payload)) } catch { /* The folder may be offline or in use. */ }
       if (settled) this.endOperation(operation.id)
@@ -592,21 +592,10 @@ export class WorkPackService {
       fs.renameSync(p.trash, p.eventDir)
       return true
     }
-    // An open rename record means its transaction never committed and the records still name `from`,
-    // unless a later save committed `to`.
-    if (kind === 'rename-project' || kind === 'move-event') {
-      if (kind === 'move-event') {
-        const parent = pathKey(path.join(p.root, '事项'))
-        if (!p.eventId || [p.from, p.to].some(dir => pathKey(path.dirname(dir)) !== parent ||
-          !path.basename(dir).endsWith(`_${p.eventId}`))) return false
-        inside(p.root, path.relative(p.root, p.from))
-        inside(p.root, path.relative(p.root, p.to))
-      }
-      const table = kind === 'rename-project' ? 'projects' : 'events'
-      const row = this.db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(p.projectId ?? p.eventId) as Row | undefined
-      if (!row) return true
-      const committed = kind === 'rename-project' ? row.folder : path.join(p.root, '事项', `${row.date}_${row.id}`)
-      if (committed === p.to) return true
+    if (kind === 'move-event') return this.recoverEventMove(p)
+    if (kind === 'rename-project') {
+      const row = this.db.prepare('SELECT folder FROM projects WHERE id=?').get(p.projectId) as Row | undefined
+      if (!row || row.folder === p.to) return true
       if (!fs.existsSync(p.to)) return true
       if (fs.existsSync(p.from) && !sameEntry(p.from, p.to)) return false
       fs.renameSync(p.to, p.from)
@@ -1250,14 +1239,61 @@ export class WorkPackService {
     })()
     this.reconcilePendingView()
   }
+  private validEventMove(p: Record<string, string>, folder: string, date: string) {
+    if (p.root !== folder || p.from === p.to || !id.safeParse(p.eventId).success) return false
+    const suffix = `_${p.eventId}`
+    const committed = path.join(folder, '事项', date + suffix)
+    return [p.from, p.to].includes(committed) && [p.from, p.to].every(dir => {
+      if (typeof dir !== 'string' || !dir.endsWith(suffix)) return false
+      const value = path.basename(dir).slice(0, -suffix.length)
+      return (value === '' || dateSchema.safeParse(value).success) && dir === path.join(folder, '事项', value + suffix)
+    })
+  }
+  private recoverEventMove(p: Record<string, string>) {
+    const event = this.db.prepare<[string], { folder: string; projectId: string; date: string }>(`
+      SELECT p.folder, p.id AS projectId, e.date FROM events e JOIN projects p ON p.id=e.project_id WHERE e.id=?
+    `).get(p.eventId)
+    if (!event) return true
+    if (!this.validEventMove(p, event.folder, event.date) || !matchesProjectMarker(p.root, event.projectId)) return false
+    if (p.to === path.join(p.root, '事项', `${event.date}_${p.eventId}`)) return true
+    const from = inside(p.root, path.relative(p.root, p.from))
+    const to = inside(p.root, path.relative(p.root, p.to))
+    const moved = fs.lstatSync(to, { throwIfNoEntry: false })
+    if (!moved) return folderPresent(from)
+    if (!moved.isDirectory() || fs.lstatSync(from, { throwIfNoEntry: false })) return false
+    this.assertNothingManagedInside(to, p.root)
+    this.eventDirectoryManifest(p.eventId, p.root, to, from)
+    fs.renameSync(to, from)
+    return true
+  }
+  private relocateEventMoves(projectId: string, previous: string, folder: string) {
+    const moves = this.db.prepare<[string], { id: string; kind: string; payload: string; date: string }>(`
+      SELECT op.*, e.date FROM pending_operations op JOIN events e ON e.id=json_extract(op.payload, '$.eventId')
+      WHERE op.kind='move-event' AND json_valid(op.payload) AND e.project_id=?
+    `).all(projectId)
+    const update = this.db.prepare('UPDATE pending_operations SET payload=? WHERE id=?')
+    const relocated = []
+    for (const move of moves) {
+      const p = JSON.parse(move.payload)
+      if (!this.validEventMove(p, previous, move.date)) continue
+      const payload = JSON.stringify({ ...p, root: folder, from: path.join(folder, '事项', path.basename(p.from)),
+        to: path.join(folder, '事项', path.basename(p.to)) })
+      update.run(payload, move.id)
+      relocated.push({ ...move, payload })
+    }
+    return relocated
+  }
   relocateProject(value: string, destination: string) {
     const project = this.get('projects', value), folder = directory(destination)
     if (folder === path.parse(folder).root || !matchesProjectMarker(folder, project.id)) throw new Error('请选择原项目文件夹，所选目录的项目标记不匹配')
-    this.db.transaction(() => {
+    const moves = this.db.transaction(() => {
       this.db.prepare('UPDATE projects SET folder=? WHERE id=?').run(folder, project.id)
       // The user has identified the project. A stale rename must not move another folder on recovery.
       this.db.prepare("DELETE FROM pending_operations WHERE kind='rename-project' AND json_extract(payload, '$.projectId')=?").run(project.id)
+      return this.relocateEventMoves(project.id, project.folder, folder)
     })()
+    // A crash before the folder repair leaves the new paths ready for startup recovery.
+    this.recoverOperations(moves)
   }
   activeEditSessionIds(projectId: string): Set<string> {
     this.get('projects', projectId)

@@ -47,6 +47,7 @@ import ProjectUrgency from './components/ProjectUrgency.vue'
 import workpackLogo from './assets/workpack-logo.png'
 import polyformLogo from './assets/polyform-logo.png'
 import { formatDate } from './date-format'
+import { createProjectSummaryReader, matchesProjectListTargetDate, projectListOverdue, type ProjectListSummary } from './project-list'
 import { sortedProjectOptions } from './project-filter-options'
 import { visibleVersionCount, outputDeleteLabel, canDeleteOutputVersion, canExportSavedVersion, defaultOutputLibraryFilters, outputDisplayBatch, outputEventOptions, outputHistoryEntries, outputLibraryActionState, type OutputSort, type OutputLibraryRow, type OutputGroupBy, type OutputListFocus } from './output-library'
 import { LICENSE_INFO } from './license'
@@ -73,13 +74,11 @@ import {
   groupPendingRows,
   localDateInput,
   matchesCompletionFilter,
-  matchesProjectTargetDate,
   matchesPendingQuery,
   linearIdentifierMatched,
   pendingKeywordTarget,
   progress,
   missingAttachmentCount,
-  projectComplete,
   type CompletionFilter,
   type DetectedEditor,
   type EditSession,
@@ -765,15 +764,31 @@ const allEvents = computed(() => snapshot.value.projects.flatMap(project => proj
 const itemRows = computed(() => allEvents.value.flatMap(({ project, event }) => event.items.map(item => ({ project, event, item, gaps: gaps(item) }))))
 const navPending = computed(() => itemRows.value.filter(row => row.gaps.length).length)
 const navDrafts = computed(() => draftRows(snapshot.value.projects, snapshot.value.editSessions, '').length)
-const projectRows = computed(() => sortedProjects.value.map(project => ({
-  project, summary: projectProgress(project), complete: projectComplete(project)
-})))
+const projectSummaryFor = computed(() => {
+  // Snapshots are replaced after writes; a per-snapshot weak cache keeps keyword and sort changes cheap.
+  void snapshot.value
+  return createProjectSummaryReader()
+})
+const projectRows = computed(() => {
+  const summaryFor = projectSummaryFor.value
+  return sortedProjects.value.map(project => {
+    const summary = summaryFor(project)
+    return { project, summary, complete: summary.complete,
+      overdue: projectListOverdue(project, summary, today.value) }
+  })
+})
 const filteredProjects = computed(() => {
   const terms = searchTerms(projectFilter.keyword)
+  const summaryFor = projectSummaryFor.value
   return snapshot.value.projects.filter(project => {
     const matchesKeyword = matchesSearchTerms([project.name, project.customer, project.owner], terms)
-    return matchesKeyword && matchesCompletionFilter(projectComplete(project), projectFilter.status)
-      && matchesProjectTargetDate(project, projectFilter.targetDate, today.value)
+    if (!matchesKeyword) return false
+    let summary: ProjectListSummary | undefined
+    const getSummary = () => summary ??= summaryFor(project)
+    const matchesStatus = projectFilter.status === 'all' || matchesCompletionFilter(getSummary().complete, projectFilter.status)
+    const matchesTargetDate = matchesProjectListTargetDate(project,
+      projectFilter.targetDate === 'overdue' ? getSummary() : undefined, projectFilter.targetDate, today.value)
+    return matchesStatus && matchesTargetDate
       && (!projectFilter.customer || project.customer.trim() === projectFilter.customer)
       && (!projectFilter.owner || project.owner.trim() === projectFilter.owner)
   })
@@ -2238,7 +2253,7 @@ onBeforeUnmount(() => {
                 <span v-for="column in projectColumns" :key="column.label"><ColumnFilter v-bind="column" /></span>
                 <template v-if="!projectCards"><span>事项</span><span>进度</span><span>操作</span></template>
               </div>
-              <article v-for="{ project, summary, complete } in projectRows" :key="project.id" :data-flip-key="project.id" class="project-card" :class="{ complete }">
+              <article v-for="{ project, summary, complete, overdue } in projectRows" :key="project.id" :data-flip-key="project.id" class="project-card" :class="{ complete }">
                 <button v-if="projectCards" class="project-card-main" @click="openProject(project)">
                   <span class="project-title">
                     <UiIcon :name="complete ? 'check' : 'cube'" class="project-mark" />
@@ -2249,20 +2264,20 @@ onBeforeUnmount(() => {
                   </span>
                   <span class="card-meta">
                     <span class="project-owner"><span class="owner-avatar" aria-hidden="true">{{ project.owner.slice(0, 1) }}</span>{{ project.owner }}</span>
-                    <small v-if="project.targetDate || project.plannedStart" class="project-date-line" :class="{ overdue: projectOverdue(project, today) }">
+                    <small v-if="project.targetDate || project.plannedStart" class="project-date-line" :class="{ overdue }">
                       <UiIcon name="event" />{{ project.targetDate ? '目标 ' + formatDate(project.targetDate, today) : '开始 ' + formatDate(project.plannedStart || '', today) }}
-                      <span v-if="projectOverdue(project, today)">已逾期</span>
+                      <span v-if="overdue">已逾期</span>
                     </small>
                   </span>
                   <span class="project-progress">
                     <strong v-if="summary.total"><MotionNumber :value="summary.percent" />%</strong>
                     <small v-if="summary.total">已完成 {{ summary.done }} 项，共 {{ summary.total }} 项</small>
                     <small v-else>暂无待办</small>
-                    <AttachmentHealth :count="projectMissingAttachments(project)" />
+                    <AttachmentHealth :count="summary.missingAttachments" />
                     <span class="progress-track"><i :style="{ width: summary.percent + '%' }"></i></span>
                   </span>
                 </button>
-                <button v-else class="project-card-main" @click="openProject(project)"><span class="project-title"><UiIcon name="cube" class="project-mark" /><span class="project-title-text"><span class="project-list-name"><strong>{{ project.name }}</strong><ProjectUrgency :level="project.urgency" /></span><small v-if="project.targetDate || project.plannedStart" class="project-date-line" :class="{ overdue: projectOverdue(project, today) }">{{ project.targetDate ? '目标 ' + formatDate(project.targetDate, today) : '开始 ' + formatDate(project.plannedStart || '', today) }}{{ projectOverdue(project, today) ? ' · 已逾期' : '' }}</small></span></span><span class="project-customer" :title="project.customer">{{ project.customer }}</span><span class="project-owner" :title="`负责人：${project.owner}`">{{ project.owner }}</span><span class="project-events" :title="`${project.events.length} 项事项`">{{ project.events.length }}</span><span class="project-progress"><span class="progress-track"><i :style="{ width: `${summary.percent}%` }"></i></span><strong><MotionNumber :value="summary.percent" />%</strong><AttachmentHealth :count="projectMissingAttachments(project)" /></span></button>
+                <button v-else class="project-card-main" @click="openProject(project)"><span class="project-title"><UiIcon name="cube" class="project-mark" /><span class="project-title-text"><span class="project-list-name"><strong>{{ project.name }}</strong><ProjectUrgency :level="project.urgency" /></span><small v-if="project.targetDate || project.plannedStart" class="project-date-line" :class="{ overdue }">{{ project.targetDate ? '目标 ' + formatDate(project.targetDate, today) : '开始 ' + formatDate(project.plannedStart || '', today) }}{{ overdue ? ' · 已逾期' : '' }}</small></span></span><span class="project-customer" :title="project.customer">{{ project.customer }}</span><span class="project-owner" :title="`负责人：${project.owner}`">{{ project.owner }}</span><span class="project-events" :title="`${project.events.length} 项事项`">{{ project.events.length }}</span><span class="project-progress"><span class="progress-track"><i :style="{ width: `${summary.percent}%` }"></i></span><strong><MotionNumber :value="summary.percent" />%</strong><AttachmentHealth :count="summary.missingAttachments" /></span></button>
                 <div class="project-card-footer"><button class="icon-button" aria-label="打开文件夹" title="打开文件夹" :disabled="busy" @click="openProjectFolder(project)"><UiIcon name="project" /></button><ActionMenu :label="`${project.name}操作`" :disabled="busy"><button @click="openProjectModal(project)"><UiIcon name="edit" />编辑项目</button><button v-if="!project.folderExists" @click="relocateProject(project)"><UiIcon name="project" />重新定位</button><button class="danger" @click="deleteProject(project)">{{ retainedOwners.project.has(project.id) ? '移除项目' : '删除项目' }}</button></ActionMenu></div>
                 <span v-if="!project.folderExists" class="project-folder-warning"><UiIcon name="warning" />目录不可用<button class="link" @click="relocateProject(project)">重新定位</button></span>
               </article>

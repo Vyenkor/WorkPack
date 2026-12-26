@@ -5,7 +5,7 @@ import path from 'node:path'
 import { exampleIssue, exampleProject, identity } from './linear-fixtures'
 import { recordMessageBoxes } from './native-dialog'
 
-test('更新来源事项，保留本地业务日期、模板、待办和产出，归属变化时提示核对', async ({}, info) => {
+test('更新来源事项，保留本地事项日期、模板、待办和产出，归属变化时提示核对', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-issue-refresh-'))
   const outputFile = path.join(root, '培训记录.pdf')
   const bytes = Buffer.from('example output for local tests')

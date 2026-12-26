@@ -53,7 +53,7 @@ class ReadmeTest(unittest.TestCase):
         for topic in ["文件库", "准备文件", "设置 → 存储", "数据保存在本机"]:
             with self.subTest(topic=topic):
                 self.assertIn(topic, README)
-        for topic in ["workpack-v3.sqlite", ".workpack-project.json", "删除业务事项", "备份前退出", "系统临时目录", "另存件不会自动加入项目"]:
+        for topic in ["workpack-v3.sqlite", ".workpack-project.json", "删除事项（尚无产出）", "备份前退出", "系统临时目录", "另存件不会自动加入项目"]:
             self.assertIn(topic, USAGE)
         for topic in ["WORKPACK_TEST_DATA", "python3 -m unittest"]:
             self.assertIn(topic, GUIDE)

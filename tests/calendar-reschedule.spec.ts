@@ -65,7 +65,7 @@ test('日历调整单个日期并保留筛选、文件和焦点', async ({}, inf
     const checkCreate = async () => {
       await page.getByRole('button', { name: '新建事项' }).click()
       const title = page.getByRole('dialog').getByRole('heading').first()
-      await expect(title).toHaveText('新建业务事项')
+      await expect(title).toHaveText('新建事项')
       await page.keyboard.press('Escape')
       await expect(page.getByRole('dialog')).toHaveCount(0)
     }

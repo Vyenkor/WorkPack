@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-test('周视图新建的业务事项排在首批截止日期之后，关闭抽屉仍定位到新事项', async ({}, info) => {
+test('周视图新建的事项排在首批截止日期之后，关闭抽屉仍定位到新事项', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-calendar-batches-'))
   const app = await _electron.launch({
     executablePath: require('electron'), args: ['.'], env: { ...process.env, WORKPACK_TEST_DATA: root }
@@ -34,7 +34,7 @@ test('周视图新建的业务事项排在首批截止日期之后，关闭抽�
     await expect(more).toBeInViewport()
     await page.screenshot({ path: info.outputPath('calendar-batches-1050.png'), scale: 'css' })
     await page.getByRole('button', { name: '新建事项' }).click()
-    const modal = page.getByRole('dialog', { name: '新建业务事项' })
+    const modal = page.getByRole('dialog', { name: '新建事项' })
     await modal.getByLabel('事项名称').fill('现场签收')
     await modal.getByRole('button', { name: '创建' }).click()
     await expect(page.locator('.event-drawer h2').first()).toHaveText('现场签收')

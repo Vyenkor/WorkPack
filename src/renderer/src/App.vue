@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { withCheckedOutputs, withTaskCompletion } from './snapshot-updates'
 import { isImeKey } from './keyboard'
 import { confirmUnsaved } from './confirm-unsaved'
 import SoftwareUpdate from './components/SoftwareUpdate.vue'
@@ -123,7 +124,8 @@ type ModalName = 'linearIssues' | 'outputName' | 'outputTasks' | 'batchExport' |
 const props = defineProps<{ workspaceNotice?: string }>()
 const emit = defineEmits<{ workspaceChanged: [message: string] }>()
 const emptySnapshot = (): Snapshot => ({ projects: [], templates: [], categories: [], pendingView: { filter: defaultPendingFilter(), groupBy: 'project' }, editSessions: [], outputs: [] })
-const snapshot = ref<Snapshot>(emptySnapshot())
+const snapshot = shallowRef<Snapshot>(emptySnapshot())
+const snapshotGeneration = ref(0)
 const view = ref<MainView>('home')
 const settingsTabs = [{ id: 'storage', label: '存储' }, { id: 'editors', label: '文档编辑器' }, { id: 'interface', label: '界面' }, { id: 'updates', label: '软件更新' }, { id: 'linear', label: 'Linear' }] as const
 const motionOptions: { value: MotionPreference; label: string }[] = [{ value: 'system', label: '跟随系统' }, { value: 'reduce', label: '减少' }, { value: 'off', label: '关闭' }]
@@ -345,7 +347,7 @@ async function refreshTemplateHealth() {
   const current = snapshot.value
   try {
     const templates = await window.workpack.listTemplates()
-    if (current === snapshot.value && showingTemplateFiles.value) current.templates = templates
+    if (current === snapshot.value && showingTemplateFiles.value) snapshot.value = { ...current, templates }
   } catch (error) {
     if (current === snapshot.value && showingTemplateFiles.value) showToast(error instanceof Error ? error.message : '无法读取模板文件', 'error')
   }
@@ -1121,8 +1123,10 @@ async function refresh(showLoading: boolean | Event = true) {
   if (showLoading) loading.value = true
   errorMessage.value = ''
   try {
-    snapshot.value = await window.workpack.snapshot()
-    snapshot.value.projects.sort((a, b) => projectActivity(b).localeCompare(projectActivity(a)))
+    const next = await window.workpack.snapshot()
+    next.projects.sort((a, b) => projectActivity(b).localeCompare(projectActivity(a)))
+    snapshot.value = next
+    snapshotGeneration.value++
     if (!pendingViewReady) {
       applyingPendingView = true
       Object.assign(pendingFilter, snapshot.value.pendingView.filter)
@@ -1180,7 +1184,10 @@ function saveOutputVersion<T>(action: () => Promise<T>, success?: string) {
     try { return await action() }
     catch (error) {
       // A full database snapshot would overwrite the live lock state sent by the editor probe.
-      try { snapshot.value.outputRecovery = await window.workpack.pendingOutputRecoveries() }
+      try {
+        const outputRecovery = await window.workpack.pendingOutputRecoveries()
+        snapshot.value = { ...snapshot.value, outputRecovery }
+      }
       catch { /* Preserve the original save error and the last known recovery status. */ }
       throw error
     }
@@ -1557,21 +1564,10 @@ async function toggleTask(id:string,done:boolean,control:HTMLElement) {
   const saved = await keepFocus(() => withBusyFocus(async () => {
     try {
       const update = await window.workpack.setDocumentTaskDone({ id, done })
-      const project = snapshot.value.projects.find(row => row.id === update.projectId)
-      const event = project?.events.find(row => row.id === update.eventId)
-      const item = event?.items.find(row => row.id === update.itemId)
-      const task = item?.tasks.find(row => row.id === update.id)
-      const sameAttachments = item !== undefined && item.attachments.length === update.attachments.length &&
-        item.attachments.every((file, index) => {
-          const current = update.attachments[index]
-          return file.id === current?.id && file.path === current.path && file.exists === current.exists
-        })
-      if (update.position !== 0 && update.id === id && update.done === done && snapshot.value === baseSnapshot &&
-        project && event && item && task && task.position === update.position && project.folder === update.folder &&
-        project.folderExists === update.folderExists && sameAttachments) {
-        task.done = update.done
-        task.completedAt = update.completedAt
-      } else await refresh(false)
+      const updated = snapshot.value === baseSnapshot && update.id === id && update.done === done
+        ? withTaskCompletion(baseSnapshot, update) : null
+      if (updated) snapshot.value = updated
+      else await refresh(false)
       return true
     } catch (error) {
       showToast(error instanceof Error ? error.message : '操作失败', 'error')
@@ -1938,8 +1934,8 @@ async function openEditorFolder(editorId: string) {
 
 function upsertEditSession(session: EditSession) {
   const index = snapshot.value.editSessions.findIndex(entry => entry.id === session.id)
-  if (index >= 0) snapshot.value.editSessions[index] = session
-  else snapshot.value.editSessions = [...snapshot.value.editSessions, session]
+  const editSessions = snapshot.value.editSessions.map((entry, current) => current === index ? session : entry)
+  snapshot.value = { ...snapshot.value, editSessions: index >= 0 ? editSessions : [...editSessions, session] }
 }
 
 function openTemplateEditModal(template: Template) {
@@ -2115,9 +2111,10 @@ watch(modal, value => {
 watch(drawerOpen, open => { if (open) focusDrawer() })
 const outputCheckEventId = computed(() => drawerOpen.value ? activeEventId.value : null)
 const libraryContentScope = computed(() => showingOutputs.value && !outputCheckEventId.value ? outputLibraryPanel.value?.contentScope : undefined)
-watch([outputCheckEventId, libraryContentScope, snapshot], ([eventId, scope, current], _, onCleanup) => {
+watch([snapshotGeneration, outputCheckEventId, libraryContentScope], ([, eventId, scope], _, onCleanup) => {
+  const currentOutputs = snapshot.value.outputs
   if (!eventId && !scope?.outputIds.length) return
-  if (eventId && !current.outputs.some(output => output.eventId === eventId)) return
+  if (eventId && !currentOutputs.some(output => output.eventId === eventId)) return
   let active = true
   onCleanup(() => {
     active = false
@@ -2125,9 +2122,9 @@ watch([outputCheckEventId, libraryContentScope, snapshot], ([eventId, scope, cur
   })
   const check = eventId ? window.workpack.checkEventOutputContents(eventId) : window.workpack.checkLibraryOutputContents(scope!)
   void check.then(outputs => {
-    if (!active || current !== snapshot.value || eventId !== outputCheckEventId.value || scope !== libraryContentScope.value) return
-    const checked = new Map(outputs.map(output => [output.id, output]))
-    current.outputs = current.outputs.map(output => checked.get(output.id) ?? output)
+    if (!active || currentOutputs !== snapshot.value.outputs || eventId !== outputCheckEventId.value || scope !== libraryContentScope.value) return
+    const next = withCheckedOutputs(snapshot.value, outputs)
+    if (next !== snapshot.value) snapshot.value = next
   }).catch(() => {})
 })
 const update = shallowRef<UpdateState>()

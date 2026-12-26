@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
-import type { OutputVersion, Project, ProjectOutput } from '../src/shared/model'
+import { defaultPendingFilter, type OutputVersion, type Project, type ProjectOutput, type Snapshot } from '../src/shared/model'
+import { withCheckedOutputs } from '../src/renderer/src/snapshot-updates'
 import {
   buildOutputLibraryRows, defaultOutputLibraryFilters, filterOutputLibrary, outputHistoryEntries
 } from '../src/renderer/src/output-library'
@@ -23,6 +24,30 @@ function output(id: string): ProjectOutput {
     versions: [version(1, 'confirmed'), version(2, 'missing'), version(3, 'confirmed'), version(4, 'deleted')]
   }
 }
+
+it('merges file checks without overwriting newer metadata or applying a stale version result', () => {
+  const first = output('first'), second = output('second')
+  const base: Snapshot = {
+    projects: [project('a')], templates: [], categories: [], editSessions: [], outputs: [first, second],
+    pendingView: { groupBy: 'project', filter: defaultPendingFilter() }
+  }
+  expect(withCheckedOutputs(base, [output('first')])).toBe(base)
+  const checked = output('first')
+  checked.name = '此前的名称'
+  checked.contentMismatch = true
+  checked.versions[0].exists = false
+  const next = withCheckedOutputs(base, [checked])
+  expect(next.outputs[0]).toMatchObject({ name: first.name, contentMismatch: true })
+  expect(next.outputs[0].versions[0].exists).toBe(false)
+  expect(first.contentMismatch).toBe(false)
+  expect(first.versions[0].exists).toBe(true)
+  expect(next.outputs[0].versions[1]).toBe(first.versions[1])
+  expect(next.outputs[1]).toBe(second)
+  expect(withCheckedOutputs(next, [checked])).toBe(next)
+  checked.versions[0].sha256 = 'different-content'
+  expect(withCheckedOutputs(base, [checked])).toBe(base)
+  expect(withCheckedOutputs(base, [{ ...output('first'), currentVersion: 4, exists: false }])).toBe(base)
+})
 
 it('keeps history searchable without reading the detailed entries of collapsed rows', () => {
   const first = output('first'), second = output('second')

@@ -1045,7 +1045,7 @@ export class WorkPackService {
       return { id: a.id, name: a.name, path: a.path, exists }
     }) })) as Template[]
   }
-  snapshot(): Snapshot {
+  snapshot(options: { persistPendingView?: boolean } = {}): Snapshot {
     const allEvents = groupBy(this.all('active_events'), 'project_id'), allItems = groupBy(this.all('active_items'), 'event_id'), attachments = groupBy(this.all('active_attachments'), 'item_id')
     // A task has at most one completion time. Read it here to avoid walking the visibility views twice.
     const tasks = groupBy(this.db.prepare<[], WorkspaceTables['document_tasks'] & { recorded_at: string | null }>(`
@@ -1094,7 +1094,7 @@ export class WorkPackService {
       if (project && source) record.linear = { workspaceId: project.workspaceId, externalId: source.externalId }
       return record
     })
-    return { projects, removed, templates: this.listTemplates(), categories: this.all('library_categories'), pendingView: this.reconcilePendingView(), editSessions: this.listEditSessions(), outputs }
+    return { projects, removed, templates: this.listTemplates(), categories: this.all('library_categories'), pendingView: this.reconcilePendingView(options.persistPendingView), editSessions: this.listEditSessions(), outputs }
   }
   savePendingView(input: unknown): PendingViewState {
     const normalized = this.normalizePendingView(input)
@@ -1133,9 +1133,10 @@ export class WorkPackService {
       : undefined
     return normalizePendingViewState(state, { projectIds, eventProjectId: event?.project_id })
   }
-  private reconcilePendingView(): PendingViewState {
+  private reconcilePendingView(persist = true): PendingViewState {
     const raw = this.preference(PENDING_VIEW_PREFERENCE_KEY)
     const normalized = this.normalizePendingView(raw)
+    if (!persist) return normalized
     const serialized = serializePendingViewState(normalized)
     if (raw !== null && raw !== serialized) this.writePreference(PENDING_VIEW_PREFERENCE_KEY, serialized)
     return normalized

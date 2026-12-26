@@ -187,6 +187,47 @@ describe('current service and disk boundaries', () => {
       finally { image.close() }
     } finally { f.close() }
   })
+  it('numbers exported templates around missing registered files, including project and destination aliases', () => {
+    const f = fixture()
+    try {
+      const { service } = f
+      const source = path.join(f.root, '发货单.docx')
+      service.saveLibraryFile({ name: '发货单', purpose: '' })
+      const template = service.listTemplates()[0]
+      fs.writeFileSync(source, '空白模板')
+      service.importLibraryFile(template.id, [source])
+      const asset = service.listTemplates()[0].assets[0]
+      const projectId = service.saveProject({ name: '签收项目', customer: '甲', contact: '', owner: '张', note: '' })
+      service.createLibraryEvent({ projectId, templateIds: [template.id], name: '交付' })
+      const item = service.snapshot().projects[0].events[0].items[0]
+      fs.writeFileSync(source, '已签字')
+      service.importAttachments(item.id, [source, source])
+      const project = service.snapshot().projects[0]
+      const attachments = project.events[0].items[0].attachments
+      const folder = path.dirname(service.attachmentPath(attachments[0].id))
+      for (const attachment of attachments) fs.unlinkSync(service.attachmentPath(attachment.id))
+      fs.writeFileSync(path.join(folder, '发货单 (2).docx'), '其他文件')
+
+      expect(service.exportTemplates([asset.id], folder)).toBe(1)
+      expect(fs.readFileSync(path.join(folder, '发货单 (3).docx'), 'utf8')).toBe('空白模板')
+      const alias = path.join(f.root, '导出位置')
+      fs.symlinkSync(folder, alias, 'junction')
+      const shortRoot = path.join(f.root, 'PROJEC~1')
+      fs.symlinkSync(project.folder, shortRoot, 'junction')
+      service.db.prepare('UPDATE projects SET folder=? WHERE id=?').run(shortRoot, projectId)
+      expect(service.exportTemplates([asset.id], alias)).toBe(1)
+      expect(fs.readFileSync(path.join(folder, '发货单 (4).docx'), 'utf8')).toBe('空白模板')
+      expect(fs.readFileSync(path.join(folder, '发货单 (2).docx'), 'utf8')).toBe('其他文件')
+      for (const attachment of attachments) expect(() => service.attachmentPath(attachment.id)).toThrow('重新定位')
+
+      const backup = path.join(f.root, '外部备份')
+      const external = path.join(backup, path.relative(project.folder, folder))
+      fs.mkdirSync(external, { recursive: true })
+      fs.copyFileSync(path.join(project.folder, '.workpack-project.json'), path.join(backup, '.workpack-project.json'))
+      expect(service.exportTemplates([asset.id], external)).toBe(1)
+      expect(fs.readFileSync(path.join(external, '发货单.docx'), 'utf8')).toBe('空白模板')
+    } finally { f.close() }
+  })
   it('never exports an asset path that escapes the template directory', () => {
     const f = fixture()
     try {

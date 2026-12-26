@@ -110,6 +110,25 @@ describe('全局搜索结果', () => {
     expect(globalSearchResults(projects, '  ')).toEqual([])
     expect(globalSearchResults(projects, '不存在')).toEqual([])
   })
+  it('单关键词保持首个字段命中和结果优先顺序', () => {
+    const p = project('single')
+    p.name = '验收项目'
+    p.customer = '验收客户'
+    p.owner = '验收负责人'
+    p.events[0].name = '验收事项'
+    p.events[0].owner = '验收经办人'
+    p.events[0].items[0].name = '验收文件'
+    p.events[0].items[0].attachments[0].name = '验收附件.pdf'
+    p.events[0].items[0].tasks[0].name = '验收待办'
+
+    expect(createGlobalSearchIndex([p])('验收').map(row => [row.key, row.matchedField, row.matchedText])).toEqual([
+      ['project:single', '项目', '验收项目'],
+      ['event:esingle', '事项', '验收事项'],
+      ['item:isingle', '文件项', '验收文件'],
+      ['attachment:asingle', '附件', '验收附件.pdf'],
+      ['task:tsingle', '待办', '验收待办']
+    ])
+  })
   it('经办人可检索，同名事项只返回一次，优先匹配标题', () => {
     const p = project('3')
     p.events[0].owner = '张三'

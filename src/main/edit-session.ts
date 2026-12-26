@@ -330,11 +330,12 @@ export class EditSessionManager {
    */
   private async removeHandledFileAndPruneEmpty(fileToRemove: string, sessionDir: string, projectRoot: string) {
     if (fs.existsSync(fileToRemove)) {
+      const fingerprint = fileFingerprint(fileToRemove)
       try {
         await ensureWritable(fileToRemove)
         await fs.promises.unlink(fileToRemove)
       } catch {
-        this.service.queueDraftCleanup(projectRoot, sessionDir, fileToRemove)
+        this.service.queueDraftCleanup(projectRoot, sessionDir, fileToRemove, fingerprint)
         return
       }
     }

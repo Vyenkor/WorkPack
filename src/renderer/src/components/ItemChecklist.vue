@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isImeKey } from '../keyboard'
 import { confirmUnsaved } from '../confirm-unsaved'
 import FileProgress from './FileProgress.vue'
 import VersionDetails from './VersionDetails.vue'
@@ -433,9 +434,16 @@ function commitVersionLabelEdit(row: ChecklistFileRow, restoreFocus = false) {
   emit('updateOutputVersionLabel', version.id, normalized, restoreFocus)
 }
 
-function submitVersionLabelEdit(event: KeyboardEvent, row: ChecklistFileRow) {
-  if (event.isComposing) return
-  commitVersionLabelEdit(row, true)
+function versionLabelKeydown(event: KeyboardEvent, row: ChecklistFileRow) {
+  if (isImeKey(event)) return
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    commitVersionLabelEdit(row, true)
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    if (row.info) void cancelVersionLabelEdit(row.info.version)
+  }
 }
 
 async function cancelVersionLabelEdit(version: OutputVersion) {
@@ -640,8 +648,7 @@ function toggle(id: string, event: Event) {
                   class="version-tag-input"
                   maxlength="40"
                   :aria-label="`修改${formatOutputVersion(row.info.version.version)}标签`"
-                  @keydown.enter.prevent="submitVersionLabelEdit($event, row)"
-                  @keydown.esc.stop.prevent="cancelVersionLabelEdit(row.info.version)"
+                  @keydown="versionLabelKeydown($event, row)"
                   @blur="commitVersionLabelEdit(row)"
                 >
                 <button

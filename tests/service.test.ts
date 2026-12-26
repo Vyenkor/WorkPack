@@ -51,6 +51,69 @@ describe('current service and disk boundaries', () => {
       expect(f.service.snapshot().projects[0].events[0].items[0].tasks[0].done).toBe(false)
     } finally { f.close() }
   })
+  it('checks each attachment path component once per snapshot and refreshes availability without following links', () => {
+    const f = fixture()
+    try {
+      const projectId = f.service.saveProject({ name: '项目', customer: '客户', contact: '', owner: '经办', note: '' })
+      const eventId = f.service.createLibraryEvent({ projectId, name: '签收' })
+      f.service.saveItem({ eventId, name: '回执', note: '' })
+      const read = () => f.service.snapshot().projects[0].events[0].items[0]
+      const item = read()
+      const source = path.join(f.root, '回执.docx')
+      fs.writeFileSync(source, 'original')
+      f.service.importAttachments(item.id, [source])
+      f.service.setDocumentTaskDone({ id: item.tasks[0].id, done: true })
+      const attachment = read().attachments[0]
+      const folder = f.service.projectPath(projectId)
+      const file = path.join(folder, attachment.path)
+      const parent = path.dirname(file)
+      const stat = vi.spyOn(fs, 'statSync'), lstat = vi.spyOn(fs, 'lstatSync'), exists = vi.spyOn(fs, 'existsSync')
+      try {
+        expect(read().attachments[0].exists).toBe(true)
+        const calls = [...stat.mock.calls, ...lstat.mock.calls, ...exists.mock.calls]
+        for (let current = file; current !== folder; current = path.dirname(current)) {
+          expect(calls.filter(([target]) => target === current)).toHaveLength(1)
+        }
+      } finally { stat.mockRestore(); lstat.mockRestore(); exists.mockRestore() }
+
+      const check = (available: boolean) => {
+        const current = read()
+        expect(current.attachments[0].exists).toBe(available)
+        expect(current.tasks[0].done).toBe(available)
+      }
+      fs.unlinkSync(file)
+      check(false)
+      fs.mkdirSync(file)
+      check(false)
+      fs.rmdirSync(file)
+      try {
+        fs.symlinkSync(source, file, 'file')
+        try { check(false) } finally { fs.unlinkSync(file) }
+      } catch (error) {
+        // Creating a file link can require an elevated Windows account.
+        if (!['EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+      }
+      fs.copyFileSync(source, file)
+      const original = fs.lstatSync
+      const denied = vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, options?: fs.StatSyncOptions) => {
+        if (target === parent) throw Object.assign(new Error('access denied'), { code: 'EACCES' })
+        return original(target, options)
+      }) as typeof fs.lstatSync)
+      try { check(false) } finally { denied.mockRestore() }
+      check(true)
+      const moved = path.join(f.root, '其他目录')
+      fs.renameSync(parent, moved)
+      fs.symlinkSync(moved, parent, 'junction')
+      try { check(false) } finally { fs.unlinkSync(parent) }
+      fs.renameSync(moved, parent)
+      check(true)
+      const update = f.service.db.prepare('UPDATE attachments SET path=? WHERE id=?')
+      for (const invalid of [file, path.relative(folder, source)]) {
+        update.run(invalid, attachment.id)
+        check(false)
+      }
+    } finally { f.close() }
+  })
   it('relocates a renamed folder by its project marker and preserves the external name on metadata edits', () => {
     const f = fixture()
     try {

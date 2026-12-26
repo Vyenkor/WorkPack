@@ -817,7 +817,9 @@ function pendingRowsFor(filter: PendingFilterQuery) {
 }
 function pendingCounts(column: 'projectId' | 'eventId' | 'status' | 'owner' | 'deadline' | 'customer' | 'urgency') {
   const scope = shortcut.value
-  const rows = itemRows.value.filter(row => !scope || scope.kind === 'overdue' || row.gaps.includes(scope.label))
+  const rows = scope && scope.kind !== 'overdue'
+    ? itemRows.value.filter(row => row.gaps.includes(scope.label))
+    : itemRows.value
   return pendingColumnCounts(rows, snapshot.value.projects, visibleFilter.value, column, today.value, deadlineOptions)
 }
 const pendingControls = computed(() => {
@@ -853,9 +855,10 @@ function selectUrgency(value: string) {
   if (choice) visibleFilter.value.urgency = choice.value
 }
 const groupedFilter = computed(() => {
-  if (pendingGroupBy.value === 'none') return
-  const control = pendingControls.value[pendingGroupBy.value]
-  if (!control.disabled) return control
+  const group = pendingGroupBy.value
+  if (group === 'none') return undefined
+  const control = pendingControls.value[group]
+  return control.disabled ? undefined : control
 })
 function clearPendingExtras() {
   groupedFilter.value?.onClear()

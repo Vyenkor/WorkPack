@@ -22,7 +22,10 @@ function selectedDirectory(value: string) {
 }
 function isDirectory(value: string) { try { return fs.statSync(value).isDirectory() } catch { return false } }
 function isFile(value: string) { try { return fs.statSync(value).isFile() } catch { return false } }
-const templateManifestSchema = z.object({ source: z.string(), publication: z.literal('link').optional(), files: z.array(z.object({ path: z.string(), sha256: z.string(), staging: z.string().optional() })) })
+const templateManifestSchema = z.object({
+  source: z.string(), publication: z.literal('link').optional(),
+  files: z.array(z.object({ path: z.string(), sha256: z.string(), staging: z.string().optional(), assetId: z.string().optional() }))
+})
 type TemplateManifest = z.infer<typeof templateManifestSchema>
 function createdDirectory(directory: string) {
   try { fs.mkdirSync(directory, { recursive: true }); return isDirectory(directory) } catch { return false }
@@ -273,7 +276,12 @@ export class StorageManager {
   }
   /** Lists the copies a template move is about to create, so an interrupted move can recognise its own files. */
   private templateManifestPath(directory: string) { return path.join(directory, '.workpack-templates.migrating') }
+  private templateAssets() {
+    return this.service.db.prepare<[], { id: string; path: string }>('SELECT id, path FROM assets').all()
+  }
   private writeTemplateManifest(directory: string, manifest: TemplateManifest) {
+    const ids = new Map(this.templateAssets().map(asset => [asset.path, asset.id]))
+    for (const file of manifest.files) file.assetId = ids.get(file.path)
     const target = this.templateManifestPath(directory), temp = `${target}.${randomUUID()}.tmp`
     fs.writeFileSync(temp, JSON.stringify(manifest), { flag: 'wx' })
     try { fs.renameSync(temp, target) }
@@ -306,6 +314,15 @@ export class StorageManager {
         if (state?.published === false) return true
         if (!state) withoutStaging.push(file)
       }
+      // A removed template file can be reimported at the same path with a new asset ID.
+      // Older manifests only record paths and hashes, so retain their existing checks.
+      const key = (file: string) => process.platform === 'win32' ? path.normalize(file).toLowerCase() : file
+      const ids = new Map(manifest.files.map(file => [key(file.path), file.assetId]))
+      const assets = this.templateAssets()
+      for (const asset of assets) {
+        const previous = ids.get(key(asset.path))
+        if (previous !== undefined && previous !== asset.id && isFile(inside(directory, asset.path, '模板'))) return true
+      }
       // A manifest with no staging files can be left behind by a rollback.
       if (withoutStaging.length === manifest.files.length) return false
 
@@ -315,7 +332,7 @@ export class StorageManager {
         if (!isFile(target) || await fileDigest(target) !== file.sha256) return true
       }
       // Imports can change the template library after this migration was interrupted.
-      for (const asset of this.service.snapshot().templates.flatMap(template => template.assets)) {
+      for (const asset of assets) {
         if (!isFile(inside(directory, asset.path, '模板'))) return true
       }
       return false
@@ -389,7 +406,7 @@ export class StorageManager {
       return this.result(warning)
     }
     const plan: Array<{ asset: { name: string; path: string }; source: string; target: string; staging: string; sha256: string }> = []
-    for (const asset of this.service.snapshot().templates.flatMap(template => template.assets)) {
+    for (const asset of this.service.listTemplates().flatMap(template => template.assets)) {
       const source = inside(sourceRoot, asset.path, '模板')
       if (!asset.exists) throw new Error(`模板文件已失效：${asset.name}`)
       const target = inside(directory, asset.path, '模板')

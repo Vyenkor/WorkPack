@@ -1619,7 +1619,7 @@ export class WorkPackService {
     this.get('events', data.eventId)
     if (data.id) {
       const old = this.get('items', data.id)
-      if (old.event_id !== data.eventId) throw new Error('清单项不属于此事项')
+      if (old.event_id !== data.eventId) throw new Error('文件项不属于此事项')
       this.db.prepare('UPDATE items SET name=?, note=? WHERE id=?').run(data.name, data.note, data.id)
     } else {
       const itemId = randomUUID()

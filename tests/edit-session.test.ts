@@ -46,9 +46,29 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
-  service?.close()
-  await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3 })
+  vi.restoreAllMocks()
+  try {
+    service?.close()
+  } finally {
+    if (root) await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3 })
+  }
 })
+
+async function startDraftBeforeRestart(itemId: string, detector: EditorDetector, content?: string) {
+  const manager = new EditSessionManager(service, detector)
+  try {
+    const draft = await manager.startTemplateEdit({ itemId })
+    if (content !== undefined) fs.writeFileSync(draft.draftFullPath, content)
+    return draft
+  } finally { manager.close() }
+}
+
+function removeVersionTableFromBackup(file: string) {
+  const db = new Database(file)
+  try {
+    db.exec('DROP TABLE output_versions')
+  } finally { db.close() }
+}
 
 // Build pre-Git, one-file-per-version fixtures for the migration and relocation tests.
 function legacyManager(detector: EditorDetector) {
@@ -670,7 +690,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
 
   it('confirms stale drafts inside the project queue and preserves them on cancellation', async () => {
     const { itemId } = makeFixture()
-    const confirm = vi.fn(async (_version: number) => false)
+    const confirm = vi.fn<(version: number) => Promise<boolean>>().mockResolvedValue(false)
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }), undefined, { confirmCurrent: confirm })
     try {
       const first = await manager.startTemplateEdit({ itemId })
@@ -715,7 +735,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       manager.close()
       service.close()
       service = new WorkPackService(dataDir, undefined, { projectRoot })
-      const confirm = vi.fn(async (_version: number) => {
+      const confirm = vi.fn<(version: number) => Promise<boolean>>(async () => {
         // Simulate a current-version change while confirmation is open.
         service.db.prepare('UPDATE outputs SET current_version=1 WHERE id=?').run(output.id)
         return true
@@ -1152,14 +1172,15 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       queryRegistry: async () => null
     })
     const unavailableManager = new EditSessionManager(service, unavailableDetector)
-    await expect(unavailableManager.startTemplateEdit({
-      eventId: fixture.eventId,
-      templateId: secondTemplateId,
-      editorId: 'wps'
-    })).rejects.toThrow(/WPS Office 文字 不可用/)
-    expect(service.snapshot().projects[0].events[0].items).toHaveLength(1)
-    expect(service.listEditSessions()).toHaveLength(0)
-    unavailableManager.close()
+    try {
+      await expect(unavailableManager.startTemplateEdit({
+        eventId: fixture.eventId,
+        templateId: secondTemplateId,
+        editorId: 'wps'
+      })).rejects.toThrow(/WPS Office 文字 不可用/)
+      expect(service.snapshot().projects[0].events[0].items).toHaveLength(1)
+      expect(service.listEditSessions()).toHaveLength(0)
+    } finally { unavailableManager.close() }
 
     // 2. Mismatched extension (.pdf for .docx) must also roll back any created item.
     const okDetector = new EditorDetector({ openWithSystem: async () => {} })
@@ -1187,7 +1208,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('protects an item and its draft until the session is handled', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    let manager = new EditSessionManager(service, detector)
+    const manager = new EditSessionManager(service, detector)
     try {
       const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
       const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
@@ -1208,15 +1229,12 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('protects project and matter drafts after restart and leaves unrelated records deletable', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    let manager = new EditSessionManager(service, detector)
-    const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+    const session = await startDraftBeforeRestart(fixture.itemId, detector, '待恢复草稿')
     const draft = session.draftFullPath
-    fs.writeFileSync(draft, '待恢复草稿')
     const otherEvent = service.createLibraryEvent({ projectId: fixture.projectId, templateIds: [fixture.templateId], name: '其他事项', date: '', owner: '' })
-    manager.close()
     service.close()
     service = new WorkPackService(dataDir, undefined, { projectRoot })
-    manager = new EditSessionManager(service, detector)
+    const manager = new EditSessionManager(service, detector)
     try {
       for (const remove of [
         () => service.deleteProject(fixture.projectId),
@@ -1313,11 +1331,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('persists uncommitted edit sessions across restart and cleans deferred draft folders on recovery', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    let manager = new EditSessionManager(service, detector)
-    const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
-    const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
-    fs.writeFileSync(draftFullPath, Buffer.from('EDITED-BEFORE-RESTART'))
-    manager.close()
+    const session = await startDraftBeforeRestart(fixture.itemId, detector, 'EDITED-BEFORE-RESTART')
     service.close()
 
     service = new WorkPackService(dataDir, undefined, { projectRoot })
@@ -1473,7 +1487,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('requires explicit selection when secondary Save-As exists in draft dir and preserves unsubmitted files', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    let manager = new EditSessionManager(service, detector)
+    const manager = new EditSessionManager(service, detector)
     try {
       const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
       const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
@@ -1560,8 +1574,8 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const detector = new EditorDetector({
       openWithSystem: async filePath => { openedPaths.push(filePath) }
     })
-    let manager = new EditSessionManager(service, detector)
-    let previewFile = ''
+    const manager = new EditSessionManager(service, detector)
+    let previewFile: string
     try {
       const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
       fs.writeFileSync(path.join(fixture.projectFolder, session.draftPath), Buffer.from('REGISTERED-V1-BYTES'))
@@ -1599,7 +1613,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('detects and preserves Save-As files inside nested draft subfolders on both commit and discard', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    let manager = new EditSessionManager(service, detector)
+    const manager = new EditSessionManager(service, detector)
     try {
       // Case A: Commit original tracked draft while a newer file exists inside a subfolder -> subfolder file preserved.
       const sessionA = await manager.startTemplateEdit({ itemId: fixture.itemId })
@@ -1675,7 +1689,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const detector = new EditorDetector({
       openWithSystem: async filePath => { openedPaths.push(filePath) }
     })
-    let manager = new EditSessionManager(service, detector)
+    const manager = new EditSessionManager(service, detector)
     const previewFiles: string[] = []
     try {
       // Commit V1
@@ -1812,7 +1826,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     async phase => {
       const fixture = makeFixture()
       const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
-      let oldId = '', original = '', numbered = ''
+      let oldId: string, original: string, numbered: string
       try {
         const draft = await manager.startTemplateEdit({ itemId: fixture.itemId })
         fs.writeFileSync(draft.draftFullPath, 'first')
@@ -1924,7 +1938,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const [v1, v2] = before[0].versions
       const store = await GitOutputStore.open(developmentGit(), fixture.projectFolder, fixture.projectId, false)
       const head = await store.head()
-      const choose = vi.fn(async (_name: string) => undefined)
+      const choose = vi.fn<(name: string) => Promise<string | undefined>>().mockResolvedValue(undefined)
       expect(await manager.history.exportVersion(v1.id, choose)).toBe(false)
       expect(choose).toHaveBeenCalledWith('WP_测试项目A_设备交付_货物签收单_V1.docx')
       const copy = path.join(root, '发给客户.docx')
@@ -2048,9 +2062,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('rebinds open draft watchers when a missing project is relocated to a renamed directory', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    const first = new EditSessionManager(service, detector)
-    const draft = await first.startTemplateEdit({ itemId: fixture.itemId })
-    first.close()
+    const draft = await startDraftBeforeRestart(fixture.itemId, detector)
     const moved = path.join(root, '已转交的存档')
     fs.renameSync(fixture.projectFolder, moved)
     const manager = new EditSessionManager(service, detector, undefined, { debounceMs: 30 })
@@ -2256,12 +2268,12 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     service.importAttachments(fixture.itemId, [preSeed])
     const initialAttachmentId = service.snapshot().projects[0].events[0].items[0].attachments[0].id
     const manager = legacyManager(detector)
-    let v1AttachmentId = ''
-    let ordinaryAttachmentId = ''
+    let v1AttachmentId: string
+    let ordinaryAttachmentId: string
     let v2AttachmentId = ''
-    let v3AttachmentId = ''
+    let v3AttachmentId: string
     let mainOutputId = ''
-    let v2Path = ''
+    let v2Path: string
     try {
       // 1. Create V1
       const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
@@ -2299,7 +2311,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
 
     service = new WorkPackService(dataDir, undefined, { projectRoot })
     const upgradedManager = new EditSessionManager(service, detector)
-    let previewFile = ''
+    let previewFile: string
     try {
       const mainOutput = service.snapshot().outputs.find(o => o.id === mainOutputId)!
       // Step 1: ONLY current version (V3) is migrated; V1 and V2 stay pending, and the ordinary upload is NOT misclassified!
@@ -2349,7 +2361,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const detector = new EditorDetector({ openWithSystem: async () => {} })
     const manager = legacyManager(detector)
     let outputId = ''
-    let unrelatedAttachmentId = ''
+    let unrelatedAttachmentId: string
     try {
       const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
       fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('V1-TO-REMOVE'))
@@ -2398,10 +2410,10 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const manager = legacyManager(detector)
     const v2BackupPath = path.join(root, 'backup-at-v2.sqlite')
     let outputId = ''
-    let v1AttachmentId = ''
-    let ordinaryAttachmentId = ''
-    let realV2AttachmentId = ''
-    let v3AttachmentId = ''
+    let v1AttachmentId: string
+    let ordinaryAttachmentId: string
+    let realV2AttachmentId: string
+    let v3AttachmentId: string
     try {
       const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
       fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('REPAIR-V1'))
@@ -2431,10 +2443,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     }
 
     // Strip `output_versions` from the backup so it represents a true pre-upgrade backup.
-    const Database = (await import('better-sqlite3')).default
-    const backupDb = new Database(v2BackupPath)
-    backupDb.exec('DROP TABLE output_versions')
-    backupDb.close()
+    removeVersionTableFromBackup(v2BackupPath)
 
     // Simulate a workspace that was already mis-migrated by the earlier heuristic build (no `source` column,
     // where the ordinary attachment was wrongly linked as V2 instead of realV2AttachmentId).
@@ -2508,11 +2517,11 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const detector = new EditorDetector({ openWithSystem: async () => {} })
     const manager = legacyManager(detector)
     const v1BackupPath = path.join(root, 'backup-at-v1.sqlite')
-    let outputId = ''
-    let v1AttachmentId = ''
-    let ordinaryAttachmentId = ''
-    let originalV1Sha = ''
-    let originalV1SavedCopy = ''
+    let outputId: string
+    let v1AttachmentId: string
+    let ordinaryAttachmentId: string
+    let originalV1Sha: string
+    let originalV1SavedCopy: string
     try {
       // 1. Create V1 and take a true pre-upgrade backup at V1.
       const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
@@ -2542,10 +2551,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       manager.close()
     }
 
-    const Database = (await import('better-sqlite3')).default
-    const stripDb = new Database(v1BackupPath)
-    stripDb.exec('DROP TABLE output_versions')
-    stripDb.close()
+    removeVersionTableFromBackup(v1BackupPath)
 
     // Simulate what happened in the old version BEFORE output_versions existed:
     // V1's attachment record was relocated to a different file with WRONG content, and output_versions didn't exist yet.
@@ -2687,9 +2693,9 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const manager = legacyManager(detector)
     const v1BackupPath = path.join(root, 'backup-v1-unattached.sqlite')
     let outputId = ''
-    let v1AttachmentId = ''
-    let originalV1Sha = ''
-    let originalV1FileName = ''
+    let v1AttachmentId: string
+    let originalV1Sha: string
+    let originalV1FileName: string
     try {
       const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
       fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('KEPT-ON-DISK-V1-BYTES'))
@@ -2709,10 +2715,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       manager.close()
     }
 
-    const Database = (await import('better-sqlite3')).default
-    const stripDb = new Database(v1BackupPath)
-    stripDb.exec('DROP TABLE output_versions')
-    stripDb.close()
+    removeVersionTableFromBackup(v1BackupPath)
 
     // Keep the original V1 file intact on disk, while pointing v1AttachmentId to another file.
     const itemDir = path.join(fixture.projectFolder, '事项', fs.readdirSync(path.join(fixture.projectFolder, '事项'))[0], fixture.itemId)
@@ -2993,12 +2996,15 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const fixture = makeFixture()
     const originalTemplateHash = await fileDigest(fixture.templateAssetPath)
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    let manager = new EditSessionManager(service, detector)
-    const readOnlyPathsToRestore: string[] = []
+    const manager = new EditSessionManager(service, detector)
+    const originalModes = new Map<string, number>()
+    function makeReadOnly(file: string) {
+      originalModes.set(file, fs.statSync(file).mode & 0o777)
+      fs.chmodSync(file, 0o444)
+    }
     try {
       // 1. Mark template original read-only (0o444).
-      fs.chmodSync(fixture.templateAssetPath, 0o444)
-      readOnlyPathsToRestore.push(fixture.templateAssetPath)
+      makeReadOnly(fixture.templateAssetPath)
       expect((fs.statSync(fixture.templateAssetPath).mode & 0o200) === 0).toBe(true)
 
       const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
@@ -3024,8 +3030,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const s2 = await manager.startTemplateEdit({ itemId: fixture.itemId })
       const draft2Full = path.join(fixture.projectFolder, s2.draftPath)
       fs.writeFileSync(draft2Full, Buffer.from('EDITED-READONLY-DRAFT-BYTES'))
-      fs.chmodSync(draft2Full, 0o444)
-      readOnlyPathsToRestore.push(draft2Full)
+      makeReadOnly(draft2Full)
 
       const probeReadOnlyDraft = await manager.probe(s2.id)
       expect(probeReadOnlyDraft.locked).toBe(false)
@@ -3037,10 +3042,10 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(fs.readFileSync(service.outputPath(output2.id), 'utf8')).toBe('EDITED-READONLY-DRAFT-BYTES')
       expect((fs.statSync(service.outputPath(output2.id)).mode & 0o200) !== 0).toBe(true)
     } finally {
-      for (const filePath of readOnlyPathsToRestore) {
-        try { if (fs.existsSync(filePath)) fs.chmodSync(filePath, 0o666) } catch { /* ignore */ }
-      }
       manager.close()
+      for (const [file, mode] of originalModes) {
+        if (fs.existsSync(file)) fs.chmodSync(file, mode)
+      }
     }
   })
 

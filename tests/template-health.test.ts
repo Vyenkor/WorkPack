@@ -37,9 +37,7 @@ describe('模板文件表头', () => {
   it('分类按拼音排列，组内保持原序，未分类始终置底', () => {
     const view = templateLibrary(files, categories, '', null, 'all', null)
     expect(view.rows.map(f => f.id)).toEqual(['3', '1', '4', '2'])
-    expect(view.sort).toEqual({ column: 'category', direction: 'ascending' })
-    const reverse = templateLibrary(files, categories, '', null, 'all', { column: 'category', direction: 'descending' })
-    expect(reverse.rows.map(f => f.id)).toEqual(['1', '4', '3', '2'])
+    expect(view.sort).toBeNull()
     expect(files.map(f => f.id)).toEqual(['1', '2', '3', '4'])
     expect(templateLibrary(files, categories, '', 'a', 'all', null).sort).toBeNull()
   })

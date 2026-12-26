@@ -24,17 +24,17 @@ test.afterEach(async () => {
 
 function nav(name: string) { return page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name, exact: true }) }
 
-test('issue 34 audit: a saved All choice survives a full app restart while a fresh workspace defaults to Open', async () => {
+test('issue 34 audit: a saved Open choice survives a full app restart while a fresh workspace defaults to All', async () => {
   await nav('待处理').click()
-  await expect(header(page, '待办状态')).toHaveText('未完成')
-  await setStatus(page, '全部')
-  await expect.poll(() => page.evaluate(async () => (await window.workpack.snapshot()).pendingView.filter.status)).toBe('all')
+  await expect(header(page, '待办状态')).toHaveText('待办状态')
+  await setStatus(page, '未完成')
+  await expect.poll(() => page.evaluate(async () => (await window.workpack.snapshot()).pendingView.filter.status)).toBe('open')
   await app.close()
   app = await _electron.launch({ executablePath: require('electron'), args: ['.'], env: { ...process.env, WORKPACK_TEST_DATA: path.join(root, 'data') } })
   page = await app.firstWindow()
   await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible()
   await nav('待处理').click()
-  await expect(header(page, '待办状态')).toHaveText('待办状态')
+  await expect(header(page, '待办状态')).toHaveText('未完成')
 })
 
 test('issue 35: busy drawer rejects Escape, back and scrim until the operation completes', async () => {

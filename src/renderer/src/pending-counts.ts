@@ -54,7 +54,7 @@ export function pendingColumnCounts(rows: readonly PendingCountRow[], projects: 
   if (column === 'customer') return customerCounts(rows, projects, filter, today)
   const countFilter = {
     ...filter,
-    [column]: column === 'status' ? 'all' : defaultPendingFilter()[column]
+    [column]: defaultPendingFilter()[column]
   } as PendingFilterQuery
   const pool = rows.filter(row => matchesPendingQuery(row, countFilter, today))
   if (column === 'deadline') {

@@ -277,7 +277,7 @@ function dayTitle(day: string) {
   const labels = rows.slice(0, 5).map(item => {
     const heading = [item.kinds.map(kind => calendarKinds[kind]).join('、'), item.event ? item.project.name : '', item.name,
       item.complete ? '已完成' : item.overdue ? '已逾期' : ''].filter(Boolean).join(' · ')
-    return [heading, ...taskPreview.value(item).lines.map(line => '  ' + line)].join('\n')
+    return [heading, ...taskPreview.value(item).map(line => '  ' + line)].join('\n')
   })
   if (rows.length > labels.length) labels.push(`另有 ${rows.length - labels.length} 项`)
   return [calendarLabel(day), ...labels].join('\n')
@@ -410,9 +410,6 @@ function shortDate(day: string) {
                 </span>
                 <span v-for="entry in onDay(day).slice(0, 3)" :key="entry.id" class="calendar-mark"
                   :class="[summaryKind(entry), { overdue: entry.overdue, done: entry.complete }]">{{ entry.name }}</span>
-                <span v-if="onDay(day).length === 1 && taskPreview(onDay(day)[0]).cell" class="calendar-day-preview">
-                  {{ taskPreview(onDay(day)[0]).cell }}
-                </span>
               </button>
             </div>
           </div>

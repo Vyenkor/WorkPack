@@ -18,16 +18,13 @@ const order = defineModel<TemplateSort | null>('order', { required: true })
 defineEmits<{ rename: [category: LibraryCategory]; remove: [category: LibraryCategory] }>()
 const columns = { name: '模板名称', category: '分类', assets: '模板文件', health: '状态', actions: '操作' }
 const directions = ['ascending', 'descending'] as const
-function sortBy(column: TemplateSort['column'], direction: TemplateSort['direction']) {
-  order.value = column === 'category' && direction === 'ascending' ? null : { column, direction }
-}
-function title(column: TemplateSort['column']) {
+function title(column: TemplateSort['column'] | 'category') {
   if (column === 'category' && category.value !== null) return props.selected?.name ?? '未分类'
   if (column === 'health' && health.value !== 'all') return healthFilters[health.value]
   return columns[column]
 }
-function label(column: TemplateSort['column']) {
-  if (column === 'category' && category.value !== null) return '分类，当前为' + title(column)
+function label(column: TemplateSort['column'] | 'category') {
+  if (column === 'category') return category.value !== null ? '分类，当前为' + title(column) : '分类筛选'
   if (column === 'health' && health.value !== 'all') return '状态，当前为' + title(column)
   return columns[column] + (column === 'name' ? '排序' : '筛选和排序')
 }
@@ -66,10 +63,10 @@ function clearColumn(key: keyof typeof columns, event: MouseEvent) {
                 <UiIcon name="check" /><span>{{ text }}</span><small>{{ library.healthCounts[value] }}</small>
               </button>
             </div>
-            <template v-if="key !== 'category' || category === null">
+            <template v-if="key !== 'category'">
               <hr v-if="key !== 'name'">
               <button v-for="direction in directions" :key="direction" :aria-pressed="library.sort?.column === key && library.sort.direction === direction"
-                @click="sortBy(key, direction)">
+                @click="order = { column: key, direction }">
                 <UiIcon class="sort-direction" :class="direction" name="arrow" />
                 <span>{{ key === 'health' ? (direction === 'ascending' ? '失效优先' : '可用优先') : (direction === 'ascending' ? '按名称 A–Z' : '按名称 Z–A') }}</span>
               </button>

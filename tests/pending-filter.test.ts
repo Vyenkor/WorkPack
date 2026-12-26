@@ -18,12 +18,12 @@ describe('current pending view', () => {
     expect(matchesProjectTargetDate({ ...p, targetDate: '', plannedStart: today }, 'unset', today)).toBe(true)
     expect(matchesProjectTargetDate({ ...p, targetDate: '' }, 'all', today)).toBe(true)
   })
-  it('defaults to unfinished files and preserves explicitly saved status choices', () => {
+  it('defaults to all files and preserves explicitly saved status choices', () => {
     const p = project(), event = p.events[0]
     const rows = [item(), item(true, true)].map(item => ({ project: p, event, item }))
-    expect(rows.filter(row => matchesPendingQuery(row, defaultPendingFilter()))).toEqual([rows[0]])
+    expect(rows.filter(row => matchesPendingQuery(row, defaultPendingFilter()))).toEqual(rows)
     for (const raw of [null, '{}', 'invalid json', { filter: { status: 'invalid' } }]) {
-      expect(parsePendingViewState(raw).filter.status).toBe('open')
+      expect(parsePendingViewState(raw).filter.status).toBe('all')
     }
     for (const status of ['all', 'open', 'done'] as const) {
       expect(parsePendingViewState({ filter: { status }, groupBy: 'owner' })).toMatchObject({ filter: { status }, groupBy: 'owner' })

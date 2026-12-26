@@ -19,7 +19,7 @@ const choices = computed(() => {
   return props.options.filter(option => query.every(term => normalizeSearchText(option.label).includes(term)))
 })
 function chooseFirst(event: KeyboardEvent) {
-  if (event.isComposing) return
+  if (event.isComposing || event.keyCode === 229) return
   event.preventDefault()
   list.value?.querySelector<HTMLButtonElement>('button')?.click()
 }

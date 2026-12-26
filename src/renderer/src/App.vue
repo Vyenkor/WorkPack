@@ -447,6 +447,7 @@ async function copyPath(value: string) {
   catch { showToast('无法复制路径，请重试', 'error') }
 }
 function searchShortcut(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !modal.value && !drawerOpen.value) {
     event.preventDefault(); globalSearch.value?.focus()
   }
@@ -993,6 +994,7 @@ function trapTab(event: KeyboardEvent, root: HTMLElement | null) {
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
 }
 function handleModalKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
   // Let the native picker consume Escape before the containing dialog handles it.
   if (event.key === 'Escape' && modalCard.value?.querySelector('select:open')) { event.stopPropagation(); return }
   if (event.key === 'Escape') { event.preventDefault(); void requestCloseModal(); return }
@@ -1077,6 +1079,7 @@ function focusDrawer() {
   })
 }
 function handleDrawerKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
   if (event.key === 'Escape' && drawerCard.value?.querySelector('select:open')) { event.stopPropagation(); return }
   if (event.key === 'Escape') { event.preventDefault(); void requestCloseDrawer(); return }
   if (event.key !== 'Tab') return

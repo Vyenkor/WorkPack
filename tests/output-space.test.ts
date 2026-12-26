@@ -68,10 +68,15 @@ describe('产出空间检查', () => {
       expect(service.listOutputs()[0].versions).toHaveLength(1)
       expect(head()).toEqual(originalHead)
       space.mockRestore()
+      const unsupported = vi.spyOn(fs, 'linkSync').mockImplementationOnce(() => {
+        throw Object.assign(new Error('links unavailable'), { code: 'ENOTSUP' })
+      })
       const copy = vi.spyOn(service, 'copyFile').mockImplementation(() => {
         throw Object.assign(new Error('No space left on device'), { code: 'ENOSPC' })
       })
       await expect(manager.commit({ sessionId: draft.id })).rejects.toThrow('存储空间不足')
+      expect(unsupported).toHaveBeenCalledOnce()
+      unsupported.mockRestore()
       copy.mockRestore()
       expect(head()).toEqual(originalHead)
       const record = vi.spyOn(service, 'recordOutput').mockImplementationOnce(() => {

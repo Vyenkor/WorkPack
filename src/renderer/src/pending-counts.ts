@@ -14,35 +14,24 @@ import { columnCounts } from './column-counts'
 export type PendingCountRow = { project: Project; event: BusinessEvent; item: Item; gaps: string[] }
 export type PendingCountColumn = 'projectId' | 'eventId' | 'status' | 'owner' | 'deadline' | 'customer' | 'urgency'
 
-function projectCounts(rows: readonly PendingCountRow[], projects: readonly Project[], filter: PendingFilterQuery, today: string) {
-  const pool = rows.filter(row => matchesPendingQuery(row, { ...filter, projectId: '', eventId: '' }, today))
-  const selectedEvent = filter.eventId
-  const eventExists = Boolean(selectedEvent && projects.some(project => project.events.some(event => event.id === selectedEvent)))
+/** Switching to another project or customer clears the event only if it leaves the selected scope. */
+function scopeCounts(rows: readonly PendingCountRow[], projects: readonly Project[], filter: PendingFilterQuery,
+  column: 'projectId' | 'customer', today: string) {
+  const scope = (project: Project) => column === 'projectId' ? project.id : project.customer.trim()
+  const { eventId } = filter
+  const selected = eventId
+    ? projects.find(project => project.events.some(event => event.id === eventId))
+    : undefined
+  const selectedScope = selected && scope(selected)
+  const otherFilters = { ...filter, [column]: '', eventId: '' }
   const counts = new Map<string, number>()
   let total = 0
-  for (const row of pool) {
-    if (!eventExists || row.event.id === selectedEvent) total++
-    const eventBelongsToProject = eventExists && row.project.events.some(event => event.id === selectedEvent)
-    if (!eventBelongsToProject || row.event.id === selectedEvent) {
-      counts.set(row.project.id, (counts.get(row.project.id) ?? 0) + 1)
-    }
-  }
-  counts.set('', total)
-  return counts
-}
-
-function customerCounts(rows: readonly PendingCountRow[], projects: readonly Project[], filter: PendingFilterQuery, today: string) {
-  const pool = rows.filter(row => matchesPendingQuery(row, { ...filter, customer: '', eventId: '' }, today))
-  const selectedEvent = filter.eventId
-  const eventProject = selectedEvent ? projects.find(project => project.events.some(event => event.id === selectedEvent)) : undefined
-  const eventCustomer = eventProject?.customer.trim() ?? ''
-  const counts = new Map<string, number>()
-  let total = 0
-  for (const row of pool) {
-    if (!eventProject || row.event.id === selectedEvent) total++
-    const customer = row.project.customer.trim()
-    const eventApplies = Boolean(eventProject) && customer === eventCustomer
-    if (!eventApplies || row.event.id === selectedEvent) counts.set(customer, (counts.get(customer) ?? 0) + 1)
+  for (const row of rows) {
+    if (!matchesPendingQuery(row, otherFilters, today)) continue
+    const key = scope(row.project)
+    const matchesEvent = !selected || row.event.id === eventId
+    if (matchesEvent) total++
+    if (matchesEvent || key !== selectedScope) counts.set(key, (counts.get(key) ?? 0) + 1)
   }
   counts.set('', total)
   return counts
@@ -50,8 +39,7 @@ function customerCounts(rows: readonly PendingCountRow[], projects: readonly Pro
 
 export function pendingColumnCounts(rows: readonly PendingCountRow[], projects: readonly Project[], filter: PendingFilterQuery,
   column: PendingCountColumn, today: string, deadlineOptions: readonly { value: PendingDeadlineFilter }[]) {
-  if (column === 'projectId') return projectCounts(rows, projects, filter, today)
-  if (column === 'customer') return customerCounts(rows, projects, filter, today)
+  if (column === 'projectId' || column === 'customer') return scopeCounts(rows, projects, filter, column, today)
   const countFilter = {
     ...filter,
     [column]: defaultPendingFilter()[column]

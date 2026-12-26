@@ -1,22 +1,25 @@
 import path from 'node:path'
 import { maxFileName, safeFileName } from './service'
 
-function shorten(value: string, limit: number) {
+function shorten(value: string, limit: number, measure: (text: string) => number) {
   const safe = value.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim()
-  let text = ''
+  let text = '', size = 0
   for (const character of safe) {
-    if (text.length + character.length > limit) break
+    size += measure(character)
+    if (size > limit) break
     text += character
   }
   return text.replace(/[. ]+$/, '') || '_'
 }
 
 /** A suggested name shared by single and batch exports. Leave room for collision numbers. */
-export function outputExportName(project: string, event: string, original: string, version: number) {
+export const exportNameLimit = maxFileName - 8
+export function outputExportName(project: string, event: string, original: string, version: number, limitBy: 'utf16' | 'utf8' = 'utf16') {
+  const measure = (text: string) => limitBy === 'utf8' ? Buffer.byteLength(text) : text.length
   const { name, ext } = path.parse(original)
-  const prefix = `WP_${shorten(project, 55)}_${shorten(event, 55)}_`
+  const prefix = `WP_${shorten(project, 55, measure)}_${shorten(event, 55, measure)}_`
   const suffix = `_V${version}${ext}`
-  const room = maxFileName - prefix.length - suffix.length - 8
+  const room = exportNameLimit - measure(prefix) - measure(suffix)
   if (room < 1) throw new Error('文件扩展名过长，无法生成导出文件名。')
-  return safeFileName(`${prefix}${shorten(name, room)}${suffix}`)
+  return safeFileName(`${prefix}${shorten(name, room, measure)}${suffix}`)
 }

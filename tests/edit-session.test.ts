@@ -300,6 +300,48 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(service.listOutputs()[0].versions).toHaveLength(2)
     } finally { manager.close() }
   })
+  it('shortens only automatic batch names rejected by a byte-limited destination', async () => {
+    const { projectId, eventId, itemId } = makeFixture()
+    const history = new OutputHistory(service, developmentGit())
+    const project = '项目归档'.repeat(8), event = '签收回执'.repeat(8), original = '验收😀记录'.repeat(5) + '.docx'
+    service.saveProject({ id: projectId, name: project, customer: '甲', owner: '甲', contact: '', note: '' })
+    service.updateEvent({ id: eventId, projectId, name: event, date: '2026-12-09', owner: '' })
+    const source = path.join(root, original)
+    fs.writeFileSync(source, '原始内容')
+    await history.importFile(itemId, null, source)
+    const output = service.listOutputs()[0]
+    const versionId = output.versions[0].id
+    const input = { mode: 'current' as const, items: [{ outputId: output.id, versionId }] }
+    const destination = path.join(root, '客户导出')
+    fs.mkdirSync(destination)
+    const folder = await fs.promises.realpath(destination)
+    const attempts: string[] = []
+    const copy = fs.promises.copyFile
+    const mock = vi.spyOn(fs.promises, 'copyFile').mockImplementation(async (from, to, flags) => {
+      if (path.dirname(String(to)) === folder) {
+        const file = path.basename(String(to))
+        attempts.push(file)
+        if (Buffer.byteLength(file) > 255) throw Object.assign(new Error('name too long'), { code: 'ENAMETOOLONG' })
+      }
+      return copy(from, to, flags)
+    })
+    try {
+      const preferred = outputExportName(project, event, original, 1)
+      const [first] = await history.exportBatch(input, destination)
+      expect(attempts[0]).toBe(preferred)
+      expect(first.fileName).toMatch(/^WP_项目归档.*_签收回执.*_验收😀记录.*_V1[.]docx$/)
+      expect(Buffer.byteLength(first.fileName!)).toBeLessThanOrEqual(247)
+      expect(first.fileName).not.toMatch(/[\uD800-\uDFFF]/u)
+      const [second] = await history.exportBatch(input, destination)
+      expect(second.fileName).toBe(numberedFileName(first.fileName!, 2))
+      for (const result of [first, second]) expect(fs.readFileSync(path.join(folder, result.fileName!), 'utf8')).toBe('原始内容')
+
+      const selected = '指定文件'.repeat(22) + '.docx'
+      await expect(history.exportVersion(versionId, async () => path.join(folder, selected))).rejects.toThrow('缩短')
+      expect(attempts.at(-1)).toBe(selected)
+      expect(fs.readdirSync(folder)).toHaveLength(2)
+    } finally { mock.mockRestore() }
+  })
   it('exports selected current or final versions without overwriting or accepting another output version', async () => {
     const { itemId, projectFolder } = makeFixture()
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))

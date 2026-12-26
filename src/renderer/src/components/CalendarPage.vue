@@ -140,10 +140,10 @@ function navigateList(event: KeyboardEvent, day: string) {
   event.preventDefault()
   if (target) {
     chooseDay(target, true)
-    if (!index.value.dates.some(date => date.startsWith(target.slice(0, 7) + '-'))) {
-      void nextTick(() => document.querySelector<HTMLElement>('.calendar-month')?.focus())
-    }
   }
+}
+function navigateEmptyList(event: KeyboardEvent) {
+  if (event.target === event.currentTarget) navigateList(event, selected.value)
 }
 function visibleFiles(entry: CalendarEntry) {
   const rows = fileRows.value.get(entry.id) ?? []
@@ -172,7 +172,10 @@ function clearSearch() {
 function chooseDay(day: string, focus = false) {
   if (!day) return
   update({ day, undated: false, selectedForScheduling: day })
-  if (focus) void nextTick(() => grid.value?.querySelector<HTMLButtonElement>('[tabindex="0"]')?.focus())
+  if (focus) void nextTick(() => {
+    const target = grid.value?.querySelector<HTMLElement>('[tabindex="0"]') ?? grid.value
+    target?.focus()
+  })
 }
 function chooseMonth(value: string) {
   if (!/^\d{4}-\d{2}$/.test(value)) return
@@ -335,7 +338,7 @@ function shortDate(day: string) {
     </div>
     <div class="calendar-body">
       <div class="calendar-month-panel">
-        <div v-if="listMode" ref="grid" class="calendar-month-list" v-fade-on-change="[month, projectId, onlyPending, view.kind].join('|')" role="group" :aria-label="yearMonth + '安排列表'">
+        <div v-if="listMode" ref="grid" class="calendar-month-list" v-fade-on-change="[month, projectId, onlyPending, view.kind].join('|')" role="group" :aria-label="yearMonth + '安排列表'" tabindex="-1" @keydown="navigateEmptyList">
           <button v-for="group in monthAgenda" :key="group.day" type="button" class="calendar-list-day" :title="dayTitle(group.day)"
             :data-date="group.day" :class="{ selected: group.day === selected && !view.undated }"
             :aria-pressed="group.day === selected && !view.undated" :aria-current="group.day === today ? 'date' : undefined"

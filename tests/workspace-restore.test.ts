@@ -6,11 +6,11 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EditSessionManager } from '../src/main/edit-session'
 import { EditorDetector } from '../src/main/editor-detector'
-import { developmentGit } from '../src/main/output-history'
+import { developmentGit, OutputHistory } from '../src/main/output-history'
 import { sha256File } from '../src/main/git-output-store'
 import { currentSchemaVersion, WorkPackService } from '../src/main/service'
 import { StorageManager } from '../src/main/storage'
-import { backupDatabaseName, backupIndexName, createWorkspaceBackup } from '../src/main/workspace-backup'
+import { backupDatabaseName, backupIndexName, collectSources, createWorkspaceBackup } from '../src/main/workspace-backup'
 import { readBackupIndex, restoreWorkspaceBackup } from '../src/main/workspace-restore'
 
 let root: string, data: string, projectRoot: string, destination: string
@@ -135,6 +135,42 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
         expect(fs.readFileSync(copy.outputPath(outputId), 'utf8')).toBe('template')
       } finally { copy.close() }
     } finally { original.close() }
+  })
+
+  it('receives cancellation during a large template-only scan before copying starts', async () => {
+    const source = path.join(root, '模板.docx')
+    fs.writeFileSync(source, 'template')
+    for (let i = 0; i < 130; i++) live.saveLibraryFile({ name: `模板${i}`, purpose: '' })
+    for (const template of live.snapshot().templates) live.importLibraryFile(template.id, [source])
+    const controller = new AbortController()
+    // Without projects the scan has no asynchronous directory reads to yield on.
+    setImmediate(() => controller.abort(new Error('已取消备份。')))
+    await expect(collectSources(live, [], () => controller.signal.throwIfAborted())).rejects.toThrow('已取消备份。')
+  })
+
+  it('honours cancellation during the final draft scan without publishing another backup', async () => {
+    const { project } = fixture()
+    const relative = path.join('.workpack', 'editing', randomUUID(), '稿件.docx')
+    const draft = path.join(project.folder, relative)
+    fs.mkdirSync(path.dirname(draft), { recursive: true })
+    fs.writeFileSync(draft, 'original')
+    const previous = await createWorkspaceBackup(live, git, destination)
+    fs.writeFileSync(draft, 'latest')
+    const controller = new AbortController()
+    const check = () => controller.signal.throwIfAborted()
+    const history = new OutputHistory(live, git)
+    await expect(history.backupWorkspace(destination, progress => {
+      check()
+      if (progress.phase === 'check' && progress.total && progress.done === progress.total) {
+        // Simulate IPC delivery after the last progress notification returns,
+        // while the project folders are being read again asynchronously.
+        queueMicrotask(() => controller.abort(new Error('已取消备份。')))
+      }
+    }, check)).rejects.toThrow('已取消备份。')
+    expect(controller.signal.aborted).toBe(true)
+    expect(fs.readdirSync(destination)).toEqual([path.basename(previous.folder)])
+    expect(fs.readFileSync(path.join(previous.folder, 'projects', project.id, relative), 'utf8')).toBe('original')
+    expect(fs.readFileSync(draft, 'utf8')).toBe('latest')
   })
 
   it.each(['last file', 'final progress'])('rejects a draft added during verification and restores both drafts on retry: %s', async when => {

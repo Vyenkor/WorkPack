@@ -74,7 +74,8 @@ import {
   localDateInput,
   matchesCompletionFilter,
   matchesProjectTargetDate,
-  matchesPendingQuery,
+  matchesPendingFilters,
+  createPendingSearchIndex,
   linearIdentifierMatched,
   pendingKeywordTarget,
   progress,
@@ -810,11 +811,13 @@ const deadlineOptions: { value: PendingDeadlineFilter; label: string }[] = [
 function ownerKey(name: string | null) {
   return name === null ? 'unassigned' : name ? 'owner:' + name : ''
 }
-function pendingRowsFor(filter: PendingFilterQuery) {
+const pendingCandidates = computed(() => {
+  const filter = visibleFilter.value
   const scope = shortcut.value
   return itemRows.value.filter(row => (!scope || scope.kind === 'overdue' || row.gaps.includes(scope.label))
-    && matchesPendingQuery(row, filter, today.value))
-}
+    && matchesPendingFilters(row, filter, today.value))
+})
+const pendingSearch = computed(() => createPendingSearchIndex(pendingCandidates.value))
 function pendingCounts(column: 'projectId' | 'eventId' | 'status' | 'owner' | 'deadline' | 'customer' | 'urgency') {
   const scope = shortcut.value
   const rows = scope && scope.kind !== 'overdue'
@@ -879,7 +882,10 @@ function clearPendingFilters() {
   if (shortcut.value) { shortcut.value = null; return }
   Object.assign(pendingFilter, defaultPendingFilter())
 }
-const filteredPending = computed(() => pendingRowsFor(visibleFilter.value))
+const filteredPending = computed(() => {
+  const keyword = visibleFilter.value.keyword
+  return keyword.trim() ? pendingSearch.value(keyword) : pendingCandidates.value
+})
 const pendingGroups = computed(() => {
   const groups = groupPendingRows(filteredPending.value, pendingGroupBy.value)
   const direction = fileDirection.value

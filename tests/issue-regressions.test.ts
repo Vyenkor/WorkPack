@@ -635,7 +635,7 @@ describe('#44 template move interrupted before the pointer is written', () => {
       expect(fs.existsSync(manifest)).toBe(false)
     } finally { w.cleanup() }
   })
-  it.each(['new template', 'replacement file'])('#63 rejects an offline recovery missing a template imported after interruption: %s', async scenario => {
+  it.each(['new template', 'replacement file', 'same path'])('#63 rejects an offline recovery missing a template imported after interruption: %s', async scenario => {
     const w = workspace()
     try {
       const source = path.join(w.root, 'source-templates'), target = path.join(w.root, 'destination'), offline = source + '-offline'
@@ -647,13 +647,23 @@ describe('#44 template move interrupted before the pointer is written', () => {
       const entries = (JSON.parse(recorded) as { files: Array<{ path: string; staging: string }> }).files
       const service = w.manager.service
       let templateId = templates[0].id
+      const previous = templates[0].assets[0]
+      if (scenario === 'same path') {
+        fs.renameSync(path.join(source, previous.path), path.join(w.root, '移出的原稿.docx'))
+        expect(service.listTemplates()[0].assets[0].exists).toBe(false)
+      }
       if (scenario === 'new template') {
         service.saveLibraryFile({ name: '新增模板', purpose: '', categoryId: null })
         templateId = service.snapshot().templates.find(t => t.name === '新增模板')!.id
-      } else service.removeTemplateAsset(templates[0].assets[0].id)
-      service.importLibraryFile(templateId, [file(w.root, '新增文件.docx', '新增内容')])
+      } else service.removeTemplateAsset(previous.id)
+      const name = scenario === 'same path' ? previous.name : '新增文件.docx'
+      service.importLibraryFile(templateId, [file(w.root, name, '新增内容')])
       const asset = service.snapshot().templates.find(t => t.id === templateId)!.assets[0]
-      expect(fs.existsSync(path.join(target, asset.path))).toBe(false)
+      if (scenario === 'same path') {
+        expect(asset.id).not.toBe(previous.id)
+        expect(asset.path).toBe(previous.path)
+        expect(fs.readFileSync(path.join(target, asset.path), 'utf8')).toBe('甲内容')
+      } else expect(fs.existsSync(path.join(target, asset.path))).toBe(false)
 
       w.manager.close(); fs.renameSync(source, offline)
       w.manager = new StorageManager(w.system, w.projects)
@@ -678,7 +688,7 @@ describe('#44 template move interrupted before the pointer is written', () => {
       expect(fs.existsSync(manifest)).toBe(false)
     } finally { w.cleanup() }
   })
-  it.each(['all aliases remain', 'one alias already removed'])('#63 adopts published templates offline and cleans only aliases on restart: %s', async scenario => {
+  it.each(['all aliases remain', 'one alias already removed', 'legacy manifest'])('#63 adopts published templates offline and cleans only aliases on restart: %s', async scenario => {
     const w = workspace()
     try {
       const source = path.join(w.root, 'source-templates'), target = path.join(w.root, 'destination')
@@ -686,7 +696,12 @@ describe('#44 template move interrupted before the pointer is written', () => {
       await w.manager.change('template', source)
       seedTemplates(w)
       await interruptMove(w, target)
-      const manifest = path.join(target, '.workpack-templates.migrating'), recorded = fs.readFileSync(manifest, 'utf8')
+      const manifest = path.join(target, '.workpack-templates.migrating')
+      if (scenario === 'legacy manifest') {
+        const legacy = JSON.parse(fs.readFileSync(manifest, 'utf8'), (key, value) => key === 'assetId' ? undefined : value)
+        fs.writeFileSync(manifest, JSON.stringify(legacy))
+      }
+      const recorded = fs.readFileSync(manifest, 'utf8')
       const entries = (JSON.parse(recorded) as { files: Array<{ path: string; staging: string }> }).files
       expect(entries).toHaveLength(2)
       const copies = entries.map(entry => {

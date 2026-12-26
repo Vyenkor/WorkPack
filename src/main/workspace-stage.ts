@@ -115,7 +115,8 @@ export function createWorkspaceStage(parent: string, kind: 'backup' | 'restore')
         const stat = inspect(file)
         if (!stat || !matches(stat, owned.get(file))) continue
         if (stat.isDirectory()) clean(file)
-        else if (process.platform === 'win32' && stat.nlink === 1n) fs.rmSync(file)
+        // Use the single-entry operation on every platform, including
+        // read-only Git packs. A busy file is retried after rechecking it.
         else fs.unlinkSync(file)
         owned.delete(file)
       } catch (error) { failure ??= error }

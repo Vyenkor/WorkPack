@@ -1,11 +1,12 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { developmentGit } from '../src/main/output-history'
 import { WorkPackService } from '../src/main/service'
 import { backupDatabaseName, backupIndexName, createWorkspaceBackup } from '../src/main/workspace-backup'
 import { restoreWorkspaceBackup } from '../src/main/workspace-restore'
+import { createWorkspaceStage } from '../src/main/workspace-stage'
 import type { WorkspaceBackupProgress } from '../src/shared/model'
 
 const git = developmentGit()
@@ -32,6 +33,40 @@ function replace(directory: string) {
   fs.mkdirSync(directory)
   fs.writeFileSync(path.join(directory, '其他文件.txt'), '保留')
 }
+
+it.each(['retry', 'replaced'])('rechecks a busy read-only Git pack in a non-ASCII directory: %s', async scenario => {
+  const staging = createWorkspaceStage(destination, 'restore')
+  const folder = path.join(staging.root, '版本目录', 'objects', 'pack')
+  staging.mkdir(folder)
+  const pack = path.join(folder, 'pack-test.pack')
+  fs.writeFileSync(pack, 'pack', { mode: 0o444 })
+  fs.chmodSync(pack, 0o444)
+  staging.gitEntries(folder, ['pack-test.pack'])
+  const unlink = vi.spyOn(fs, 'unlinkSync').mockImplementationOnce(file => {
+    expect(file).toBe(pack)
+    if (scenario === 'replaced') {
+      fs.renameSync(pack, pack + '.old')
+      fs.writeFileSync(pack, '其他文件')
+    }
+    throw Object.assign(new Error('文件占用'), { code: 'EBUSY' })
+  })
+  try {
+    const rollback = staging.rollback(new Error('用户取消'))
+    if (scenario === 'retry') {
+      await expect(rollback).rejects.toThrow(/^用户取消$/)
+      expect(fs.readdirSync(destination)).toEqual([])
+      expect(unlink).toHaveBeenCalledTimes(2)
+    } else {
+      await expect(rollback).rejects.toThrow('未加密')
+      expect(fs.readFileSync(pack, 'utf8')).toBe('其他文件')
+      expect(fs.readFileSync(pack + '.old', 'utf8')).toBe('pack')
+      expect(unlink).toHaveBeenCalledTimes(1)
+    }
+  } finally {
+    unlink.mockRestore()
+    if (fs.existsSync(pack + '.old')) fs.chmodSync(pack + '.old', 0o600)
+  }
+})
 
 it.each(['backup', 'restore'])('does not write into a substituted directory during a copy: %s', async mode => {
   const swap = (progress: WorkspaceBackupProgress) => {

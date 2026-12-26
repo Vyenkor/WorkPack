@@ -537,11 +537,10 @@ export class WorkPackService {
     if (p.draftFile) {
       const targetFile = path.resolve(p.draftFile)
       // An editor may have saved again after cleanup failed. Legacy jobs only knew the path.
-      if (p.fingerprint && isSameOrInside(targetFile, targetDir) &&
-        listedFileFingerprint(p.root, targetFile) === p.fingerprint) {
-        makeWritableSync(targetFile)
-        fs.unlinkSync(targetFile)
-      }
+      if (!p.fingerprint || !isSameOrInside(targetFile, targetDir) ||
+        listedFileFingerprint(p.root, targetFile) !== p.fingerprint) return true
+      makeWritableSync(targetFile)
+      fs.unlinkSync(targetFile)
       this.pruneEmptyDraftDirs(path.dirname(targetFile), targetDir)
       return true
     }

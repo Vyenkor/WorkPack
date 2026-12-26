@@ -1397,6 +1397,24 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     expect(service.db.prepare('SELECT 1 FROM pending_operations').get()).toBeUndefined()
   })
 
+  it('does not prune a replacement folder when resuming cleanup of a nested Save As draft', () => {
+    const { projectFolder } = makeFixture()
+    const sessionDir = path.join(projectFolder, '.workpack', 'editing', randomUUID())
+    const file = path.join(sessionDir, '终稿', '记录.docx')
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, 'draft')
+    service.queueDraftCleanup(projectFolder, sessionDir, file)
+    service.close()
+
+    const replacement = path.join(root, '新目录')
+    fs.mkdirSync(path.join(replacement, '终稿'), { recursive: true })
+    fs.renameSync(sessionDir, path.join(root, '旧目录'))
+    fs.symlinkSync(replacement, sessionDir, 'junction')
+    service = new WorkPackService(dataDir, undefined, { projectRoot })
+    expect(fs.existsSync(path.join(replacement, '终稿'))).toBe(true)
+    expect(service.db.prepare('SELECT 1 FROM pending_operations').get()).toBeUndefined()
+  })
+
   it('keeps independent same-name outputs separate and only bumps version via explicit startOutputEdit', async () => {
     const fixture = makeFixture()
     const onChanged = vi.fn()

@@ -275,4 +275,8 @@ test('issue 37: Escape dismisses the open category picker before the dirty templ
   expect(prompt.response).toBe(0)
   await expect(page.locator('.modal-card')).toBeVisible()
   await expect(name).toHaveValue('保留模板内容')
+  await dialogs.push(1)
+  await page.keyboard.press('Escape')
+  await expect(name).toBeHidden()
+  expect((await dialogs.unsaved()).map(dialog => dialog.response)).toEqual([0, 1])
 })

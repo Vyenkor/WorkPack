@@ -1,8 +1,9 @@
 import path from 'node:path'
 import { maxFileName, safeFileName } from './service'
+import { replaceInvalidWindowsCharacters } from './windows-characters'
 
 function shorten(value: string, limit: number, measure: (text: string) => number) {
-  const safe = value.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim()
+  const safe = replaceInvalidWindowsCharacters(value).trim()
   let text = '', size = 0
   for (const character of safe) {
     size += measure(character)

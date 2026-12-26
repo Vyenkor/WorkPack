@@ -622,7 +622,7 @@ export class EditSessionManager {
         throw new Error(`草稿内容未变（${resolved.draftFile}）。请保存修改后重试。`)
       }
       await this.history.save(staging.file, {
-        draft: { file: chosenFile, fingerprint },
+        draft: { file: chosenFile, fingerprint, operation: staging.operation },
         sessionId: latest.id, itemId: latest.itemId, projectId: latest.projectId, outputId: latest.outputId,
         confirmCurrent: this.confirmCurrent,
         completePrepTask: input.completePrepTask ?? true,

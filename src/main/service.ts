@@ -701,6 +701,39 @@ export class WorkPackService {
       .run(JSON.stringify({ ...payload, fingerprint, sha256 }), operation)
   }
 
+  private publishStagedDraft(source: string, target: string, operation: string, projectId: string, sha256: string) {
+    const row = this.db.prepare("SELECT payload FROM pending_operations WHERE id=? AND kind='staged-edit-draft'").get(operation) as { payload: string } | undefined
+    if (!row) throw new Error('暂存记录已变化。')
+    const payload = JSON.parse(row.payload) as Record<string, string>
+    const { file, directory } = this.stagedDraftPaths(projectId, payload.token, payload.name)
+    const changed = '暂存文件已变化，请重新保存。'
+    if (payload.projectId !== projectId || file !== source) throw new Error(changed)
+    const before = fs.lstatSync(file, { bigint: true })
+    if (!payload.directoryIdentity || !before.ino) return
+    if (payload.directoryIdentity !== this.stagedDirectoryIdentity(directory) || payload.sha256 !== sha256 ||
+      before.nlink !== 1n || !before.isFile() || fingerprintOf(before) !== payload.fingerprint) throw new Error(changed)
+    try { fs.linkSync(file, target) }
+    catch (error) {
+      // FAT, exFAT and some network shares require an exclusive copy.
+      if (['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EINVAL', 'ENOSYS'].includes((error as NodeJS.ErrnoException).code ?? '')) return
+      throw error
+    }
+    // Linking changes ctime. Check both names before dropping the temporary
+    // one, so normal rollback sees a single owned file at the final path.
+    const linked = fs.lstatSync(target, { bigint: true })
+    const staged = fs.lstatSync(file, { bigint: true })
+    const unchanged = (stat: fs.BigIntStats) => stat.isFile() && stat.dev === before.dev && stat.ino === before.ino &&
+      stat.size === before.size && stat.mtimeNs === before.mtimeNs
+    if (!unchanged(linked) || linked.nlink !== 2n || staged.nlink !== 2n ||
+      fingerprintOf(staged) !== fingerprintOf(linked) || this.stagedDirectoryIdentity(directory) !== payload.directoryIdentity) {
+      throw new Error(changed)
+    }
+    fs.unlinkSync(file)
+    const current = fs.lstatSync(target, { bigint: true })
+    if (!unchanged(current) || current.nlink !== 1n) throw new Error('产出文件已变化，请检查项目目录。')
+    return current
+  }
+
   private recoverStagedDraft(payload: Record<string, string>) {
     const { projectId, token, name, directoryIdentity, fingerprint, sha256 } = payload
     if (!id.safeParse(projectId).success || !id.safeParse(token).success) return false
@@ -934,15 +967,22 @@ export class WorkPackService {
     targetDir: string,
     files: RollbackEntry[],
     targetName = path.basename(source),
-    reservedPaths?: ReadonlySet<string>
+    reservedPaths?: ReadonlySet<string>,
+    publish?: (target: string) => fs.BigIntStats | undefined
   ): string {
     if (!present(source)) throw new Error(`来源文件不存在：${path.basename(source)}`)
     const original = safeFileName(targetName)
     for (let n = 0; n < 10000; n++) {
       const target = path.join(targetDir, n ? numberedFileName(original, n) : original)
       if (reservedPaths?.has(pathKey(target)) || fs.existsSync(target)) continue
-      try { this.copyFile(source, target, fs.constants.COPYFILE_EXCL) }
-      catch (error) {
+      try {
+        const created = publish?.(target)
+        if (created) {
+          files.push({ path: target, created })
+          return target
+        }
+        this.copyFile(source, target, fs.constants.COPYFILE_EXCL)
+      } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
         // A failed copy does not prove ownership of anything now at the target.
         files.push({ path: target })
@@ -3017,7 +3057,7 @@ export class WorkPackService {
     return project.id as string
   }
   recordOutput(stagedFile: string, input: {
-    sessionId?: string; itemId: string; projectId: string; outputId: string; version: number; previousVersion?: number
+    sessionId?: string; stagedOperation?: string; itemId: string; projectId: string; outputId: string; version: number; previousVersion?: number
     sha256: string; completePrepTask?: boolean; prepared?: PreparedOutput; imported?: boolean
     restoredFrom?: { id: string; version: number }
     confirmation?: import('../shared/model').OutputUploadConfirmation
@@ -3058,7 +3098,9 @@ export class WorkPackService {
         }
       }
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
-      const copied = this.copy(stagedFile, target, files, originalName, this.reservedProjectPaths(project.id, root))
+      const operation = session && input.stagedOperation
+      const copied = this.copy(stagedFile, target, files, originalName, this.reservedProjectPaths(project.id, root),
+        operation ? file => this.publishStagedDraft(stagedFile, file, operation, project.id, sha256) : undefined)
       const relativePath = path.relative(root, copied)
       const fileName = path.basename(copied)
       const attachmentId = randomUUID()

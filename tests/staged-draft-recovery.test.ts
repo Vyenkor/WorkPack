@@ -2,11 +2,16 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { EditSessionManager } from '../src/main/edit-session'
+import { EditorDetector } from '../src/main/editor-detector'
 import { fileFingerprint, WorkPackService } from '../src/main/service'
 
 const roots: string[] = []
-afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) })
+afterEach(async () => {
+  // Git leaves read-only objects on Windows. Use the same cleanup as the edit session tests.
+  for (const root of roots.splice(0)) await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3 })
+})
 
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-staged-draft-'))
@@ -104,4 +109,84 @@ describe('产出草稿暂存恢复', () => {
       expect(fs.readFileSync(path.join(original, '签收.docx'), 'utf8')).toBe('暂存内容')
     } finally { reopened.close() }
   })
+})
+
+describe('项目内暂存草稿发布', () => {
+  it.each(['成功', '回滚', '暂存被改写', '稿件被改写', '发布文件被替换'])('%s', async scenario => {
+    const f = fixture()
+    const { service, projectId } = f
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const eventId = service.createLibraryEvent({ projectId, name: '交付' })
+      service.saveItem({ eventId, name: '签收', note: '' })
+      const itemId = service.snapshot().projects[0].events[0].items[0].id
+      const source = path.join(f.root, '签收.docx')
+      fs.writeFileSync(source, '初稿')
+      await manager.history.importFile(itemId, null, source)
+      const output = service.listOutputs()[0]
+      const draft = await manager.startOutputEdit({ outputId: output.id })
+      fs.writeFileSync(draft.draftFullPath, '修订')
+      const target = path.join(service.outputWriteDirectory(itemId), '定稿.docx')
+      let staged = ''
+      const record = service.recordOutput.bind(service)
+      let inode = 0n
+      vi.spyOn(service, 'recordOutput').mockImplementation((...args) => {
+        staged = args[0]
+        inode = fs.statSync(staged, { bigint: true }).ino
+        if (scenario === '暂存被改写') fs.writeFileSync(staged, '外部修改')
+        return record(...args)
+      })
+      if (scenario === '稿件被改写') {
+        const mark = service.markStagedDraft.bind(service)
+        vi.spyOn(service, 'markStagedDraft').mockImplementation((...args) => {
+          mark(...args)
+          fs.writeFileSync(draft.draftFullPath, '继续编辑')
+        })
+      }
+      if (scenario === '发布文件被替换') {
+        const unlink = fs.unlinkSync
+        vi.spyOn(fs, 'unlinkSync').mockImplementation(file => {
+          unlink(file)
+          if (file === staged) {
+            fs.renameSync(target, path.join(f.root, '已移走.docx'))
+            fs.writeFileSync(target, '外部修改')
+          }
+        })
+      }
+      if (scenario === '回滚') {
+        service.db.exec("CREATE TEMP TRIGGER abort_save BEFORE INSERT ON output_versions BEGIN SELECT RAISE(ABORT,'写入失败'); END")
+        vi.spyOn(service, 'finishStagedDraft').mockImplementationOnce(() => {})
+      }
+      const copy = vi.spyOn(service, 'copyFile')
+      const save = manager.commit({ sessionId: draft.id, targetName: '定稿.docx' })
+      if (scenario === '成功') {
+        await save
+        const file = service.outputPath(output.id)
+        expect(fs.statSync(file, { bigint: true }).ino).toBe(inode)
+        expect(fs.statSync(file).nlink).toBe(1)
+        expect(fs.readFileSync(file, 'utf8')).toBe('修订')
+        expect(fs.existsSync(path.dirname(staged))).toBe(false)
+      } else {
+        await expect(save).rejects.toThrow(scenario === '回滚' ? '写入失败' : '变化')
+        expect(fs.readFileSync(draft.draftFullPath, 'utf8')).toBe(scenario === '稿件被改写' ? '继续编辑' : '修订')
+        expect(fs.readFileSync(service.outputPath(output.id), 'utf8')).toBe('初稿')
+        if (scenario === '发布文件被替换') expect(fs.readFileSync(target, 'utf8')).toBe('外部修改')
+        else expect(fs.existsSync(target)).toBe(false)
+        if (scenario === '暂存被改写') expect(fs.readFileSync(staged, 'utf8')).toBe('外部修改')
+        if (scenario === '回滚') {
+          manager.close()
+          service.close()
+          const reopened = f.open()
+          try {
+            expect(fs.existsSync(path.dirname(staged))).toBe(false)
+            expect(fs.readFileSync(draft.draftFullPath, 'utf8')).toBe('修订')
+          } finally { reopened.close() }
+        }
+      }
+      expect(copy).not.toHaveBeenCalled()
+    } finally {
+      vi.restoreAllMocks()
+      if (service.db.open) { manager.close(); service.close() }
+    }
+  }, 30_000)
 })

@@ -18,7 +18,7 @@ type Save = {
   imported?: boolean
   restoredFrom?: { id: string; version: number }
   projectId: string; itemId: string; outputId: string | null; sessionId?: string
-  sha256: string; completePrepTask?: boolean; draft?: { file: string; fingerprint: string }
+  sha256: string; completePrepTask?: boolean; draft?: { file: string; fingerprint: string; operation: string }
   confirmation?: OutputUploadConfirmation
 }
 type Previous = {
@@ -327,6 +327,9 @@ export class OutputHistory {
       this.publishing.add(projectId)
       try {
         await withOutputSpace(repositoryLocation, undefined, () => store.publish(prepared))
+        // Verify the staging bytes before consuming the copy. Keep the final file
+        // identity checks and SQLite commit together, without another await.
+        if (input.draft && await sha256File(staged) !== sha256) throw new Error('暂存文件已变化，请重新保存。')
         if (!fingerprint || fileFingerprint(staged) !== fingerprint ||
           (input.draft && fileFingerprint(input.draft.file) !== input.draft.fingerprint)) {
           throw new Error('保存期间稿件已变化，请确认后重新保存。')
@@ -337,7 +340,7 @@ export class OutputHistory {
         // Validate and commit synchronously after the final draft fingerprint check.
         try {
           current = this.service.recordOutput(staged, {
-            ...input, outputId, version, previousVersion: previous?.version ?? 0, prepared
+            ...input, stagedOperation: input.draft?.operation, outputId, version, previousVersion: previous?.version ?? 0, prepared
           })
         } catch (error) {
           // Await the diagnostic here so the outer catch can roll the published head back.

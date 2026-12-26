@@ -66,6 +66,7 @@ const eventCreateSchema = eventFields.partial({ date: true, owner: true }).exten
 const eventUpdateSchema = eventFields.extend({ id, addTemplateIds: distinctTemplateIds.optional() })
 const itemSchema = z.object({ id: id.optional(), eventId: id, name, note: text })
 type Row = Record<string, any>
+type PendingEventMove = { id: string; kind: string; payload: string; date: string }
 type DeletionProof = { sha256: string; files: ReadonlyMap<string, string> }
 const changedOutput = '本地文件与产出版本内容不一致。请先另存修改，再重新定位原件。'
 type PathExclusions = {
@@ -1269,7 +1270,7 @@ export class WorkPackService {
     return true
   }
   private pendingEventMoves(projectId: string, eventId?: string) {
-    return this.db.prepare<[string, string | null], { id: string; kind: string; payload: string; date: string }>(`
+    return this.db.prepare<[string, string | null], PendingEventMove>(`
       SELECT op.*, e.date FROM pending_operations op JOIN events e ON e.id=json_extract(op.payload, '$.eventId')
       WHERE op.kind='move-event' AND json_valid(op.payload) AND e.project_id=? AND e.id=coalesce(?, e.id)
     `).all(projectId, eventId ?? null)
@@ -1302,11 +1303,12 @@ export class WorkPackService {
   relocateProject(value: string, destination: string) {
     const project = this.get('projects', value), folder = directory(destination)
     if (folder === path.parse(folder).root || !matchesProjectMarker(folder, project.id)) throw new Error('请选择原项目文件夹，所选目录的项目标记不匹配')
-    const moves = this.db.transaction(() => {
+    let moves: PendingEventMove[] = []
+    this.db.transaction(() => {
       this.db.prepare('UPDATE projects SET folder=? WHERE id=?').run(folder, project.id)
       // The user has identified the project. A stale rename must not move another folder on recovery.
       this.db.prepare("DELETE FROM pending_operations WHERE kind='rename-project' AND json_extract(payload, '$.projectId')=?").run(project.id)
-      return this.relocateEventMoves(project.id, project.folder, folder)
+      moves = this.relocateEventMoves(project.id, project.folder, folder)
     })()
     // A crash before the folder repair leaves the new paths ready for startup recovery.
     this.recoverOperations(moves)

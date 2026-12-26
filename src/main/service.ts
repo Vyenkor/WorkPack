@@ -9,6 +9,7 @@ import type { LinearIssue, LinearIssueFields } from '../shared/linear-issues'
 import { importHistory, installImportHistory } from './linear-import-history'
 import { importLinearIssues, installLinearIssueLinks, linearIssueDetails, linearIssueLinks, markEditedIssueFields } from './linear-issue-links'
 import type { PreparedOutput } from './git-output-store'
+import type { ExportReservations } from './export-reservations'
 import Database from 'better-sqlite3'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -2885,7 +2886,8 @@ export class WorkPackService {
   deleteEditSessionRecord(sessionId: string) {
     this.db.prepare('DELETE FROM edit_sessions WHERE id=?').run(sessionId)
   }
-  async exportPathIsReserved(file: string) {
+  async exportPathIsReserved(file: string, batch?: ExportReservations) {
+    if (batch && !batch.mayContain(file)) return false
     // The caller resolved the parent with native realpath (including Windows
     // short names). Resolve roots the same way, without requiring the file.
     const templates = this.templateRoot

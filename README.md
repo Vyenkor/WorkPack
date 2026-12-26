@@ -130,6 +130,7 @@ npm run dev
 ```
 
 ```bash
+npm run lint
 npm run typecheck
 npm test
 npm run test:e2e

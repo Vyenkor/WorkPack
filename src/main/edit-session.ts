@@ -382,14 +382,13 @@ export class EditSessionManager {
     outputTarget?: OutputFileTarget
   }): Promise<EditSession> {
     const sessionId = randomUUID()
-    let sessionDir: string | null = null
     let created: DraftCreation | undefined
     let insertedRecord = false
     try {
       const { editor } = params
       const projectRoot = this.service.projectPath(params.projectId)
       const editingRoot = inside(projectRoot, path.join('.workpack', 'editing'))
-      sessionDir = inside(projectRoot, path.join('.workpack', 'editing', sessionId))
+      const sessionDir = inside(projectRoot, path.join('.workpack', 'editing', sessionId))
       const originalName = path.basename(params.sourceFile)
       const safeName = normalizeDraftFileName(params.fileName, originalName)
       // Older drafts can still be opened and saved under a different name.

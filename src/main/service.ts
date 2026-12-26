@@ -105,24 +105,29 @@ function directory(value: string) {
   if (!path.isAbsolute(value) || !fs.statSync(value).isDirectory()) throw new Error('目录不存在，请重新选择')
   return fs.realpathSync(value)
 }
+function leavesRoot(rel: string) {
+  return rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)
+}
 function descendant(root: string, relative: string, area: string) {
   const target = path.resolve(root, relative)
   const rel = path.relative(root, target)
-  if (path.isAbsolute(relative) || !rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`文件路径超出${area}目录`)
+  if (path.isAbsolute(relative) || !rel || leavesRoot(rel)) throw new Error(`文件路径超出${area}目录`)
   return target
 }
 export function inside(root: string, relative: string, area = '项目'): string {
   const target = descendant(root, relative, area)
-  let check = target
-  while (check !== root) {
-    if (fs.existsSync(check) && fs.lstatSync(check).isSymbolicLink()) throw new Error(`${area}内包含符号链接，请使用普通文件夹`)
-    check = path.dirname(check)
+  // Walk down from the root so trailing separators cannot send us past it.
+  let check = root
+  for (const part of path.relative(root, target).split(path.sep)) {
+    check = path.join(check, part)
+    const stat = fs.lstatSync(check, { throwIfNoEntry: false })
+    if (!stat) break
+    if (stat.isSymbolicLink()) throw new Error(`${area}内包含符号链接，请使用普通文件夹`)
   }
   return target
 }
 export function isSameOrInside(child: string, parent: string) {
-  const relative = path.relative(parent, child)
-  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+  return !leavesRoot(path.relative(parent, child))
 }
 function real(value: string) { try { return fs.realpathSync(value) } catch { return path.resolve(value) } }
 function sameEntry(a: string, b: string) {

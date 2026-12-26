@@ -82,6 +82,41 @@ describe('产出草稿暂存恢复', () => {
     } finally { reopened.close() }
   })
 
+  it('项目离线时保留恢复记录，重新连接后只清理已登记的暂存件', () => {
+    const f = fixture()
+    const stage = f.stage()
+    const extra = path.join(stage.directory, '另存稿.docx')
+    fs.writeFileSync(extra, '另存内容')
+    const offline = path.join(f.root, '离线')
+    f.service.close()
+    fs.renameSync(f.project, offline)
+    const pending = (service: WorkPackService) =>
+      service.db.prepare('SELECT id FROM pending_operations WHERE id=?').get(stage.operation)
+    const unavailable = f.open()
+    try {
+      expect(pending(unavailable)).toEqual({ id: stage.operation })
+    } finally { unavailable.close() }
+
+    fs.renameSync(offline, f.project)
+    const recovered = f.open()
+    try {
+      expect(pending(recovered)).toBeUndefined()
+      expect(fs.existsSync(stage.file)).toBe(false)
+      expect(fs.readFileSync(extra, 'utf8')).toBe('另存内容')
+    } finally { recovered.close() }
+  })
+
+  it('文件指纹仍匹配但登记摘要不一致时保留暂存件', () => {
+    const f = fixture()
+    try {
+      const staged = f.stage()
+      f.service.db.prepare("UPDATE pending_operations SET payload=json_set(payload, '$.sha256', ?) WHERE id=?")
+        .run('0'.repeat(64), staged.operation)
+      f.service.finishStagedDraft(staged.operation)
+      expect(fs.readFileSync(staged.file, 'utf8')).toBe('暂存内容')
+    } finally { f.service.close() }
+  })
+
   it('项目重新定位后按项目标记核对暂存目录', () => {
     const f = fixture()
     const staged = f.stage()

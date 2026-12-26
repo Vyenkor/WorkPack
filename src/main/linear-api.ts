@@ -31,22 +31,27 @@ const responseSchema = z.object({
 const accessError = 'Linear 拒绝了请求，请检查密钥及读取权限。'
 const rateLimit = 'Linear 请求次数已达上限，请稍后重试。'
 const invalidResponse = 'Linear 返回的信息不完整，请重试。'
+function requestAbortError(caller: AbortSignal, timed: AbortSignal) {
+  if (caller.aborted) return new Error('已取消 Linear 请求。')
+  if (timed.aborted) return new Error('连接 Linear 超时，请检查网络后重试。')
+}
 
 // Twenty projects may each contain a 100,000-character description. Count decoded
 // response bytes as well as the advertised length, since transfer encoding can differ.
 const maxResponseBytes = 16 * 1024 * 1024
-class InvalidLinearBody extends Error {}
+type BodyResult = { ok: true; value: unknown } | { ok: false }
+type ResponseBodyResult = { ok: true; value: unknown } | { ok: false; error: Error }
 
-async function readJson(response: Response, signal: AbortSignal): Promise<unknown> {
+async function readJson(response: Response, signal: AbortSignal): Promise<BodyResult> {
   const length = response.headers.get('content-length')
   const reader = response.body?.getReader()
-  if (!reader) throw new InvalidLinearBody()
+  if (!reader) return { ok: false }
   const cancel = () => { void reader.cancel().catch(() => {}) }
   signal.addEventListener('abort', cancel, { once: true })
   try {
     if (signal.aborted || (length && /^\d+$/.test(length) && Number(length) > maxResponseBytes)) {
       cancel()
-      throw new InvalidLinearBody()
+      return { ok: false }
     }
     const chunks: Buffer[] = []
     let block = Buffer.alloc(0)
@@ -54,12 +59,12 @@ async function readJson(response: Response, signal: AbortSignal): Promise<unknow
     let bytes = 0
     for (;;) {
       const { done, value } = await reader.read()
-      if (signal.aborted) throw new InvalidLinearBody()
+      if (signal.aborted) return { ok: false }
       if (done) break
       bytes += value.byteLength
       if (bytes > maxResponseBytes) {
         cancel()
-        throw new InvalidLinearBody()
+        return { ok: false }
       }
       let offset = 0
       while (offset < value.byteLength) {
@@ -75,12 +80,32 @@ async function readJson(response: Response, signal: AbortSignal): Promise<unknow
       }
     }
     try {
-      return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, bytes))) as unknown
-    } catch { throw new InvalidLinearBody() }
+      return { ok: true, value: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, bytes))) as unknown }
+    } catch { return { ok: false } }
+  } catch {
+    return { ok: false }
   } finally {
     signal.removeEventListener('abort', cancel)
     reader.releaseLock()
   }
+}
+
+async function responseBody(response: Response, caller: AbortSignal, timed: AbortSignal,
+  signal: AbortSignal): Promise<ResponseBodyResult> {
+  const afterHeaders = requestAbortError(caller, timed)
+  if (afterHeaders) {
+    void response.body?.cancel().catch(() => {})
+    return { ok: false, error: afterHeaders }
+  }
+  if (!response.ok && response.status !== 400) {
+    void response.body?.cancel().catch(() => {})
+    const afterDiscard = requestAbortError(caller, timed)
+    return afterDiscard ? { ok: false, error: afterDiscard } : { ok: true, value: undefined }
+  }
+  const parsed = await readJson(response, signal)
+  if (!parsed.ok) return { ok: false, error: requestAbortError(caller, timed) ?? new Error(invalidResponse) }
+  const afterBody = requestAbortError(caller, timed)
+  return afterBody ? { ok: false, error: afterBody } : { ok: true, value: parsed.value }
 }
 
 /** Every operation is defined here. Neither the URL nor the GraphQL document comes from IPC. */
@@ -91,21 +116,18 @@ export class LinearReader {
     const timed = AbortSignal.timeout(15_000)
     const requestSignal = AbortSignal.any([signal, timed])
     let response: Response
-    let body: unknown
     try {
       response = await this.request('https://api.linear.app/graphql', {
         method: 'POST', redirect: 'error', cache: 'no-store', credentials: 'omit',
         headers: { Authorization: key, 'Content-Type': 'application/json' },
         body: JSON.stringify({ query, variables }), signal: requestSignal
       })
-      if (response.ok || response.status === 400) body = await readJson(response, requestSignal)
-      else void response.body?.cancel().catch(() => {})
-    } catch (error) {
-      if (signal.aborted) throw new Error('已取消 Linear 请求。')
-      if (timed.aborted) throw new Error('连接 Linear 超时，请检查网络后重试。')
-      if (error instanceof InvalidLinearBody) throw new Error(invalidResponse)
-      throw new Error('暂时无法读取 Linear，请检查网络后重试。')
+    } catch {
+      throw requestAbortError(signal, timed) ?? new Error('暂时无法读取 Linear，请检查网络后重试。')
     }
+    const parsedBody = await responseBody(response, signal, timed, requestSignal)
+    if (!parsedBody.ok) throw parsedBody.error
+    const body = parsedBody.value
     if (response.status === 401 || response.status === 403) throw new Error(accessError)
     if (response.status === 429) throw new Error(rateLimit)
     if (!response.ok && response.status !== 400) throw new Error('Linear 暂时不可用，请稍后重试。')

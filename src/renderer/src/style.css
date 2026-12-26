@@ -409,7 +409,6 @@ small { font-size: var(--font-body-sm); }
 .pending-row > span:last-child { padding-inline-end: var(--spacing-md); }
 .pending-group > .pending-row:first-child { border-start-start-radius: var(--radius-xl); border-start-end-radius: var(--radius-xl); }
 .pending-group > .pending-row:last-child { border-end-start-radius: var(--radius-xl); border-end-end-radius: var(--radius-xl); }
-.pending-heading-cell > .column-grip:hover::after { opacity: .6; }
 .pending-row { min-height: 46px; padding: 0; }
 .pending-row > span { min-width: 0; }
 .pending-file strong, .pending-event > span, .pending-row .project-title strong, .pending-row > span[title]:not(:has(svg)) { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
@@ -465,11 +464,11 @@ small { font-size: var(--font-body-sm); }
 .library-table thead th { position: relative; --column-grip-width: var(--spacing-xs); }
 .column-grip { position: absolute; inset: 0 0 0 auto; width: var(--column-grip-width); cursor: col-resize; touch-action: none; user-select: none; }
 .column-grip::after { content: ''; position: absolute; inset: 25% 0; margin-inline: auto; width: 2px; border-radius: var(--radius-sm); background: var(--color-primary); opacity: 0; }
-:where(th:not(:has(.column-trigger[aria-expanded=true]))) > .column-grip:hover::after { opacity: .6; }
+:where(.pending-heading-cell, th:not(:has(.column-trigger[aria-expanded=true]))) > .column-grip:hover::after { opacity: .6; }
 .column-grip:focus-visible { outline-offset: -3px; }
 .column-grip:focus-visible::after { opacity: 1; }
-.column-grip:active::after { inset-block: 15%; opacity: 1; }
-.library-table:has(.column-grip:active) { cursor: col-resize; user-select: none; }
+.column-grip[data-dragging]::after { inset-block: 15%; opacity: 1; }
+.library-table:has(.column-grip[data-dragging]) { cursor: col-resize; user-select: none; }
 .library-table th { font-weight: 400; color: var(--color-ink-muted); text-align: left; padding: var(--spacing-xs); border-bottom: 1px solid var(--color-hairline); }
 .library-table:not(.output-library-table) th:nth-child(1) { width: 26%; }
 .library-table:not(.output-library-table) th:nth-child(2) { width: 15%; }

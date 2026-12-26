@@ -199,17 +199,18 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
     const manifest = JSON.stringify(index, null, 2)
     if (Buffer.byteLength(manifest) > maxIndexBytes) throw new Error('备份清单过大，无法生成可恢复的备份。')
     await files.writeFile(path.join(stage, backupIndexName), manifest, { flag: 'wx' })
+    // A changed draft or a newly saved extra file must not be silently left out.
     for (const [i, entry] of entries.entries()) {
       report({ phase: 'check', done: i, total: entries.length })
       const actual = await describeFile(stage, entry.path)
       if (actual.bytes !== entry.bytes || actual.sha256 !== entry.sha256) throw new Error(`备份文件校验失败。\n${entry.path}`)
     }
-    // Editors can save additional drafts while large backup files are being verified.
+    report({ phase: 'check', done: entries.length, total: entries.length })
+    // Re-read after all progress callbacks, including the last one.
     const current = await collectSources(service, projects)
     if (sources.size !== current.size || [...sources].some(([name, source]) => current.get(name)?.fingerprint !== source.fingerprint)) {
       throw new Error('备份期间文件有变化，请关闭编辑器后重试。')
     }
-    report({ phase: 'check', done: entries.length, total: entries.length })
     assertRevision(service, starting)
     for (const source of sources.values()) sourcePath(source)
     if (fs.existsSync(folder)) throw new Error('备份目录已存在，请重试。')

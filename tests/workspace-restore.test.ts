@@ -137,7 +137,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     } finally { original.close() }
   })
 
-  it('rejects a backup if another draft is saved during verification and restores both drafts on retry', async () => {
+  it.each(['last file', 'final progress'])('rejects a draft added during verification and restores both drafts on retry: %s', async when => {
     const { project } = fixture()
     const relative = path.join('.workpack', 'editing', randomUUID())
     const drafts = path.join(project.folder, relative)
@@ -145,7 +145,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     fs.writeFileSync(path.join(drafts, '原稿.docx'), 'original')
     const previous = await createWorkspaceBackup(live, git, destination)
     await expect(createWorkspaceBackup(live, git, destination, progress => {
-      if (progress.phase === 'check' && progress.done === progress.total - 1) {
+      if (progress.phase === 'check' && progress.total && progress.done === progress.total - (when === 'last file' ? 1 : 0)) {
         fs.writeFileSync(path.join(drafts, '另存稿.docx'), 'latest')
       }
     })).rejects.toThrow('备份期间文件有变化')

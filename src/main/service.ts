@@ -14,6 +14,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { hasInvalidWindowsCharacter } from './windows-characters'
 import {
   formatOutputVersion,
   type LibraryContentScope,
@@ -98,7 +99,9 @@ export function managedFileName(value: string) {
   return safeFileName(value)
 }
 function windowsSafe(result: string) {
-  if (/[<>:"/\\|?*\x00-\x1f]/.test(result) || /[. ]$/.test(result) || legacyDeviceName.test(result) || result === '.' || result === '..') throw new Error('名称不能包含 Windows 保留名称、特殊字符或末尾句点')
+  if (hasInvalidWindowsCharacter(result) || /[. ]$/.test(result) || legacyDeviceName.test(result)) {
+    throw new Error('名称不能包含 Windows 保留名称、特殊字符或末尾句点')
+  }
   return result
 }
 export function safeName(value: string): string { return windowsSafe(name.parse(value)) }

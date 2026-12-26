@@ -122,7 +122,7 @@
 
 ## 开发与验证
 
-使用 Node.js 26 和 npm，依赖由 `package-lock.json` 锁定。
+使用 Node.js 26 和 npm，依赖由 `package-lock.json` 锁定。已安装 nvm 的开发者可以在仓库根目录运行 `nvm use`，按 `.nvmrc` 切换到与 CI 一致的主版本。
 
 ```bash
 npm ci

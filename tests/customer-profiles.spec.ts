@@ -1,4 +1,5 @@
 import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
+import { chooseColumn, header } from './header-controls'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -215,4 +216,43 @@ test('长客户列表按需加载，返回保留焦点，备注可展开，键�
   await search.press('Enter')
   await expect(field('客户名称')).toHaveValue('客户 26')
   await expect(field('联系方式')).toHaveValue('办公室 26')
+  await field('项目名称').fill('客户回访')
+  await field('负责人').fill('周宁')
+  await button('保存').click()
+  await expect(page.locator('.project-metadata .customer-name')).toHaveText('客户 26')
+  await expect(page.locator('.project-metadata')).toContainText('办公室 26')
+})
+
+test('客户改名后从历史返回，普通待处理和工作台临时筛选都保留客户', async () => {
+  await page.evaluate(async () => {
+    const api = window.workpack
+    const projectId = await api.saveProject({ name: '照明维护', customer: '照明科技', contact: '', owner: '小王', note: '' })
+    const eventId = await api.createLibraryEvent({ projectId, name: '交付确认', deadline: '2021-01-01' })
+    await api.saveItem({ eventId, name: '签收单', note: '' })
+  })
+  await page.reload()
+  await button('待处理').click()
+  await chooseColumn(page, '更多筛选', '照明科技')
+  await button('工作台').click()
+  await button('已逾期 1 份').click()
+  await chooseColumn(page, '更多筛选', '照明科技')
+  await expect(page.locator('.pending-row')).toHaveCount(1)
+  await nav().click()
+  await customer('照明科技').click()
+  await button('编辑客户').click()
+  await field('客户名称').fill('照明总部')
+  await button('保存').click()
+  await page.getByRole('alertdialog').getByRole('button', { name: '修改客户名称' }).click()
+  await expect(page.locator('.customer-detail h1')).toHaveText('照明总部')
+  await page.keyboard.press('Alt+ArrowLeft')
+  await expect(customer('照明总部')).toBeVisible()
+  await page.keyboard.press('Alt+ArrowLeft')
+  const exit = button('取消筛选 已逾期')
+  await expect(exit).toBeVisible()
+  await expect(header(page, '更多筛选')).toContainText('照明总部')
+  await expect(page.locator('.pending-row')).toContainText('签收单')
+  await exit.click()
+  await expect(header(page, '更多筛选')).toContainText('照明总部')
+  await expect(page.locator('.pending-row')).toContainText('签收单')
+  await expect.poll(() => page.evaluate(async () => (await window.workpack.snapshot()).pendingView.filter.customer)).toBe('照明总部')
 })

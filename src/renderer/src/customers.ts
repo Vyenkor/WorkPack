@@ -65,8 +65,10 @@ function outputMaterial(project: Project, event: BusinessEvent, item: Item, outp
   const current = output.versions.find(v => v.version === output.currentVersion && v.status !== 'deleted' && v.status !== 'missing')
   const warning = current?.status === 'unverified' ? '待核对' : !output.exists ? '文件失效' :
     output.contentMismatch ? '内容不一致' : current?.archiveMissing ? '版本库不可用' : ''
+  const fileName = current?.originalName || output.fileName
+  const name = fileName.replace(/\.[^.]+$/, '') === output.name ? fileName : output.name
   return {
-    project, event, item, name: output.name, fileName: current?.originalName || output.fileName,
+    project, event, item, name, fileName,
     target: current ? 'version:' + current.id : 'output:' + output.id,
     version: output.currentVersion, final: finalVersion(output)?.version, warning
   }

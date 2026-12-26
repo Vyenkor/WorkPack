@@ -1273,6 +1273,7 @@ function updateCustomerReferences(previous: string, name: string) {
     if (location.customerName === previous) location.customerName = name
     if (location.customerFocus === 'customer:' + previous) location.customerFocus = 'customer:' + name
     if (location.pendingView?.filter.customer === previous) location.pendingView.filter.customer = name
+    if (location.pendingShortcut?.filter.customer === previous) location.pendingShortcut.filter.customer = name
   }
   for (const filter of [pendingFilter, projectFilters.current, projectFilters.archived]) {
     if (filter.customer === previous) filter.customer = name

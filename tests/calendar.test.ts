@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { BusinessEvent, Project } from '../src/shared/model'
+import type { Attachment, BusinessEvent, DocumentTask, Item, Project } from '../src/shared/model'
 import { calendarMonthAgenda, filterCalendarKinds, filterCalendarIndex, calendarWeek, calendarWeeks, indexCalendar, offsetDay, offsetMonth } from '../src/renderer/src/calendar'
 
 const matter = (id: string, date: string, deadline = '', complete = false): BusinessEvent => ({
@@ -21,6 +21,8 @@ describe('日历', () => {
     expect(january[0]).toEqual(['2024-12-30', '2024-12-31', '2025-01-01', '2025-01-02', '2025-01-03', '2025-01-04', '2025-01-05'])
     expect(offsetDay('2024-12-31', 1)).toBe('2025-01-01')
     expect(offsetDay('2028-03-01', -1)).toBe('2028-02-29')
+    expect(offsetDay('2028-03-12', 1)).toBe('2028-03-13')
+    expect(offsetDay('2028-11-05', -1)).toBe('2028-11-04')
     expect(offsetMonth('2028-01-31', 1)).toBe('2028-02-29')
     expect(offsetMonth('2028-02-29', -12)).toBe('2027-02-28')
     expect(offsetMonth('0001-01-05', -1)).toBe('')
@@ -57,6 +59,37 @@ describe('日历', () => {
     expect(index.days.get('2026-01-01')).toMatchObject([
       { id: p.id, kinds: ['target', 'start'], overdue: true },
       { id: event.id, files: [{ gaps: ['附件失效'] }] }
+    ])
+  })
+  it('生成项目和事项日历行时每个文件只扫描一次缺口', () => {
+    let taskReads = 0
+    let attachmentReads = 0
+    const items = Array.from({ length: 100 }, (_, index): Item => {
+      const tasks: DocumentTask[] = [{ id: `task-${index}`, itemId: `file-${index}`, name: '签字', position: 1, done: index < 99 }]
+      const attachments: Attachment[] = [{ id: `attachment-${index}`, itemId: `file-${index}`, path: '', name: '签收单', exists: index < 99, createdAt: '' }]
+      return { id: `file-${index}`, eventId: 'event', name: '签收单', note: '', templateId: null,
+        get tasks() { taskReads++; return tasks }, get attachments() { attachmentReads++; return attachments }
+      } as Item
+    })
+    const event: BusinessEvent = { id: 'event', projectId: 'p1', name: '签收', date: '2026-12-24', deadline: '2026-12-25', owner: '', templateId: '', templateIds: [], items }
+    const value = { ...project([event]), plannedStart: '2026-12-01', targetDate: '2026-12-20' }
+
+    const index = indexCalendar([value], '2026-12-26', '', true)
+    expect(index.days.get('2026-12-20')).toMatchObject([{ id: 'p1', complete: false, overdue: true }])
+    expect(index.days.get('2026-12-25')).toMatchObject([{ id: 'event', complete: false, overdue: true, files: [{ id: 'file-99', gaps: ['待签字', '附件失效'] }] }])
+    // The shared gaps helper checks attachments twice; calendar indexing should call it only once per item.
+    expect(taskReads).toBe(items.length)
+    expect(attachmentReads).toBeLessThanOrEqual(items.length * 2)
+  })
+  it('没有文件的事项仍未完成，但不会给事项和项目增加逾期标记', () => {
+    const date = '2026-12-10'
+    const empty = { ...matter('empty', date, date), items: [] }
+    const finished = matter('finished', date, date, true)
+    const value = { ...project([empty, finished]), targetDate: date }
+    const index = indexCalendar([value], '2026-12-12', '', true)
+    expect(index.days.get(date)).toMatchObject([
+      { id: 'empty', complete: false, overdue: false, files: [] },
+      { id: 'p1', complete: false, overdue: false }
     ])
   })
 })

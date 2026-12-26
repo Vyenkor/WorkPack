@@ -1,5 +1,5 @@
 import { normalizeSearchText, searchTerms } from '../../shared/search-text'
-import { eventOverdue, gaps, projectComplete, projectOverdue, type BusinessEvent, type EventUpdateInput, type Item, type PendingFilterQuery, type Project, type ProjectOutput } from '../../shared/model'
+import { gaps, type BusinessEvent, type EventUpdateInput, type Item, type PendingFilterQuery, type Project, type ProjectOutput } from '../../shared/model'
 
 export interface CalendarTaskBatch { limit: number; recent?: string }
 
@@ -175,20 +175,26 @@ export function indexCalendar(projects: readonly Project[], today: string, proje
     if (entries) entries.push(entry)
     else days.set(day, [entry])
   }
+  function addProjectMilestones(project: Project, events: Pick<CalendarEntry, 'files' | 'complete'>[]) {
+    const { targetDate, plannedStart } = project
+    if (!plannedStart && !targetDate) return
+    const complete = events.length > 0 && events.every(row => row.complete)
+    const data = { id: project.id, name: project.name, project, complete, files: [] }
+    if (targetDate) add(targetDate, { ...data,
+      overdue: targetDate < today && events.some(row => row.files.length > 0),
+      kinds: plannedStart === targetDate ? ['target', 'start'] : ['target'] })
+    if (plannedStart && plannedStart !== targetDate) add(plannedStart, { ...data, overdue: false, kinds: ['start'] })
+  }
   for (const project of projects) {
     if (projectId && project.id !== projectId) continue
-    if (project.plannedStart || project.targetDate) {
-      const data = { id: project.id, name: project.name, project, complete: projectComplete(project), files: [] }
-      if (project.targetDate) add(project.targetDate, { ...data, overdue: projectOverdue(project, today),
-        kinds: project.plannedStart === project.targetDate ? ['target', 'start'] : ['target'] })
-      if (project.plannedStart && project.plannedStart !== project.targetDate) {
-        add(project.plannedStart, { ...data, overdue: false, kinds: ['start'] })
-      }
-    }
-    for (const event of project.events) {
+    const eventRows = project.events.map(event => {
       const files = event.items.map(item => ({ id: item.id, name: item.name, gaps: gaps(item) })).filter(file => file.gaps.length)
-      const data = { id: event.id, name: event.name, event, project, files, outputNames, complete: event.items.length > 0 && files.length === 0 }
-      if (event.deadline) add(event.deadline, { ...data, overdue: eventOverdue(event, today),
+      return { event, files, complete: event.items.length > 0 && files.length === 0 }
+    })
+    addProjectMilestones(project, eventRows)
+    for (const { event, files, complete } of eventRows) {
+      const data = { id: event.id, name: event.name, event, project, files, outputNames, complete }
+      if (event.deadline) add(event.deadline, { ...data, overdue: event.deadline < today && files.length > 0,
         kinds: event.date === event.deadline ? ['deadline', 'business'] : ['deadline'] })
       if (event.date && event.date !== event.deadline) add(event.date, { ...data, overdue: false, kinds: ['business'] })
       if (!event.date && !event.deadline) add('', { ...data, overdue: false, kinds: ['undated'] })

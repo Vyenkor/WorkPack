@@ -2042,7 +2042,9 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const copy = path.join(root, '发给客户.docx')
       expect(await manager.history.exportVersion(v1.id, async () => path.join(root, '发给客户'))).toBe(true)
       expect(fs.readFileSync(copy)).toEqual(bytes)
-      await expect(manager.history.exportVersion(v2.id, async () => copy)).rejects.toThrow(/同名/)
+      await expect(manager.history.exportVersion(v2.id, async () => copy)).rejects.toMatchObject({
+        message: '已存在同名文件，请更换文件名或位置。', cause: expect.objectContaining({ code: 'EEXIST' })
+      })
       expect(fs.readFileSync(copy)).toEqual(bytes)
       await expect(manager.history.exportVersion(v1.id, async () => currentFile)).rejects.toThrow(/项目文件/)
       await expect(manager.history.exportVersion(v1.id, async () => copy + '.pdf')).rejects.toThrow(/扩展名/)

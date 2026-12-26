@@ -8,7 +8,7 @@ import { EditSessionManager } from '../src/main/edit-session'
 import { EditorDetector } from '../src/main/editor-detector'
 import { developmentGit } from '../src/main/output-history'
 import { sha256File } from '../src/main/git-output-store'
-import { currentSchemaVersion, WorkPackService } from '../src/main/service'
+import { currentSchemaVersion, libraryDatabaseFile, WorkPackService } from '../src/main/service'
 import { StorageManager } from '../src/main/storage'
 import { backupDatabaseName, backupIndexName, createWorkspaceBackup } from '../src/main/workspace-backup'
 import { readBackupIndex, restoreWorkspaceBackup } from '../src/main/workspace-restore'
@@ -48,6 +48,36 @@ function fixture() {
 }
 
 describe('isolated workspace recovery', { timeout: 60_000 }, () => {
+  it.each(['edited during import', 'replaced after close', 'new WAL'])('rejects changes to the generated workspace database: %s', async scenario => {
+    const { project } = fixture()
+    const backup = await createWorkspaceBackup(live, git, root)
+    const original = path.join(backup.folder, backupDatabaseName)
+    const before = await sha256File(original)
+    let changed = false
+    await expect(restoreWorkspaceBackup(live, git, backup.folder, destination, progress => {
+      if (progress.phase !== 'check' || changed) return
+      const stage = fs.readdirSync(destination).find(name => name.startsWith('.workpack-restore-'))!
+      const database = path.join(destination, stage, libraryDatabaseFile)
+      if (scenario === 'edited during import') {
+        const other = new Database(database, { fileMustExist: true })
+        try { other.prepare('UPDATE projects SET customer=?').run('错误客户') } finally { other.close() }
+      } else {
+        if (!progress.total) return
+        if (scenario === 'new WAL') fs.writeFileSync(database + '-wal', 'unexpected', { flag: 'wx' })
+        else {
+          // The original database points to the live project, not the restored copy.
+          fs.renameSync(database, database + '.old')
+          fs.copyFileSync(original, database)
+        }
+      }
+      changed = true
+    })).rejects.toThrow('恢复数据库')
+    expect(changed).toBe(true)
+    expect(fs.readdirSync(destination)).toEqual([])
+    expect(await sha256File(original)).toBe(before)
+    expect(live.snapshot().projects[0]).toMatchObject({ folder: project.folder, customer: project.customer })
+  })
+
   it('verifies the selected source at save and keeps its number after removal and backup', async () => {
     const { itemId, source } = fixture()
     const original = manager(live)

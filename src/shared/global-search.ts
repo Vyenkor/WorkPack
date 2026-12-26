@@ -143,9 +143,16 @@ export function createGlobalSearchIndex(projects: readonly Project[], outputs: r
   return (keyword: string): GlobalSearchResult[] => {
     const terms = searchTerms(keyword)
     if (!terms.length) return []
+    const singleTerm = terms.length === 1 ? terms[0] : undefined
     const identifier = terms.length > 1 ? terms.find(term => /^[a-z][a-z0-9_]*-\d+$/i.test(term)) : undefined
     function match(entry: Entry): GlobalSearchResult | undefined {
       // Ordinary terms must match the same field. Only a full Linear ID can join related fields.
+      if (singleTerm !== undefined) {
+        for (const field of entry.fields) {
+          if (field.folded.includes(singleTerm)) return { ...entry.base, matchedField: field.label, matchedText: field.text }
+        }
+        return
+      }
       const field = entry.fields.find(field => terms.every(term => field.folded.includes(term)))
       if (field) return { ...entry.base, matchedField: field.label, matchedText: field.text }
       const event = entry.base.event

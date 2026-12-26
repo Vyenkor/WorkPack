@@ -184,6 +184,10 @@ export class OutputHistory {
     if (!(await fs.promises.stat(parent)).isDirectory() || parent.split(path.sep).some(part => part.toLowerCase() === '.workpack')) {
       throw new Error('请选择项目内部数据目录以外的文件夹。')
     }
+    // A sync client can move a finished file while the rest of the batch is still exporting.
+    const nameKey = (name: string) => process.platform === 'win32' ? name.toLowerCase() : name
+    const assigned = new Set<string>()
+    const nextNumber = new Map<string, number>()
     const results: OutputBatchResult[] = []
     for (const item of input.items) {
       let name = `产出 ${item.outputId}`
@@ -204,12 +208,17 @@ export class OutputHistory {
           const base = outputExportName(context.projectName, context.eventName, saved.name, saved.target.version)
           return this.withVerifiedCopy(saved.target, saved.name, async staged => {
             checkVersion()
-            for (let n = 1; n <= 10000; n++) {
+            const baseKey = nameKey(base)
+            for (let n = nextNumber.get(baseKey) ?? 1; n <= 10000; n++) {
               const fileName = n === 1 ? base : numberedFileName(base, n)
+              const key = nameKey(fileName)
+              if (assigned.has(key)) continue
               const destination = path.join(parent, fileName)
               if (await this.service.exportPathIsReserved(destination)) throw new Error('目标路径已登记为项目文件。')
               try {
                 await fs.promises.copyFile(staged, destination, fs.constants.COPYFILE_EXCL)
+                assigned.add(key)
+                nextNumber.set(baseKey, n + 1)
                 return fileName
               } catch (error) {
                 if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue

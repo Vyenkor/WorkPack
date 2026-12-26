@@ -35,7 +35,7 @@ test('日历搜索产出显示名称，按文件项定位并排除已移除产�
     await search.fill('客户终版')
     await page.getByRole('button', { name: /未排期 1/ }).click()
     await page.getByRole('button', { name: '安排日期：验收事项' }).click()
-    const modal = page.getByRole('dialog', { name: '编辑业务事项' })
+    const modal = page.getByRole('dialog', { name: '编辑事项' })
     await modal.getByLabel('事项日期（可选）').fill(ids.date)
     await modal.getByRole('button', { name: '保存' }).click()
     await expect(page.locator('.event-drawer h2').first()).toHaveText('验收事项')

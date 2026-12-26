@@ -59,6 +59,25 @@ test('调整列宽时移开键盘焦点再按 Esc 能取消，切换分组不会
     await expect.poll(width).toBe(saved + 48)
     await grip.press('ArrowLeft')
     await expect.poll(width).toBe(saved + 40)
+
+    // The grip can also lose capture after it has received a move with the button down.
+    await drag()
+    await expect.poll(width).toBe(saved + 88)
+    await grip.evaluate(el => {
+      el.addEventListener('pointermove', event => {
+        el.parentElement!.setPointerCapture((event as PointerEvent).pointerId)
+      }, { once: true })
+      el.addEventListener('lostpointercapture', () => el.setAttribute('data-test-lost-capture', ''), { once: true })
+    })
+    const moved = (await grip.boundingBox())!
+    await page.mouse.move(moved.x + moved.width / 2 + 8, moved.y + moved.height / 2)
+    await page.mouse.move(moved.x + moved.width / 2 + 16, moved.y + moved.height / 2)
+    await expect(grip).toHaveAttribute('data-test-lost-capture', '')
+    await expect(grip).toHaveAttribute('data-dragging', '')
+    await expect.poll(width).toBe(saved + 104)
+    await page.mouse.up()
+    await expect(grip).not.toHaveAttribute('data-dragging')
+    await expect.poll(width).toBe(saved + 104)
   } finally {
     await app.close()
     fs.rmSync(root, { recursive: true, force: true })

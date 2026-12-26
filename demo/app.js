@@ -341,7 +341,7 @@ function renderProject() {
   const total = project.events.reduce(function (sum,event) { return sum + eventProgress(event).total; }, 0);
   const done = project.events.reduce(function (sum,event) { return sum + eventProgress(event).done; }, 0);
   const percent = total ? Math.round(done / total * 100) : 0;
-  let body = "";
+  let body;
   if (appState.projectTab === "events") {
     const cards = project.events.map(function (event) {
       const progress = eventProgress(event);
@@ -519,6 +519,12 @@ async function createProjectFolder(projectName, selectedTemplates) {
     importedFiles:selectedTemplates.reduce(function (sum,type) { return sum + templateMap[type].assets.length; }, 0)
   };
   if (selectedDirectoryHandle.mock || !selectedDirectoryHandle.getDirectoryHandle) return result;
+  try {
+    await selectedDirectoryHandle.getDirectoryHandle(folderName);
+    return null;
+  } catch (error) {
+    if (error.name !== "NotFoundError") throw error;
+  }
   const projectDirectory = await selectedDirectoryHandle.getDirectoryHandle(folderName, { create:true });
   for (const type of selectedTemplates) {
     const template = templateMap[type];
@@ -526,7 +532,14 @@ async function createProjectFolder(projectName, selectedTemplates) {
     for (const asset of template.assets) {
       const storedFile = asset.fileKey ? uploadedTemplateFiles.get(asset.fileKey) : null;
       const outputName = storedFile ? asset.name : asset.name + "_演示说明.txt";
+      try {
+        await typeDirectory.getFileHandle(outputName);
+        return null;
+      } catch (error) {
+        if (error.name !== "NotFoundError") throw error;
+      }
       const outputFile = await typeDirectory.getFileHandle(outputName, { create:true });
+      if ((await outputFile.getFile()).size > 0) return null;
       const writable = await outputFile.createWritable();
       const content = storedFile || new Blob([
         "这是 WorkPack 前端 Demo 的演示模板占位文件。\n",
@@ -712,8 +725,12 @@ document.addEventListener("submit", async function (event) {
     if (selectedDirectoryHandle) {
       try {
         folderResult = await createProjectFolder(data.get("name"), selectedTemplates);
-      } catch (error) {
+      } catch {
         toast("项目文件夹创建失败，请检查文件夹权限");
+        return;
+      }
+      if (!folderResult) {
+        toast("项目文件夹或模板文件已存在，请更换项目名称或保存位置");
         return;
       }
     }

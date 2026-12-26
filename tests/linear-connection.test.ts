@@ -67,6 +67,47 @@ describe('optional Linear connection', () => {
     expect(f.request).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps a readable saved binding when re-encryption fails and still removes it on disconnect', async () => {
+    const f = fixture()
+    const expected = await f.client.connect({ key, remember: true })
+    const saved = fs.readFileSync(f.file)
+    f.client.close()
+    f.protection.decryptStringAsync.mockResolvedValueOnce({ result: JSON.stringify({ key, identity }), shouldReEncrypt: true })
+    f.protection.encryptStringAsync.mockRejectedValueOnce(new Error(key))
+
+    const restored = f.open()
+    expect(await restored.status()).toEqual(expected)
+    expect(fs.readFileSync(f.file)).toEqual(saved)
+    expect(fs.existsSync(f.file + '.tmp')).toBe(false)
+
+    restored.close()
+    const reopened = f.open()
+    expect(await reopened.status()).toEqual(expected)
+    expect(await reopened.disconnect()).toEqual({ state: 'idle', canRemember: true })
+    expect(fs.existsSync(f.file)).toBe(false)
+    expect(fs.existsSync(f.file + '.tmp')).toBe(false)
+    expect(f.request).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['removed', 'changed', 'oversized'] as const)('does not reactivate a %s binding after a failed migration', async change => {
+    const f = fixture()
+    await f.client.connect({ key, remember: true })
+    f.client.close()
+    f.protection.decryptStringAsync.mockResolvedValueOnce({ result: JSON.stringify({ key, identity }), shouldReEncrypt: true })
+    const replacement = change === 'changed' ? Buffer.from('2') : Buffer.alloc(65537)
+    f.protection.encryptStringAsync.mockImplementationOnce(async () => {
+      if (change === 'removed') fs.unlinkSync(f.file)
+      else fs.writeFileSync(f.file, replacement)
+      throw new Error(key)
+    })
+    const reopened = f.open()
+    expect(await reopened.status()).toEqual({ state: 'unreadable' })
+    if (change === 'removed') expect(fs.existsSync(f.file)).toBe(false)
+    else expect(fs.readFileSync(f.file)).toEqual(replacement)
+    expect(f.request).toHaveBeenCalledTimes(1)
+    reopened.close()
+  })
+
   it('refuses to persist without encryption, supports session-only use and clears unreadable bindings', async () => {
     const f = fixture()
     f.protection.isAsyncEncryptionAvailable.mockResolvedValue(false)

@@ -6,7 +6,7 @@ import path from 'node:path'
 let app: ElectronApplication
 let page: Page
 let root: string
-const defaults = ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '已移除']
+const defaults = ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '客户档案', '已移除']
 const rows = () => page.locator('.nav > button')
 const row = (name: string) => page.locator('.nav').getByRole('button', { name, exact: true })
 async function launch() {
@@ -43,7 +43,7 @@ test('drag keeps the current page, persists across restart, and reset is reversi
   await row('待处理').click()
   await drag('日历', '项目')
   await page.mouse.up()
-  const sorted = ['工作台', '日历', '项目', '待处理', '草稿箱', '文件库', '已移除']
+  const sorted = ['工作台', '日历', '项目', '待处理', '草稿箱', '文件库', '客户档案', '已移除']
   await expect(rows()).toHaveText(sorted)
   await expect(row('待处理')).toHaveAttribute('aria-current', 'page')
   await expect(page.locator('.nav-feedback')).toContainText('日历移至第 2 位')
@@ -94,7 +94,7 @@ test('grip menu and keyboard support moving, undo and focus restoration', async 
   await expect(rows()).toHaveText(defaults)
   await row('已移除').focus()
   await page.keyboard.press('Alt+ArrowUp')
-  await expect(rows().nth(5)).toHaveText('已移除')
+  await expect(rows().nth(defaults.length - 2)).toHaveText('已移除')
   await expect(row('已移除')).toBeFocused()
   await page.keyboard.press('Shift+F10')
   await expect(menu).toBeVisible()

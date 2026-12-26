@@ -203,7 +203,7 @@ test('Linear light empty pages, six dialogs and minimum desktop window', async (
   await page.keyboard.press('Escape')
   await expect(page.locator('.settings-modal')).toHaveCount(0)
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
-  for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '已移除']) {
+  for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '客户档案', '已移除']) {
     await nav(name).click()
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)
     expect(overflow, name).toBe(false)
@@ -451,7 +451,7 @@ test('all pages and dialogs fit supported window sizes with real content', async
   }
   for (const [width, height] of [[1600, 1000], [1280, 800], [1050, 700]]) {
     await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size as [number, number]), [width, height])
-    for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '已移除']) {
+    for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '客户档案', '已移除']) {
       await nav(name).click(); await fits('.view'); await shot(`${width}-${name}`)
     }
     await nav('文件库').click()

@@ -132,7 +132,7 @@ class NavIconMotionTest(unittest.TestCase):
         self.assertIn("<SidebarNav ", APP)
         self.assertIn('v-for="(page, index) in order" :key="page"', nav)
         self.assertIn('''<NavIcon class="nav-icon" :name="page === 'templates' ? 'library' : page" />''', nav)
-        names = ("home", "projects", "pending", "calendar", "drafts", "library", "removed")
+        names = ("home", "projects", "pending", "calendar", "drafts", "library", "customers", "removed")
         for name in names:
             with self.subTest(icon=name):
                 self.assertIn(f"'{name}'", self.NAV_ICON)

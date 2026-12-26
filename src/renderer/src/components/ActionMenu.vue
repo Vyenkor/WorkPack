@@ -3,7 +3,7 @@ import { isImeKey } from '../keyboard'
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import UiIcon from './UiIcon.vue'
 import { inertOnLeave, motionEnabled } from '../motion'
-const props = withDefaults(defineProps<{ label?: string; disabled?: boolean; openRequest?: object; anchor?: HTMLElement | null; column?: boolean }>(), { label: '更多操作' })
+const props = withDefaults(defineProps<{ label?: string; disabled?: boolean; openRequest?: object; anchor?: HTMLElement | null; column?: boolean; alignEnd?: boolean }>(), { label: '更多操作' })
 const emit = defineEmits<{ close: [] }>()
 const open = ref(false)
 const root = ref<HTMLElement | null>(null)
@@ -74,7 +74,7 @@ function reposition(event?: Event) {
   opensUp.value = !below
   position.value = {
     top: `${Math.max(titlebarHeight + 4, top)}px`,
-    left: `${Math.max(8, Math.min(props.column ? box.left : box.right - width, innerWidth - width - 8))}px`
+    left: `${Math.max(8, Math.min(props.column && !props.alignEnd ? box.left : box.right - width, innerWidth - width - 8))}px`
   }
 }
 function listen(active: boolean) {

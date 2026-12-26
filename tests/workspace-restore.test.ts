@@ -49,6 +49,26 @@ function fixture() {
 }
 
 describe('isolated workspace recovery', { timeout: 60_000 }, () => {
+  it('preserves explicit customer details independently of project contacts and rejects malformed backups', async () => {
+    const { projectId } = fixture()
+    live.setProjectArchived({ projectId, archived: true })
+    const profile = { name: '培训中心', contact: '李老师', note: '上午联系' }
+    live.saveCustomer({ ...profile, previousName: profile.name })
+    live.saveCustomer({ name: '新客户', contact: '', note: '' })
+    const backup = await createWorkspaceBackup(live, git, root)
+    const paths = await restoreWorkspaceBackup(live, git, backup.folder, destination)
+    const copy = new WorkPackService(paths.workspace, undefined, { projectRoot: paths.project, templateRoot: paths.template })
+    try {
+      expect(copy.snapshot().customers).toEqual([profile, { name: '新客户', contact: '', note: '' }])
+      expect(copy.snapshot().projects[0]).toMatchObject({ customer: profile.name, contact: '', archivedAt: expect.any(String) })
+      copy.deleteCustomer('新客户')
+      expect(live.snapshot().customers).toHaveLength(2)
+    } finally { copy.close() }
+    live.db.prepare('UPDATE customers SET name=? WHERE name=?').run(' 坏名称', profile.name)
+    const malformed = await createWorkspaceBackup(live, git, root)
+    await expect(restoreWorkspaceBackup(live, git, malformed.folder, destination)).rejects.toThrow('客户档案无效')
+  })
+
   it('keeps archived projects and their files available after restart and backup restore', async () => {
     const { projectId, itemId, source, project } = fixture()
     live.importAttachments(itemId, [source])
@@ -524,7 +544,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     live.restoreRecord(first.id)
     live.removeRecord(target)
     const second = live.snapshot().removed![0]
-    live.db.exec('DROP TABLE project_archives; DROP TABLE output_version_details; DROP TRIGGER detach_changed_restore_source; DROP TABLE output_restore_sources; DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links')
+    live.db.exec('DROP TABLE customers; DROP TABLE project_archives; DROP TABLE output_version_details; DROP TRIGGER detach_changed_restore_source; DROP TABLE output_restore_sources; DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links')
     const backup = await createWorkspaceBackup(live, git, root)
     const manifest = await readBackupIndex(backup.folder)
     expect(manifest.schema).toBe(8)
@@ -554,7 +574,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
 
   it('upgrades a v9 workspace and restores its original backup without a Linear link table', async () => {
     const { projectId } = fixture()
-    live.db.exec('DROP TABLE project_archives; DROP TABLE output_version_details; DROP TRIGGER detach_changed_restore_source; DROP TABLE output_restore_sources; DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links; PRAGMA user_version = 9')
+    live.db.exec('DROP TABLE customers; DROP TABLE project_archives; DROP TABLE output_version_details; DROP TRIGGER detach_changed_restore_source; DROP TABLE output_restore_sources; DROP TABLE linear_issue_imports; DROP TABLE linear_issue_links; DROP TABLE linear_project_overrides; DROP TABLE linear_project_links; PRAGMA user_version = 9')
     const backup = await createWorkspaceBackup(live, git, root)
     live.close()
     live = new WorkPackService(data, undefined, { projectRoot })

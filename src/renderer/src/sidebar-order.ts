@@ -1,6 +1,6 @@
 export const sidebarLabels = {
   home: '工作台', projects: '项目', pending: '待处理', calendar: '日历',
-  drafts: '草稿箱', templates: '文件库', removed: '已移除'
+  drafts: '草稿箱', templates: '文件库', customers: '客户档案', removed: '已移除'
 } as const
 export type SidebarPage = keyof typeof sidebarLabels
 export const defaultOrder = Object.keys(sidebarLabels) as SidebarPage[]

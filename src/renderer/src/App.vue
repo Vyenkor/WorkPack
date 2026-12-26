@@ -43,6 +43,11 @@ import FilterSelect from './components/FilterSelect.vue'
 import UiIcon from './components/UiIcon.vue'
 import Workbench from './components/Workbench.vue'
 import ViewTabs from './components/ViewTabs.vue'
+import CustomerDirectory from './components/CustomerDirectory.vue'
+import CustomerDetail from './components/CustomerDetail.vue'
+import CustomerForm from './components/CustomerForm.vue'
+import CustomerPicker from './components/CustomerPicker.vue'
+import { customerBatch, customerContact, customerDirectory, newCustomerView, type Customer, type CustomerView } from './customers'
 import EventDates from './components/EventDates.vue'
 import ProjectUrgency from './components/ProjectUrgency.vue'
 import workpackLogo from './assets/workpack-logo.png'
@@ -102,12 +107,15 @@ import {
   type Template
 } from '../../shared/model'
 
-type MainView = SidebarPage | 'project'
+type MainView = SidebarPage | 'project' | 'customer'
 type SettingsTab = 'storage' | 'editors' | 'interface' | 'updates' | 'linear'
 type PendingShortcut = { label: string; filter: PendingFilterQuery; kind?: 'overdue' }
 type PageLocation = {
   view: MainView
   projectId: string | null
+  customerName?: string
+  customerView?: CustomerView
+  customerFocus?: string
   pendingShortcut?: PendingShortcut | null
   pendingView?: PendingViewState
   pendingFocusDate?: string
@@ -116,7 +124,7 @@ type PageLocation = {
   agendaScrollTop?: number
   calendarListScrollTop?: number
 }
-type ModalName = 'linearIssues' | 'outputName' | 'outputTasks' | 'batchExport' | 'retainedCopies' | 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | 'license' | 'settings' | null
+type ModalName = 'customer' | 'linearIssues' | 'outputName' | 'outputTasks' | 'batchExport' | 'retainedCopies' | 'project' | 'event' | 'template' | 'category' | 'task' | 'item' | 'templateEdit' | 'news' | 'license' | 'settings' | null
 
 const props = defineProps<{ workspaceNotice?: string }>()
 const emit = defineEmits<{ workspaceChanged: [message: string] }>()
@@ -178,6 +186,14 @@ const storageLocations = ref<StorageLocations>({ project: '', template: '', work
 const storageNotice = ref('')
 const unavailableStorage = ref<(keyof StorageLocations)[]>([])
 const activeProjectId = ref<string | null>(null)
+const directory = computed(() => customerDirectory(snapshot.value.projects, snapshot.value.customers))
+const customerQuery = ref('')
+const customerLimit = ref(customerBatch)
+const customerView = ref(newCustomerView())
+const activeCustomerName = ref('')
+const activeCustomer = computed(() => directory.value.get(activeCustomerName.value))
+const customerForm = ref({ name: '', contact: '', note: '' })
+const editingCustomer = ref('')
 const activeEventId = ref<string | null>(null)
 const drawerOpen = ref(false)
 const projectSource = ref<InstanceType<typeof LinearProjectSource>>()
@@ -482,6 +498,11 @@ let restoringPage = false
 function capturePageScroll(location: PageLocation) {
   const main = document.querySelector<HTMLElement>('main.view')
   location.scrollTop = main?.scrollTop ?? 0
+  if (location.view === 'customer') location.customerView = clone(customerView.value)
+  if (location.view === 'customers' || location.view === 'customer') {
+    const focus = (document.activeElement as HTMLElement | null)?.dataset.customerRow
+    if (focus) location.customerFocus = focus
+  }
   if (location.view === 'pending') location.pendingView = currentPendingView()
   if (location.view === 'calendar') {
     location.calendar = { ...calendarView.value }
@@ -492,6 +513,9 @@ function capturePageScroll(location: PageLocation) {
 function restorePageScroll(location: PageLocation) {
   const main = document.querySelector<HTMLElement>('main.view')
   if (main) main.scrollTop = location.scrollTop ?? 0
+  if (location.customerFocus) {
+    main?.querySelector<HTMLElement>(`[data-customer-row="${CSS.escape(location.customerFocus)}"]`)?.focus({ preventScroll: true })
+  }
   if (location.view === 'pending' && location.pendingFocusDate) {
     document.querySelector<HTMLElement>(`[data-pending-date="${CSS.escape(location.pendingFocusDate)}"]`)?.focus({ preventScroll: true })
   }
@@ -502,15 +526,19 @@ function restorePageScroll(location: PageLocation) {
     if (list) list.scrollTop = location.calendarListScrollTop ?? 0
   }
 }
-watch([view, activeProjectId], () => {
-  if (restoringPage || loading.value || (view.value === 'project' && !activeProject.value)) return
-  const location: PageLocation = {
+function currentLocation(): PageLocation {
+  return {
     view: view.value,
     projectId: view.value === 'project' ? activeProjectId.value : null,
+    customerName: view.value === 'customer' ? activeCustomerName.value : undefined,
     ...(view.value === 'pending' ? { pendingShortcut: copyPendingShortcut(shortcut.value) } : {})
   }
+}
+watch([view, activeProjectId, activeCustomerName], () => {
+  if (restoringPage || loading.value || (view.value === 'project' && !activeProject.value)) return
+  const location = currentLocation()
   const current = pageLocations.value[pageLocationIndex.value]
-  if (current.view === location.view && current.projectId === location.projectId) return
+  if (current.view === location.view && current.projectId === location.projectId && current.customerName === location.customerName) return
   // The previous page is still mounted until Vue updates the DOM.
   capturePageScroll(current)
   pageLocations.value = [...pageLocations.value.slice(0, pageLocationIndex.value + 1), location]
@@ -557,7 +585,8 @@ function availablePageIndex(direction: -1 | 1) {
   const current = pageLocations.value[pageLocationIndex.value]
   for (let index = pageLocationIndex.value + direction; index >= 0 && index < pageLocations.value.length; index += direction) {
     const location = pageLocations.value[index]
-    if (location.view === current.view && location.projectId === current.projectId) continue
+    if (location.view === current.view && location.projectId === current.projectId && location.customerName === current.customerName) continue
+    if (location.customerName && !directory.value.has(location.customerName)) continue
     if (location.view !== 'project' || snapshot.value.projects.some(project => project.id === location.projectId)) return index
   }
   return -1
@@ -582,6 +611,10 @@ async function travelPage(direction: -1 | 1) {
     }
     shortcut.value = location.view === 'pending' ? restorePendingShortcut(location.pendingShortcut) : null
     if (location.calendar) calendarView.value = { ...location.calendar }
+    if (location.customerName) {
+      activeCustomerName.value = location.customerName
+      customerView.value = location.customerView ? clone(location.customerView) : newCustomerView()
+    }
     view.value = location.view
     activeProjectId.value = location.projectId
   })
@@ -740,7 +773,9 @@ const pendingGroups = computed(() => {
   }))
 })
 const showingOutputs = computed(() => view.value === 'templates' && libraryTab.value === 'outputs')
+const sidebarPage = computed(() => view.value === 'customer' ? 'customers' : view.value === 'project' ? 'projects' : view.value)
 const currentBreadcrumb = computed(() => {
+  if (view.value === 'customer') return activeCustomerName.value
   if (view.value === 'templates') return showingOutputs.value ? '产出文件' : '模板文件'
   if (view.value !== 'project') return sidebarLabels[view.value]
   return activeProject.value?.name ?? '项目详情'
@@ -751,6 +786,7 @@ function clone<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T }
 function currentModalData() {
   if (modal.value === 'outputName') return clone(outputNameForm)
   if (modal.value === 'outputTasks') return [outputTaskForm.outputId, uploadDisplayName.value, uploadDetails.value, outputTaskForm.selected.slice().sort()]
+  if (modal.value === 'customer') return clone(customerForm.value)
   if (modal.value === 'project') return clone(projectForm)
   if (modal.value === 'event') return clone(eventForm)
   if (modal.value === 'template') return clone(templateForm)
@@ -785,9 +821,10 @@ function projectUnsavedDetails(nextProjectId: string | null) {
 }
 const modalFormTitles: Record<string, string> = {
   outputName: '产出显示名称', outputTasks: '版本信息上传', batchExport: '批量导出',
-  project: '项目表单', event: '事项表单', template: '文件模板', category: '分类', task: '待办', item: '文件项', templateEdit: '新建草稿'
+  customer: '客户档案', project: '项目表单', event: '事项表单', template: '文件模板', category: '分类', task: '待办', item: '文件项', templateEdit: '新建草稿'
 }
 const modalFieldLabels: Record<string, Record<string, string>> = {
+  customer: { name: '客户名称', contact: '常用联系方式', note: '客户备注' },
   project: { name: '项目名称', customer: '客户名称', owner: '负责人', contact: '联系方式', urgency: '紧急程度', plannedStart: '计划开始日期', targetDate: '目标完成日期', note: '项目备注', directoryPath: '项目文件夹' },
   event: { name: '事项名称', date: '事项日期', deadline: '资料截止日期', owner: '经办人', urgency: '紧急程度', templateIds: '文件模板', projectId: '所属项目' },
   template: { name: '文件名称', purpose: '用途说明', categoryId: '分类' },
@@ -877,9 +914,9 @@ let drawerFocusSelector: string | null = null
 function captureDrawerOrigin(origin?: HTMLElement | null) {
   const active = origin ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
   if (!active || active === document.body || active === document.documentElement || active.closest('.event-drawer, .modal-backdrop')) return
-  const item = active.closest<HTMLElement>('.event-card, .pending-row, .calendar-entry')
+  const item = active.closest<HTMLElement>('.event-card, .pending-row, .calendar-entry, .customer-row')
   const list = item?.parentElement ?? null
-  const itemSelector = item ? ':scope > :is(.event-card, .pending-row, .calendar-entry)' : ''
+  const itemSelector = item ? ':scope > :is(.event-card, .pending-row, .calendar-entry, .customer-row)' : ''
   const items = list && itemSelector ? Array.from(list.querySelectorAll<HTMLElement>(itemSelector)) : []
   drawerOrigin = { element: item?.matches('.calendar-entry') ? active : item ?? active, list, itemSelector, index: item ? items.indexOf(item) : -1 }
 }
@@ -1123,6 +1160,27 @@ async function go(next: MainView, pendingShortcut: PendingShortcut | null = null
   void playPage(update, next !== view.value)
   return true
 }
+async function openCustomer(name: string) {
+  if (!directory.value.has(name) || !await leavePage()) return
+  await playPage(() => {
+    activeProjectId.value = null
+    activeCustomerName.value = name
+    customerView.value = newCustomerView()
+    view.value = 'customer'
+  })
+  document.querySelector<HTMLElement>('.customer-detail h1')?.focus({ preventScroll: true })
+}
+function backToCustomers() {
+  if (pageLocations.value[previousPageIndex.value]?.view === 'customers') void travelPage(-1)
+  else void go('customers')
+}
+async function locateCustomerRecord(project: Project, event: BusinessEvent, target?: string) {
+  if (target) {
+    const attribute = /^(version|output):/.test(target) ? 'data-output-key' : 'data-search-key'
+    drawerFocusSelector = `[${attribute}="${CSS.escape(target)}"]`
+  }
+  await showEventDrawer(project, event)
+}
 async function openProject(project: Project) {
   if (!await leavePage(project.id)) return false
   const update = () => {
@@ -1199,7 +1257,71 @@ async function selectGlobalSearch(result: GlobalSearchResult) {
   }
 }
 
+function openCustomerModal(customer?: Customer) {
+  clearToast()
+  editingCustomer.value = customer?.name ?? ''
+  customerForm.value = customer ? { name: customer.name, contact: customer.contact, note: customer.note } : { name: '', contact: '', note: '' }
+  modal.value = 'customer'
+  markModalClean()
+}
+function updateCustomerReferences(previous: string, name: string) {
+  for (const location of pageLocations.value) {
+    if (location.customerName === previous) location.customerName = name
+    if (location.customerFocus === 'customer:' + previous) location.customerFocus = 'customer:' + name
+    if (location.pendingView?.filter.customer === previous) location.pendingView.filter.customer = name
+  }
+  for (const filter of [pendingFilter, projectFilters.current, projectFilters.archived]) {
+    if (filter.customer === previous) filter.customer = name
+  }
+  activeCustomerName.value = name
+}
+async function saveCustomer() {
+  const previousName = editingCustomer.value || undefined
+  const name = customerForm.value.name.trim()
+  if (!name || busy.value) return
+  const renaming = previousName && previousName !== name
+  if (name !== previousName && directory.value.has(name)) { showToast('已有同名客户', 'error'); return }
+  const projectIds = renaming ? directory.value.get(previousName)?.projects.map(p => p.id) : undefined
+  if (projectIds?.length && !await confirmAction('修改客户名称', `将 ${projectIds.length} 个项目的客户从「${previousName}」改为「${name}」？`)) return
+  const saved = await run(() => window.workpack.saveCustomer({ ...customerForm.value, previousName, projectIds }))
+  if (typeof saved !== 'string') return
+  modal.value = null
+  if (!previousName) await openCustomer(saved)
+  else if (renaming) {
+    updateCustomerReferences(previousName, saved)
+    await nextTick()
+    document.querySelector<HTMLButtonElement>('.customer-detail [aria-label="编辑客户"]')?.focus({ preventScroll: true })
+  }
+  showToast('已保存')
+}
+async function deleteCustomer(customer: Customer) {
+  if (!await confirmAction('删除客户', `删除「${customer.name}」的联系方式和备注？`)) return
+  if (await run(() => window.workpack.deleteCustomer(customer.name))) {
+    await go('customers')
+    document.querySelector<HTMLElement>('.customers-page input')?.focus()
+    showToast('已删除客户')
+  }
+}
+let suggestedContact = false
+function typeCustomer(name: string) {
+  projectForm.customer = name
+  if (suggestedContact) projectForm.contact = ''
+  suggestedContact = false
+}
+function chooseCustomer(customer: Customer) {
+  if (!projectForm.contact || suggestedContact) {
+    projectForm.contact = customerContact(customer)
+    suggestedContact = Boolean(projectForm.contact)
+  }
+  projectForm.customer = customer.name
+}
+function createCustomerProject(customer: Customer) {
+  openProjectModal()
+  chooseCustomer(customer)
+  markModalClean()
+}
 function resetProjectForm(project?: Project) {
+  suggestedContact = false
   Object.assign(projectForm, project ? { urgency: project.urgency ?? 'none', plannedStart: project.plannedStart ?? '', targetDate: project.targetDate ?? '', id: project.id, name: project.name, customer: project.customer, contact: project.contact, owner: project.owner, note: project.note, directoryPath: project.folder } : { urgency: 'none', plannedStart: '', targetDate: '', id: '', name: '', customer: '', contact: '', owner: '', note: '', directoryPath: '' })
 }
 function openProjectModal(project?: Project) { clearToast(); resetProjectForm(project); modal.value = 'project'; markModalClean() }
@@ -1705,7 +1827,7 @@ async function chooseStorage(kind: keyof StorageLocations) {
       if (kind === 'workspace' && result.locations.workspace !== storageLocations.value.workspace) {
         // A move keeps the current page and settings open, but previous locations are stale.
         pageLocations.value = [{ view: 'home', projectId: null }]
-        if (view.value !== 'home') pageLocations.value.push({ view: view.value, projectId: activeProjectId.value })
+        if (view.value !== 'home') pageLocations.value.push(currentLocation())
         pageLocationIndex.value = pageLocations.value.length - 1
       }
       storageLocations.value = result.locations
@@ -2106,18 +2228,19 @@ onBeforeUnmount(() => {
         </div></Transition>
       </div>
       <SidebarNav :key="storageLocations.workspace" :workspace="storageLocations.workspace"
-        :current="view === 'project' ? 'projects' : view" :counts="{ pending: navPending, drafts: navDrafts }"
+        :current="sidebarPage" :counts="{ pending: navPending, drafts: navDrafts }"
         :sweep-clock="sweepPendingClock" :inactive="sidebarCollapsed || drawerOpen || Boolean(modal) || update?.phase === 'installing'" @navigate="go" />
     </aside>
 
     <section class="content-shell" :aria-hidden="drawerOpen ? 'true' : undefined">
       <header class="topbar" :inert="drawerOpen || Boolean(modal)">
         <div class="breadcrumb">
-          <NavIcon class="breadcrumb-icon" :name="view === 'project' ? 'projects' : view === 'templates' ? 'library' : view" />
+          <NavIcon class="breadcrumb-icon" :name="sidebarPage === 'templates' ? 'library' : sidebarPage" />
           <button v-if="view === 'project'" class="breadcrumb-link" @click="go('projects')">项目</button>
+          <button v-else-if="view === 'customer'" class="breadcrumb-link" @click="backToCustomers">客户档案</button>
           <button v-else-if="showingOutputs" class="breadcrumb-link" @click="libraryTab = 'templates'">文件库</button>
           <span v-else-if="view === 'templates'">文件库</span>
-          <UiIcon v-if="view === 'project' || view === 'templates'" name="back" class="breadcrumb-divider" />
+          <UiIcon v-if="view === 'project' || view === 'customer' || view === 'templates'" name="back" class="breadcrumb-divider" />
           <UiIcon v-if="view === 'templates'" name="file" class="breadcrumb-icon" />
           <component :is="view === 'home' && !loading && !errorMessage ? 'h1' : 'span'" class="breadcrumb-current" :title="currentBreadcrumb">{{ currentBreadcrumb }}</component>
         </div>
@@ -2132,6 +2255,11 @@ onBeforeUnmount(() => {
           <Workbench v-if="view === 'home'" key="home" v-model:sort="homeSort" v-model:expanded="homeExpanded"
             :snapshot="snapshot" :current-projects="currentProjects" :rows="itemRows" :today="today" :busy="busy" :retry-recovery="retryOutputRecovery" @removed="go('removed')"
             @project="openProject" @event="openEvent" @pending="openPendingGroup" @overdue="openPendingOverdue" @agenda="openAgenda" @unplanned="openUnplanned" />
+          <CustomerDirectory v-else-if="view === 'customers'" v-model:query="customerQuery" v-model:limit="customerLimit"
+            :directory="directory" :busy="busy" @open="openCustomer($event.name)" @create="openCustomerModal()" />
+          <CustomerDetail v-else-if="view === 'customer' && activeCustomer" :key="activeCustomer.name" v-model="customerView"
+            :customer="activeCustomer" :outputs="snapshot.outputs" :busy="busy" @edit="openCustomerModal(activeCustomer)"
+            @remove="deleteCustomer(activeCustomer)" @create="createCustomerProject(activeCustomer)" @project="openProject" @locate="locateCustomerRecord" />
           <section v-else-if="view === 'projects'" key="projects" class="page-section projects-page">
             <div class="page-heading">
               <div class="project-scope">
@@ -2318,7 +2446,8 @@ onBeforeUnmount(() => {
                   <span class="owner-avatar" aria-hidden="true">{{ activeProject.owner.slice(0, 1) }}</span>
                   <span>负责人 {{ activeProject.owner }}</span>
                 </span>
-                <span v-if="activeProject.customer" class="customer-name">{{ activeProject.customer }}</span>
+                <button v-if="activeProject.customer" type="button" class="customer-name" :title="'查看客户档案 · ' + activeProject.customer"
+                  @click="openCustomer(activeProject.customer)">{{ activeProject.customer }}</button>
                 <span v-if="activeProject.contact">{{ activeProject.contact }}</span>
                 <span v-if="activeProject.plannedStart || activeProject.targetDate" class="project-plan">
                   <UiIcon name="event" />
@@ -2436,7 +2565,9 @@ onBeforeUnmount(() => {
         </form>
       </template>
       <RetainedCopies :busy="busy" :run="withBusyFocus" v-else-if="modal === 'retainedCopies' && activeProject" :key="activeProject.id" :project-id="activeProject.id" @close="requestCloseModal" />
-      <template v-else-if="modal === 'project'"><div class="modal-heading"><div><h2 id="modal-title">{{ projectForm.id ? '编辑项目' : '新建项目' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveProject"><fieldset class="form-grid" :disabled="busy"><label>项目名称<input v-model="projectForm.name" required maxlength="100"></label><label>客户名称<input v-model="projectForm.customer" required maxlength="100"></label><label>负责人<input v-model="projectForm.owner" required maxlength="100"></label><label>联系方式<input v-model="projectForm.contact" maxlength="4000"></label><label>紧急程度<select v-model="projectForm.urgency"><option v-for="level in urgencyLevels" :key="level" :value="level">{{ urgencyLabels[level] }}</option></select></label><label>计划开始<input v-model="projectForm.plannedStart" type="date" max="9999-12-31"></label><label>目标完成<input v-model="projectForm.targetDate" type="date" max="9999-12-31"></label><label class="full-width">项目备注<textarea v-model="projectForm.note" rows="3" maxlength="4000"></textarea></label><div class="full-width folder-picker"><div><span class="form-label">项目存储位置</span><span class="selected-path" :title="storageLocations.project">{{ projectForm.id ? projectForm.directoryPath : storageLocations.project }}</span></div></div><div class="modal-actions"><button type="button" class="button secondary" @click="requestCloseModal"><span>取消</span></button><button type="submit" class="button primary" :class="{ 'is-busy': busy }" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '保存中…' : '保存' }}</span></button></div></fieldset></form></template>
+      <CustomerForm v-else-if="modal === 'customer'" v-model="customerForm" :editing="Boolean(editingCustomer)" :busy="busy"
+        @save="saveCustomer" @close="requestCloseModal" />
+      <template v-else-if="modal === 'project'"><div class="modal-heading"><div><h2 id="modal-title">{{ projectForm.id ? '编辑项目' : '新建项目' }}</h2></div><button class="modal-close" aria-label="关闭弹窗" @click="requestCloseModal"><UiIcon name="close" /></button></div><form @submit.prevent="saveProject"><fieldset class="form-grid" :disabled="busy"><label>项目名称<input v-model="projectForm.name" required maxlength="100"></label><CustomerPicker :model-value="projectForm.customer" :directory="directory" @update:model-value="typeCustomer" @choose="chooseCustomer" /><label>负责人<input v-model="projectForm.owner" required maxlength="100"></label><label>联系方式<input v-model="projectForm.contact" maxlength="4000" @input="suggestedContact = false"></label><label>紧急程度<select v-model="projectForm.urgency"><option v-for="level in urgencyLevels" :key="level" :value="level">{{ urgencyLabels[level] }}</option></select></label><label>计划开始<input v-model="projectForm.plannedStart" type="date" max="9999-12-31"></label><label>目标完成<input v-model="projectForm.targetDate" type="date" max="9999-12-31"></label><label class="full-width">项目备注<textarea v-model="projectForm.note" rows="3" maxlength="4000"></textarea></label><div class="full-width folder-picker"><div><span class="form-label">项目存储位置</span><span class="selected-path" :title="storageLocations.project">{{ projectForm.id ? projectForm.directoryPath : storageLocations.project }}</span></div></div><div class="modal-actions"><button type="button" class="button secondary" @click="requestCloseModal"><span>取消</span></button><button type="submit" class="button primary" :class="{ 'is-busy': busy }" :disabled="busy"><span :key="String(busy)" class="button-label">{{ busy ? '保存中…' : '保存' }}</span></button></div></fieldset></form></template>
 
       <template v-else-if="modal === 'event'">
         <div class="modal-heading">

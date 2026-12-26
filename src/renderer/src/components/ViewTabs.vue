@@ -29,6 +29,6 @@ function navigate(event: KeyboardEvent) {
 </template>
 
 <style scoped>
-.view-tabs { height: var(--control-height); gap: var(--spacing-xs); margin: 0; border: 0; }
+.view-tabs { height: var(--control-height); gap: var(--spacing-xs); margin-bottom: 0; border: 0; }
 .view-tabs button { border-radius: var(--radius-md); padding-block: 0; white-space: nowrap; }
 </style>

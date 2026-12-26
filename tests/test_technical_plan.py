@@ -172,7 +172,7 @@ class TechnicalPlanTest(unittest.TestCase):
             "output_git_heads",
             "safeStorage",
             "OAuth 属于后续评估项",
-            "独立客户档案不在当前数据模型内",
+            "`customers` 表保存手动维护的档案",
             "连接输入框会临时读取用户填写的 API Key",
             "之后的请求认证和本机保存均由主进程负责",
         ]:

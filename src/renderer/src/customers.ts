@@ -108,7 +108,15 @@ export const customerTabs = [
 ] as const
 export type CustomerTab = typeof customerTabs[number]['id']
 export const customerBatch = 30
+export interface CustomerFilter {
+  keyword: string
+  selected: Record<string, string>
+  limit: number
+}
+export function newCustomerFilter(): CustomerFilter {
+  return { keyword: '', selected: {}, limit: customerBatch }
+}
 export function newCustomerView() {
-  return { tab: 'projects' as CustomerTab, search: { projects: '', materials: '', history: '' }, limit: customerBatch }
+  return { tab: 'projects' as CustomerTab, projects: newCustomerFilter(), materials: newCustomerFilter(), history: newCustomerFilter() }
 }
 export type CustomerView = ReturnType<typeof newCustomerView>

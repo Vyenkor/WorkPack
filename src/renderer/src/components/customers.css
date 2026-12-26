@@ -5,9 +5,9 @@
   font-size: var(--font-body-sm);
   font-variant-numeric: tabular-nums;
 }
-.customer-list { --customer-columns: minmax(0, 1.25fr) minmax(0, 1fr) 80px 68px 68px 16px; }
-.customer-projects { --customer-columns: minmax(0, 1.4fr) minmax(80px, .65fr) minmax(0, 1fr) 48px minmax(118px, .7fr) 16px; }
-.customer-materials { --customer-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 124px 16px; }
+.customer-list { --customer-columns: minmax(0, 1.25fr) minmax(0, 1fr) 128px 86px 96px 16px; }
+.customer-projects { --customer-columns: minmax(0, 1.4fr) minmax(90px, .65fr) minmax(0, 1fr) 80px minmax(120px, .7fr) 16px; }
+.customer-materials { --customer-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 144px 16px; }
 .customer-history { --customer-columns: minmax(0, 1.6fr) minmax(0, 1fr) 140px 16px; }
 .customer-columns, .customer-row {
   display: grid;
@@ -27,6 +27,8 @@
   font-size: var(--font-caption);
   border-radius: var(--radius-xl) var(--radius-xl) 0 0;
 }
+.customer-columns > span { container-type: inline-size; min-width: 0; }
+.customer-columns .column-controls { margin-inline-start: calc(-1 * var(--spacing-xs)); max-width: calc(100% + var(--spacing-xs)); }
 .customer-row { min-height: 48px; }
 .customer-row:hover { background: var(--color-surface-hover); }
 .customer-row:focus-visible { outline-offset: -3px; }

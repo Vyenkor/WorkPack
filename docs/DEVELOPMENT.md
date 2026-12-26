@@ -164,6 +164,8 @@ Windows 开发、构建和测试会通过 `scripts/mingit.cjs` 准备固定版�
 
 数据库版本 17 增加 `customers`，仅保存手动创建或编辑过的客户名称、常用联系方式与备注。界面按名称精确匹配当前和已归档项目。跨项目资料和动态从同一份快照生成，不额外复制文件。改名时在事务中核对项目集合，更新关联项目并保留 Linear 客户字段的本地覆盖。已移除项目保留原客户名称。
 
+`CustomerSheet.vue` 复用 `ColumnFilter` 和 `FilterSearch`。`customer-filters.ts` 先匹配搜索与表头条件，再分页。菜单展开时按切换后的条件计数，每个客户在同一选项中只计一次。切换项目时清除不属于新项目的事项，选「全部项目」时保留事项。
+
 ## Linear 连接
 
 主进程的 `LinearReader` 只执行预定义的 [GraphQL 读取操作](https://linear.app/developers/graphql)。每次连接需要在原生对话框确认工作空间和账号。以下操作均不会发起请求，包括启动、打开设置、切换本地工作空间及断开连接。

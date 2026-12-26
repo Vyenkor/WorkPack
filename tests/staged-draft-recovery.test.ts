@@ -8,7 +8,10 @@ import { EditorDetector } from '../src/main/editor-detector'
 import { fileFingerprint, WorkPackService } from '../src/main/service'
 
 const roots: string[] = []
-afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) })
+afterEach(async () => {
+  // Git leaves read-only objects on Windows. Use the same cleanup as the edit session tests.
+  for (const root of roots.splice(0)) await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3 })
+})
 
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-staged-draft-'))

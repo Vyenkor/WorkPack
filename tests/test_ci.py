@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import unittest
 
@@ -85,6 +86,17 @@ class CiWorkflowTest(unittest.TestCase):
         self.assertIn(".github/workflows/release.yml", DEVELOPMENT)
         self.assertIn("git tag v", DEVELOPMENT)
 
+    def test_node_major_matches_local_install_ci_and_release(self):
+        major = (ROOT / ".nvmrc").read_text(encoding="utf-8").strip()
+        self.assertTrue(major.isdigit())
+        manifest = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["engines"]["node"], f"{major}.x")
+        for workflow in [WORKFLOW, WORKFLOW.with_name("release.yml")]:
+            with self.subTest(workflow=workflow.name):
+                versions = [line.split(":", 1)[1].strip() for line in workflow.read_text(encoding="utf-8").splitlines()
+                            if line.strip().startswith("node-version:")]
+                self.assertTrue(versions)
+                self.assertEqual(set(versions), {major})
 
 if __name__ == "__main__":
     unittest.main()

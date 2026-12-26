@@ -424,7 +424,10 @@ describe('保留稿件', () => {
       expect(await listRetainedCopies(other, activeIds)).toEqual([])
       fs.mkdirSync(path.join(other, '.workpack'))
       fs.writeFileSync(path.join(other, '.workpack', 'editing'), '无效目录')
-      await expect(listRetainedCopies(other, activeIds)).rejects.toThrow('无法读取保留稿件目录')
+      await expect(listRetainedCopies(other, activeIds)).rejects.toMatchObject({
+        message: '无法读取保留稿件目录，请检查项目文件夹。',
+        cause: expect.objectContaining({ code: 'ENOTDIR' })
+      })
       expect(retainedCopyFolder(project, activeIds, relative)).toBe(deep)
       expect(() => retainedCopyFolder(other, activeIds, relative)).toThrow()
       expect(() => retainedCopyFolder(project, activeIds, active + '/活动.docx')).toThrow()

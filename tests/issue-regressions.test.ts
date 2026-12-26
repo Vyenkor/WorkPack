@@ -292,10 +292,10 @@ describe('#39 deleting a matter across a crash', () => {
 })
 
 describe('#47 renames interrupted before the records are saved', () => {
-  function crashDuring(action: () => void, restoreTarget: string, commit: { mock: () => void }) {
+  function crashDuring(action: () => void, restoreTarget: string, commit?: { mock: () => void }) {
     const rename = fs.renameSync
     const renames = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => { if (String(to) === restoreTarget) throw new Error('进程中断'); rename(from, to) })
-    try { commit.mock(); expect(action).toThrow() }
+    try { commit?.mock(); expect(action).toThrow() }
     finally { renames.mockRestore(); vi.restoreAllMocks() }
   }
   it('restores the project folder name on the next launch', () => {
@@ -539,6 +539,48 @@ describe('#47 renames interrupted before the records are saved', () => {
       expect(pendingOperations(w.manager)).toEqual([])
       expect(fs.readdirSync(w.projects)).toEqual(['项目乙'])
       expect(service.snapshot().projects[0]).toMatchObject({ name: '项目乙', folderExists: true })
+    } finally { w.cleanup() }
+  })
+  it.each([false, true])('rolls back all three sets of matter file paths on a version write failure (blocked rename: %s)', blocked => {
+    const w = workspace()
+    try {
+      const { projectId, eventId, eventDir, project } = seedEvent(w.manager, w.root)
+      const itemId = project.events[0].items[0].id, outputId = randomUUID()
+      const service = w.manager.service
+      for (const version of [1, 2]) {
+        const content = `签收件${version}`
+        service.recordOutput(file(w.root, `签收件${version}.pdf`, content), {
+          projectId, itemId, outputId, version, imported: true, sha256: createHash('sha256').update(content).digest('hex')
+        })
+      }
+      const paths = () => ['attachments', 'outputs', 'output_versions'].map(table =>
+        w.manager.service.db.prepare<[], { path: string }>(`SELECT path FROM ${table} ORDER BY rowid`).all().map(row => row.path))
+      const initial = paths()
+      expect(initial.map(rows => rows.length)).toEqual([3, 1, 2])
+      const update = { id: eventId, projectId, name: '新名称', date: '2026-11-11', owner: '李四' }
+      const moved = path.join(project.folder, '事项', `${update.date}_${eventId}`)
+      service.db.exec(`CREATE TEMP TRIGGER fail_version BEFORE UPDATE OF path ON output_versions
+        WHEN OLD.version=2 BEGIN SELECT RAISE(ABORT, '版本写入失败'); END`)
+      if (blocked) crashDuring(() => service.updateEvent(update), eventDir)
+      else expect(() => service.updateEvent(update)).toThrow('版本写入失败')
+      expect(paths()).toEqual(initial)
+      expect(fs.existsSync(moved)).toBe(blocked)
+      expect(pendingOperations(w.manager)).toEqual(blocked ? ['move-event'] : [])
+
+      const recovered = reopen(w)
+      expect(pendingOperations(w.manager)).toEqual([])
+      expect(paths()).toEqual(initial)
+      expect(recovered.snapshot().projects[0].events[0]).toMatchObject({ date: '2026-11-07', name: '借用', owner: '张三' })
+      expect(fs.existsSync(moved)).toBe(false)
+      for (const relative of initial.flat()) expect(fs.existsSync(path.join(project.folder, relative))).toBe(true)
+
+      recovered.updateEvent(update)
+      const saved = reopen(w).snapshot()
+      expect(saved.projects[0].events[0]).toMatchObject(update)
+      expect(paths()).toEqual(initial.map(rows => rows.map(relative => relative.replace('2026-11-07_', '2026-11-11_'))))
+      expect(saved.outputs[0].versions.map(row => row.exists)).toEqual([true, true])
+      expect(fs.existsSync(eventDir)).toBe(false)
+      expect(pendingOperations(w.manager)).toEqual([])
     } finally { w.cleanup() }
   })
   it('repairs attachment paths when the folder already carries the new date without a recovery record', () => {

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { WorkPackService, safeName, currentSchemaVersion } from '../src/main/service'
 
 function fixture() {
@@ -45,6 +45,14 @@ describe('current service and disk boundaries', () => {
       const attachment = f.service.snapshot().projects[0].events[0].items[0].attachments[0]
       const copiedDiskPath = path.join(f.service.snapshot().projects[0].folder, attachment.path)
       expect(fs.existsSync(copiedDiskPath)).toBe(true)
+      const busy = Object.assign(new Error('busy ' + copiedDiskPath), { code: 'EBUSY' })
+      const lock = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw busy })
+      try {
+        expect(() => f.service.removeAttachment(attachment.id)).toThrow(expect.objectContaining({
+          message: '文件正在使用中，请关闭相关程序后重试', cause: busy
+        }))
+        expect(fs.readFileSync(copiedDiskPath, 'utf8')).toBe('content')
+      } finally { lock.mockRestore() }
       f.service.removeAttachment(attachment.id)
       expect(fs.existsSync(copiedDiskPath)).toBe(false)
       expect(f.service.snapshot().projects[0].events[0].items[0].attachments).toEqual([])
@@ -206,6 +214,19 @@ describe('current service and disk boundaries', () => {
       f.service.db.exec('DROP TRIGGER stop_delete')
       f.service.removeAttachment(secondAttId)
       expect(fs.existsSync(diskPath)).toBe(false)
+    } finally { f.close() }
+  })
+  it('preserves an existing project folder and keeps the system error out of the display message', () => {
+    const f = fixture()
+    try {
+      fs.mkdirSync(path.join(f.projects, '已用目录'))
+      const input = { name: '已用目录', customer: '甲', contact: '', owner: '张', note: '' }
+      expect(() => f.service.saveProject(input)).toThrow(expect.objectContaining({
+        message: '项目目录下已有同名文件或文件夹，请更换项目名称。',
+        cause: expect.objectContaining({ code: 'EEXIST' })
+      }))
+      expect(fs.readdirSync(path.join(f.projects, '已用目录'))).toEqual([])
+      expect(f.service.snapshot().projects).toEqual([])
     } finally { f.close() }
   })
 })

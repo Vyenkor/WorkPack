@@ -188,10 +188,10 @@ select:open::picker(select) {
 .action-menu-panel { transform-origin: top right; }
 .column-trigger svg { transition: rotate var(--motion-duration-fast-2) var(--motion-ease-standard); }
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion]) .column-grip:not(:active, :focus-visible)::after {
+  :root:not([data-motion]) .column-grip:not([data-dragging], :focus-visible)::after {
     transition: opacity var(--motion-duration-fast-1) var(--motion-ease-hover);
   }
-  :root:not([data-motion]) .column-grip:not(:active, :focus-visible):hover::after {
+  :root:not([data-motion]) .column-grip:not([data-dragging], :focus-visible):hover::after {
     transition-duration: var(--motion-duration-fast-2);
     transition-delay: calc(var(--motion-duration-fast-2) / 2);
   }

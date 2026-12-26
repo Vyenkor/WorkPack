@@ -14,6 +14,7 @@ test('调整列宽时移开键盘焦点再按 Esc 能取消，切换分组不会
     const group = page.getByRole('combobox', { name: '分组' })
     const reset = page.getByRole('button', { name: '恢复默认列宽' })
     const width = () => grip.evaluate(el => el.parentElement!.offsetWidth)
+    const opacity = () => grip.evaluate(el => Number(getComputedStyle(el, '::after').opacity))
     async function drag() {
       const box = (await grip.boundingBox())!
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
@@ -24,8 +25,10 @@ test('调整列宽时移开键盘焦点再按 Esc 能取消，切换分组不会
     const initial = await width()
     await drag()
     await expect.poll(width).toBe(initial + 48)
+    await expect.poll(opacity).toBe(1)
     await page.keyboard.press('Tab')
     await expect(grip).not.toBeFocused()
+    await expect.poll(opacity).toBe(0)
     await page.keyboard.press('Escape')
     await page.mouse.up()
     await expect.poll(width).toBe(initial)

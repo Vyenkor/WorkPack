@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { maxColumnWidth, type ColumnWidths } from '../column-widths'
 
 const props = defineProps<{ layout: ColumnWidths; label: string; index: number }>()
 const grip = ref<HTMLElement>()
 const width = ref(0)
 let observer: ResizeObserver
-let drag: { id: number; x: number; start: number[] } | undefined
+const drag = shallowRef<{ id: number; x: number; start: number[] }>()
 
 onMounted(() => {
   const cell = grip.value!.parentElement!
@@ -27,35 +27,35 @@ function resized(start: number[], delta: number) {
   return next
 }
 function begin(event: PointerEvent) {
-  if (drag || !event.isPrimary || event.button !== 0) return
+  if (drag.value || !event.isPrimary || event.button !== 0) return
   const handle = grip.value!
   handle.focus({ preventScroll: true })
   handle.setPointerCapture(event.pointerId)
-  drag = { id: event.pointerId, x: event.clientX, start: measure() }
+  drag.value = { id: event.pointerId, x: event.clientX, start: measure() }
   window.addEventListener('blur', cancel)
 }
 function move(event: PointerEvent) {
-  if (drag?.id !== event.pointerId) return
-  const delta = Math.round(event.clientX - drag.x)
-  props.layout.preview(delta ? resized(drag.start, delta) : undefined)
+  if (drag.value?.id !== event.pointerId) return
+  const delta = Math.round(event.clientX - drag.value.x)
+  props.layout.preview(delta ? resized(drag.value.start, delta) : undefined)
 }
 function finish(event: PointerEvent) {
-  if (drag?.id !== event.pointerId) return
-  const delta = Math.round(event.clientX - drag.x)
-  if (delta) props.layout.save(resized(drag.start, delta))
+  if (drag.value?.id !== event.pointerId) return
+  const delta = Math.round(event.clientX - drag.value.x)
+  if (delta) props.layout.save(resized(drag.value.start, delta))
   cancel()
 }
 function cancel() {
-  if (!drag) return
-  const id = drag.id
-  drag = undefined
+  if (!drag.value) return
+  const id = drag.value.id
+  drag.value = undefined
   props.layout.preview()
   window.removeEventListener('blur', cancel)
   if (grip.value?.hasPointerCapture(id)) grip.value.releasePointerCapture(id)
 }
 function keydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && drag) cancel()
-  else if (!drag && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+  if (event.key === 'Escape' && drag.value) cancel()
+  else if (!drag.value && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
     const step = event.shiftKey ? 32 : 8
     props.layout.save(resized(measure(), event.key === 'ArrowRight' ? step : -step))
     void nextTick(() => grip.value?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
@@ -66,7 +66,7 @@ function keydown(event: KeyboardEvent) {
 </script>
 
 <template>
-  <span ref="grip" class="column-grip" role="separator" tabindex="0" aria-orientation="vertical"
+  <span ref="grip" class="column-grip" :data-dragging="drag ? '' : undefined" role="separator" tabindex="0" aria-orientation="vertical"
     :aria-label="label + '列宽'" :aria-valuenow="width" :aria-valuemin="layout.minimums[index]" :aria-valuemax="maxColumnWidth"
     :aria-valuetext="width + ' 像素'" aria-description="拖动或按左右方向键调整列宽，按住 Shift 加大调整幅度"
     @pointerdown.prevent="begin" @pointermove="move" @pointerup="finish"

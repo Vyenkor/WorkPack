@@ -23,6 +23,7 @@ import {
   groupOutputLibrary,
   type OutputGroupBy,
   outputEventOptions,
+  outputHistoryEntries,
   outputLibraryActionState,
   outputProjectCounts,
   outputSearchMatch,
@@ -90,9 +91,14 @@ const contentScope = computed<LibraryContentScope>(previous => {
       outputIds.every((id, index) => id === previous.outputIds[index])) return previous
   return { outputIds, historyId }
 })
+const expandedRow = computed(() => expandedId.value ? visibleRows.value.find(item => item.id === expandedId.value) : undefined)
+const expandedHistory = computed(() => {
+  const source = expandedRow.value?.historySource
+  return source ? outputHistoryEntries(source) : []
+})
 const matchingVersions = computed(() => {
   const terms = searchTerms(filters.value.keyword ?? '')
-  const row = expandedId.value && visibleRows.value.find(item => item.id === expandedId.value)
+  const row = expandedRow.value
   return new Set(row && terms.length ? outputSearchMatch(row, terms).files.map(file => file.version) : [])
 })
 const selectedRows = computed(() => visibleRows.value.filter(row => selectedIds.value.has(row.id)))
@@ -242,11 +248,11 @@ function setGroupBy(value: OutputGroupBy) {
               <div>
                 <button type="button" class="title-button" title="打开只读副本" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)">{{ row.name }}</button>
                 <div v-if="row.matchedFile" class="output-filename-match">匹配 V{{ row.matchedFile.version }} · {{ row.matchedFile.name }}</div>
-                <button v-if="row.history?.length" type="button" class="output-history-toggle"
+                <button v-if="row.historyCount" type="button" class="output-history-toggle"
                   :aria-expanded="expandedId === row.id" :aria-controls="expandedId === row.id ? 'output-history-' + row.id : undefined"
                   :aria-label="`${row.name} 版本历史`"
                   @click="expandedId = expandedId === row.id ? '' : row.id">
-                  {{ expandedId === row.id ? '收起历史' : '版本历史' }} · {{ row.history.length }}
+                  {{ expandedId === row.id ? '收起历史' : '版本历史' }} · {{ row.historyCount }}
                 </button>
               </div>
             </div>
@@ -281,7 +287,7 @@ function setGroupBy(value: OutputGroupBy) {
               <section :aria-label="`${row.name} 的版本历史`" class="output-history">
                 <h3>版本历史</h3>
                 <ol>
-                  <li v-for="version in row.history" :key="version.id" :class="{ 'history-match': matchingVersions.has(version.version) }">
+                  <li v-for="version in expandedHistory" :key="version.id" :class="{ 'history-match': matchingVersions.has(version.version) }">
                     <div class="history-info">
                       <div class="history-heading">
                         <strong>V{{ version.version }}</strong>

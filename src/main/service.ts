@@ -74,9 +74,9 @@ const eventCreateSchema = eventFields.partial({ date: true, owner: true }).exten
 const eventUpdateSchema = eventFields.extend({ id, addTemplateIds: distinctTemplateIds.optional() })
 const itemSchema = z.object({ id: id.optional(), eventId: id, name, note: text })
 type Row = Record<string, any>
-type PendingEventMove = { id: string; kind: string; payload: string; date: string }
 type DeletionProof = { sha256: string; files: ReadonlyMap<string, string> }
 const changedOutput = '本地文件与产出版本内容不一致。请先另存修改，再重新定位原件。'
+type PendingEventMove = { id: string; kind: string; payload: string; date: string }
 type PathExclusions = {
   versionId?: string
   entireOutputId?: string
@@ -661,7 +661,7 @@ export class WorkPackService {
       return true
     }
     if (kind === 'rename-project') {
-      const row = this.db.prepare('SELECT folder FROM projects WHERE id=?').get(p.projectId) as Row | undefined
+      const row = this.db.prepare<[string], { folder: string }>('SELECT folder FROM projects WHERE id=?').get(p.projectId)
       if (!row || row.folder === p.to) return true
       if (!fs.existsSync(p.to)) return true
       if (fs.existsSync(p.from) && !sameEntry(p.from, p.to)) return false

@@ -2,6 +2,47 @@ import { describe, expect, it, vi } from 'vitest'
 import { EditorDetector, editorLaunchArgs, normalizeExecutableValue, parseRegQueryValue } from '../src/main/editor-detector'
 
 describe('EditorDetector', () => {
+  it('does not enumerate Office installations to open the system or a custom editor', async () => {
+    const custom = 'D:\\Tools\\自定义.exe'
+    const preference = { preferredEditorId: 'custom', customEditorPath: custom }
+    const queryRegistry = vi.fn(async () => null)
+    const listDir = vi.fn(() => [])
+    const detector = new EditorDetector({
+      platform: 'win32', env: { ProgramFiles: 'C:\\Program Files' },
+      queryRegistry, listDir, existsFile: file => file === custom
+    })
+    expect((await detector.resolve(undefined)).id).toBe('system')
+    expect((await detector.resolve('system', preference)).id).toBe('system')
+    expect((await detector.resolve(undefined, preference)).executablePath).toBe(custom)
+    expect(await detector.resolveExecutablePath('custom', preference)).toBe(custom)
+    await expect(detector.resolve('unknown')).rejects.toThrow('编辑器不可用')
+    expect(queryRegistry).not.toHaveBeenCalled()
+    expect(listDir).not.toHaveBeenCalled()
+    expect((await detector.detect(preference)).map(item => item.id)).toEqual([
+      'system', 'word', 'wps', 'onlyoffice', 'libreoffice', 'custom'
+    ])
+    expect(queryRegistry).toHaveBeenCalled()
+  })
+
+  it('looks up only the selected candidate and still checks availability at launch', async () => {
+    const word = 'C:\\Office\\WINWORD.EXE', draft = 'D:\\稿件.docx'
+    let installed = true
+    const queryRegistry = vi.fn(async (key: string) => key.endsWith('WINWORD.EXE') ? word : null)
+    const spawnEditor = vi.fn(async () => {})
+    const detector = new EditorDetector({
+      platform: 'win32', env: {}, spawnEditor, queryRegistry,
+      existsFile: file => file === draft || (installed && file === word)
+    })
+    const selected = await detector.resolve('word')
+    expect(selected.executablePath).toBe(word)
+    expect(queryRegistry).toHaveBeenCalledTimes(1)
+    installed = false
+    await expect(detector.launch(selected, draft)).rejects.toThrow('找不到编辑器程序')
+    expect(spawnEditor).not.toHaveBeenCalled()
+    await expect(detector.resolve('word')).rejects.toThrow('Microsoft Word 不可用')
+    expect(queryRegistry.mock.calls.every(([key]) => key.endsWith('WINWORD.EXE'))).toBe(true)
+  })
+
   it('parses quoted and unquoted Windows reg query output', () => {
     expect(parseRegQueryValue(`
 HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\WINWORD.EXE

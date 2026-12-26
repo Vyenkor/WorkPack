@@ -6,6 +6,7 @@ import {
   isSupportedDocumentName,
   type CommitEditSessionInput,
   type DeleteOutputVersionInput,
+  type DetectedEditor,
   type EditSession,
   type ReopenEditSessionInput,
   type StartAttachmentEditInput,
@@ -352,7 +353,7 @@ export class EditSessionManager {
     baseCurrentVersionId?: string
     sourceFile: string
     fileName: string
-    editorId?: string
+    editor: DetectedEditor
     rollbackNewItem?: () => void
     outputTarget?: OutputFileTarget
   }): Promise<EditSession> {
@@ -361,8 +362,7 @@ export class EditSessionManager {
     let createdDir = false
     let insertedRecord = false
     try {
-      const preference = this.service.editorPreference()
-      const editor = await this.detector.resolve(params.editorId, preference)
+      const { editor } = params
       const projectRoot = this.service.projectPath(params.projectId)
       const editingRoot = inside(projectRoot, path.join('.workpack', 'editing'))
       sessionDir = inside(projectRoot, path.join('.workpack', 'editing', sessionId))
@@ -418,7 +418,7 @@ export class EditSessionManager {
 
   async startTemplateEdit(input: StartTemplateEditInput): Promise<EditSession> {
     // Validate editor availability before creating any item record in SQLite.
-    await this.detector.resolve(input.editorId, this.service.editorPreference())
+    const editor = await this.detector.resolve(input.editorId, this.service.editorPreference())
     const resolved = this.service.resolveTemplateEditTarget(input)
     return this.createAndLaunch({
       projectId: resolved.projectId,
@@ -429,13 +429,13 @@ export class EditSessionManager {
       outputId: null,
       sourceFile: resolved.sourceFile,
       fileName: input.fileName ?? resolved.originalFileName,
-      editorId: input.editorId,
+      editor,
       rollbackNewItem: resolved.rollbackNewItem
     })
   }
 
   async startAttachmentEdit(input: StartAttachmentEditInput): Promise<EditSession> {
-    await this.detector.resolve(input.editorId, this.service.editorPreference())
+    const editor = await this.detector.resolve(input.editorId, this.service.editorPreference())
     const resolved = this.service.resolveAttachmentEditTarget(input.attachmentId)
     return this.createAndLaunch({
       projectId: resolved.projectId,
@@ -446,12 +446,12 @@ export class EditSessionManager {
       outputId: null,
       sourceFile: resolved.sourceFile,
       fileName: resolved.originalFileName,
-      editorId: input.editorId
+      editor
     })
   }
 
   async startOutputEdit(input: StartOutputEditInput): Promise<EditSession> {
-    await this.detector.resolve(input.editorId, this.service.editorPreference())
+    const editor = await this.detector.resolve(input.editorId, this.service.editorPreference())
     const resolved = this.service.resolveOutputEditTarget(input.outputId, input.versionId)
     return this.createAndLaunch({
       projectId: resolved.projectId,
@@ -463,7 +463,7 @@ export class EditSessionManager {
       baseCurrentVersionId: resolved.currentVersionId,
       sourceFile: resolved.sourceFile,
       fileName: resolved.originalFileName,
-      editorId: input.editorId,
+      editor,
       outputTarget: resolved
     })
   }

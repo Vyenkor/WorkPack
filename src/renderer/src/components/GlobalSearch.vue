@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isImeKey } from '../keyboard'
 import { inertOnLeave, motionEnabled } from '../motion'
 import { computed, nextTick, ref, watch } from 'vue'
 import { createGlobalSearchIndex, type GlobalSearchResult } from '../../../shared/global-search'
@@ -66,7 +67,7 @@ function move(index: number) {
   nextTick(() => list.value?.querySelector<HTMLElement>(`#global-search-option-${active.value}`)?.scrollIntoView({ block: 'nearest', behavior: 'instant' }))
 }
 function keydown(event: KeyboardEvent) {
-  if (event.isComposing || composing.value || event.keyCode === 229) return
+  if (composing.value || isImeKey(event)) return
   if (event.key === 'Escape' && visible.value) { event.preventDefault(); event.stopPropagation(); close(); return }
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     if (!query.value.trim()) return

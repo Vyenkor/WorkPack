@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isImeKey } from '../keyboard'
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import UiIcon from './UiIcon.vue'
 import { inertOnLeave, motionEnabled } from '../motion'
@@ -37,7 +38,7 @@ async function show() {
   if (props.column) first?.scrollIntoView({ block: 'nearest', behavior: 'instant' })
 }
 function keys(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229) return
+  if (isImeKey(event)) return
   if (!open.value && props.column && event.key === 'ArrowDown') { event.preventDefault(); void show(); return }
   if (!open.value) return
   if (event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); close(true); return }

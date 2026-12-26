@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isImeKey } from '../keyboard'
 import { confirmUnsaved } from '../confirm-unsaved'
 import FileProgress from './FileProgress.vue'
 import VersionDetails from './VersionDetails.vue'
@@ -433,16 +434,12 @@ function commitVersionLabelEdit(row: ChecklistFileRow, restoreFocus = false) {
   emit('updateOutputVersionLabel', version.id, normalized, restoreFocus)
 }
 
-function submitVersionLabelEdit(event: KeyboardEvent, row: ChecklistFileRow) {
-  if (event.isComposing || event.keyCode === 229) return
-  event.preventDefault()
-  commitVersionLabelEdit(row, true)
-}
-
 function versionLabelKeydown(event: KeyboardEvent, row: ChecklistFileRow) {
-  if (event.isComposing || event.keyCode === 229) return
-  if (event.key === 'Enter') submitVersionLabelEdit(event, row)
-  else if (event.key === 'Escape') {
+  if (isImeKey(event)) return
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    commitVersionLabelEdit(row, true)
+  } else if (event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
     if (row.info) void cancelVersionLabelEdit(row.info.version)

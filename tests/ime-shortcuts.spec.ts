@@ -23,6 +23,7 @@ test('IME keys do not submit labels or close editors', async () => {
       await api.importOutput(item.id, null)
     })
     await page.reload()
+    await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible()
     await page.keyboard.press('Control+k')
     const search = page.getByRole('combobox', { name: '搜索项目或任意内容' })
     await search.fill('组合输入事项')
@@ -34,23 +35,21 @@ test('IME keys do not submit labels or close editors', async () => {
     const versionInput = page.locator('.version-tag-input')
     await expect(versionInput).toBeFocused()
     await versionInput.dispatchEvent('compositionstart')
-    const enterPrevented = await versionInput.evaluate(element => {
-      const event = new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true })
-      element.dispatchEvent(event)
-      return event.defaultPrevented
-    })
-    expect(enterPrevented).toBe(false)
-    const escapePrevented = await versionInput.evaluate(element => {
-      const event = new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true })
-      element.dispatchEvent(event)
-      return event.defaultPrevented
-    })
-    expect(escapePrevented).toBe(false)
+    for (const key of ['Enter', 'Escape']) {
+      const allowed = await versionInput.evaluate((element, key) => element.dispatchEvent(
+        new KeyboardEvent('keydown', { key, isComposing: true, bubbles: true, cancelable: true })
+      ), key)
+      expect(allowed).toBe(true)
+    }
     await expect(versionInput).toBeFocused()
     await versionInput.dispatchEvent('compositionend')
     await page.keyboard.press('Escape')
     await expect(versionInput).toHaveCount(0)
     await expect(page.locator('.event-drawer')).toHaveCount(1)
+    await version.click()
+    await versionInput.fill('交付终稿')
+    await versionInput.press('Enter')
+    await expect(version).toHaveText('交付终稿')
     await page.keyboard.press('Escape')
     await expect(page.locator('.event-drawer')).toHaveCount(0)
 
@@ -72,6 +71,6 @@ test('IME keys do not submit labels or close editors', async () => {
     await expect(page.locator('.modal-card')).toHaveCount(0)
   } finally {
     await app.close()
-    fs.rmSync(root, { recursive: true, force: true })
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 })
   }
 })

@@ -6,8 +6,8 @@ import path from 'node:path'
 let app: ElectronApplication
 let page: Page
 let root: string
-const defaults = ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '客户档案', '已移除']
-const rows = () => page.locator('.nav > button')
+const defaults = ['工作台', '项目', '待处理', '日历', '文件库', '客户档案', '已移除']
+const rows = () => page.locator('.nav .nav-page')
 const row = (name: string) => page.locator('.nav').getByRole('button', { name, exact: true })
 async function launch() {
   app = await _electron.launch({ executablePath: require('electron'), args: ['.'],
@@ -43,7 +43,7 @@ test('drag keeps the current page, persists across restart, and reset is reversi
   await row('待处理').click()
   await drag('日历', '项目')
   await page.mouse.up()
-  const sorted = ['工作台', '日历', '项目', '待处理', '草稿箱', '文件库', '客户档案', '已移除']
+  const sorted = ['工作台', '日历', '项目', '待处理', '文件库', '客户档案', '已移除']
   await expect(rows()).toHaveText(sorted)
   await expect(row('待处理')).toHaveAttribute('aria-current', 'page')
   await expect(page.locator('.nav-feedback')).toContainText('日历移至第 2 位')

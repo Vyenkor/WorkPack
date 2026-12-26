@@ -47,7 +47,7 @@ test('草稿箱快捷操作按会话定位并保留搜索与焦点', async ({}, 
     })
     fs.writeFileSync(calls, '')
     await page.reload()
-    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '草稿箱' }).click()
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /^草稿箱，/ }).click()
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(1050)
     const search = page.getByRole('searchbox', { name: '搜索草稿' })

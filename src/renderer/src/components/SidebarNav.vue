@@ -10,11 +10,11 @@ import UiIcon from './UiIcon.vue'
 const props = defineProps<{
   workspace: string
   current: SidebarPage
-  counts: Partial<Record<SidebarPage, number>>
+  counts: { pending: number; drafts: number }
   sweepClock: boolean
   inactive: boolean
 }>()
-const emit = defineEmits<{ navigate: [page: SidebarPage] }>()
+const emit = defineEmits<{ navigate: [page: SidebarPage]; drafts: [] }>()
 const nav = ref<HTMLElement | null>(null)
 const menu = shallowRef<{ row: HTMLElement; index: number } | null>(null)
 // App remounts this component when the workspace changes, including after initial load.
@@ -51,7 +51,7 @@ function apply(next: SidebarPage[], message: string, focus: SidebarPage, undo = 
     order.value = next
   }, '--motion-duration-fast-2')
   void nextTick(() => {
-    nav.value?.querySelector<HTMLElement>('[data-flip-key="' + focus + '"]')?.focus({ preventScroll: true })
+    nav.value?.querySelector<HTMLElement>('[data-flip-key="' + focus + '"] .nav-page')?.focus({ preventScroll: true })
     resume()
   })
 }
@@ -165,17 +165,23 @@ onBeforeUnmount(() => { pause(); cancel() })
 <template>
   <nav ref="nav" class="nav" aria-label="主导航" :class="{ sorting: drag, sliding: drag && !reducedMotion && pointerMotion() }"
     @pointermove="over" @pointerup="up" @pointercancel="cancel" @lostpointercapture="cancel">
-    <button v-for="(page, index) in order" :key="page" type="button" :data-flip-key="page"
-      :aria-label="page === 'pending' || page === 'drafts' ? sidebarLabels[page] : undefined"
-      :aria-current="current === page ? 'page' : undefined" :aria-expanded="menu?.index === index || undefined"
-      aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Shift+F10"
-      :class="{ 'sweep-clock': page === 'pending' && sweepClock, held: drag?.from === index }"
-      :style="{ transform: drag ? 'translateY(' + (offsetFor(index) ?? 0) + 'px)' : undefined }"
-      @pointerdown="down($event, index)" @click="click($event, index)" @contextmenu.prevent="openMenu($event, index)" @keydown="keys($event, index)">
-      <NavIcon class="nav-icon" :name="page === 'templates' ? 'library' : page" />{{ sidebarLabels[page] }}
-      <span class="nav-grip" aria-hidden="true" title="拖动排序，点击查看更多操作"></span>
-      <span v-if="counts[page]" class="nav-count"><MotionNumber :value="counts[page]!" mode="roll" /></span>
-    </button>
+    <div v-for="(page, index) in order" :key="page" class="nav-row" :data-flip-key="page"
+      :class="{ held: drag?.from === index }"
+      :style="{ transform: drag ? 'translateY(' + (offsetFor(index) ?? 0) + 'px)' : undefined }">
+      <button type="button" class="nav-page" :aria-label="sidebarLabels[page]"
+        :aria-current="current === page ? 'page' : undefined" :aria-expanded="menu?.index === index || undefined"
+        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Shift+F10"
+        :class="{ 'sweep-clock': page === 'pending' && sweepClock }"
+        @pointerdown="down($event, index)" @click="click($event, index)" @contextmenu.prevent="openMenu($event, index)" @keydown="keys($event, index)">
+        <NavIcon class="nav-icon" :name="page === 'templates' ? 'library' : page" />{{ sidebarLabels[page] }}
+        <span class="nav-grip" aria-hidden="true" title="拖动排序，点击查看更多操作"></span>
+        <span v-if="page === 'pending' && counts.pending" class="nav-count"><MotionNumber :value="counts.pending" mode="roll" /></span>
+      </button>
+      <button v-if="page === 'templates' && counts.drafts" type="button" class="nav-count draft-shortcut"
+        :aria-label="'草稿箱，' + counts.drafts + ' 份草稿'" title="打开草稿箱" data-tip="打开草稿箱" @click="emit('drafts')">
+        <MotionNumber :value="counts.drafts" mode="roll" />
+      </button>
+    </div>
     <span v-if="drag && drag.to !== drag.from" aria-hidden="true" class="nav-slot" :class="{ down: drag.to > drag.from }"
       :style="{ transform: 'translateY(' + drag.to * drag.pitch + 'px)' }"></span>
   </nav>
@@ -196,15 +202,28 @@ onBeforeUnmount(() => { pause(); cancel() })
 
 <style scoped>
 .nav { position: relative; user-select: none; }
-.nav button { touch-action: none; }
+.nav-row { display: flex; align-items: center; border-radius: var(--radius-md); min-width: 0; }
+.nav-row:has([aria-current="page"] + .draft-shortcut) { background: var(--color-nav-selected); }
+.nav-page { flex: 1; min-width: 0; touch-action: none; }
+.nav .draft-shortcut {
+  min-width: 28px;
+  min-height: 28px;
+  justify-content: flex-end;
+  padding-inline: var(--spacing-xs);
+  color: var(--color-primary);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.nav .draft-shortcut:is(:hover, :focus-visible) { background: var(--color-primary-soft); }
 .nav-grip { display: grid; place-items: center; cursor: grab; margin-left: auto; width: 24px; height: 24px; opacity: 0; color: var(--color-ink-muted); border-radius: var(--radius-sm); transition: opacity var(--motion-duration-fast-2); }
 .nav-grip::before { content: ''; width: 10px; height: 15px; background: radial-gradient(circle, currentColor 1.2px, transparent 1.4px) 0 0 / 5px 5px; }
 .nav-grip:hover { background: var(--color-nav-selected); }
 .nav-grip + .nav-count { margin-left: 0; }
-.nav button:is(:hover, :focus-visible, [aria-expanded], .held) .nav-grip { opacity: 1; }
-.nav.sliding button:not(.held) { transition: transform var(--motion-duration-moderate-1) var(--motion-ease-standard); }
-.nav.sorting button:not(.held) { pointer-events: none; }
-.nav.sorting button.held { position: relative; z-index: 2; cursor: grabbing; background: var(--color-surface-raised); box-shadow: var(--workspace-card-shadow-hover); transition: none; }
+.nav-page:is(:hover, :focus-visible, [aria-expanded]) .nav-grip, .held .nav-grip { opacity: 1; }
+.nav.sliding .nav-row:not(.held) { transition: transform var(--motion-duration-moderate-1) var(--motion-ease-standard); }
+.nav.sorting .nav-row:not(.held), .nav.sorting .draft-shortcut { pointer-events: none; }
+.nav.sorting .nav-row.held { position: relative; z-index: 2; cursor: grabbing; background: var(--color-surface-raised); box-shadow: var(--workspace-card-shadow-hover); transition: none; }
+.nav .held .nav-page { cursor: grabbing; background: transparent; }
 .held .nav-grip { cursor: grabbing; }
 .nav-slot { position: absolute; inset: var(--spacing-sm) 0 auto; height: var(--control-height); background: var(--color-primary-soft); outline: 1px dashed var(--color-focus-ring); outline-offset: -1px; border-radius: var(--radius-md); pointer-events: none; }
 .nav-slot::before { content: ''; position: absolute; inset: -2px 0 auto; height: 2px; background: var(--color-primary); }

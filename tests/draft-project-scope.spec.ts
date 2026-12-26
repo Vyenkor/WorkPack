@@ -41,7 +41,7 @@ test('草稿箱项目筛选组合搜索并在定位后恢复焦点', async ({}, 
       return result
     })
     await page.reload()
-    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '草稿箱' }).click()
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /^草稿箱，/ }).click()
     const project = page.getByRole('combobox', { name: '草稿项目' })
     const search = page.getByRole('searchbox', { name: '搜索草稿' })
     const rows = page.locator('.draft-row')
@@ -64,10 +64,18 @@ test('草稿箱项目筛选组合搜索并在定位后恢复焦点', async ({}, 
     await expect(rows).toHaveCount(2)
     await project.selectOption(sessions[0].projectId)
     await expect(rows).toHaveCount(1)
+    await page.getByRole('tab', { name: '模板文件' }).click()
+    await page.getByRole('tab', { name: '草稿箱' }).click()
+    await expect(project).toHaveValue(sessions[0].projectId)
+    await expect(rows).toHaveCount(1)
     for (const width of [1050, 1280, 1600]) {
       await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size, 800), width)
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
-      expect(await project.evaluate(el => el.getBoundingClientRect().right <= window.innerWidth)).toBe(true)
+      const tabs = (await page.getByRole('tablist', { name: '文件库视图' }).boundingBox())!
+      const box = (await project.boundingBox())!
+      expect(box.x + box.width).toBeLessThan(tabs.x)
+      expect(box.y + box.height / 2).toBeCloseTo(tabs.y + tabs.height / 2, 0)
+      expect(await page.locator('main.view').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
       expect(await rows.first().evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
       await page.screenshot({ path: info.outputPath(`draft-project-scope-${width}.png`), scale: 'css' })
     }

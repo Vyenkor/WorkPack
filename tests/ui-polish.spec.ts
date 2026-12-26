@@ -28,7 +28,7 @@ async function clip(selector: string, name: string, info: { outputPath: (name: s
 test('empty messages, plain breadcrumbs and selection feedback stay consistent across pages', async ({}, info) => {
   const selectedFill = 'rgb(225, 225, 226)'
   const hoveringFill = 'rgb(233, 233, 237)'
-  for (const name of ['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '客户档案', '已移除']) {
+  for (const name of ['工作台', '项目', '待处理', '日历', '文件库', '客户档案', '已移除']) {
     const selected = nav(name)
     await selected.click()
     await expect(page.locator('main.view')).toHaveCSS('background-color', 'rgb(248, 248, 249)')
@@ -87,7 +87,8 @@ test('项目、待处理、日历、草稿箱和已移除的搜索框与筛选�
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
     let origin: { x: number, y: number } | undefined
     for (const name of ['项目', '待处理', '日历', '草稿箱', '已移除']) {
-      await nav(name).click()
+      await nav(name === '草稿箱' ? '文件库' : name).click()
+      if (name === '草稿箱') await page.getByRole('tab', { name }).click()
       const bar = page.locator('.filter-bar.filter-controls')
       await expect(bar).toBeVisible()
       const search = (await bar.locator('.filter-search').boundingBox())!

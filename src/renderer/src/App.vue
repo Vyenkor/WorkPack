@@ -18,6 +18,7 @@ import RetainedCopies from './components/RetainedCopies.vue'
 import ItemChecklist from './components/ItemChecklist.vue'
 import DoneCheck from './components/DoneCheck.vue'
 import DraftInbox from './components/DraftInbox.vue'
+import { projectFilterOptions } from './project-filter-options'
 import GlobalSearch from './components/GlobalSearch.vue'
 import type { GlobalSearchResult } from '../../shared/global-search'
 import { canSaveDraftDirectly, draftRows } from './draft-inbox'
@@ -113,6 +114,7 @@ type PendingShortcut = { label: string; filter: PendingFilterQuery; kind?: 'over
 type PageLocation = {
   view: MainView
   projectId: string | null
+  libraryTab?: LibraryTab
   customerName?: string
   customerView?: CustomerView
   customerFocus?: string
@@ -205,8 +207,23 @@ const loading = ref(true)
 const busy = ref(false)
 const errorMessage = ref('')
 const globalSearch = ref<InstanceType<typeof GlobalSearch> | null>(null)
-const libraryTabs = [{ id: 'templates', label: '模板文件' }, { id: 'outputs', label: '产出文件' }] as const
-const libraryTab = ref<(typeof libraryTabs)[number]['id']>('templates')
+const libraryTabs = [
+  { id: 'drafts', label: '草稿箱' }, { id: 'templates', label: '模板文件' }, { id: 'outputs', label: '产出文件' }
+] as const
+type LibraryTab = typeof libraryTabs[number]['id']
+const libraryTab = ref<LibraryTab>('templates')
+const draftSearchField = ref<InstanceType<typeof FilterSearch> | null>(null)
+const draftSearch = ref('')
+const draftProjectId = ref('')
+const draftProjects = computed(() => projectFilterOptions(snapshot.value.projects))
+function resetDraftFilters() {
+  draftSearch.value = ''
+  draftProjectId.value = ''
+}
+watch(() => storageLocations.value.workspace, resetDraftFilters)
+watch(() => snapshot.value.projects, projects => {
+  if (draftProjectId.value && !projects.some(project => project.id === draftProjectId.value)) draftProjectId.value = ''
+})
 const librarySearch = ref('')
 const libraryCategory = ref<string | null>(null)
 const libraryHealth = ref<TemplateHealthFilter>('all')
@@ -252,17 +269,6 @@ watch([outputLibraryFilters, outputGroupBy, outputSort], () => {
   outputDisplayLimit.value = outputDisplayBatch
   outputListFocus.value = null
 }, { deep: true, flush: 'sync' })
-
-function navigateLibraryTabs(event: KeyboardEvent) {
-  const tablist = event.currentTarget as HTMLElement
-  if (!(event.target instanceof HTMLButtonElement) || event.target.role !== 'tab') return
-  if (event.key === 'Home') libraryTab.value = 'templates'
-  else if (event.key === 'End') libraryTab.value = 'outputs'
-  else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') libraryTab.value = libraryTab.value === 'templates' ? 'outputs' : 'templates'
-  else return
-  event.preventDefault()
-  tablist.querySelector<HTMLButtonElement>(`#library-tab-${libraryTab.value}`)?.focus()
-}
 
 const statusOptions: { value: CompletionFilter; label: string }[] = [{ value: 'all', label: '全部' }, { value: 'open', label: '未完成' }, { value: 'done', label: '已完成' }]
 const storageKinds: { key: keyof StorageLocations; label: string }[] = [{ key: 'project', label: '项目存储位置' }, { key: 'template', label: '模板存储位置' }, { key: 'workspace', label: '工作空间数据位置' }]
@@ -500,6 +506,7 @@ let restoringPage = false
 function capturePageScroll(location: PageLocation) {
   const main = document.querySelector<HTMLElement>('main.view')
   location.scrollTop = main?.scrollTop ?? 0
+  if (location.view === 'templates') location.libraryTab = libraryTab.value
   if (location.view === 'customer') location.customerView = clone(customerView.value)
   if (location.view === 'customers' || location.view === 'customer') {
     const focus = (document.activeElement as HTMLElement | null)?.dataset.customerRow
@@ -615,6 +622,7 @@ async function travelPage(direction: -1 | 1) {
     }
     shortcut.value = location.view === 'pending' ? restorePendingShortcut(location.pendingShortcut) : null
     if (location.calendar) calendarView.value = { ...location.calendar }
+    if (location.libraryTab) libraryTab.value = location.libraryTab
     if (location.customerName) {
       activeCustomerName.value = location.customerName
       customerView.value = location.customerView ? clone(location.customerView) : newCustomerView()
@@ -780,7 +788,7 @@ const showingOutputs = computed(() => view.value === 'templates' && libraryTab.v
 const sidebarPage = computed(() => view.value === 'customer' ? 'customers' : view.value === 'project' ? 'projects' : view.value)
 const currentBreadcrumb = computed(() => {
   if (view.value === 'customer') return activeCustomerName.value
-  if (view.value === 'templates') return showingOutputs.value ? '产出文件' : '模板文件'
+  if (view.value === 'templates') return libraryTabs.find(tab => tab.id === libraryTab.value)!.label
   if (view.value !== 'project') return sidebarLabels[view.value]
   return activeProject.value?.name ?? '项目详情'
 })
@@ -1152,12 +1160,13 @@ async function leavePage(nextProjectId: string | null = null) {
   closeDrawer()
   return true
 }
-async function go(next: MainView, pendingShortcut: PendingShortcut | null = null) {
+async function go(next: MainView, pendingShortcut: PendingShortcut | null = null, tab?: LibraryTab) {
   if (!await leavePage()) return false
   if (next === 'pending') shortcut.value = pendingShortcut
   workspaceMenu.value = false
   const update = () => {
     if (next === 'projects' && activeProject.value) projectScope.value = activeProject.value.archivedAt ? 'archived' : 'current'
+    if (next === 'templates' && tab) libraryTab.value = tab
     view.value = next
     if (next !== 'project') activeProjectId.value = null
   }
@@ -2043,9 +2052,9 @@ async function draftInboxAction(action: 'reopen' | 'folder' | 'refresh', session
     if (updated && typeof updated === 'object') showToast('草稿状态已刷新')
   }
   await nextTick()
-  if (view.value !== 'drafts' || (document.activeElement !== document.body && document.activeElement !== origin)) return
-  const target = origin.isConnected ? origin : document.querySelector<HTMLElement>('[aria-label="搜索草稿"]')
-  target?.focus({ preventScroll: true })
+  if (view.value !== 'templates' || libraryTab.value !== 'drafts' || (document.activeElement !== document.body && document.activeElement !== origin)) return
+  if (origin.isConnected) origin.focus({ preventScroll: true })
+  else draftSearchField.value?.focus()
 }
 const savingSessionId = ref<string | null>(null)
 async function commitEditSession(sessionId: string, selectedFile?: string) {
@@ -2234,7 +2243,7 @@ onBeforeUnmount(() => {
       </div>
       <SidebarNav :key="storageLocations.workspace" :workspace="storageLocations.workspace"
         :current="sidebarPage" :counts="{ pending: navPending, drafts: navDrafts }"
-        :sweep-clock="sweepPendingClock" :inactive="sidebarCollapsed || drawerOpen || Boolean(modal) || update?.phase === 'installing'" @navigate="go" />
+        :sweep-clock="sweepPendingClock" :inactive="sidebarCollapsed || drawerOpen || Boolean(modal) || update?.phase === 'installing'" @navigate="go" @drafts="go('templates', null, 'drafts')" />
     </aside>
 
     <section class="content-shell" :aria-hidden="drawerOpen ? 'true' : undefined">
@@ -2243,10 +2252,10 @@ onBeforeUnmount(() => {
           <NavIcon class="breadcrumb-icon" :name="sidebarPage === 'templates' ? 'library' : sidebarPage" />
           <button v-if="view === 'project'" class="breadcrumb-link" @click="go('projects')">项目</button>
           <button v-else-if="view === 'customer'" class="breadcrumb-link" @click="backToCustomers">客户档案</button>
-          <button v-else-if="showingOutputs" class="breadcrumb-link" @click="libraryTab = 'templates'">文件库</button>
+          <button v-else-if="view === 'templates' && libraryTab !== 'templates'" class="breadcrumb-link" @click="libraryTab = 'templates'">文件库</button>
           <span v-else-if="view === 'templates'">文件库</span>
           <UiIcon v-if="view === 'project' || view === 'customer' || view === 'templates'" name="back" class="breadcrumb-divider" />
-          <UiIcon v-if="view === 'templates'" name="file" class="breadcrumb-icon" />
+          <UiIcon v-if="view === 'templates'" :name="libraryTab === 'drafts' ? 'edit' : 'file'" class="breadcrumb-icon" />
           <component :is="view === 'home' && !loading && !errorMessage ? 'h1' : 'span'" class="breadcrumb-current" :title="currentBreadcrumb">{{ currentBreadcrumb }}</component>
         </div>
         <div class="topbar-actions"><GlobalSearch ref="globalSearch" :key="storageLocations.workspace" :projects="snapshot.projects" :outputs="snapshot.outputs" :disabled="drawerOpen || Boolean(modal) || busy"
@@ -2390,44 +2399,47 @@ onBeforeUnmount(() => {
 
           <CalendarPage v-else-if="view === 'calendar'" ref="calendarPage" key="calendar" v-model="calendarView" :projects="currentProjects" :outputs="snapshot.outputs"
             :today="today" :busy="busy" :toggle-task="toggleTask" @project="openProject" @event="openEvent" @locate="locateCalendarItem" @add-item="addCalendarItem" @add-task="openTaskModal" @schedule="scheduleCalendarEvent" @reschedule="rescheduleCalendarEvent" @create-event="newCalendarEvent" @create-project="openProjectModal()" />
-          <DraftInbox v-else-if="view === 'drafts'" :key="`drafts:${storageLocations.workspace}`" :projects="snapshot.projects" :sessions="snapshot.editSessions" :busy="busy" :save="saveDraftFromInbox" @locate="locateDraft" @action="draftInboxAction" />
           <RemovedRecords :today="today" :restoring-id="restoringId" v-else-if="view === 'removed'" :key="`removed:${storageLocations.workspace}`" :entries="snapshot.removed ?? []" :busy="busy" @restore="restoreRecord" />
           <section v-else-if="view === 'templates'" key="templates" class="page-section library-page">
             <div class="page-heading"><h1>文件库</h1><div v-if="libraryTab === 'templates'" class="heading-actions"><button class="button secondary" @click="openCategoryModal()"><span>新建分类</span></button><button class="button primary" @click="openTemplateModal()"><UiIcon name="plus" /><span>添加文件模板</span></button></div></div>
             <div class="library-toolbar">
-              <template v-if="libraryTab === 'templates'">
-                <FilterSearch class="filter-bar" v-model="librarySearch" label="搜索文件模板" placeholder="搜索文件模板" :other-filters="libraryFilterCount" @reset="clearLibraryFilters" />
-              </template>
+              <FilterSearch v-if="libraryTab === 'drafts'" ref="draftSearchField" class="filter-bar draft-filters"
+                v-model="draftSearch" label="搜索草稿" placeholder="搜索项目、事项、文件项或稿件"
+                :other-filters="draftProjectId ? 1 : 0" @reset="resetDraftFilters">
+                <FilterSelect v-model="draftProjectId" label="草稿项目" reset="">
+                  <option value="">全部项目</option>
+                  <option v-for="project in draftProjects" :key="project.id" :value="project.id">{{ project.label }}</option>
+                </FilterSelect>
+              </FilterSearch>
+              <FilterSearch v-else-if="libraryTab === 'templates'" class="filter-bar" v-model="librarySearch"
+                label="搜索文件模板" placeholder="搜索文件模板" :other-filters="libraryFilterCount" @reset="clearLibraryFilters" />
               <FilterSearch v-else :model-value="outputLibraryFilters.keyword ?? ''" @update:model-value="outputLibraryFilters.keyword = $event" class="filter-bar output-library-filters" label="搜索产出文件"
                 placeholder="搜索产出文件、项目或事项" :other-filters="outputFilterCount" @reset="outputLibraryFilters = defaultOutputLibraryFilters()" />
-              <div v-slide-indicator class="status-tabs" role="tablist" aria-label="文件库视图" @keydown="navigateLibraryTabs">
-                <button v-for="tab in libraryTabs" :id="`library-tab-${tab.id}`" :key="tab.id" type="button" role="tab"
-                  :aria-controls="`library-panel-${tab.id}`" :aria-selected="libraryTab === tab.id"
-                  :tabindex="libraryTab === tab.id ? 0 : -1" :class="{ active: libraryTab === tab.id }"
-                  @click="libraryTab = tab.id">{{ tab.label }}</button>
+              <ViewTabs v-model="libraryTab" label="文件库视图" panel="library-results" :tabs="libraryTabs" />
+            </div>
+            <div id="library-results" v-fade-on-change="libraryTab" role="tabpanel" :aria-labelledby="'library-results-' + libraryTab">
+              <DraftInbox v-if="libraryTab === 'drafts'" :search="draftSearch" :project-id="draftProjectId"
+                :projects="snapshot.projects" :sessions="snapshot.editSessions" :busy="busy" :save="saveDraftFromInbox"
+                @clear="resetDraftFilters(); draftSearchField?.focus()" @focus-search="draftSearchField?.focus()"
+                @locate="locateDraft" @action="draftInboxAction" />
+              <div v-else-if="libraryTab === 'templates'" id="library-panel-templates">
+                <div v-fade-on-change="libraryTransition" class="table-wrap">
+                  <table class="library-table" :style="templateColumns.tableStyle">
+                    <TemplateLibraryHead :layout="templateColumns" v-model:category="libraryCategory" v-model:health="libraryHealth" v-model:order="libraryOrder"
+                      :library="library" :selected="selectedCategory" @rename="openCategoryModal" @remove="deleteCategory" />
+                    <tbody><tr v-for="file in filteredLibrary" :key="file.id" :data-flip-key="file.id"><td><div class="library-name"><span class="file-tile"><UiIcon name="file" /></span><button class="title-button" :title="file.purpose || file.name" @click="openTemplateModal(file)">{{ file.name }}</button></div></td><td><button type="button" class="tag neutral category-tag" :title="categoryName(file.categoryId)" :aria-label="'只看分类「' + categoryName(file.categoryId) + '」'" @click="libraryCategory = file.categoryId ?? ''">{{ categoryName(file.categoryId) }}</button></td><td><span v-for="asset in file.assets" :key="asset.id" class="library-asset" :aria-label="asset.name" :class="{ 'asset-missing': !asset.exists }" :title="asset.path"><UiIcon name="file" />{{ templateAssetLabel(file.name, asset.name) }}<small v-if="!asset.exists">失效</small></span><span v-if="!file.assets.length" class="muted">未导入</span></td><td><span class="availability" :class="{ ok: templateFileHealth(file) === 'available', warning: ['partial', 'missing'].includes(templateFileHealth(file)) }"><i></i>{{ templateHealthLabels[templateFileHealth(file)] }}</span></td><td><div class="inline-actions"><button class="button secondary small" :disabled="busy || !file.assets.length || file.assets.some(asset => !asset.exists)" @click="exportTemplate(file)"><span>导出</span></button><ActionMenu :label="`${file.name}操作`" :disabled="busy"><button @click="openTemplateModal(file)"><UiIcon name="edit" />编辑模板</button><button @click="importTemplateAssets(file)"><UiIcon name="upload" />导入模板</button><button v-if="file.assets.some(asset => asset.exists)" :disabled="!file.assets.some(asset => asset.exists && isSupportedDocumentName(asset.name))" :title="file.assets.some(asset => asset.exists && isSupportedDocumentName(asset.name)) ? '创建并打开草稿' : '不支持的文件类型请在项目文件夹中编辑'" @click="openTemplateEditModal(file)"><UiIcon name="edit" />用模板新建草稿</button><button v-for="asset in file.assets" :key="asset.id" @click="removeTemplateAsset(asset.id)"><UiIcon name="file" />{{ file.assets.length > 1 ? `移除 ${asset.name}` : '移除模板文件' }}</button><hr><button class="danger" @click="deleteTemplate(file)">删除模板</button></ActionMenu></div></td></tr></tbody>
+                  </table>
+                </div>
+                <div v-if="!filteredLibrary.length" class="empty">
+                  <UiIcon name="library" class="empty-icon" /><h3>{{ snapshot.templates.length ? '没有符合条件的模板' : '暂无模板文件' }}</h3>
+                </div>
+                <div class="list-footer inline-actions">
+                  <span aria-live="polite">共 {{ filteredLibrary.length }} 个模板</span>
+                  <button v-if="libraryOrder" class="link" @click="libraryOrder = null"><UiIcon name="refresh" />恢复默认排序</button>
+                  <button v-if="templateColumns.widths.length" class="link" @click="templateColumns.save([])"><UiIcon name="refresh" />恢复默认列宽</button>
+                </div>
               </div>
-            </div>
-            <div v-show="libraryTab === 'templates'" id="library-panel-templates" v-fade-on-change="libraryTab" role="tabpanel" aria-labelledby="library-tab-templates">
-            <template v-if="libraryTab === 'templates'">
-            <div v-fade-on-change="libraryTransition" class="table-wrap">
-              <table class="library-table" :style="templateColumns.tableStyle">
-                <TemplateLibraryHead :layout="templateColumns" v-model:category="libraryCategory" v-model:health="libraryHealth" v-model:order="libraryOrder"
-                  :library="library" :selected="selectedCategory" @rename="openCategoryModal" @remove="deleteCategory" />
-                <tbody><tr v-for="file in filteredLibrary" :key="file.id" :data-flip-key="file.id"><td><div class="library-name"><span class="file-tile"><UiIcon name="file" /></span><button class="title-button" :title="file.purpose || file.name" @click="openTemplateModal(file)">{{ file.name }}</button></div></td><td><button type="button" class="tag neutral category-tag" :title="categoryName(file.categoryId)" :aria-label="'只看分类「' + categoryName(file.categoryId) + '」'" @click="libraryCategory = file.categoryId ?? ''">{{ categoryName(file.categoryId) }}</button></td><td><span v-for="asset in file.assets" :key="asset.id" class="library-asset" :aria-label="asset.name" :class="{ 'asset-missing': !asset.exists }" :title="asset.path"><UiIcon name="file" />{{ templateAssetLabel(file.name, asset.name) }}<small v-if="!asset.exists">失效</small></span><span v-if="!file.assets.length" class="muted">未导入</span></td><td><span class="availability" :class="{ ok: templateFileHealth(file) === 'available', warning: ['partial', 'missing'].includes(templateFileHealth(file)) }"><i></i>{{ templateHealthLabels[templateFileHealth(file)] }}</span></td><td><div class="inline-actions"><button class="button secondary small" :disabled="busy || !file.assets.length || file.assets.some(asset => !asset.exists)" @click="exportTemplate(file)"><span>导出</span></button><ActionMenu :label="`${file.name}操作`" :disabled="busy"><button @click="openTemplateModal(file)"><UiIcon name="edit" />编辑模板</button><button @click="importTemplateAssets(file)"><UiIcon name="upload" />导入模板</button><button v-if="file.assets.some(asset => asset.exists)" :disabled="!file.assets.some(asset => asset.exists && isSupportedDocumentName(asset.name))" :title="file.assets.some(asset => asset.exists && isSupportedDocumentName(asset.name)) ? '创建并打开草稿' : '不支持的文件类型请在项目文件夹中编辑'" @click="openTemplateEditModal(file)"><UiIcon name="edit" />用模板新建草稿</button><button v-for="asset in file.assets" :key="asset.id" @click="removeTemplateAsset(asset.id)"><UiIcon name="file" />{{ file.assets.length > 1 ? `移除 ${asset.name}` : '移除模板文件' }}</button><hr><button class="danger" @click="deleteTemplate(file)">删除模板</button></ActionMenu></div></td></tr></tbody>
-              </table>
-            </div>
-            <div v-if="!filteredLibrary.length" class="empty">
-              <UiIcon name="library" class="empty-icon" /><h3>{{ snapshot.templates.length ? '没有符合条件的模板' : '文件库还没有文件' }}</h3>
-            </div>
-            <div class="list-footer inline-actions">
-              <span aria-live="polite">共 {{ filteredLibrary.length }} 个模板</span>
-              <button v-if="libraryOrder" class="link" @click="libraryOrder = null"><UiIcon name="refresh" />恢复默认排序</button>
-              <button v-if="templateColumns.widths.length" class="link" @click="templateColumns.save([])"><UiIcon name="refresh" />恢复默认列宽</button>
-            </div>
-            </template>
-            </div>
-            <div v-show="libraryTab === 'outputs'" id="library-panel-outputs" v-fade-on-change="libraryTab" role="tabpanel" aria-labelledby="library-tab-outputs">
-              <OutputLibraryPanel :workspace="storageLocations.workspace" ref="outputLibraryPanel" @focus-target="outputListFocus = $event" v-if="libraryTab === 'outputs'" v-model="outputLibraryFilters" v-model:sort="outputSort" v-model:group-by="outputGroupBy" v-model:display-limit="outputDisplayLimit" v-model:selected-ids="outputSelectedIds" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @open-version="openOutputVersion" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" @remove-output="removeOutput" @rename-output="openOutputName" @export-current="exportOutputVersion" @export-final="exportOutputFinal" @batch-export="openBatchExport" />
+              <OutputLibraryPanel v-else :workspace="storageLocations.workspace" ref="outputLibraryPanel" @focus-target="outputListFocus = $event" v-model="outputLibraryFilters" v-model:sort="outputSort" v-model:group-by="outputGroupBy" v-model:display-limit="outputDisplayLimit" v-model:selected-ids="outputSelectedIds" :rows="outputLibraryRows" :projects="snapshot.projects" :busy="busy" @open="openOutput" @open-version="openOutputVersion" @edit-new-version="editOutputNewVersion" @locate="locateOutput" @delete="deleteOutputFromLibrary" @remove-output="removeOutput" @rename-output="openOutputName" @export-current="exportOutputVersion" @export-final="exportOutputFinal" @batch-export="openBatchExport" />
             </div>
           </section>
 

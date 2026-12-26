@@ -344,12 +344,13 @@ const libraryOrder = ref<TemplateSort | null>(null)
 const templateColumns = useColumnWidths('templates', () => storageLocations.value.workspace)
 const showingTemplateFiles = computed(() => view.value === 'templates' && libraryTab.value === 'templates')
 async function refreshTemplateHealth() {
-  const current = snapshot.value
+  // A draft notification can replace the snapshot while the template list is in flight.
+  const current = snapshot.value.templates
   try {
     const templates = await window.workpack.listTemplates()
-    if (current === snapshot.value && showingTemplateFiles.value) snapshot.value = { ...current, templates }
+    if (current === snapshot.value.templates && showingTemplateFiles.value) snapshot.value = { ...snapshot.value, templates }
   } catch (error) {
-    if (current === snapshot.value && showingTemplateFiles.value) showToast(error instanceof Error ? error.message : '无法读取模板文件', 'error')
+    if (current === snapshot.value.templates && showingTemplateFiles.value) showToast(error instanceof Error ? error.message : '无法读取模板文件', 'error')
   }
 }
 watch(showingTemplateFiles, visible => { if (visible) void refreshTemplateHealth() })

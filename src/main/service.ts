@@ -533,6 +533,7 @@ export class WorkPackService {
   private recover(kind: string, p: Record<string, string>): boolean {
     if (kind === 'retire-output-copy') return this.recoverRetiredCopy(p)
     if (kind === 'staged-edit-draft') return this.recoverStagedDraft(p)
+    if (kind === 'move-event') return this.recoverEventMove(p)
     if (!folderPresent(p.root)) return false
     if (kind === 'restore-deleted-file' || kind === 'cleanup-deleted-file') {
       const { file, staged } = this.deletionPaths(p.root, p.relative, p.token)
@@ -592,7 +593,6 @@ export class WorkPackService {
       fs.renameSync(p.trash, p.eventDir)
       return true
     }
-    if (kind === 'move-event') return this.recoverEventMove(p)
     if (kind === 'rename-project') {
       const row = this.db.prepare('SELECT folder FROM projects WHERE id=?').get(p.projectId) as Row | undefined
       if (!row || row.folder === p.to) return true
@@ -1126,6 +1126,7 @@ export class WorkPackService {
         if (newRoot !== oldRoot) {
           // A case-only change on a case-insensitive disk resolves to the project's own folder.
           if (fs.existsSync(newRoot) && !sameEntry(newRoot, oldRoot)) throw new Error('目标目录已存在，请使用其他项目名称')
+          this.settleEventMoves(previous.id, oldRoot)
           operation = this.beginOperation('rename-project', { projectId: data.id, root: path.dirname(oldRoot), from: oldRoot, to: newRoot })
           fs.renameSync(oldRoot, newRoot); renamed = true
         }
@@ -1250,6 +1251,7 @@ export class WorkPackService {
     })
   }
   private recoverEventMove(p: Record<string, string>) {
+    if (!id.safeParse(p.eventId).success) return false
     const event = this.db.prepare<[string], { folder: string; projectId: string; date: string }>(`
       SELECT p.folder, p.id AS projectId, e.date FROM events e JOIN projects p ON p.id=e.project_id WHERE e.id=?
     `).get(p.eventId)
@@ -1266,11 +1268,25 @@ export class WorkPackService {
     fs.renameSync(to, from)
     return true
   }
-  private relocateEventMoves(projectId: string, previous: string, folder: string) {
-    const moves = this.db.prepare<[string], { id: string; kind: string; payload: string; date: string }>(`
+  private pendingEventMoves(projectId: string, eventId?: string) {
+    return this.db.prepare<[string, string | null], { id: string; kind: string; payload: string; date: string }>(`
       SELECT op.*, e.date FROM pending_operations op JOIN events e ON e.id=json_extract(op.payload, '$.eventId')
-      WHERE op.kind='move-event' AND json_valid(op.payload) AND e.project_id=?
-    `).all(projectId)
+      WHERE op.kind='move-event' AND json_valid(op.payload) AND e.project_id=? AND e.id=coalesce(?, e.id)
+    `).all(projectId, eventId ?? null)
+  }
+  /** Resolve the old paths while the current project folder and event date can still identify them. */
+  private settleEventMoves(projectId: string, folder: string, retry?: { eventId: string; to: string }) {
+    for (const move of this.pendingEventMoves(projectId, retry?.eventId)) {
+      const p = JSON.parse(move.payload)
+      // Retrying the same date can commit the existing folder without moving a locked directory twice.
+      if (retry && p.to === retry.to && this.validEventMove(p, folder, move.date) &&
+        !fs.lstatSync(p.from, { throwIfNoEntry: false }) && folderPresent(p.to)) continue
+      if (!this.recoverEventMove(p)) throw new Error('事项改期尚未恢复，请先核对原日期和新日期的文件夹。')
+      this.endOperation(move.id)
+    }
+  }
+  private relocateEventMoves(projectId: string, previous: string, folder: string) {
+    const moves = this.pendingEventMoves(projectId)
     const update = this.db.prepare('UPDATE pending_operations SET payload=? WHERE id=?')
     const relocated = []
     for (const move of moves) {
@@ -1311,6 +1327,7 @@ export class WorkPackService {
       .map(templateId => this.get('templates', templateId))
     const oldDir = inside(root, path.join('事项', `${event.date}_${event.id}`))
     const newDir = inside(root, path.join('事项', `${data.date}_${event.id}`))
+    if (oldDir !== newDir) this.settleEventMoves(project.id, root, { eventId: event.id, to: newDir })
     // The folder can already carry the new date when an earlier save stopped before its records were written.
     const movedEarlier = oldDir !== newDir && !fs.existsSync(oldDir) && folderPresent(newDir)
     let renamed = false, operation: string | null = null

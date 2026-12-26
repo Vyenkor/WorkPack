@@ -340,7 +340,7 @@ describe('#47 renames interrupted before the records are saved', () => {
       expect(saved.items[0].attachments[0].exists).toBe(true)
     } finally { w.cleanup() }
   })
-  function interruptedReschedule(w: ReturnType<typeof workspace>) {
+  function interruptEventMove(w: ReturnType<typeof workspace>) {
     const { projectId, eventId, eventDir, project } = seedEvent(w.manager, w.root)
     const update = { id: eventId, projectId, name: '借用', owner: '张三', date: '2026-11-09' }
     const db = w.manager.service.db
@@ -348,6 +348,62 @@ describe('#47 renames interrupted before the records are saved', () => {
       mock: () => vi.spyOn(db, 'transaction').mockImplementation(() => (() => { throw new Error('进程中断') }) as never)
     })
     expect(pendingOperations(w.manager)).toEqual(['move-event'])
+    const moved = path.join(project.folder, '事项', `${update.date}_${eventId}`)
+    return { projectId, eventId, eventDir, project, update, moved }
+  }
+  it.each(['rename project', 'third date'])('settles an interrupted move before a new change: %s', async action => {
+    const w = workspace()
+    try {
+      const { projectId, update } = interruptEventMove(w)
+      const rename = action === 'rename project'
+      if (rename) w.manager.service.saveProject({ id: projectId, name: '新名字', customer: '甲', contact: '', owner: '乙', note: '' })
+      else w.manager.service.updateEvent({ ...update, date: '2026-11-12' })
+      const service = reopen(w)
+      const project = service.snapshot().projects[0]
+      expect(project.name).toBe(rename ? '新名字' : '项目甲')
+      expect(project.events[0].date).toBe(rename ? '2026-11-07' : '2026-11-12')
+      const attachment = project.events[0].items[0].attachments[0]
+      expect(attachment.exists).toBe(true)
+      expect(pendingOperations(w.manager)).toEqual([])
+      const backup = await createWorkspaceBackup(service, developmentGit(), w.root)
+      expect(fs.readFileSync(path.join(backup.folder, 'projects', projectId, attachment.path), 'utf8')).toBe('content')
+    } finally { w.cleanup() }
+  })
+  it('keeps both directories on conflict after an interrupted move and allows retrying the original target', () => {
+    const w = workspace()
+    try {
+      const { projectId, eventDir, moved, update } = interruptEventMove(w)
+      const service = w.manager.service
+      fs.mkdirSync(eventDir)
+      const own = file(eventDir, '自己的文件.docx', 'keep')
+      expect(() => service.saveProject({ id: projectId, name: '新名字', customer: '甲', contact: '', owner: '乙', note: '' })).toThrow('事项改期尚未恢复')
+      expect(() => service.updateEvent({ ...update, date: '2026-11-12' })).toThrow('事项改期尚未恢复')
+      expect(service.snapshot().projects[0].events[0].date).toBe('2026-11-07')
+      expect(fs.readFileSync(own, 'utf8')).toBe('keep')
+      expect(fs.existsSync(moved)).toBe(true)
+      expect(pendingOperations(w.manager)).toEqual(['move-event'])
+      fs.unlinkSync(own)
+      fs.rmdirSync(eventDir)
+      const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('文件被占用') })
+      try { service.updateEvent(update) } finally { rename.mockRestore() }
+      expect(service.snapshot().projects[0].events[0].items[0].attachments[0].exists).toBe(true)
+      expect(pendingOperations(w.manager)).toEqual([])
+    } finally { w.cleanup() }
+  })
+  it('retires an interrupted move for a deleted matter without touching its offline files', () => {
+    const w = workspace()
+    try {
+      const { eventId, project, moved } = interruptEventMove(w)
+      const offline = project.folder + '-offline'
+      fs.renameSync(project.folder, offline)
+      w.manager.service.deleteEvent(eventId)
+      reopen(w)
+      expect(pendingOperations(w.manager)).toEqual([])
+      expect(fs.existsSync(path.join(offline, path.relative(project.folder, moved)))).toBe(true)
+    } finally { w.cleanup() }
+  })
+  function interruptedReschedule(w: ReturnType<typeof workspace>) {
+    const { projectId, eventId, eventDir, project, update } = interruptEventMove(w)
     w.manager.close()
     fs.renameSync(w.projects, path.join(w.root, '重新连接'))
     const relocated = fs.realpathSync(path.join(w.root, '重新连接', project.name))

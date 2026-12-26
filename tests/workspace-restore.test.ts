@@ -8,7 +8,7 @@ import { EditSessionManager } from '../src/main/edit-session'
 import { EditorDetector } from '../src/main/editor-detector'
 import { developmentGit } from '../src/main/output-history'
 import { sha256File } from '../src/main/git-output-store'
-import { currentSchemaVersion, WorkPackService } from '../src/main/service'
+import { currentSchemaVersion, libraryDatabaseFile, WorkPackService } from '../src/main/service'
 import { StorageManager } from '../src/main/storage'
 import { backupDatabaseName, backupIndexName, createWorkspaceBackup } from '../src/main/workspace-backup'
 import { readBackupIndex, restoreWorkspaceBackup } from '../src/main/workspace-restore'
@@ -417,6 +417,75 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
       expect(next.db.prepare("SELECT name FROM sqlite_schema WHERE name='unrecognized'").get()).toBeUndefined()
       expect(next.snapshot().projects[0].events[0].items[0].tasks).toHaveLength(1)
     } finally { next.close() }
+  })
+
+  it.each(['database', '-wal', '-shm', '-journal', 'cancel'])('protects files present before opening the restore database: %s', async scenario => {
+    const backup = await createWorkspaceBackup(live, git, root)
+    let target = ''
+    let before: Buffer | undefined
+    // Windows TEMP may contain an 8.3 alias. Exercise the same distinction on
+    // other systems and require the error to identify the canonical location.
+    const alias = path.join(root, '恢复入口')
+    fs.symlinkSync(destination, alias, 'junction')
+    const restore = restoreWorkspaceBackup(live, git, backup.folder, alias, progress => {
+      if (progress.phase !== 'copy' || target) return
+      const stage = fs.readdirSync(destination).find(name => name.startsWith('.workpack-restore-'))!
+      const database = path.join(alias, stage, libraryDatabaseFile)
+      if (scenario === 'database') {
+        const other = new WorkPackService(path.join(root, 'other'))
+        try { other.saveLibraryCategory({ name: '外来分类' }) } finally { other.close() }
+        target = database
+        fs.copyFileSync(other.db.name, target, fs.constants.COPYFILE_EXCL)
+      } else {
+        target = scenario === 'cancel' ? database : database + scenario
+        fs.writeFileSync(target, '外来数据', { flag: 'wx' })
+      }
+      before = fs.readFileSync(target)
+      if (scenario === 'cancel') throw new Error('取消恢复')
+    })
+    await expect(restore).rejects.toThrow(scenario === 'cancel' ? '取消恢复' : '恢复数据库')
+    expect(target).not.toBe('')
+    await expect(restore).rejects.toThrow(await fs.promises.realpath(path.dirname(target)))
+    expect(fs.readdirSync(destination)).toEqual([path.basename(path.dirname(target))])
+    expect(fs.readFileSync(target)).toEqual(before)
+    if (scenario.startsWith('-')) expect(fs.existsSync(path.join(path.dirname(target), libraryDatabaseFile))).toBe(false)
+  })
+
+  it.each(['edited during import', 'replaced after close', 'new WAL'])('rejects changes to the generated workspace database: %s', async scenario => {
+    const { project } = fixture()
+    const backup = await createWorkspaceBackup(live, git, root)
+    const original = path.join(backup.folder, backupDatabaseName)
+    const before = await sha256File(original)
+    let changed = false
+    await expect(restoreWorkspaceBackup(live, git, backup.folder, destination, progress => {
+      if (progress.phase !== 'check' || changed) return
+      const stage = fs.readdirSync(destination).find(name => name.startsWith('.workpack-restore-'))!
+      const database = path.join(destination, stage, libraryDatabaseFile)
+      if (scenario === 'edited during import') {
+        const other = new Database(database, { fileMustExist: true })
+        try { other.prepare('UPDATE projects SET customer=?').run('错误客户') } finally { other.close() }
+      } else {
+        if (!progress.total) return
+        if (scenario === 'new WAL') fs.writeFileSync(database + '-wal', 'unexpected', { flag: 'wx' })
+        else {
+          // The original database points to the live project, not the restored copy.
+          fs.renameSync(database, database + '.old')
+          fs.copyFileSync(original, database)
+        }
+      }
+      changed = true
+    })).rejects.toThrow('恢复数据库')
+    expect(changed).toBe(true)
+    if (scenario === 'edited during import') expect(fs.readdirSync(destination)).toEqual([])
+    else {
+      const entries = fs.readdirSync(destination)
+      expect(entries).toEqual([expect.stringMatching(/^\.workpack-restore-/)])
+      const database = path.join(destination, entries[0], libraryDatabaseFile)
+      if (scenario === 'new WAL') expect(fs.readFileSync(database + '-wal', 'utf8')).toBe('unexpected')
+      else expect(await sha256File(database)).toBe(before)
+    }
+    expect(await sha256File(original)).toBe(before)
+    expect(live.snapshot().projects[0]).toMatchObject({ folder: project.folder, customer: project.customer })
   })
 
   it('switches to a restored copy, retains the previous pointer over restart and recovers a failed config write', async () => {

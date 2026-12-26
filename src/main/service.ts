@@ -935,15 +935,17 @@ export class WorkPackService {
   }
   snapshot(): Snapshot {
     const allEvents = groupBy(this.all('active_events'), 'project_id'), allItems = groupBy(this.all('active_items'), 'event_id'), attachments = groupBy(this.all('active_attachments'), 'item_id')
-    const tasks = groupBy(this.all('active_document_tasks'), 'item_id')
+    // A task has at most one completion time. Read it here to avoid walking the visibility views twice.
+    const tasks = groupBy(this.db.prepare<[], WorkspaceTables['document_tasks'] & { recorded_at: string | null }>(`
+      SELECT t.*, a.recorded_at FROM active_document_tasks t
+      LEFT JOIN activity_times a ON a.task_id=t.id ORDER BY t.rowid
+    `).iterate(), 'item_id')
     // Keep recorded times for visible records, including those restored from the removal journal.
     // Older workspaces have no reliable creation dates. Only expose recorded actions.
     const activity = new Map(this.db.prepare<[], { id: string; recorded_at: string }>(`
       SELECT p.id, a.recorded_at FROM active_projects p JOIN activity_times a ON a.project_id=p.id
       UNION ALL
       SELECT e.id, a.recorded_at FROM active_events e JOIN activity_times a ON a.event_id=e.id
-      UNION ALL
-      SELECT t.id, a.recorded_at FROM active_document_tasks t JOIN activity_times a ON a.task_id=t.id
     `).all().map(row => [row.id, row.recorded_at] as const))
     const links = linearProjectLinks(this.db)
     const issueLinks = linearIssueLinks(this.db)
@@ -956,7 +958,7 @@ export class WorkPackService {
       events: (allEvents.get(p.id) ?? []).map(e => ({
         linear: issueLinks.get(e.id), urgency: e.urgency, deadline: e.deadline, id: e.id, createdAt: activity.get(e.id), projectId: p.id, templateId: e.template_id, templateIds: (eventTemplates.get(e.id) ?? []).map(link => link.template_id), name: e.name, date: e.date, owner: e.owner,
         items: (allItems.get(e.id) ?? []).map(i => ({
-          id: i.id, eventId: e.id, name: i.name, note: i.note, templateId: i.template_id ?? null, tasks: (tasks.get(i.id) ?? []).sort((a,b) => a.position - b.position).map(task => ({ id: task.id, completedAt: activity.get(task.id), itemId: i.id, name: task.name, done: Boolean(task.done), position: task.position })),
+          id: i.id, eventId: e.id, name: i.name, note: i.note, templateId: i.template_id ?? null, tasks: (tasks.get(i.id) ?? []).sort((a,b) => a.position - b.position).map(task => ({ id: task.id, completedAt: task.recorded_at ?? undefined, itemId: i.id, name: task.name, done: Boolean(task.done), position: task.position })),
           attachments: (attachments.get(i.id) ?? []).map(a => {
             let exists = false
             try { exists = folderExists && present(inside(p.folder, a.path)) } catch { /* Invalid paths are shown as missing. */ }

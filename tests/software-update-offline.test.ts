@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, generateKeyPairSync } from 'node:crypto'
-import { request as httpRequest, createServer, type ClientRequest, type IncomingMessage, type RequestOptions, type Server } from 'node:http'
+import { request as httpRequest, createServer, type ClientRequest, type IncomingMessage, type RequestOptions } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { describe, expect, onTestFinished, test, vi } from 'vitest'
 import { NodeHttpExecutor } from 'builder-util'
 import { configureRequestOptions, configureRequestUrl, isLoopbackHostname, type DownloadOptions } from 'builder-util-runtime'
 import { NsisUpdater } from 'electron-updater'
@@ -15,8 +15,6 @@ import { SoftwareUpdates } from '../src/main/software-update'
 import type { UpdateState } from '../src/shared/software-update'
 
 const originalPublicKey = build.updateManifest.publicKey
-const directories: string[] = []
-const servers: Server[] = []
 
 class LoopbackNodeHttpExecutor extends NodeHttpExecutor {
   override createRequest(options: RequestOptions, callback: (response: IncomingMessage) => void): ClientRequest {
@@ -47,18 +45,12 @@ class LoopbackNodeHttpExecutor extends NodeHttpExecutor {
   }
 }
 
-afterEach(async () => {
-  for (const server of servers.splice(0)) {
-    server.closeAllConnections()
-    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
-  }
-  for (const directory of directories.splice(0)) fs.rmSync(directory, { recursive: true, force: true })
-  build.updateManifest.publicKey = originalPublicKey
-})
-
 async function signedFeed(options: { tamperManifest?: boolean; servedInstaller?: Buffer } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-update-smoke-'))
-  directories.push(directory)
+  onTestFinished(() => {
+    build.updateManifest.publicKey = originalPublicKey
+    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 3 })
+  })
   const installerName = 'WorkPack-0.7.7-Setup.exe'
   const installerPath = path.join(directory, installerName)
   const installer = Buffer.from('local test installer bytes; never executed')
@@ -116,7 +108,10 @@ async function signedFeed(options: { tamperManifest?: boolean; servedInstaller?:
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
-  servers.push(server)
+  onTestFinished(async () => {
+    server.closeAllConnections()
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+  })
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('Loopback update server did not get a TCP port')
   const feedUrl = `http://127.0.0.1:${address.port}/`
@@ -148,68 +143,51 @@ async function signedFeed(options: { tamperManifest?: boolean; servedInstaller?:
     updates,
     states,
     requested,
-    async cleanup() {
-      const serverIndex = servers.indexOf(server)
-      if (serverIndex !== -1) servers.splice(serverIndex, 1)
-      const directoryIndex = directories.indexOf(directory)
-      if (directoryIndex !== -1) directories.splice(directoryIndex, 1)
-      try {
-        server.closeAllConnections()
-        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
-      } finally {
-        fs.rmSync(directory, { recursive: true, force: true })
-        build.updateManifest.publicKey = originalPublicKey
-      }
-    },
     get downloadedFile() { return downloadedFile }
   }
 }
 
 describe('offline updater smoke', () => {
-  test('real NsisUpdater and SoftwareUpdates accept a builder-signed local update, without installing it', async () => {
+  test('a signed and unchanged update reaches the install handoff without running an installer', async () => {
+    const { updates, driver } = await signedFeed()
+    await updates.check()
+    expect(updates.state.phase).toBe('ready')
+    expect(driver.quitAndInstall).not.toHaveBeenCalled()
+    await updates.install(true)
+    expect(driver.quitAndInstall).toHaveBeenCalledExactlyOnceWith({ isSilent: true, isForceRunAfter: true })
+  }, 30000)
+
+  test('real NsisUpdater and SoftwareUpdates recheck the downloaded file before installation', async () => {
     const fixture = await signedFeed()
-    try {
-      await fixture.updates.check()
-      expect(fixture.updates.state).toMatchObject({ phase: 'ready', progress: 100, nextVersion: '0.7.7' })
-      expect(fixture.states.some(state => state.progress === 100)).toBe(true)
-      expect(fixture.requested).toContain('/WorkPack-0.7.7-Setup.exe')
-      expect(fixture.requested.every(url => url.startsWith('/'))).toBe(true)
-      expect(fixture.downloadedFile).toBeTruthy()
-      expect(fs.readFileSync(fixture.downloadedFile!)).toEqual(Buffer.from('local test installer bytes; never executed'))
-      fs.appendFileSync(fixture.downloadedFile!, 'changed before install')
-      await fixture.updates.install(true)
-      expect(fixture.updates.state.message).toContain('安装包校验失败')
-      expect(fixture.driver.quitAndInstall).not.toHaveBeenCalled()
-    } finally {
-      await fixture.cleanup()
-    }
+    await fixture.updates.check()
+    expect(fixture.updates.state).toMatchObject({ phase: 'ready', progress: 100, nextVersion: '0.7.7' })
+    expect(fixture.states.some(state => state.progress === 100)).toBe(true)
+    expect(fixture.requested).toContain('/WorkPack-0.7.7-Setup.exe')
+    expect(fixture.requested.every(url => url.startsWith('/'))).toBe(true)
+    expect(fixture.downloadedFile).toBeTruthy()
+    expect(fs.readFileSync(fixture.downloadedFile!)).toEqual(Buffer.from('local test installer bytes; never executed'))
+    fs.appendFileSync(fixture.downloadedFile!, 'changed before install')
+    await fixture.updates.install(true)
+    expect(fixture.updates.state.message).toContain('安装包校验失败')
+    expect(fixture.driver.quitAndInstall).not.toHaveBeenCalled()
   }, 30000)
 
   test('real updater rejects same-size installer tampering in the download digest pipeline', async () => {
     const tamperedInstaller = Buffer.from('local test installer bytes; NEVER executed')
     const fixture = await signedFeed({ servedInstaller: tamperedInstaller })
-    try {
-      await fixture.updates.check()
-      expect(fixture.updates.state.phase).toBe('error')
-      expect(fixture.updates.state.message).toContain('下载或校验更新失败')
-      expect(fixture.requested).toContain('/WorkPack-0.7.7-Setup.exe')
-      expect(fixture.updates.state.phase).not.toBe('ready')
-      expect(fixture.driver.quitAndInstall).not.toHaveBeenCalled()
-    } finally {
-      await fixture.cleanup()
-    }
+    await fixture.updates.check()
+    expect(fixture.updates.state.phase).toBe('error')
+    expect(fixture.updates.state.message).toContain('下载或校验更新失败')
+    expect(fixture.requested).toContain('/WorkPack-0.7.7-Setup.exe')
+    expect(fixture.updates.state.phase).not.toBe('ready')
+    expect(fixture.driver.quitAndInstall).not.toHaveBeenCalled()
   }, 30000)
 
   test('real updater rejects a modified builder-signed manifest before requesting installer bytes', async () => {
     const fixture = await signedFeed({ tamperManifest: true })
-    try {
-      await fixture.updates.check()
-      expect(fixture.updates.state.phase).toBe('error')
-      expect(fixture.updates.state.message).toContain('签名校验失败')
-      expect(fixture.requested).not.toContain('/WorkPack-0.7.7-Setup.exe')
-    } finally {
-      await fixture.cleanup()
-    }
+    await fixture.updates.check()
+    expect(fixture.updates.state.phase).toBe('error')
+    expect(fixture.updates.state.message).toContain('签名校验失败')
+    expect(fixture.requested).not.toContain('/WorkPack-0.7.7-Setup.exe')
   }, 30000)
 })
-

@@ -48,7 +48,7 @@ import workpackLogo from './assets/workpack-logo.png'
 import polyformLogo from './assets/polyform-logo.png'
 import { formatDate } from './date-format'
 import { sortedProjectOptions } from './project-filter-options'
-import { visibleVersionCount, outputDeleteLabel, canDeleteOutputVersion, canExportSavedVersion, defaultOutputLibraryFilters, outputDisplayBatch, outputEventOptions, outputHistoryEntries, outputLibraryActionState, type OutputSort, type OutputLibraryRow, type OutputGroupBy, type OutputListFocus } from './output-library'
+import { visibleVersionCount, outputDeleteLabel, buildOutputLibraryRows, defaultOutputLibraryFilters, outputDisplayBatch, outputEventOptions, outputLibraryActionState, type OutputSort, type OutputLibraryRow, type OutputGroupBy, type OutputListFocus } from './output-library'
 import { LICENSE_INFO } from './license'
 import { motionEase, flipRows, highlightAddedRows, inertOnLeave, motionEnabled, motionPreference, nudge, pointerMotion, reducedMotion, setMotionPreference, type MotionPreference, vFadeOnChange, vSlideIndicator, token } from './motion'
 import {
@@ -361,41 +361,7 @@ function clearLibraryFilters() {
   libraryCategory.value = null
   libraryHealth.value = 'all'
 }
-const outputLibraryRows = computed<OutputLibraryRow[]>(() => {
-  const projects = new Map(snapshot.value.projects.map(project => [project.id, project]))
-  return snapshot.value.outputs.flatMap(output => {
-    const project = projects.get(output.projectId)
-    const event = project?.events.find(entry => entry.id === output.eventId)
-    if (!project || !event) return []
-    const current = output.versions.find(version => version.version === output.currentVersion)
-    const selected = finalVersion(output)
-    return [{
-      id: output.id,
-      name: output.name,
-      projectId: project.id,
-      projectName: project.name,
-      customer: project.customer,
-      eventId: event.id,
-      eventName: event.name,
-      updatedAt: output.updatedAt,
-      currentVersion: output.currentVersion,
-      currentVersionLabel: current?.label ?? '',
-      currentId: current?.id,
-      canExportCurrent: canExportSavedVersion(current),
-      history: outputHistoryEntries(output),
-      final: selected && { id: selected.id, version: selected.version, canExport: canExportSavedVersion(selected) },
-      files: output.versions.filter(version => version.status === 'confirmed').reverse().map(version => ({
-        version: version.version, name: version.originalName || version.fileName
-      })),
-      canDelete: canDeleteOutputVersion(output, current),
-      visibleVersionCount: visibleVersionCount(output),
-      exists: output.exists,
-      contentMismatch: output.contentMismatch,
-      archiveMissing: current?.archiveMissing ?? false,
-      supported: isSupportedDocumentName(output.fileName)
-    }]
-  })
-})
+const outputLibraryRows = computed(() => buildOutputLibraryRows(snapshot.value.projects, snapshot.value.outputs))
 const outputLibraryFilters = ref(defaultOutputLibraryFilters())
 const outputSort = ref<OutputSort | null>(null)
 const outputFilterCount = computed(() => {

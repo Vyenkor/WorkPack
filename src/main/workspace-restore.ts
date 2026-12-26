@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { StorageLocations, WorkspaceBackupProgress } from '../shared/model'
 import { GitOutputStore, sha256File, type ManagedGit } from './git-output-store'
-import { currentSchemaVersion, fileFingerprint, inside, isSameOrInside, safeName, WorkPackService } from './service'
+import { currentSchemaVersion, fileFingerprint, inside, isSameOrInside, libraryDatabaseFile, safeName, WorkPackService } from './service'
 import { rejectUnsuitable } from './storage'
 import { backupDatabaseName, backupIndexName, backupProjects, collectSources, requireSeparateDestination, stagedFileChecks, type ProjectRow } from './workspace-backup'
 import { importWorkspaceRows } from './workspace-restore-db'
@@ -150,15 +150,24 @@ function locations(root: string): StorageLocations {
 
 const databaseChanged = '恢复数据库在校验期间发生变化，请暂停同步或更换存放位置后重试。'
 
+// SQLite can read or remove sidecars as soon as it opens a database. Check
+// ownership before opening it, after close and before removing the stage.
+function verifyDatabaseFiles(file: string, created?: fs.BigIntStats) {
+  const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  const unexpected = created
+    ? !stat?.isFile() || stat.nlink !== 1n || stat.dev !== created.dev || stat.ino !== created.ino ||
+      stat.birthtimeNs !== created.birthtimeNs
+    : Boolean(stat)
+  if (unexpected || ['-wal', '-shm', '-journal'].some(suffix => fs.lstatSync(file + suffix, { throwIfNoEntry: false }))) {
+    throw new Error(created ? databaseChanged : '恢复数据库位置已被占用，请暂停同步或更换存放位置后重试。')
+  }
+  return stat
+}
+
 // Closing the last SQLite connection checkpoints the WAL. Only then is the main
 // file stable and ready for publication without a journal or shared-memory file.
 function closedDatabaseFingerprint(file: string, created: fs.BigIntStats) {
-  const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false })
-  if (!stat?.isFile() || stat.nlink !== 1n || stat.dev !== created.dev || stat.ino !== created.ino ||
-    stat.birthtimeNs !== created.birthtimeNs ||
-    ['-wal', '-shm', '-journal'].some(suffix => fs.lstatSync(file + suffix, { throwIfNoEntry: false }))) {
-    throw new Error(databaseChanged)
-  }
+  verifyDatabaseFiles(file, created)
   const fingerprint = fileFingerprint(file)
   if (!fingerprint) throw new Error(databaseChanged)
   return fingerprint
@@ -179,6 +188,8 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
   const published = locations(path.join(destination, 'WorkPack-恢复-' + index.createdAt.slice(0, 10) + '-' + randomUUID().slice(0, 8)))
   const staging = createWorkspaceStage(destination, 'restore')
   const stage = staging.root
+  const databaseFile = path.join(stage, libraryDatabaseFile)
+  let created: fs.BigIntStats | undefined
   try {
     const paths = locations(stage)
     await files.mkdir(paths.project)
@@ -186,10 +197,14 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
     const folders = makeFolders(index, paths.project)
     const { ordinary, packs, temporary, checks } = await copyFiles(index, root, staging, folders, report)
     staging.verify()
-    const service = new WorkPackService(stage, undefined, { projectRoot: paths.project, templateRoot: paths.template })
-    let created: fs.BigIntStats
+    verifyDatabaseFiles(databaseFile)
+    const fd = fs.openSync(databaseFile, 'wx', 0o600)
+    try { created = fs.fstatSync(fd, { bigint: true }) } finally { fs.closeSync(fd) }
+    if (verifyDatabaseFiles(databaseFile, created)?.size !== 0n) throw new Error(databaseChanged)
+    const service = new WorkPackService(stage, undefined, {
+      projectRoot: paths.project, templateRoot: paths.template, databaseMustExist: true
+    })
     try {
-      created = fs.lstatSync(service.db.name, { bigint: true })
       // SQLite data_version tracks commits by other connections, excluding our own imports.
       const version = service.db.pragma('data_version', { simple: true })
       importWorkspaceRows(path.join(temporary, backupDatabaseName), service, folders, index.schema)
@@ -220,16 +235,16 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
       if (service.db.pragma('quick_check', { simple: true }) !== 'ok') throw new Error('恢复后的工作空间未通过检查。')
       if (service.db.pragma('data_version', { simple: true }) !== version) throw new Error(databaseChanged)
     } finally { service.close() }
-    const database = closedDatabaseFingerprint(service.db.name, created)
+    const database = closedDatabaseFingerprint(databaseFile, created)
     await staging.removeInputs()
     report({ phase: 'check', done: 1, total: 1 })
     checks.verify()
     if (fs.existsSync(published.workspace)) throw new Error('恢复目录已存在，请重试。')
     staging.verify()
-    if (closedDatabaseFingerprint(service.db.name, created) !== database) throw new Error(databaseChanged)
+    if (closedDatabaseFingerprint(databaseFile, created) !== database) throw new Error(databaseChanged)
     fs.renameSync(stage, published.workspace)
     return published
   } catch (error) {
-    return staging.rollback(error)
+    return staging.rollback(error, () => verifyDatabaseFiles(databaseFile, created))
   }
 }

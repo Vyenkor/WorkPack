@@ -239,6 +239,32 @@ function unlinkUnchangedCopy(file: string, expected: string | null): boolean {
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
   return true
 }
+type RollbackEntry = { path: string; created?: fs.BigIntStats }
+
+function trackCreated(entries: RollbackEntry[], file: string) {
+  const entry: RollbackEntry = { path: file }
+  entries.push(entry)
+  entry.created = fs.lstatSync(file, { bigint: true })
+}
+
+function removeCreatedEntry({ path: file, created }: RollbackEntry, directory: boolean) {
+  const current = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  if (!current) return true
+  if (!created || !created.ino || created.dev !== current.dev || created.ino !== current.ino ||
+    created.birthtimeNs !== current.birthtimeNs) return false
+  // A directory moved and replaced by a junction still leads to the very same inode.
+  if (pathKey(fs.realpathSync(file)) !== pathKey(file)) return false
+  if (directory) {
+    if (!created.isDirectory() || !current.isDirectory()) return false
+    fs.rmdirSync(file)
+  } else {
+    if (!current.isFile() || current.nlink !== 1n || fingerprintOf(created) !== fingerprintOf(current)) return false
+    if (process.platform === 'win32' && !(current.mode & 0o200n)) fs.chmodSync(file, 0o600)
+    fs.unlinkSync(file)
+  }
+  return true
+}
+
 function makeWritableSync(filePath: string) {
   try {
     const stat = fs.statSync(filePath)
@@ -865,22 +891,31 @@ export class WorkPackService {
     if (!matchesProjectMarker(root, project.id)) throw new Error('目录与项目不匹配，请重新定位原项目文件夹')
     return root
   }
-  private atomic<T>(action: (files: string[], dirs: string[]) => T): T {
-    const files: string[] = [], dirs: string[] = []
+  private atomic<T>(action: (files: RollbackEntry[], dirs: RollbackEntry[]) => T): T {
+    const files: RollbackEntry[] = [], dirs: RollbackEntry[] = []
     try { return this.db.transaction(() => action(files, dirs))() }
     catch (error) {
-      const failures: string[] = []
-      for (const file of files.reverse()) try { makeWritableSync(file); fs.unlinkSync(file) } catch { failures.push(file) }
-      for (const dir of dirs.reverse()) try { fs.rmdirSync(dir) } catch { failures.push(dir) }
-      if (failures.length) throw new Error(`${error instanceof Error ? error.message : error}；部分临时文件清理失败，请检查：${failures.join('、')}`)
+      const retained: string[] = []
+      const rollback = (entry: RollbackEntry, directory: boolean) => {
+        try {
+          if (!removeCreatedEntry(entry, directory)) retained.push(entry.path)
+        } catch (failure) {
+          if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') retained.push(entry.path)
+        }
+      }
+      for (const file of files.reverse()) rollback(file, false)
+      for (const dir of dirs.reverse()) {
+        if (!retained.some(file => isSameOrInside(file, dir.path))) rollback(dir, true)
+      }
+      if (retained.length) throw new Error(`${error instanceof Error ? error.message : error}；已保留无法安全清理的文件或目录，请检查：${retained.join('、')}`, { cause: error })
       throw error
     }
   }
-  private mkdir(root: string, relative: string, dirs: string[]) {
+  private mkdir(root: string, relative: string, dirs: RollbackEntry[]) {
     let current = root
     for (const part of relative.split(path.sep)) {
       current = inside(root, path.relative(root, path.join(current, part)))
-      if (!fs.existsSync(current)) { fs.mkdirSync(current); dirs.push(current) }
+      if (!fs.existsSync(current)) { fs.mkdirSync(current); trackCreated(dirs, current) }
       else if (!fs.statSync(current).isDirectory()) throw new Error('目标路径被同名文件占用')
     }
     return current
@@ -928,7 +963,7 @@ export class WorkPackService {
   private copy(
     source: string,
     targetDir: string,
-    files: string[],
+    files: RollbackEntry[],
     targetName = path.basename(source),
     reservedPaths?: ReadonlySet<string>
   ): string {
@@ -940,10 +975,11 @@ export class WorkPackService {
       try { this.copyFile(source, target, fs.constants.COPYFILE_EXCL) }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
-        if (fs.existsSync(target)) files.push(target)
+        // A failed copy does not prove ownership of anything now at the target.
+        files.push({ path: target })
         throw error
       }
-      files.push(target)
+      trackCreated(files, target)
       return target
     }
     throw new Error('重名文件过多，请整理目标目录')
@@ -1183,9 +1219,9 @@ export class WorkPackService {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
           throw new Error('项目目录下已有同名文件或文件夹，请更换项目名称。')
         }
-        dirs.push(root)
+        trackCreated(dirs, root)
         const marker = path.join(root, '.workpack-project.json')
-        fs.writeFileSync(marker, JSON.stringify({ id: projectId, version: 1 }), { flag: 'wx' }); files.push(marker)
+        fs.writeFileSync(marker, JSON.stringify({ id: projectId, version: 1 }), { flag: 'wx' }); trackCreated(files, marker)
         this.db.prepare('INSERT INTO projects (id,name,customer,contact,owner,note,folder,template_ids,planned_start,target_date,urgency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(projectId, projectName, data.customer, data.contact, data.owner, data.note, root, '[]', data.plannedStart ?? '', data.targetDate ?? '', data.urgency ?? 'none')
         if (source) linkLinearProject(this.db, projectId, source)
       })
@@ -1796,7 +1832,7 @@ export class WorkPackService {
   private withStagedDeletion(
     projectId: string, root: string | null, paths: unknown[],
     exclude: PathExclusions,
-    action: (files: string[], dirs: string[]) => void,
+    action: (files: RollbackEntry[], dirs: RollbackEntry[]) => void,
     proof?: DeletionProof, replacementSha256?: string
   ) {
     if (!root) return this.atomic(action)

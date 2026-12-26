@@ -10,18 +10,26 @@ export const maxColumnWidth = 10000
 export function useColumnWidths(view: keyof typeof minimums, workspace: () => string, hiddenIndex: () => number = () => -1) {
   const limits = computed(() => minimums[view].filter((_, i) => i !== hiddenIndex()))
   const key = computed(() => 'workpack.columns.v1:' + view + ':' + workspace().toLowerCase() + (view === 'pending' ? ':' + hiddenIndex() : ''))
-  const widths = shallowRef<number[]>([])
+  const savedWidths = shallowRef<number[]>([])
+  const previewWidths = shallowRef<number[]>()
+  const widths = computed(() => previewWidths.value ?? savedWidths.value)
   watch(key, value => {
-    widths.value = []
+    previewWidths.value = undefined
+    savedWidths.value = []
     try {
       const saved = JSON.parse(localStorage.getItem(value) ?? 'null')
       if (Array.isArray(saved) && saved.length === limits.value.length &&
-          saved.every((w, i) => Number.isFinite(w) && w >= limits.value[i] - 1 && w <= maxColumnWidth)) widths.value = saved
+          saved.every((w, i) => Number.isFinite(w) && w >= limits.value[i] - 1 && w <= maxColumnWidth)) savedWidths.value = saved
     } catch { /* 无法读取偏好时沿用响应式布局。 */ }
   }, { immediate: true })
 
+  // A grip can unmount after a different grouping has already loaded its saved widths.
+  function preview(next?: number[]) {
+    previewWidths.value = next
+  }
   function save(next: number[]) {
-    widths.value = next
+    savedWidths.value = next
+    previewWidths.value = undefined
     try {
       if (next.length) localStorage.setItem(key.value, JSON.stringify(next))
       else localStorage.removeItem(key.value)
@@ -29,7 +37,7 @@ export function useColumnWidths(view: keyof typeof minimums, workspace: () => st
   }
 
   return reactive({
-    widths, minimums: limits, save,
+    widths, minimums: limits, preview, save,
     columnStyle: (index: number) => widths.value.length ? { width: widths.value[index] + 'px' } : undefined,
     // 固定整表宽度，避免浏览器把缩短一列腾出的空间平摊给其他列。
     tableStyle: computed(() => widths.value.length

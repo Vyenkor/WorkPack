@@ -6,7 +6,7 @@ const props = defineProps<{ layout: ColumnWidths; label: string; index: number }
 const grip = ref<HTMLElement>()
 const width = ref(0)
 let observer: ResizeObserver
-let drag: { id: number; x: number; start: number[]; previous: number[] } | undefined
+let drag: { id: number; x: number; start: number[] } | undefined
 
 onMounted(() => {
   const cell = grip.value!.parentElement!
@@ -31,30 +31,27 @@ function begin(event: PointerEvent) {
   const handle = grip.value!
   handle.focus({ preventScroll: true })
   handle.setPointerCapture(event.pointerId)
-  drag = { id: event.pointerId, x: event.clientX, start: measure(), previous: props.layout.widths }
+  drag = { id: event.pointerId, x: event.clientX, start: measure() }
   window.addEventListener('blur', cancel)
 }
 function move(event: PointerEvent) {
   if (drag?.id !== event.pointerId) return
   const delta = Math.round(event.clientX - drag.x)
-  props.layout.widths = delta ? resized(drag.start, delta) : drag.previous
+  props.layout.preview(delta ? resized(drag.start, delta) : undefined)
 }
 function finish(event: PointerEvent) {
   if (drag?.id !== event.pointerId) return
-  move(event)
-  if (props.layout.widths !== drag.previous) props.layout.save(props.layout.widths)
-  release()
-}
-function release() {
-  const id = drag?.id
-  drag = undefined
-  window.removeEventListener('blur', cancel)
-  if (id !== undefined && grip.value?.hasPointerCapture(id)) grip.value.releasePointerCapture(id)
+  const delta = Math.round(event.clientX - drag.x)
+  if (delta) props.layout.save(resized(drag.start, delta))
+  cancel()
 }
 function cancel() {
   if (!drag) return
-  props.layout.widths = drag.previous
-  release()
+  const id = drag.id
+  drag = undefined
+  props.layout.preview()
+  window.removeEventListener('blur', cancel)
+  if (grip.value?.hasPointerCapture(id)) grip.value.releasePointerCapture(id)
 }
 function keydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && drag) cancel()
@@ -73,5 +70,5 @@ function keydown(event: KeyboardEvent) {
     :aria-label="label + '列宽'" :aria-valuenow="width" :aria-valuemin="layout.minimums[index]" :aria-valuemax="maxColumnWidth"
     :aria-valuetext="width + ' 像素'" aria-description="拖动或按左右方向键调整列宽，按住 Shift 加大调整幅度"
     @pointerdown.prevent="begin" @pointermove="move" @pointerup="finish"
-    @pointercancel="cancel" @lostpointercapture="cancel" @click.stop @keydown="keydown" />
+    @pointercancel="cancel" @lostpointercapture="cancel" @blur="cancel" @click.stop @keydown="keydown" />
 </template>

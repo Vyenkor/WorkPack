@@ -180,15 +180,18 @@ export function fileFingerprint(file: string): string | null {
   try { return fingerprintOf(fs.statSync(file, { bigint: true })) }
   catch { return null }
 }
-// Snapshot only. Inspect ancestors before the file and never follow a link to get a fingerprint.
-function listedFileFingerprint(root: string, file: string) {
+// Inspect each ancestor before the file, without following links or repeating existence checks.
+function listedFileStat(root: string, file: string) {
   let parent = root
   const parts = path.relative(root, file).split(path.sep)
   for (const part of parts.slice(0, -1)) {
     parent = path.join(parent, part)
     if (!fs.lstatSync(parent, { throwIfNoEntry: false })?.isDirectory()) return null
   }
-  const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  return fs.lstatSync(file, { bigint: true, throwIfNoEntry: false })
+}
+function listedFileFingerprint(root: string, file: string) {
+  const stat = listedFileStat(root, file)
   return stat ? fingerprintOf(stat) : null
 }
 function unlinkUnchangedCopy(file: string, expected: string | null): boolean {
@@ -952,7 +955,8 @@ export class WorkPackService {
           id: i.id, eventId: e.id, name: i.name, note: i.note, templateId: i.template_id ?? null, tasks: (tasks.get(i.id) ?? []).sort((a,b) => a.position - b.position).map(task => ({ id: task.id, completedAt: activity.get(task.id), itemId: i.id, name: task.name, done: Boolean(task.done), position: task.position })),
           attachments: (attachments.get(i.id) ?? []).map(a => {
             let exists = false
-            try { exists = folderExists && present(inside(p.folder, a.path)) } catch { /* Invalid paths are shown as missing. */ }
+            try { exists = folderExists && Boolean(listedFileStat(p.folder, descendant(p.folder, a.path, '项目'))?.isFile()) }
+            catch { /* Invalid or inaccessible attachments are shown as missing. */ }
             return { id: a.id, itemId: i.id, name: a.name, path: a.path, createdAt: a.created_at, exists }
           })
         })) as Item[]

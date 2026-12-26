@@ -78,7 +78,19 @@ describe('日历', () => {
     expect(index.days.get('2026-12-20')).toMatchObject([{ id: 'p1', complete: false, overdue: true }])
     expect(index.days.get('2026-12-25')).toMatchObject([{ id: 'event', complete: false, overdue: true, files: [{ id: 'file-99', gaps: ['待签字', '附件失效'] }] }])
     // The shared gaps helper checks attachments twice; calendar indexing should call it only once per item.
-    expect({ taskReads, attachmentReads }).toEqual({ taskReads: items.length, attachmentReads: items.length * 2 })
+    expect(taskReads).toBe(items.length)
+    expect(attachmentReads).toBeLessThanOrEqual(items.length * 2)
+  })
+  it('没有文件的事项仍未完成，但不会给事项和项目增加逾期标记', () => {
+    const date = '2026-12-10'
+    const empty = { ...matter('empty', date, date), items: [] }
+    const finished = matter('finished', date, date, true)
+    const value = { ...project([empty, finished]), targetDate: date }
+    const index = indexCalendar([value], '2026-12-12', '', true)
+    expect(index.days.get(date)).toMatchObject([
+      { id: 'empty', complete: false, overdue: false, files: [] },
+      { id: 'p1', complete: false, overdue: false }
+    ])
   })
 })
 

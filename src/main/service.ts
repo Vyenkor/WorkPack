@@ -287,7 +287,7 @@ function unlinkProjectFile(filePath: string) {
   try { fs.unlinkSync(filePath) }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-    if (isBusyFileError(error)) throw new Error('文件正在使用中，请关闭相关程序后重试')
+    if (isBusyFileError(error)) throw new Error('文件正在使用中，请关闭相关程序后重试', { cause: error })
     throw error
   }
 }
@@ -1236,7 +1236,7 @@ export class WorkPackService {
         try { fs.mkdirSync(root) }
         catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-          throw new Error('项目目录下已有同名文件或文件夹，请更换项目名称。')
+          throw new Error('项目目录下已有同名文件或文件夹，请更换项目名称。', { cause: error })
         }
         trackCreated(dirs, root)
         const marker = path.join(root, '.workpack-project.json')
@@ -1694,7 +1694,7 @@ export class WorkPackService {
       return
     }
     if (this.itemHasPendingOutputHistory(a.item_id)) {
-      let currentExists = false
+      let currentExists: boolean
       try { currentExists = present(inside(root, a.path)) } catch { currentExists = false }
       if (currentExists) {
         throw new Error('请先确认此文件项的历史版本，再重新定位文件。')
@@ -1882,7 +1882,7 @@ export class WorkPackService {
         moves.push({ operation, payload })
         try { fs.renameSync(file, staged) }
         catch (error) {
-          if (isBusyFileError(error)) throw new Error('文件正在使用中，请关闭相关程序后重试')
+          if (isBusyFileError(error)) throw new Error('文件正在使用中，请关闭相关程序后重试', { cause: error })
           throw error
         }
         if (proof && expected) {

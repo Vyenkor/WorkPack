@@ -156,7 +156,7 @@ async function stageReadableCopy(source: string, destination: string) {
       // An incomplete or replaced destination remains available for review.
       if (isBusyError(error) && !fs.existsSync(destination)) {
         if (attempt + 1 < DIGEST_RETRY_COUNT) { await sleep(DIGEST_RETRY_DELAY_MS); continue }
-        throw new Error('文档占用中。请在编辑器中保存并关闭文档，再保存到项目。')
+        throw new Error('文档占用中。请在编辑器中保存并关闭文档，再保存到项目。', { cause: error })
       }
       throw error
     }
@@ -557,12 +557,9 @@ export class EditSessionManager {
     const locked = hasLock || writeLocked || busy
     this.lockedState.set(sessionId, locked)
     this.extraFilesState.set(sessionId, extraFiles)
-    let updated = previous
-    if (exists && nextSha !== previous.currentSha256) {
-      updated = this.service.updateEditSessionDigest(sessionId, nextSha)
-    } else {
-      updated = { ...previous, fileExists: exists, modified: nextSha !== previous.initialSha256 }
-    }
+    const updated = exists && nextSha !== previous.currentSha256
+      ? this.service.updateEditSessionDigest(sessionId, nextSha)
+      : { ...previous, fileExists: exists, modified: nextSha !== previous.initialSha256 }
     const enriched: EditSession = { ...updated, fileExists: exists, locked, extraFiles, draftFullPath: resolved.draftFile }
     if (
       enriched.currentSha256 !== previous.currentSha256 ||

@@ -1086,6 +1086,26 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally { manager.close() }
   })
 
+  it('retains the busy file diagnostic and the draft after exhausting copy retries', async () => {
+    const { itemId } = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const session = await manager.startTemplateEdit({ itemId })
+      fs.writeFileSync(session.draftFullPath, 'draft remains')
+      const busy = Object.assign(new Error('busy ' + session.draftFullPath), { code: 'EBUSY' })
+      const copy = vi.spyOn(fs.promises, 'copyFile').mockRejectedValue(busy)
+      try {
+        await expect(manager.commit({ sessionId: session.id })).rejects.toMatchObject({
+          message: '文档占用中。请在编辑器中保存并关闭文档，再保存到项目。', cause: busy
+        })
+        expect(copy).toHaveBeenCalledTimes(3)
+      } finally { copy.mockRestore() }
+      expect(fs.readFileSync(session.draftFullPath, 'utf8')).toBe('draft remains')
+      expect(service.listEditSessions()).toHaveLength(1)
+      expect(service.listOutputs()).toHaveLength(0)
+    } finally { manager.close() }
+  })
+
   it('edits template via isolated project draft, blocks locked/unsaved commits, saves searchable output, and preserves template original', async () => {
     const fixture = makeFixture()
     const originalTemplateHash = await fileDigest(fixture.templateAssetPath)

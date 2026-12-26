@@ -32,7 +32,7 @@ export async function listRetainedCopies(root: string, activeIds: ReadonlySet<st
   try { await walk(editing, '') }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
-    throw new Error('无法读取保留稿件目录，请检查项目文件夹。')
+    throw new Error('无法读取保留稿件目录，请检查项目文件夹。', { cause: error })
   }
   return found.sort((a, b) => b.modifiedAt - a.modifiedAt || a.relative.localeCompare(b.relative, 'zh-CN'))
 }

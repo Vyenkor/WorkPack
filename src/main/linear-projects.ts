@@ -2,7 +2,17 @@ import { z } from 'zod'
 import type { LinearCustomer, LinearPage, LinearProject } from '../shared/linear'
 
 export const linearId = z.string().min(1).max(128).regex(/^[\w-]+$/)
-export const linearLabel = z.string().trim().min(1).max(512).regex(/^[^\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/)
+export const linearLabel = z.string().trim().min(1).max(512).refine(value => {
+  for (let index = 0; index < value.length; index++) {
+    if (value.charCodeAt(index) < 32) return false
+  }
+  return !/[\u007f\u202a-\u202e\u2066-\u2069]/u.test(value)
+})
+
+// JSON permits lone surrogates, which SQLite and native paths would replace
+// with U+FFFD. Keep saved source records readable and check new responses.
+function wellFormed(value: string) { return !/\p{Surrogate}/u.test(value) }
+export const linearResponseLabel = linearLabel.refine(wellFormed)
 const cursor = z.string().min(1).max(4096).nullable()
 const resolution = z.enum(['month', 'quarter', 'halfYear', 'year']).nullable()
 const pageInfo = z.object({ hasNextPage: z.boolean(), endCursor: cursor })
@@ -24,9 +34,16 @@ export const linearProjectSchema = z.object({
   targetDate: z.iso.date().nullable(), targetDateResolution: resolution,
   updatedAt: z.iso.datetime({ offset: true })
 })
+export const linearProjectResponseSchema = linearProjectSchema.extend({
+  description: linearProjectSchema.shape.description.refine(wellFormed),
+  url: linearProjectSchema.shape.url.refine(wellFormed),
+  name: linearResponseLabel,
+  lead: z.object({ id: linearId, displayName: linearResponseLabel }).nullable(),
+  status: z.object({ id: linearId, name: linearResponseLabel, type: linearResponseLabel })
+})
 const customerNeed = z.object({
   project: z.object({ id: linearId }).nullable(),
-  customer: z.object({ id: linearId, name: linearLabel, archivedAt: z.string().nullable() }).nullable()
+  customer: z.object({ id: linearId, name: linearResponseLabel, archivedAt: z.string().nullable() }).nullable()
 })
 
 export const projectsInput = z.object({ search: z.string().trim().max(200), after: cursor }).strict()
@@ -82,7 +99,7 @@ function nextPage(page: z.infer<typeof pageInfo>, after: string | null) {
   return page.endCursor
 }
 
-const projectsResponse = z.object({ projects: z.object({ nodes: z.array(linearProjectSchema).max(20), pageInfo }) })
+const projectsResponse = z.object({ projects: z.object({ nodes: z.array(linearProjectResponseSchema).max(20), pageInfo }) })
 const needsResponse = z.object({ customerNeeds: z.object({ nodes: z.array(customerNeed).max(50), pageInfo }) })
 
 export function projectPage(payload: unknown, after: string | null): LinearPage<LinearProject> {
@@ -106,7 +123,7 @@ export function customerPage(payload: unknown, input: z.infer<typeof customersIn
 }
 
 const updateResponse = z.object({
-  projects: z.object({ nodes: z.array(linearProjectSchema.extend({
+  projects: z.object({ nodes: z.array(linearProjectResponseSchema.extend({
     archivedAt: z.iso.datetime({ offset: true }).nullable(), trashed: z.boolean().nullable()
   })).max(1) })
 })

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { LinearPage } from '../shared/linear'
 import type { LinearIssue } from '../shared/linear-issues'
-import { linearId, linearLabel, linearProjectSchema, projectsInput } from './linear-projects'
+import { linearId, linearLabel, linearProjectSchema, linearProjectResponseSchema, linearResponseLabel, projectsInput } from './linear-projects'
 
 export const issuesInput = projectsInput.extend({ projectId: z.uuid() }).strict()
 const priority = ['none', 'urgent', 'high', 'normal', 'low'] as const
@@ -14,9 +14,15 @@ export const issueSchema = z.object({
   dueDate: z.iso.date().nullable(), archivedAt: z.iso.datetime({ offset: true }).nullable(),
   trashed: z.boolean().nullable()
 })
+const incoming = linearProjectResponseSchema.shape
+const issueResponseSchema = issueSchema.extend({
+  identifier: linearResponseLabel, title: linearResponseLabel,
+  description: incoming.description.nullable(), url: incoming.url,
+  assignee: incoming.lead, state: incoming.status
+})
 const response = z.object({
   issues: z.object({
-    nodes: z.array(issueSchema).max(20),
+    nodes: z.array(issueResponseSchema).max(20),
     pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: projectsInput.shape.after })
   })
 })
@@ -59,8 +65,8 @@ export const issueUpdateQuery = `query WorkPackLinkedIssue($issueId: ID!) {
 }`
 
 const linkedResponse = z.object({
-  issues: z.object({ nodes: z.array(issueSchema.extend({
-    project: z.object({ id: linearId, name: linearLabel }).nullable()
+  issues: z.object({ nodes: z.array(issueResponseSchema.extend({
+    project: z.object({ id: linearId, name: linearResponseLabel }).nullable()
   })).max(1) })
 })
 

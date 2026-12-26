@@ -3,7 +3,7 @@ import { issuePage, issuesQuery, issueUpdateQuery, linkedIssue } from './linear-
 import type { LinearIssueDetails, LinearIssuesInput } from '../shared/linear-issues'
 import type { LinearIdentity, LinearProjectSource } from '../shared/linear'
 import {
-  linearId as id, linearLabel as label, projectsInput, customersInput,
+  linearId as id, linearLabel as label, linearResponseLabel, projectsInput, customersInput,
   projectsQuery, customersQuery, projectPage, customerPage, linkedProject, projectUpdateQuery, linkedCustomerQuery
 } from './linear-projects'
 
@@ -16,8 +16,8 @@ const identityQuery = `query WorkPackIdentity {
 }`
 
 const identityResponse = z.object({
-  organization: z.object({ id, name: label }),
-  viewer: z.object({ id, displayName: label })
+  organization: z.object({ id, name: linearResponseLabel }),
+  viewer: z.object({ id, displayName: linearResponseLabel })
 })
 export const identitySchema = z.object({
   workspaceId: id, workspace: label, accountId: id, account: label

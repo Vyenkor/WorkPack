@@ -30,6 +30,14 @@ function fixture() {
 }
 
 describe('optional Linear connection', () => {
+  it('does not store a malformed account name sent by Linear', async () => {
+    const f = fixture()
+    f.request.mockResolvedValueOnce(Response.json({ data: { ...data, viewer: { id: 'a1', displayName: '用户\ud800' } } }))
+    await expect(f.client.connect({ key, remember: true })).rejects.toThrow('不完整')
+    expect(f.protection.encryptStringAsync).not.toHaveBeenCalled()
+    expect(fs.existsSync(f.file)).toBe(false)
+  })
+
   it('makes a single fixed read, requires confirmation and keeps the default connection in memory', async () => {
     const f = fixture()
     expect(await f.client.status()).toEqual({ state: 'idle', canRemember: true })

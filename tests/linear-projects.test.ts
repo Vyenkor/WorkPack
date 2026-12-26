@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { LinearReader } from '../src/main/linear-api'
-import { customerPage, projectPage } from '../src/main/linear-projects'
+import { customerPage, linearProjectSchema, projectPage } from '../src/main/linear-projects'
 import { linearDateLabel } from '../src/shared/linear'
 import { exampleProject as project, identity, pageOf } from './linear-fixtures'
 
@@ -47,6 +47,18 @@ describe('Linear project previews', () => {
       { url: 'https://linear.app.evil.example/' }, { url: 'file:///remote' }, { priority: 5 }]) {
       expect(() => projectPage({ projects: pageOf([{ ...project, ...change }]) }, null)).toThrow('不完整')
     }
+  })
+
+  it('rejects lone UTF-16 surrogates before a Linear project can be imported', () => {
+    expect(linearProjectSchema.parse({ ...project, name: '旧数据\ud800' }).name).toBe('旧数据\ud800')
+    for (const value of ['甲\u0000乙', '甲\u001f乙', '甲\u007f乙', '甲\u2067乙', '甲\udc00乙']) {
+      expect(() => projectPage({ projects: pageOf([{ ...project, name: value }]) }, null)).toThrow('不完整')
+    }
+    expect(() => projectPage({ projects: pageOf([{ ...project, description: '说明\ud800' }]) }, null)).toThrow('不完整')
+    expect(() => projectPage({ projects: pageOf([{ ...project, name: '客户\uD800' }]) }, null)).toThrow('不完整')
+    expect(projectPage({ projects: pageOf([{ ...project, name: '客户😀' }]) }, null).items[0].name).toBe('客户😀')
+    expect(() => projectPage({ projects: pageOf([{ ...project, name: '客户\u202e名称' }]) }, null)).toThrow('不完整')
+    expect(() => customerPage({ customerNeeds: pageOf([{ project: { id: project.id }, customer: { id: 'c1', name: '客户\uDC00', archivedAt: null } }]) }, customers)).toThrow('不完整')
   })
 
   it('only includes customers explicitly related to the selected project, once per source ID', () => {

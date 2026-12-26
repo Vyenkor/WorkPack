@@ -508,6 +508,34 @@ describe('#44 template move interrupted before the pointer is written', () => {
       expect(fs.existsSync(path.join(target, '.workpack-templates.migrating'))).toBe(false)
     } finally { w.cleanup() }
   })
+  it.each(['edited', 'replaced', 'unchanged'])('rolls back only unchanged template copies when a later link fails: %s', async scenario => {
+    const w = workspace()
+    try {
+      const templates = seedTemplates(w), target = path.join(w.root, 'destination')
+      fs.mkdirSync(target)
+      const [first, second] = templates.map(t => path.join(target, t.assets[0].path))
+      const link = fs.promises.link
+      const publish = vi.spyOn(fs.promises, 'link').mockImplementationOnce(link).mockImplementationOnce(async () => {
+        if (scenario === 'edited') fs.writeFileSync(first, '用户修改')
+        if (scenario === 'replaced') {
+          fs.rmSync(first)
+          fs.writeFileSync(first, '甲内容', { flag: 'wx' })
+        }
+        throw new Error('无法发布第二份模板')
+      })
+      try { await expect(w.manager.change('template', target)).rejects.toThrow('无法发布第二份模板') }
+      finally { publish.mockRestore() }
+      if (scenario === 'unchanged') expect(fs.readdirSync(target)).toEqual([])
+      else {
+        expect(fs.readFileSync(first, 'utf8')).toBe(scenario === 'edited' ? '用户修改' : '甲内容')
+        expect(fs.readdirSync(path.dirname(first))).toEqual([path.basename(first)])
+        await expect(w.manager.change('template', target)).rejects.toThrow('已有同名文件')
+      }
+      expect(fs.existsSync(second)).toBe(false)
+      expect(fs.existsSync(path.join(target, '.workpack-templates.migrating'))).toBe(false)
+      expect(w.manager.locations.template).toBe(fs.realpathSync(path.join(w.system, 'templates')))
+    } finally { w.cleanup() }
+  })
   it('keeps an identical concurrent file across a crash before publication', async () => {
     const w = workspace()
     try {

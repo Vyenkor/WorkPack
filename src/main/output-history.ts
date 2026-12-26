@@ -7,7 +7,7 @@ import { createWorkspaceBackup } from './workspace-backup'
 import type { OutputRecoveryProject, WorkspaceBackupProgress, OutputBatchInput, OutputBatchResult, SetOutputFinalInput, OutputUploadConfirmation } from '../shared/model'
 import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
 import { fileFingerprint, inside, numberedFileName, safeFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
-import { outputExportName } from './output-export-name'
+import { exportNameLimit, outputExportName } from './output-export-name'
 import { checkOutputSpace, outputWriteFailure, reportOutputCleanupFailure, withOutputSpace } from './output-space'
 
 export class DraftSaveCancelled extends Error {}
@@ -201,8 +201,7 @@ export class OutputHistory {
           checkVersion()
           const saved = this.service.savedOutputVersion(item.versionId!)
           if (saved.outputId !== item.outputId) throw new Error('所选版本不属于该产出文件。')
-          const base = outputExportName(context.projectName, context.eventName, saved.name, saved.target.version)
-          return this.withVerifiedCopy(saved.target, saved.name, async staged => {
+          const write = async (staged: string, base: string) => {
             checkVersion()
             for (let n = 1; n <= 10000; n++) {
               const fileName = n === 1 ? base : numberedFileName(base, n)
@@ -217,6 +216,17 @@ export class OutputHistory {
               }
             }
             throw new Error('同名文件过多，请选择其他文件夹。')
+          }
+          const preferred = outputExportName(context.projectName, context.eventName, saved.name, saved.target.version)
+          return this.withVerifiedCopy(saved.target, saved.name, async staged => {
+            try {
+              return await write(staged, preferred)
+            } catch (error) {
+              // Some destinations limit UTF-8 bytes even when the name fits on NTFS.
+              if ((error as NodeJS.ErrnoException).code !== 'ENAMETOOLONG' || Buffer.byteLength(preferred) <= exportNameLimit) throw error
+              const shorter = outputExportName(context.projectName, context.eventName, saved.name, saved.target.version, 'utf8')
+              return write(staged, shorter)
+            }
           })
         })
         results.push({ outputId: item.outputId, name, fileName: result })
@@ -264,6 +274,7 @@ export class OutputHistory {
       try {
         await fs.promises.copyFile(staged, destination, fs.constants.COPYFILE_EXCL)
       } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENAMETOOLONG') throw new Error('文件路径过长，请缩短文件名或选择更浅的目录。', { cause: error })
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('已存在同名文件，请更换文件名或位置。')
         throw error
       }

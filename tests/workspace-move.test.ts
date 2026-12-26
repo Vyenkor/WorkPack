@@ -5,6 +5,7 @@ import Database from 'better-sqlite3'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { libraryDatabaseFile, WorkPackService } from '../src/main/service'
 import { StorageManager } from '../src/main/storage'
+import { PENDING_VIEW_PREFERENCE_KEY, serializePendingViewState } from '../src/shared/model'
 
 let root: string, source: string, destination: string, database: string, marker: string, manager: StorageManager
 
@@ -100,6 +101,30 @@ it('keeps a substituted migration marker and refuses to reuse it', async () => {
   expect(fs.readdirSync(destination)).toEqual([path.basename(marker)])
   expect(fs.readFileSync(marker, 'utf8')).toBe('用户保存的迁移记录')
   await expect(manager.change('workspace', destination)).rejects.toThrow('迁移记录')
+})
+
+it('validates a moved workspace without writing a stale event filter during the move', async () => {
+  fs.mkdirSync(manager.locations.project, { recursive: true })
+  const projectId = manager.service.saveProject({ name: '验收', customer: '客户', contact: '', owner: '经办', note: '' })
+  const eventId = manager.service.createLibraryEvent({ projectId, name: '回访' })
+  const view = manager.service.savePendingView({ filter: { projectId, eventId, keyword: '签收' }, groupBy: 'event' })
+  manager.service.deleteEvent(eventId)
+  const stored = () => manager.service.db.prepare('SELECT value FROM preferences WHERE key=?').pluck().get(PENDING_VIEW_PREFERENCE_KEY)
+  expect(stored()).toBe(serializePendingViewState(view))
+
+  vi.spyOn(manager.service, 'close').mockImplementationOnce(() => { throw new Error('关闭失败') })
+  await expect(manager.change('workspace', destination)).rejects.toThrow('关闭失败')
+  expect(manager.locations.workspace).toBe(source)
+  expect(fs.readdirSync(destination)).toEqual([])
+  expect(stored()).toBe(serializePendingViewState(view))
+
+  await manager.change('workspace', destination)
+  expect(manager.locations.workspace).toBe(fs.realpathSync(destination))
+  expect(fs.existsSync(marker)).toBe(false)
+  expect(stored()).toBe(serializePendingViewState(view))
+  const expected = { ...view, filter: { ...view.filter, eventId: '' } }
+  expect(manager.service.snapshot().pendingView).toEqual(expected)
+  expect(stored()).toBe(serializePendingViewState(expected))
 })
 
 it.each(['source', 'destination'])('does not switch after a concurrent commit to the %s', async target => {

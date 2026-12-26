@@ -201,7 +201,8 @@ export class StorageManager {
       move.write(previous.db.serialize())
       reopened = this.open(next, true)
       targetUnchanged = watchDatabase(reopened.db)
-      reopened.snapshot()
+      // Validation must not repair stale preferences while both databases are watched.
+      reopened.snapshot({ persistPendingView: false })
       if (!sourceUnchanged()) throw new Error('迁移期间原数据库已变化，请等待保存完成后重试。')
       move.verify()
       previous.close()

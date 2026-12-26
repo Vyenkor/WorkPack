@@ -429,6 +429,21 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     } finally { reopened.close() }
   })
 
+  it('restores a valid project whose name begins with two dots', async () => {
+    const name = '..客户资料'
+    const id = live.saveProject({ name, customer: '客户', owner: '经办', contact: '', note: '' })
+    const backup = await createWorkspaceBackup(live, git, root)
+    const locations = await restoreWorkspaceBackup(live, git, backup.folder, destination)
+    const restored = new WorkPackService(locations.workspace, undefined, {
+      projectRoot: locations.project, templateRoot: locations.template
+    })
+    try {
+      expect(restored.snapshot().projects).toMatchObject([{ id, name, folderExists: true }])
+      expect(path.basename(restored.projectPath(id))).toBe(name)
+      expect(path.basename(live.projectPath(id))).toBe(name)
+    } finally { restored.close() }
+  })
+
   it('restores an offline workspace with removed records, drafts, template files, finals and continued Git saves', async () => {
     const { projectId, source, templateId, itemId, project } = fixture()
     const original = manager(live)

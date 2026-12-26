@@ -49,6 +49,14 @@ const name = z.string().trim().min(1, '名称不能为空').max(100)
 export const outputDisplayName = name.refine(value => !/[\r\n\0]/.test(value), '名称不能包含换行或无效字符')
 const text = z.string().max(4000)
 const id = z.string().uuid()
+export const templateEditInput = z.object({
+  itemId: id.optional(),
+  eventId: id.optional(),
+  templateId: id.optional(),
+  assetId: id.optional(),
+  editorId: z.string().trim().max(64).optional(),
+  fileName: z.string().trim().max(255).optional()
+})
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
   const [year, month, day] = value.split('-').map(Number)
   const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
@@ -2420,8 +2428,8 @@ export class WorkPackService {
         VALUES (?, ?, ?, ?, ?)`).run(input.outputId, input.versionId, version?.version ?? null, version?.sha256 ?? null, new Date().toISOString())
     })()
   }
-  resolveOutputVersion(input: ResolveOutputVersionInput): void {
-    const parsed = z.discriminatedUnion('action', [
+  resolveOutputVersion(input: unknown): void {
+    const parsed: ResolveOutputVersionInput = z.discriminatedUnion('action', [
       z.object({ action: z.literal('confirm'), versionId: id }),
       z.object({ action: z.literal('unlink'), versionId: id }),
       z.object({ action: z.literal('assign'), outputId: id, version: z.number().int().min(1).max(10000), attachmentId: id }),
@@ -2837,14 +2845,7 @@ export class WorkPackService {
     originalFileName: string
     rollbackNewItem?: () => void
   } {
-    const data = z.object({
-      itemId: id.optional(),
-      eventId: id.optional(),
-      templateId: id.optional(),
-      assetId: id.optional(),
-      editorId: z.string().trim().max(64).optional(),
-      fileName: z.string().trim().max(255).optional()
-    }).parse(input)
+    const data = templateEditInput.parse(input)
 
     if (!folderPresent(this.templateRoot)) throw new Error('模板目录不可用。请连接磁盘，或在设置中选择位置。')
 

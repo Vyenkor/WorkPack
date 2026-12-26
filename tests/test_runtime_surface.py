@@ -12,7 +12,9 @@ MODEL = (ROOT / "src/shared/model.ts").read_text(encoding="utf-8")
 
 class RuntimeSurfaceTest(unittest.TestCase):
     def test_preload_methods_all_have_main_process_handlers(self):
-        registered = set(re.findall(r"handle\('([^']+)'", MAIN))
+        handlers = re.findall(r"handle\('([^']+)'", MAIN)
+        registered = set(handlers)
+        self.assertCountEqual(handlers, registered, "an IPC request must have exactly one handler")
         exposed = set(re.findall(r"call\('([^']+)'", PRELOAD))
         self.assertEqual(exposed, registered)
 

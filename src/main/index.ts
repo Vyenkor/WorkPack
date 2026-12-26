@@ -15,10 +15,11 @@ import { ManagedGit } from './git-output-store'
 import { DraftSaveCancelled } from './output-history'
 import { EditorDetector } from './editor-detector'
 import { listRetainedCopies, retainedCopyFolder } from './retained-copies'
-import { outputDisplayName, WorkPackService } from './service'
+import { outputDisplayName, templateEditInput, WorkPackService } from './service'
 import { outputVersionDetails } from './output-version-details'
 import { readBackupIndex } from './workspace-restore'
 import type { WorkspaceBackupProgress, StorageLocations } from '../shared/model'
+import type { IpcChannel, IpcReply, IpcValue } from '../shared/ipc'
 import { StorageManager, WorkspaceMissingError, type StorageKind, type WorkspaceRecovery } from './storage'
 
 let linear: LinearConnection
@@ -61,12 +62,12 @@ function registerIPC(editSessions: EditSessionManager) {
   let backup: { controller: AbortController; label: string } | undefined
   let inFlight = 0
   // Editor discovery and content checks can outlive opening Settings. They do not write workspace data.
-  const passive = new Set(['updateState', 'checkForUpdates', 'downloadUpdate', 'saveUpdatePreferences', 'installUpdate',
+  const passive = new Set<IpcChannel>(['updateState', 'checkForUpdates', 'downloadUpdate', 'saveUpdatePreferences', 'installUpdate',
     'cancelWorkspaceBackup', 'snapshot', 'pendingOutputRecoveries', 'listTemplates', 'detectEditors', 'editorPreference', 'storageLocations', 'previousWorkspace',
     'unavailableStorage', 'checkEventOutputContents', 'checkLibraryOutputContents', 'copyPath', 'confirmUnsavedChanges'])
-  function handle(channel: string, action: (value: any) => unknown) {
+  function handle<C extends IpcChannel>(channel: C, action: (value: unknown) => IpcValue<C> | Promise<IpcValue<C>>) {
     const exclusive = !passive.has(channel)
-    ipcMain.handle(`workpack:${channel}`, async (event, value) => {
+    ipcMain.handle(`workpack:${channel}`, async (event, value: unknown): Promise<IpcReply<C>> => {
       if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !validRendererFrame(event.senderFrame.url)) throw new Error('请求来源无效')
       if (exclusive && updates.state.phase === 'installing') return { ok: false, error: '正在安装更新，请稍后重试。' }
       if (backup && exclusive) {
@@ -201,7 +202,7 @@ function registerIPC(editSessions: EditSessionManager) {
   handle('saveProject', input => service.saveProject(input))
   handle('removeRecord', value => editSessions.history.removeRecord(value))
   handle('restoreRecord', value => service.restoreRecord(stringId.parse(value)))
-  handle('deleteProject', value => { stringId.parse(value); service.deleteProject(value); editSessions?.pruneWatchers() })
+  handle('deleteProject', value => { service.deleteProject(stringId.parse(value)); editSessions?.pruneWatchers() })
   handle('relocateProject', async value => {
     const projectId = stringId.parse(value)
     const folder = await selectFolder()
@@ -222,11 +223,21 @@ function registerIPC(editSessions: EditSessionManager) {
     await openWithSystem(retainedCopyFolder(service.projectPath(projectId), service.activeEditSessionIds(projectId), relative))
   })
   handle('deleteLibraryFile', value => service.deleteLibraryFile(stringId.parse(value)))
-  handle('importLibraryFile', async value => { stringId.parse(value); const files = await selectFiles(false); if (!files.length) return false; service.importLibraryFile(value, files); return true })
+  handle('importLibraryFile', async value => {
+    const id = stringId.parse(value)
+    const files = await selectFiles(false)
+    if (!files.length) return false
+    service.importLibraryFile(id, files)
+    return true
+  })
   handle('removeTemplateAsset', value => service.removeTemplateAsset(stringId.parse(value)))
-  handle('exportTemplates', async value => { z.array(stringId).min(1).parse(value); const folder = await selectFolder(); return folder ? service.exportTemplates(value, folder) : 0 })
+  handle('exportTemplates', async value => {
+    const ids = z.array(stringId).min(1).parse(value)
+    const folder = await selectFolder()
+    return folder ? service.exportTemplates(ids, folder) : 0
+  })
   handle('updateEvent', value => service.updateEvent(value))
-  handle('deleteEvent', value => { stringId.parse(value); service.deleteEvent(value); editSessions?.pruneWatchers() })
+  handle('deleteEvent', value => { service.deleteEvent(stringId.parse(value)); editSessions?.pruneWatchers() })
   handle('saveItem', value => service.saveItem(value))
   handle('deleteItem', value => { service.deleteItem(stringId.parse(value)); editSessions?.pruneWatchers() })
   handle('importDroppedAttachments', value => {
@@ -234,7 +245,13 @@ function registerIPC(editSessions: EditSessionManager) {
     service.importAttachments(id, paths)
     return true
   })
-  handle('importAttachments', async value => { stringId.parse(value); const files = await selectFiles(); if (!files.length) return false; service.importAttachments(value, files); return true })
+  handle('importAttachments', async value => {
+    const id = stringId.parse(value)
+    const files = await selectFiles()
+    if (!files.length) return false
+    service.importAttachments(id, files)
+    return true
+  })
   handle('openAttachment', async value => {
     const attachmentId = stringId.parse(value)
     const registeredVersion = service.outputVersionForAttachment(attachmentId)
@@ -286,12 +303,18 @@ function registerIPC(editSessions: EditSessionManager) {
     const { outputId, versionId } = z.object({ outputId: stringId, versionId: stringId }).strict().parse(value)
     return editSessions.history.exportFinal(outputId, versionId, chooseOutputFile('导出最终版'))
   })
-  handle('relocateAttachment', async value => { stringId.parse(value); const files = await selectFiles(false); if (!files.length) return false; service.relocateAttachment(value, files[0]); return true })
-  handle('relocateOutputVersion', async value => {
-    stringId.parse(value)
+  handle('relocateAttachment', async value => {
+    const id = stringId.parse(value)
     const files = await selectFiles(false)
     if (!files.length) return false
-    service.relocateOutputVersion(value, files[0])
+    service.relocateAttachment(id, files[0])
+    return true
+  })
+  handle('relocateOutputVersion', async value => {
+    const versionId = stringId.parse(value)
+    const files = await selectFiles(false)
+    if (!files.length) return false
+    service.relocateOutputVersion(versionId, files[0])
     return true
   })
   handle('removeAttachment', value => editSessions.deleteAttachment(stringId.parse(value)))
@@ -302,7 +325,7 @@ function registerIPC(editSessions: EditSessionManager) {
   handle('saveDocumentTask', value => service.saveDocumentTask(value))
   handle('setDocumentTaskDone', value => service.setDocumentTaskDone(value))
   handle('deleteDocumentTask', value => service.deleteDocumentTask(stringId.parse(value)))
-  function workspaceAction(label: string, action: (report: (value: WorkspaceBackupProgress) => void) => Promise<unknown>) {
+  function workspaceAction<T>(label: string, action: (report: (value: WorkspaceBackupProgress) => void) => Promise<T>) {
     return async () => {
       const controller = new AbortController()
       backup = { controller, label }
@@ -411,7 +434,7 @@ function registerIPC(editSessions: EditSessionManager) {
     const executablePath = await editorDetector.resolveExecutablePath(editorId, service.editorPreference())
     await openWithSystem(path.dirname(executablePath))
   })
-  handle('startTemplateEdit', value => editSessions.startTemplateEdit(value))
+  handle('startTemplateEdit', value => editSessions.startTemplateEdit(templateEditInput.parse(value)))
   handle('startAttachmentEdit', value => editSessions.startAttachmentEdit(z.object({
     attachmentId: stringId,
     editorId: z.string().trim().max(64).optional()
@@ -531,7 +554,7 @@ if (!hasInstanceLock) {
     linear = new LinearConnection(app.getPath('userData'), new LinearReader((url, init) => net.fetch(url, init)), async identity => {
       const result = await dialog.showMessageBox(window, {
         type: 'question', title: '连接 Linear', message: '连接这个 Linear 工作空间？',
-        detail: `工作空间　${identity.workspace}\n账号　${identity.account}\n\nWorkPack 仅读取你选择的数据。`,
+        detail: `工作空间\u3000${identity.workspace}\n账号\u3000${identity.account}\n\nWorkPack 仅读取你选择的数据。`,
         buttons: ['取消', '连接'], defaultId: 0, cancelId: 0
       })
       return result.response === 1

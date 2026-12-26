@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { StorageChangeResult } from '../shared/model'
 import { fileDigest } from './file-digest'
-import { inside, isSameOrInside, libraryDatabaseFile, WorkPackService } from './service'
+import { fileFingerprint, inside, isSameOrInside, libraryDatabaseFile, WorkPackService } from './service'
 
 export { fileDigest } from './file-digest'
 
@@ -341,6 +341,19 @@ export class StorageManager {
       return a.dev === b.dev && a.ino === b.ino
     } catch { return false }
   }
+  /** A published template may have been edited or replaced while later files were copying. */
+  private async removePublishedTemplate(staging: string, target: string, sha256: string) {
+    const before = fileFingerprint(target)
+    if (!before || !this.sameFile(staging, target)) return
+    if (await fileDigest(target) === sha256 && fileFingerprint(target) === before) fs.rmSync(target)
+  }
+  private async rollbackTemplateMove(directory: string, published: Array<{ staging: string; target: string; sha256: string }>,
+    staged: string[], createdDirs: string[]) {
+    for (const { staging, target, sha256 } of published.reverse()) await this.removePublishedTemplate(staging, target, sha256)
+    for (const file of staged.reverse()) fs.rmSync(file, { force: true })
+    for (const folder of createdDirs.reverse()) if (!fs.readdirSync(folder).length) fs.rmdirSync(folder)
+    fs.rmSync(this.templateManifestPath(directory), { force: true })
+  }
   /**
    * Removes copies left by an interrupted move from the same source. A staging file has a name no one else uses and is
    * always ours; a file at its final name is ours only when it matches the recorded copy.
@@ -354,10 +367,9 @@ export class StorageManager {
         target = inside(directory, file.path, '模板')
         if (file.staging) staging = inside(directory, file.staging, '模板')
       } catch { continue }
-      const owned = manifest.publication === 'link'
-        ? Boolean(staging && this.sameFile(staging, target)) && await fileDigest(target) === file.sha256
-        : isFile(target) && await fileDigest(target) === file.sha256
-      if (owned) fs.rmSync(target)
+      if (manifest.publication === 'link') {
+        if (staging) await this.removePublishedTemplate(staging, target, file.sha256)
+      } else if (isFile(target) && await fileDigest(target) === file.sha256) fs.rmSync(target)
       if (staging && isFile(staging)) fs.rmSync(staging)
       for (let dir = path.dirname(target); dir !== directory && isSameOrInside(dir, directory) && isDirectory(dir) && !fs.readdirSync(dir).length; dir = path.dirname(dir)) fs.rmdirSync(dir)
     }
@@ -389,11 +401,13 @@ export class StorageManager {
     const taken = plan.find(file => fs.existsSync(file.target))
     if (taken) throw new Error(`目标目录已有同名文件：${taken.asset.name}`)
     this.writeTemplateManifest(directory, { source: sourceRoot, publication: 'link', files: plan.map(file => ({ path: file.asset.path, sha256: file.sha256, staging: path.relative(directory, file.staging) })) })
-    const createdFiles: string[] = []
+    const staged: string[] = []
+    const published: typeof plan = []
     const createdDirs: string[] = []
     try {
       // A copy is written under its staging name and takes its final name only once verified, so a final name never holds a partial file.
-      for (const { asset, source, target, staging, sha256 } of plan) {
+      for (const file of plan) {
+        const { asset, source, target, staging, sha256 } = file
         if (fs.existsSync(target)) throw new Error(`目标目录已有同名文件：${asset.name}`)
         const parts = path.relative(directory, path.dirname(target)).split(path.sep)
         let current = directory
@@ -405,22 +419,20 @@ export class StorageManager {
         }
         try { await fs.promises.copyFile(source, staging, fs.constants.COPYFILE_EXCL) }
         catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EEXIST' && fs.existsSync(staging)) createdFiles.push(staging)
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST' && fs.existsSync(staging)) staged.push(staging)
           throw error
         }
-        createdFiles.push(staging)
+        staged.push(staging)
         if (await fileDigest(staging) !== sha256) throw new Error(`模板文件校验失败：${asset.name}`)
         if (fs.existsSync(target)) throw new Error(`目标目录已有同名文件：${asset.name}`)
         // link publishes atomically and fails with EEXIST instead of replacing another writer's file.
         // Keep staging until the pointer commits: its file identity proves which final files we own after a crash.
         await fs.promises.link(staging, target)
-        createdFiles.push(target)
+        published.push(file)
       }
       this.write(next)
     } catch (error) {
-      for (const file of createdFiles.reverse()) fs.rmSync(file, { force: true })
-      for (const folder of createdDirs.reverse()) if (!fs.readdirSync(folder).length) fs.rmdirSync(folder)
-      fs.rmSync(this.templateManifestPath(directory), { force: true })
+      await this.rollbackTemplateMove(directory, published, staged, createdDirs)
       throw error
     }
     this.service.templateRoot = directory

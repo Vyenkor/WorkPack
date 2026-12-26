@@ -200,6 +200,8 @@ function listedFileFingerprint(root: string, file: string) {
   const stat = listedFileStat(root, file)
   return stat ? fingerprintOf(stat) : null
 }
+type ListedFileState = { exists: boolean; sha256?: string }
+function listedFileKey(folder: string, relative: string) { return `${folder}\0${relative}` }
 function unlinkUnchangedCopy(file: string, expected: string | null): boolean {
   if (!expected || fileFingerprint(file) !== expected) {
     // A failed fingerprint can also mean an inaccessible or replaced file.
@@ -951,6 +953,9 @@ export class WorkPackService {
     const links = linearProjectLinks(this.db)
     const issueLinks = linearIssueLinks(this.db)
     const eventTemplates = groupBy(this.all('event_templates'), 'event_id')
+    // Outputs and their versions also appear as attachments. Share their checks only for this snapshot.
+    const fileStates = new Map<string, ListedFileState>()
+    const outputs = this.loadOutputs(undefined, undefined, fileStates)
     const projects: Project[] = this.all('active_projects').map(p => {
       let folderExists = false
       try { this.root(p); folderExists = true } catch { /* A replaced directory is not the original project. */ }
@@ -962,8 +967,10 @@ export class WorkPackService {
           id: i.id, eventId: e.id, name: i.name, note: i.note, templateId: i.template_id ?? null, tasks: (tasks.get(i.id) ?? []).sort((a,b) => a.position - b.position).map(task => ({ id: task.id, completedAt: activity.get(task.id), itemId: i.id, name: task.name, done: Boolean(task.done), position: task.position })),
           attachments: (attachments.get(i.id) ?? []).map(a => {
             let exists = false
-            try { exists = folderExists && Boolean(listedFileStat(p.folder, descendant(p.folder, a.path, '项目'))?.isFile()) }
-            catch { /* Invalid or inaccessible attachments are shown as missing. */ }
+            try {
+              exists = folderExists && (fileStates.get(listedFileKey(p.folder, a.path))?.exists
+                ?? Boolean(listedFileStat(p.folder, descendant(p.folder, a.path, '项目'))?.isFile()))
+            } catch { /* Invalid or inaccessible attachments are shown as missing. */ }
             return { id: a.id, itemId: i.id, name: a.name, path: a.path, createdAt: a.created_at, exists }
           })
         }))
@@ -978,7 +985,7 @@ export class WorkPackService {
       if (project && source) record.linear = { workspaceId: project.workspaceId, externalId: source.externalId }
       return record
     })
-    return { projects, removed, templates: this.listTemplates(), categories: this.all('library_categories'), pendingView: this.reconcilePendingView(), editSessions: this.listEditSessions(), outputs: this.listOutputs() }
+    return { projects, removed, templates: this.listTemplates(), categories: this.all('library_categories'), pendingView: this.reconcilePendingView(), editSessions: this.listEditSessions(), outputs }
   }
   savePendingView(input: unknown): PendingViewState {
     const normalized = this.normalizePendingView(input)
@@ -2157,7 +2164,7 @@ export class WorkPackService {
     return this.loadOutputs(eventId)
   }
   // Keep file checks and project lookups within the requested output or event.
-  private loadOutputs(eventId?: string, selection?: string | string[]): ProjectOutput[] {
+  private loadOutputs(eventId?: string, selection?: string | string[], fileStates = new Map<string, ListedFileState>()): ProjectOutput[] {
     // The outer cursor already applies visibility. Only read versions of those IDs.
     const readVersions = this.db.prepare<[string], ListedVersion>(`SELECT v.*, d.note, d.operator_name,
         (SELECT source_number FROM output_restore_sources WHERE version_id=v.id) AS restored_from
@@ -2176,13 +2183,12 @@ export class WorkPackService {
       return projectFolders.get(id)
     }
     const repositories = new Map<string, boolean>()
-    const fileStates = new Map<string, { exists: boolean; sha256?: string }>()
     const fileState = (folder: string | undefined, relPath: string) => {
       if (!folder || !relPath) return { exists: false }
-      const location = `${folder}\0${relPath}`
+      const location = listedFileKey(folder, relPath)
       const prior = fileStates.get(location)
       if (prior) return prior
-      let state: { exists: boolean; sha256?: string } = { exists: false }
+      let state: ListedFileState = { exists: false }
       try {
         const file = descendant(folder, relPath, '项目')
         const fingerprint = listedFileFingerprint(folder, file)

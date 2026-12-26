@@ -9,6 +9,7 @@ import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
 import { fileFingerprint, inside, numberedFileName, safeFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
 import { exportNameLimit, outputExportName } from './output-export-name'
 import { checkOutputSpace, outputWriteFailure, reportOutputCleanupFailure, withOutputSpace } from './output-space'
+import { ExportReservations } from './export-reservations'
 
 export class DraftSaveCancelled extends Error {}
 
@@ -189,6 +190,7 @@ export class OutputHistory {
     const assigned = new Set<string>()
     const nextNumber = new Map<string, number>()
     const results: OutputBatchResult[] = []
+    const reservations = input.items.length > 1 ? new ExportReservations(this.service.db, input.items.length) : undefined
     for (const item of input.items) {
       let name = `产出 ${item.outputId}`
       try {
@@ -213,7 +215,7 @@ export class OutputHistory {
               const key = nameKey(fileName)
               if (assigned.has(key)) continue
               const destination = path.join(parent, fileName)
-              if (await this.service.exportPathIsReserved(destination)) throw new Error('目标路径已登记为项目文件或模板文件。')
+              if (await this.service.exportPathIsReserved(destination, reservations)) throw new Error('目标路径已登记为项目文件或模板文件。')
               try {
                 await fs.promises.copyFile(staged, destination, fs.constants.COPYFILE_EXCL)
                 assigned.add(key)

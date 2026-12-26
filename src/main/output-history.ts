@@ -275,7 +275,9 @@ export class OutputHistory {
         await fs.promises.copyFile(staged, destination, fs.constants.COPYFILE_EXCL)
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENAMETOOLONG') throw new Error('文件路径过长，请缩短文件名或选择更浅的目录。', { cause: error })
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('已存在同名文件，请更换文件名或位置。')
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw new Error('已存在同名文件，请更换文件名或位置。', { cause: error })
+        }
         throw error
       }
       return true

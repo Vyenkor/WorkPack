@@ -207,7 +207,7 @@ export class OutputHistory {
             for (let n = 1; n <= 10000; n++) {
               const fileName = n === 1 ? base : numberedFileName(base, n)
               const destination = path.join(parent, fileName)
-              if (await this.service.exportPathIsReserved(destination)) throw new Error('目标路径已登记为项目文件。')
+              if (await this.service.exportPathIsReserved(destination)) throw new Error('目标路径已登记为项目文件或模板文件。')
               try {
                 await fs.promises.copyFile(staged, destination, fs.constants.COPYFILE_EXCL)
                 return fileName
@@ -260,7 +260,7 @@ export class OutputHistory {
     }
     const destination = path.join(parent, exportName)
     return this.withVerifiedCopy(target, name, async staged => {
-      if (await this.service.exportPathIsReserved(destination)) throw new Error('该路径已登记为项目文件，请更换文件名或位置。')
+      if (await this.service.exportPathIsReserved(destination)) throw new Error('该路径已登记为项目文件或模板文件，请更换文件名或位置。')
       try {
         await fs.promises.copyFile(staged, destination, fs.constants.COPYFILE_EXCL)
       } catch (error) {

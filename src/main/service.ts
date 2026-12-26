@@ -2888,9 +2888,21 @@ export class WorkPackService {
   async exportPathIsReserved(file: string) {
     // The caller resolved the parent with native realpath (including Windows
     // short names). Resolve roots the same way, without requiring the file.
+    const templates = this.templateRoot
+    const library = fs.promises.realpath(templates).catch(() => path.resolve(templates))
     const projects = await Promise.all(this.all('projects').map(async project => ({
       project, root: await fs.promises.realpath(project.folder).catch(() => path.resolve(project.folder))
     })))
+    const root = await library
+    if (isSameOrInside(file, root)) {
+      const key = pathKey(file)
+      const assets = this.db.prepare<[], { path: string }>('SELECT path FROM assets')
+      for (const asset of assets.iterate()) {
+        try {
+          if (pathKey(descendant(root, asset.path, '模板')) === key) return true
+        } catch { /* Invalid legacy paths cannot identify a file in this directory. */ }
+      }
+    }
     return projects.some(({ project, root }) => isSameOrInside(file, root) &&
       this.reservedProjectPaths(project.id, root).has(pathKey(file)))
   }

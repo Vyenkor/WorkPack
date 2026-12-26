@@ -1764,6 +1764,42 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally { manager.close() }
   })
 
+  it.each(['single', 'batch'] as const)('protects missing library templates during %s output exports', async mode => {
+    const { itemId } = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const signed = path.join(root, '签字稿.docx')
+      fs.writeFileSync(signed, 'signed')
+      await manager.history.importFile(itemId, null, signed)
+      const output = service.listOutputs()[0], version = output.versions[0]
+      const name = mode === 'batch'
+        ? outputExportName('测试项目A', '设备交付', path.basename(signed), 1) : '空白表格.docx'
+      service.saveLibraryFile({ name: '客户表', purpose: '' })
+      const template = service.listTemplates().find(t => t.name === '客户表')!
+      const source = path.join(root, name)
+      fs.writeFileSync(source, 'blank form')
+      service.importLibraryFile(template.id, [source])
+      const asset = () => service.listTemplates().find(t => t.id === template.id)!.assets[0]
+      const missing = path.join(service.templateRoot, asset().path)
+      fs.unlinkSync(missing)
+      const alias = path.join(root, 'template-folder')
+      fs.symlinkSync(path.dirname(missing), alias, 'junction')
+      if (mode === 'single') {
+        await expect(manager.history.exportVersion(version.id, async () => path.join(alias, name))).rejects.toThrow(/模板文件/)
+      } else {
+        const [result] = await manager.history.exportBatch({
+          mode: 'current', items: [{ outputId: output.id, versionId: version.id }]
+        }, alias)
+        expect(result.error).toContain('模板文件')
+      }
+      expect(fs.existsSync(missing)).toBe(false)
+      expect(asset().exists).toBe(false)
+      const separate = path.join(alias, '其他副本.docx')
+      expect(await manager.history.exportVersion(version.id, async () => separate)).toBe(true)
+      expect(fs.readFileSync(separate, 'utf8')).toBe('signed')
+    } finally { manager.close() }
+  })
+
   it('blocks exports to a missing attachment in another project through a directory alias', async () => {
     const fixture = makeFixture()
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))

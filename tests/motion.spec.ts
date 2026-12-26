@@ -1,4 +1,4 @@
-import { header, setStatus } from './header-controls'
+import { chooseColumn, header, setStatus } from './header-controls'
 import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -348,6 +348,31 @@ test('the pending hand sweeps clockwise once on pointer entry and resets without
   await projects.click()
   await pending.click()
   expect(await idle()).toEqual(['none', 0])
+})
+
+test('产出列表只在切换筛选时淡入，输入和清除搜索词不重复淡入', async () => {
+  await launch('on')
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '文件库' }).click()
+  await page.getByRole('tab', { name: '产出文件' }).click()
+  const table = page.getByRole('tabpanel', { name: '产出文件' }).locator('.table-wrap')
+  await table.evaluate(element => {
+    const animate = element.animate.bind(element)
+    let fades = 0
+    element.animate = (frames, options) => {
+      if (frames && 'opacity' in frames) element.dataset.fadeCount = String(++fades)
+      return animate(frames, options)
+    }
+  })
+  const search = page.getByRole('searchbox', { name: '搜索产出文件' })
+  await search.fill('签收')
+  await chooseColumn(page, '当前版本', '已指定最终版')
+  await expect(table).toHaveAttribute('data-fade-count', '1')
+  await expect(search).toHaveValue('签收')
+  await page.getByRole('button', { name: '清除搜索', exact: true }).click()
+  await expect(search).toBeFocused()
+  await expect(search).toHaveValue('')
+  await expect(header(page, '当前版本')).toHaveText('已指定最终版')
+  await expect(table).toHaveAttribute('data-fade-count', '1')
 })
 
 test('reduced motion keeps fades but removes movement', async () => {

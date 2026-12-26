@@ -394,7 +394,7 @@ export class StorageManager {
       return this.result(warning)
     }
     const plan: Array<{ asset: { name: string; path: string }; source: string; target: string; staging: string; sha256: string }> = []
-    for (const asset of this.service.snapshot().templates.flatMap(template => template.assets)) {
+    for (const asset of this.service.listTemplates().flatMap(template => template.assets)) {
       const source = inside(sourceRoot, asset.path, '模板')
       if (!asset.exists) throw new Error(`模板文件已失效：${asset.name}`)
       const target = inside(directory, asset.path, '模板')

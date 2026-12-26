@@ -67,6 +67,28 @@ describe('optional Linear connection', () => {
     expect(f.request).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps a readable saved binding when re-encryption fails and still removes it on disconnect', async () => {
+    const f = fixture()
+    const expected = await f.client.connect({ key, remember: true })
+    const saved = fs.readFileSync(f.file)
+    f.client.close()
+    f.protection.decryptStringAsync.mockResolvedValueOnce({ result: JSON.stringify({ key, identity }), shouldReEncrypt: true })
+    f.protection.encryptStringAsync.mockRejectedValueOnce(new Error(key))
+
+    const restored = f.open()
+    expect(await restored.status()).toEqual(expected)
+    expect(fs.readFileSync(f.file)).toEqual(saved)
+    expect(fs.existsSync(f.file + '.tmp')).toBe(false)
+
+    restored.close()
+    const reopened = f.open()
+    expect(await reopened.status()).toEqual(expected)
+    expect(await reopened.disconnect()).toEqual({ state: 'idle', canRemember: true })
+    expect(fs.existsSync(f.file)).toBe(false)
+    expect(fs.existsSync(f.file + '.tmp')).toBe(false)
+    expect(f.request).toHaveBeenCalledTimes(1)
+  })
+
   it('refuses to persist without encryption, supports session-only use and clears unreadable bindings', async () => {
     const f = fixture()
     f.protection.isAsyncEncryptionAvailable.mockResolvedValue(false)

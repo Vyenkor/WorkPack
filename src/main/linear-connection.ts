@@ -79,9 +79,17 @@ export class LinearConnection {
         const stat = fs.lstatSync(this.file, { throwIfNoEntry: false })
         if (!stat) return { state: 'idle', canRemember: await this.available() }
         if (!stat.isFile() || stat.size > 64 * 1024 || !this.protection || !await this.available()) return { state: 'unreadable' }
-        const decoded = await this.protection.decryptStringAsync(fs.readFileSync(this.file))
+        const saved = fs.readFileSync(this.file)
+        const decoded = await this.protection.decryptStringAsync(saved)
         const binding = savedBinding.parse(JSON.parse(decoded.result))
-        if (decoded.shouldReEncrypt) await this.save(binding)
+        if (decoded.shouldReEncrypt) {
+          try { await this.save(binding) }
+          catch {
+            // Keep a binding that was decrypted successfully when atomic migration leaves the original file intact.
+            const remaining = fs.lstatSync(this.file, { throwIfNoEntry: false })
+            if (!remaining?.isFile() || !fs.readFileSync(this.file).equals(saved)) throw new Error('Saved connection changed during migration.')
+          }
+        }
         this.active = { ...binding, remembered: true }
       } catch { return { state: 'unreadable' } }
     }

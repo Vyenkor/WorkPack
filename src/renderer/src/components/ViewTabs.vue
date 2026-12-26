@@ -1,10 +1,13 @@
 <script setup lang="ts" generic="T extends string">
+import { isImeKey } from '../keyboard'
 import { vSlideIndicator } from '../motion'
 
 const props = defineProps<{ label: string; panel: string; tabs: readonly { id: T; label: string }[] }>()
 const selected = defineModel<T>({ required: true })
 
 function navigate(event: KeyboardEvent) {
+  // Modified arrows belong to page history or the operating system.
+  if (isImeKey(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
   const count = props.tabs.length
   const current = props.tabs.findIndex(tab => tab.id === selected.value)
   let index: number

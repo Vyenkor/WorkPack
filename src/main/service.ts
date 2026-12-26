@@ -163,11 +163,14 @@ function* unresolvedVersions(current: number, rows: readonly Row[]) {
 }
 function present(file: string) { try { return fs.statSync(file).isFile() } catch { return false } }
 function folderPresent(file: string) { try { return fs.statSync(file).isDirectory() } catch { return false } }
+function projectMarkerId(marker: string, maxSize = Infinity): unknown {
+  try {
+    const stat = fs.lstatSync(marker)
+    if (stat.isFile() && stat.size <= maxSize) return JSON.parse(fs.readFileSync(marker, 'utf8'))?.id
+  } catch { /* Missing, unreadable or invalid marker. */ }
+}
 export function matchesProjectMarker(folder: string, projectId: string) {
-  const marker = inside(folder, '.workpack-project.json')
-  if (!present(marker)) return false
-  try { return JSON.parse(fs.readFileSync(marker, 'utf8'))?.id === projectId }
-  catch { return false }
+  return projectMarkerId(inside(folder, '.workpack-project.json')) === projectId
 }
 function pathKey(filePath: string): string {
   const resolved = path.resolve(filePath)
@@ -1033,11 +1036,37 @@ export class WorkPackService {
     })
   }
   removeTemplateAsset(value: string) { this.get('assets', value); this.db.prepare('DELETE FROM assets WHERE id=?').run(value) }
+  private reservedTemplateExportPaths(destination: string) {
+    // A stored root can be an alias (e.g. a Windows short path). Look for
+    // markers along this path instead of probing every potentially offline disk.
+    const ancestors = new Map<string, string>()
+    for (let folder = destination; ; folder = path.dirname(folder)) {
+      const id = projectMarkerId(path.join(folder, '.workpack-project.json'), 4096)
+      if (typeof id === 'string') ancestors.set(id, folder)
+      if (path.dirname(folder) === folder) break
+    }
+    const reserved = new Set<string>()
+    const projects = this.db.prepare<[], { id: string; folder: string }>('SELECT id, folder FROM projects')
+    for (const project of projects.iterate()) {
+      const alias = ancestors.get(project.id)
+      const root = isSameOrInside(destination, project.folder) ? project.folder
+        : alias && sameEntry(alias, project.folder) ? alias : undefined
+      if (!root) continue
+      for (const file of this.reservedProjectPaths(project.id, root)) reserved.add(file)
+    }
+    return reserved
+  }
   exportTemplates(values: string[], destination: string) {
     z.array(id).min(1).max(1000).parse(values)
-    const root = directory(destination)
+    const root = fs.realpathSync.native(directory(destination))
+    const reserved = this.reservedTemplateExportPaths(root)
     return this.atomic((files) => {
-      for (const value of [...new Set(values)]) { const a = this.get('assets', value); this.copy(inside(this.templateRoot, a.path), root, files) }
+      for (const value of [...new Set(values)]) {
+        const asset = this.get('assets', value)
+        const source = inside(this.templateRoot, asset.path)
+        const copied = this.copy(source, root, files, path.basename(source), reserved)
+        reserved.add(pathKey(copied))
+      }
       return files.length
     })
   }

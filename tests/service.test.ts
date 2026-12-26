@@ -56,6 +56,52 @@ describe('current service and disk boundaries', () => {
       expect(f.service.db.pragma('user_version', { simple: true })).toBe(currentSchemaVersion)
     } finally { f.close() }
   })
+  it('validates draft folders only for projects with drafts and refreshes their state on each read', () => {
+    const f = fixture()
+    try {
+      f.service.saveLibraryFile({ name: '草稿来源', purpose: '', categoryId: null })
+      const templateId = f.service.snapshot().templates[0].id
+      const projectIds = Array.from({ length: 12 }, (_, index) => f.service.saveProject({
+        name: `项目${index}`, customer: '客户', owner: '负责人', contact: '', note: ''
+      }))
+      const projectFolders = new Set(projectIds.map(id => f.service.projectPath(id)))
+      const folderReads = () => {
+        const stat = vi.spyOn(fs, 'statSync')
+        try {
+          const sessions = f.service.listEditSessions()
+          const reads = stat.mock.calls.map(([location]) => String(location)).filter(file => projectFolders.has(file))
+          return { sessions, reads }
+        } finally { stat.mockRestore() }
+      }
+      expect(folderReads()).toEqual({ sessions: [], reads: [] })
+      const eventId = f.service.createLibraryEvent({ projectId: projectIds[0], name: '事项' })
+      f.service.saveItem({ eventId, name: '文件项', note: '' })
+      const itemId = f.service.snapshot().projects[0].events[0].items[0].id
+      const sessionId = '72222222-2222-4222-8222-222222222222'
+      const projectFolder = f.service.projectPath(projectIds[0])
+      const draftPath = path.join('.workpack', 'editing', sessionId, '草稿.docx')
+      const draftFile = path.join(projectFolder, draftPath)
+      fs.mkdirSync(path.dirname(draftFile), { recursive: true })
+      fs.writeFileSync(draftFile, 'draft')
+      f.service.createEditSession({ id: sessionId, projectId: projectIds[0], eventId, itemId,
+        sourceKind: 'template', sourceId: templateId, fileName: '草稿.docx', draftPath,
+        editorId: 'system', initialSha256: '' })
+
+      const { sessions, reads } = folderReads()
+      expect(new Set(reads)).toEqual(new Set([projectFolder]))
+      expect(sessions).toMatchObject([{ id: sessionId, fileExists: true, draftFullPath: draftFile }])
+
+      fs.unlinkSync(draftFile)
+      expect(f.service.listEditSessions()).toMatchObject([{ id: sessionId, fileExists: false }])
+      const moved = path.join(f.root, '项目已离线')
+      fs.renameSync(projectFolder, moved)
+      expect(f.service.listEditSessions()).toMatchObject([{ id: sessionId, fileExists: false }])
+      expect(f.service.getEditSession(sessionId).fileExists).toBe(false)
+      fs.renameSync(moved, projectFolder)
+      fs.writeFileSync(draftFile, 'restored')
+      expect(f.service.listEditSessions()).toMatchObject([{ id: sessionId, fileExists: true }])
+    } finally { f.close() }
+  })
   it('rejects reserved names and cannot mark preparation done without a file', () => {
     const f = fixture()
     try {

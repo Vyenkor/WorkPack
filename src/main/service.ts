@@ -2162,12 +2162,9 @@ export class WorkPackService {
     let fileExists = false
     let draftFullPath = row.draft_path
     let extraFiles: string[] = []
-    const folder = projectFolder ?? (() => {
-      try { return this.root(this.get('projects', row.project_id)) } catch { return null }
-    })()
-    if (folder) {
+    if (projectFolder) {
       try {
-        draftFullPath = inside(folder, row.draft_path)
+        draftFullPath = inside(projectFolder, row.draft_path)
         fileExists = present(draftFullPath)
         const dir = path.dirname(draftFullPath)
         if (folderPresent(dir)) {
@@ -2237,14 +2234,29 @@ export class WorkPackService {
     this.beginOperation('cleanup-edit-draft', payload)
   }
   listEditSessions(): EditSession[] {
-    const projectFolders = new Map<string, string>()
-    for (const project of this.all('projects')) {
-      try { projectFolders.set(project.id, this.root(project)) } catch { /* Offline project folder. */ }
-    }
-    return this.all('edit_sessions').map(row => this.mapEditSession(row, projectFolders.get(row.project_id)))
+    type Session = Parameters<typeof this.mapEditSession>[0]
+    const rows = this.db.prepare<[], Session & { project_folder: string | null }>(
+      `SELECT s.*, p.folder AS project_folder FROM edit_sessions s
+        LEFT JOIN projects p ON p.id=s.project_id ORDER BY s.rowid`
+    ).all()
+    // Resolve each draft owner's directory once per read, including unavailable folders.
+    const projectFolders = new Map<string, string | undefined>()
+    return rows.map(row => {
+      if (!projectFolders.has(row.project_id)) {
+        let folder: string | undefined
+        try {
+          if (row.project_folder) folder = this.root({ id: row.project_id, folder: row.project_folder })
+        } catch { /* An offline project still has a draft record. */ }
+        projectFolders.set(row.project_id, folder)
+      }
+      return this.mapEditSession(row, projectFolders.get(row.project_id))
+    })
   }
   getEditSession(sessionId: string): EditSession {
-    return this.mapEditSession(this.get('edit_sessions', sessionId))
+    const row = this.get('edit_sessions', sessionId)
+    let folder: string | undefined
+    try { folder = this.root(this.get('projects', row.project_id)) } catch { /* Unavailable project. */ }
+    return this.mapEditSession(row, folder)
   }
   editSessionFolder(sessionId: string): string {
     const session = this.get('edit_sessions', sessionId)

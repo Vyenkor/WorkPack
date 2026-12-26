@@ -1078,6 +1078,18 @@ export class WorkPackService {
     }
   }
 
+  // Offline and recoverable projects still own their folders, including case variants on Windows.
+  private assertProjectFolderAvailable(folder: string, exceptId?: string) {
+    const key = pathKey(folder)
+    const projects = this.db.prepare<[], { id: string; folder: string }>('SELECT id, folder FROM projects')
+    for (const row of projects.iterate()) {
+      if (row.id === exceptId || pathKey(row.folder) !== key) continue
+      this.checkRemovedProject(row.id)
+      if (exceptId) throw new Error('该目录已由其他项目使用。请先重新定位原项目，或更换项目名称。')
+      throw new Error('本地已有同名项目，请更换项目名称。')
+    }
+  }
+
   importLinearProject(request: LinearProjectImport, source: LinearProjectSource) {
     const previous = existingLinearProject(this.db, source.workspaceId, source.project.id)
     if (previous) {
@@ -1106,14 +1118,7 @@ export class WorkPackService {
       if (!folderPresent(projectParent)) throw new Error('项目存储位置当前不可用，请连接所在磁盘或在设置中重新选择')
       const root = path.join(directory(projectParent), projectName), projectId = randomUUID()
       this.atomic((files, dirs) => {
-        // A missing folder still belongs to its project, including a recoverable one.
-        const key = pathKey(root)
-        const folders = this.db.prepare<[], { id: string; folder: string }>('SELECT id, folder FROM projects')
-        for (const row of folders.iterate()) {
-          if (pathKey(row.folder) !== key) continue
-          this.checkRemovedProject(row.id)
-          throw new Error('本地已有同名项目，请更换项目名称。')
-        }
+        this.assertProjectFolderAvailable(root)
         try { fs.mkdirSync(root) }
         catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
@@ -1135,6 +1140,7 @@ export class WorkPackService {
       let renamed = false, operation: string | null = null
       try {
         if (newRoot !== oldRoot) {
+          this.assertProjectFolderAvailable(newRoot, previous.id)
           // A case-only change on a case-insensitive disk resolves to the project's own folder.
           if (fs.existsSync(newRoot) && !sameEntry(newRoot, oldRoot)) throw new Error('目标目录已存在，请使用其他项目名称')
           operation = this.beginOperation('rename-project', { projectId: data.id, root: path.dirname(oldRoot), from: oldRoot, to: newRoot })
@@ -1254,6 +1260,7 @@ export class WorkPackService {
     const project = this.get('projects', value), folder = directory(destination)
     if (folder === path.parse(folder).root || !matchesProjectMarker(folder, project.id)) throw new Error('请选择原项目文件夹，所选目录的项目标记不匹配')
     this.db.transaction(() => {
+      this.assertProjectFolderAvailable(folder, project.id)
       this.db.prepare('UPDATE projects SET folder=? WHERE id=?').run(folder, project.id)
       // The user has identified the project. A stale rename must not move another folder on recovery.
       this.db.prepare("DELETE FROM pending_operations WHERE kind='rename-project' AND json_extract(payload, '$.projectId')=?").run(project.id)

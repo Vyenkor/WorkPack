@@ -656,8 +656,12 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       await manager.history.removeRecord({ kind: 'project', targetId: projectId })
       const newLocation = path.join(projectRoot, '已移动')
       fs.renameSync(projectFolder, newLocation)
+      const fields = { customer: '客户', contact: '', owner: '负责人', note: '' }
+      const other = service.saveProject({ ...fields, name: '另一个项目' })
+      expect(() => service.saveProject({ ...fields, id: other, name: path.basename(projectFolder) })).toThrow('已移除')
+      expect(fs.existsSync(projectFolder)).toBe(false)
       service.restoreRecord(service.snapshot().removed![0].id)
-      expect(service.snapshot().projects[0].folderExists).toBe(false)
+      expect(service.snapshot().projects.find(project => project.id === projectId)?.folderExists).toBe(false)
       expect(fs.existsSync(projectFolder)).toBe(false)
       service.relocateProject(projectId, newLocation)
       expect(service.listOutputs()[0].exists).toBe(true)

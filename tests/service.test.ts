@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { WorkPackService, safeName, currentSchemaVersion } from '../src/main/service'
 
 function fixture() {
@@ -80,6 +80,35 @@ describe('current service and disk boundaries', () => {
       f.service.saveProject({ ...input, id, name: '确认改名' })
       expect(f.service.projectPath(id)).toBe(path.join(f.root, '确认改名'))
       expect(fs.existsSync(moved)).toBe(false)
+    } finally { f.close() }
+  })
+  it('reserves an offline project folder before renaming or relocating a second project', () => {
+    const f = fixture()
+    try {
+      const fields = { customer: '客户', contact: '', owner: '经办', note: '' }
+      const first = f.service.saveProject({ ...fields, name: 'Alpha' })
+      const original = f.service.projectPath(first)
+      const moved = path.join(f.root, '外部归档')
+      fs.renameSync(original, moved)
+      const second = f.service.saveProject({ ...fields, name: 'Beta' })
+      const secondRoot = f.service.projectPath(second)
+      const rename = vi.spyOn(fs, 'renameSync')
+      try {
+        const name = process.platform === 'win32' ? 'ALPHA' : 'Alpha'
+        expect(() => f.service.saveProject({ ...fields, id: second, name })).toThrow('其他项目')
+        expect(rename).not.toHaveBeenCalled()
+      } finally { rename.mockRestore() }
+      expect(f.service.projectPath(second)).toBe(secondRoot)
+      expect(fs.existsSync(original)).toBe(false)
+      expect(f.service.db.prepare('SELECT 1 FROM pending_operations').get()).toBeUndefined()
+
+      fs.renameSync(secondRoot, original)
+      expect(() => f.service.relocateProject(second, original)).toThrow('其他项目')
+      expect(f.service.snapshot().projects.find(p => p.id === second)?.folder).toBe(secondRoot)
+      f.service.relocateProject(first, moved)
+      f.service.relocateProject(second, original)
+      expect(f.service.projectPath(first)).toBe(moved)
+      expect(f.service.projectPath(second)).toBe(original)
     } finally { f.close() }
   })
   it('backs up WAL changes and rejects live database overwrites', () => {

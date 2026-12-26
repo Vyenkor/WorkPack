@@ -7,6 +7,7 @@
 ```bash
 npm ci
 npm run dev
+npm run lint
 npm run typecheck
 npm run build
 npm start
@@ -55,7 +56,7 @@ Vue 3 与 TypeScript 负责界面，Electron 主进程通过固定 IPC 接口操
 
 在 GitHub 的 PR 检查列表中打开 Codeac，或进入 [WorkPack 分析页](https://app.codeac.io/github/Vyenkor/WorkPack) 选择对应的分支或 PR。审查时先看本次新增和修复的问题。当前未设置问题数量或覆盖率阈值，分析完成后仍需查看报告中的具体问题。
 
-`npm run lint` 按 `eslint.config.mjs` 检查 JavaScript、TypeScript 和 Vue 组件。只检查改动文件时可运行 `npm exec -- eslint src/main/service.ts`。ESLint 发现错误时会返回非零退出码，现有 CI 未将此命令列为合并条件。
+`npm run lint` 按 `eslint.config.mjs` 检查 JavaScript、TypeScript 和 Vue 组件。只检查改动文件时可运行 `npm exec -- eslint src/main/service.ts`。ESLint 错误会使 CI 的 `typecheck and test` 检查失败。复杂度警告保留在日志中，供评审时参考。
 
 `.codeac.yml` 管理分析工具，`.jscpd.json` 调整重复代码检测的文件大小和行数上限。重复代码检测会跳过构建产物、工作资料和锁文件，OSV 仍可检查依赖。修改规则后可运行 `npm test` 验证配置和 Vue 解析。
 
@@ -210,7 +211,7 @@ WorkPack-<版本>-Setup.exe /S /currentuser /D=C:\Apps\WorkPack
 
 ## CI 与发布
 
-[CI 工作流](../.github/workflows/ci.yml) 在 PR 和 main 推送时运行。Linux 检查类型与单元测试；Windows 运行界面回归、构建安装包，再执行 `scripts/installer-smoke.ps1` 完成安装、启动、重启及卸载检查。运行截图保存为 `WorkPack-UI-evidence`，安装包保存为 `WorkPack-Setup`。
+[CI 工作流](../.github/workflows/ci.yml) 在 PR 和 main 推送时运行。Linux 依次执行 ESLint、类型检查和单元测试。Windows 运行界面回归、构建安装包，再执行 `scripts/installer-smoke.ps1` 完成安装、启动、重启及卸载检查。运行截图保存为 `WorkPack-UI-evidence`，安装包保存为 `WorkPack-Setup`。
 
 [发布工作流](../.github/workflows/release.yml) 由版本标签触发：
 

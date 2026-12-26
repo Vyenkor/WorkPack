@@ -28,9 +28,11 @@ test('查看项目关联的 Linear 事项，按编号区分同名、翻页重试
         if (term === '不存在') return respond({ issues: batch([]) })
         if (term === '取消') {
           if (cancelled) return respond({ issues: batch([issue]) })
-          cancelled = true
           return new Promise((_resolve, reject) => {
-            init.signal!.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+            init.signal!.addEventListener('abort', () => {
+              cancelled = true
+              reject(new Error('aborted'))
+            }, { once: true })
           })
         }
         if (variables.after === 'more') {

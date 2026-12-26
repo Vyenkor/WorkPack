@@ -530,6 +530,25 @@ export class WorkPackService {
       current = path.dirname(current)
     }
   }
+  private recoverDraftCleanup(p: Record<string, string>) {
+    const editingRoot = inside(p.root, path.join('.workpack', 'editing'))
+    const targetDir = path.resolve(p.draftDir)
+    if (!isSameOrInside(targetDir, editingRoot) || targetDir === editingRoot) return true
+    if (p.draftFile) {
+      const targetFile = path.resolve(p.draftFile)
+      // An editor may have saved again after cleanup failed. Legacy jobs only knew the path.
+      if (p.fingerprint && isSameOrInside(targetFile, targetDir) &&
+        listedFileFingerprint(p.root, targetFile) === p.fingerprint) {
+        makeWritableSync(targetFile)
+        fs.unlinkSync(targetFile)
+      }
+      this.pruneEmptyDraftDirs(path.dirname(targetFile), targetDir)
+      return true
+    }
+    // Never recursively delete unknown files or subdirectories; only remove if already empty.
+    this.pruneEmptyDraftDirs(targetDir, targetDir)
+    return true
+  }
   private recover(kind: string, p: Record<string, string>): boolean {
     if (kind === 'retire-output-copy') return this.recoverRetiredCopy(p)
     if (kind === 'staged-edit-draft') return this.recoverStagedDraft(p)
@@ -561,23 +580,7 @@ export class WorkPackService {
       }
       return true
     }
-    if (kind === 'cleanup-edit-draft') {
-      const editingRoot = inside(p.root, path.join('.workpack', 'editing'))
-      const targetDir = path.resolve(p.draftDir)
-      if (!isSameOrInside(targetDir, editingRoot) || targetDir === editingRoot) return true
-      if (p.draftFile) {
-        const targetFile = path.resolve(p.draftFile)
-        if (isSameOrInside(targetFile, targetDir) && fs.existsSync(targetFile)) {
-          makeWritableSync(targetFile)
-          fs.unlinkSync(targetFile)
-        }
-        this.pruneEmptyDraftDirs(path.dirname(targetFile), targetDir)
-        return true
-      }
-      // Never recursively delete unknown files or subdirectories; only remove if already empty.
-      this.pruneEmptyDraftDirs(targetDir, targetDir)
-      return true
-    }
+    if (kind === 'cleanup-edit-draft') return this.recoverDraftCleanup(p)
     if (kind === 'delete-event') {
       const kept = this.db.prepare('SELECT 1 FROM events WHERE id=?').get(p.eventId)
       if (!p.eventId || pathKey(path.dirname(p.eventDir)) !== pathKey(path.join(p.root, '事项')) ||
@@ -2026,11 +2029,12 @@ export class WorkPackService {
   private removeDraftDirectories(root: string, drafts: Array<{ dir: string; file: string }>) {
     for (const entry of drafts) {
       if (!fs.existsSync(entry.dir)) continue
+      const fingerprint = fileFingerprint(entry.file)
       try {
         if (fs.existsSync(entry.file)) { makeWritableSync(entry.file); fs.unlinkSync(entry.file) }
         this.pruneEmptyDraftDirs(entry.dir, entry.dir)
       } catch {
-        this.queueDraftCleanup(root, entry.dir, entry.file)
+        this.queueDraftCleanup(root, entry.dir, entry.file, fingerprint)
       }
     }
   }
@@ -2041,9 +2045,11 @@ export class WorkPackService {
       if (itemDir !== eventDir && folderPresent(itemDir)) fs.rmdirSync(itemDir)
     } catch { /* Keep non-empty or already removed directories. */ }
   }
-  queueDraftCleanup(projectRoot: string, draftDir: string, draftFile?: string) {
+  queueDraftCleanup(projectRoot: string, draftDir: string, draftFile?: string,
+    fingerprint = draftFile ? fileFingerprint(draftFile) : null) {
     const payload: Record<string, string> = { root: projectRoot, draftDir }
     if (draftFile) payload.draftFile = draftFile
+    if (fingerprint) payload.fingerprint = fingerprint
     this.beginOperation('cleanup-edit-draft', payload)
   }
   listEditSessions(): EditSession[] {

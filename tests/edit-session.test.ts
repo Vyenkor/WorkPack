@@ -1351,6 +1351,52 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     }
   })
 
+  it('preserves edits made after a save when delayed draft cleanup resumes at startup', async () => {
+    const { itemId, projectFolder } = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const draft = await manager.startTemplateEdit({ itemId })
+      fs.writeFileSync(draft.draftFullPath, 'saved version')
+      const unlink = fs.promises.unlink
+      const lock = vi.spyOn(fs.promises, 'unlink').mockImplementation(async file => {
+        if (file === draft.draftFullPath) throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+        return unlink(file)
+      })
+      try { await manager.commit({ sessionId: draft.id }) }
+      finally { lock.mockRestore() }
+      expect(service.db.prepare("SELECT 1 FROM pending_operations WHERE kind='cleanup-edit-draft'").get()).toBeTruthy()
+      manager.close()
+      service.close()
+      fs.writeFileSync(draft.draftFullPath, 'late editor save')
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      expect(fs.readFileSync(draft.draftFullPath, 'utf8')).toBe('late editor save')
+      expect(fs.readFileSync(service.outputPath(service.listOutputs()[0].id), 'utf8')).toBe('saved version')
+      expect(await listRetainedCopies(projectFolder, new Set())).toMatchObject([{ name: draft.fileName }])
+      expect(service.db.prepare('SELECT 1 FROM pending_operations').get()).toBeUndefined()
+    } finally { manager.close() }
+  })
+
+  it('keeps replacements and legacy entries without proof during delayed draft cleanup', () => {
+    const { projectFolder } = makeFixture()
+    const dir = path.join(projectFolder, '.workpack', 'editing', randomUUID())
+    fs.mkdirSync(dir, { recursive: true })
+    const [replaced, legacy, unchanged] = ['replaced', 'legacy', 'unchanged'].map(name => path.join(dir, name + '.docx'))
+    for (const file of [replaced, legacy, unchanged]) {
+      fs.writeFileSync(file, 'original')
+      service.queueDraftCleanup(projectFolder, dir, file)
+    }
+    service.db.prepare("UPDATE pending_operations SET payload=? WHERE json_extract(payload, '$.draftFile')=?")
+      .run(JSON.stringify({ root: projectFolder, draftDir: dir, draftFile: legacy }), legacy)
+    service.close()
+    fs.renameSync(replaced, path.join(root, 'moved.docx'))
+    fs.writeFileSync(replaced, 'original')
+    service = new WorkPackService(dataDir, undefined, { projectRoot })
+    expect(fs.existsSync(unchanged)).toBe(false)
+    expect(fs.readFileSync(replaced, 'utf8')).toBe('original')
+    expect(fs.readFileSync(legacy, 'utf8')).toBe('original')
+    expect(service.db.prepare('SELECT 1 FROM pending_operations').get()).toBeUndefined()
+  })
+
   it('keeps independent same-name outputs separate and only bumps version via explicit startOutputEdit', async () => {
     const fixture = makeFixture()
     const onChanged = vi.fn()

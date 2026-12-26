@@ -16,6 +16,12 @@ const keptDatabaseMessage = '目标目录仍保留着 workpack-v3.sqlite。更�
 const unixSystemRoots = new Set(['bin', 'sbin', 'usr', 'lib', 'lib64', 'etc', 'var', 'dev', 'proc', 'sys', 'boot', 'run', 'lost+found', 'root', 'System', 'Library', 'private', 'Applications', 'cores'])
 const windowsSystemRoots = new Set(['windows', 'program files', 'program files (x86)', 'programdata', '$recycle.bin', 'system volume information'])
 
+// On Windows unlink uses libuv's read-only-aware delete. Do not chmod a
+// staging link: the published template would also become writable.
+function unlinkTemplateIfPresent(file: string) {
+  try { fs.unlinkSync(file) }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+}
 function selectedDirectory(value: string) {
   if (!path.isAbsolute(value) || !fs.existsSync(value) || !fs.statSync(value).isDirectory()) throw new Error('请选择已存在的目录')
   return fs.realpathSync(value)
@@ -277,7 +283,7 @@ export class StorageManager {
     const target = this.templateManifestPath(directory), temp = `${target}.${randomUUID()}.tmp`
     fs.writeFileSync(temp, JSON.stringify(manifest), { flag: 'wx' })
     try { fs.renameSync(temp, target) }
-    catch (error) { fs.rmSync(temp, { force: true }); throw error }
+    catch (error) { unlinkTemplateIfPresent(temp); throw error }
   }
   private readTemplateManifest(directory: string): TemplateManifest | null {
     try {
@@ -330,9 +336,9 @@ export class StorageManager {
         const state = this.templateStagingState(directory, file)
         if (!state) continue
         if (!state.published) { unfinished = true; continue }
-        fs.rmSync(state.staging, { force: true })
+        unlinkTemplateIfPresent(state.staging)
       }
-      if (!unfinished) fs.rmSync(this.templateManifestPath(directory), { force: true })
+      if (!unfinished) unlinkTemplateIfPresent(this.templateManifestPath(directory))
     } catch { /* Keep the manifest so the next launch can finish cleaning its staging files. */ }
   }
   private sameFile(left: string, right: string) {
@@ -345,14 +351,14 @@ export class StorageManager {
   private async removePublishedTemplate(staging: string, target: string, sha256: string) {
     const before = fileFingerprint(target)
     if (!before || !this.sameFile(staging, target)) return
-    if (await fileDigest(target) === sha256 && fileFingerprint(target) === before) fs.rmSync(target)
+    if (await fileDigest(target) === sha256 && fileFingerprint(target) === before) fs.unlinkSync(target)
   }
   private async rollbackTemplateMove(directory: string, published: Array<{ staging: string; target: string; sha256: string }>,
     staged: string[], createdDirs: string[]) {
     for (const { staging, target, sha256 } of published.reverse()) await this.removePublishedTemplate(staging, target, sha256)
-    for (const file of staged.reverse()) fs.rmSync(file, { force: true })
+    for (const file of staged.reverse()) unlinkTemplateIfPresent(file)
     for (const folder of createdDirs.reverse()) if (!fs.readdirSync(folder).length) fs.rmdirSync(folder)
-    fs.rmSync(this.templateManifestPath(directory), { force: true })
+    unlinkTemplateIfPresent(this.templateManifestPath(directory))
   }
   /**
    * Removes copies left by an interrupted move from the same source. A staging file has a name no one else uses and is
@@ -369,11 +375,11 @@ export class StorageManager {
       } catch { continue }
       if (manifest.publication === 'link') {
         if (staging) await this.removePublishedTemplate(staging, target, file.sha256)
-      } else if (isFile(target) && await fileDigest(target) === file.sha256) fs.rmSync(target)
-      if (staging && isFile(staging)) fs.rmSync(staging)
+      } else if (isFile(target) && await fileDigest(target) === file.sha256) fs.unlinkSync(target)
+      if (staging && isFile(staging)) fs.unlinkSync(staging)
       for (let dir = path.dirname(target); dir !== directory && isSameOrInside(dir, directory) && isDirectory(dir) && !fs.readdirSync(dir).length; dir = path.dirname(dir)) fs.rmdirSync(dir)
     }
-    fs.rmSync(this.templateManifestPath(directory), { force: true })
+    unlinkTemplateIfPresent(this.templateManifestPath(directory))
   }
   /** Project and template folders that cannot be reached right now, such as a disconnected drive. */
   unavailable(): StorageKind[] { return (['project', 'template'] as const).filter(kind => !isDirectory(this.locations[kind])) }

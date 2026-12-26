@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { matchesProjectTargetDate, missingAttachmentCount, progress, projectComplete, projectOverdue, type Attachment, type BusinessEvent, type DocumentTask, type Item, type Project } from '../src/shared/model'
-import { createProjectSummaryReader, matchesProjectListTargetDate, projectListOverdue, summarizeProject } from '../src/renderer/src/project-list'
+import { createProjectSummaryReader, summarizeProject } from '../src/renderer/src/project-list'
 
 const attachment = (id: string, exists: boolean): Attachment => ({ id, itemId: 'item', path: '', name: `${id}.pdf`, exists, createdAt: '' })
 const task = (id: string, position: number, done: boolean): DocumentTask => ({ id, itemId: 'item', name: id, position, done })
@@ -24,7 +24,7 @@ describe('project list summaries', () => {
     const summary = summarizeProject(value)
     const items = value.events.flatMap(row => row.items)
 
-    expect(summary).toEqual({ done: 2, total: 3, percent: 67, complete: false, missingAttachments: 1, hasGaps: true })
+    expect(summary).toEqual({ itemCount: 2, done: 2, total: 3, percent: 67, complete: false, missingAttachments: 1, hasGaps: true })
     expect(summary.complete).toBe(projectComplete(value))
     expect(summary.done).toBe(progress(items).done)
     expect(summary.total).toBe(progress(items).total)
@@ -49,7 +49,7 @@ describe('project list summaries', () => {
     for (const value of [overdue, undated]) {
       const summary = summarizeProject(value)
       for (const filter of ['all', 'overdue', 'today', 'next7', 'unset'] as const) {
-        expect(matchesProjectListTargetDate(value, summary, filter, '2026-12-26'))
+        expect(matchesProjectTargetDate(value, filter, '2026-12-26', summary.hasGaps))
           .toBe(matchesProjectTargetDate(value, filter, '2026-12-26'))
       }
     }
@@ -78,7 +78,7 @@ describe('project list summaries', () => {
     const value = project([event('counted', [countedItem])])
     const today = ref('2019-12-31')
     const summaryFor = createProjectSummaryReader()
-    const overdue = computed(() => projectListOverdue(value, summaryFor(value), today.value))
+    const overdue = computed(() => projectOverdue(value, today.value, summaryFor(value).hasGaps))
 
     expect(overdue.value).toBe(false)
     today.value = '2020-01-01'
@@ -86,6 +86,18 @@ describe('project list summaries', () => {
     today.value = '2020-01-02'
     expect(overdue.value).toBe(true)
     expect(taskReads).toBe(1)
+  })
+
+  it('refreshes the summary if an existing reactive item changes in place', () => {
+    const read = createProjectSummaryReader()
+    const value = reactive(project([event('one', [item('item', [task('prepare', 0, true)], [attachment('file', true)])])]))
+    const summary = computed(() => read(value))
+    expect(summary.value).toMatchObject({ complete: true, percent: 100, missingAttachments: 0 })
+    value.events[0].items[0].attachments[0].exists = false
+    expect(summary.value).toMatchObject({ complete: false, percent: 0, missingAttachments: 1 })
+    value.events[0].items[0].attachments[0].exists = true
+    value.events[0].items[0].tasks[0].done = false
+    expect(summary.value).toMatchObject({ complete: false, percent: 0, missingAttachments: 0 })
   })
 
   it('recomputes the summary after a replacement snapshot arrives', () => {

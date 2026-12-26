@@ -47,7 +47,7 @@ import ProjectUrgency from './components/ProjectUrgency.vue'
 import workpackLogo from './assets/workpack-logo.png'
 import polyformLogo from './assets/polyform-logo.png'
 import { formatDate } from './date-format'
-import { createProjectSummaryReader, matchesProjectListTargetDate, projectListOverdue, type ProjectListSummary } from './project-list'
+import { createProjectSummaryReader } from './project-list'
 import { sortedProjectOptions } from './project-filter-options'
 import { visibleVersionCount, outputDeleteLabel, canDeleteOutputVersion, canExportSavedVersion, defaultOutputLibraryFilters, outputDisplayBatch, outputEventOptions, outputHistoryEntries, outputLibraryActionState, type OutputSort, type OutputLibraryRow, type OutputGroupBy, type OutputListFocus } from './output-library'
 import { LICENSE_INFO } from './license'
@@ -74,6 +74,7 @@ import {
   groupPendingRows,
   localDateInput,
   matchesCompletionFilter,
+  matchesProjectTargetDate,
   matchesPendingQuery,
   linearIdentifierMatched,
   pendingKeywordTarget,
@@ -764,33 +765,21 @@ const allEvents = computed(() => snapshot.value.projects.flatMap(project => proj
 const itemRows = computed(() => allEvents.value.flatMap(({ project, event }) => event.items.map(item => ({ project, event, item, gaps: gaps(item) }))))
 const navPending = computed(() => itemRows.value.filter(row => row.gaps.length).length)
 const navDrafts = computed(() => draftRows(snapshot.value.projects, snapshot.value.editSessions, '').length)
-const projectSummaryFor = computed(() => {
-  // Snapshots are replaced after writes; a per-snapshot weak cache keeps keyword and sort changes cheap.
-  void snapshot.value
-  return createProjectSummaryReader()
-})
-const projectRows = computed(() => {
-  const summaryFor = projectSummaryFor.value
-  return sortedProjects.value.map(project => {
-    const summary = summaryFor(project)
-    return { project, summary, complete: summary.complete,
-      overdue: projectListOverdue(project, summary, today.value) }
-  })
-})
+const projectSummary = createProjectSummaryReader()
+const projectRows = computed(() => sortedProjects.value.map(project => {
+  const summary = projectSummary(project)
+  return { project, summary, complete: summary.complete, overdue: projectOverdue(project, today.value, summary.hasGaps) }
+}))
 const filteredProjects = computed(() => {
-  const terms = searchTerms(projectFilter.keyword)
-  const summaryFor = projectSummaryFor.value
+  const { keyword, customer, owner, status, targetDate } = projectFilter
+  const terms = searchTerms(keyword)
   return snapshot.value.projects.filter(project => {
-    const matchesKeyword = matchesSearchTerms([project.name, project.customer, project.owner], terms)
-    if (!matchesKeyword) return false
-    let summary: ProjectListSummary | undefined
-    const getSummary = () => summary ??= summaryFor(project)
-    const matchesStatus = projectFilter.status === 'all' || matchesCompletionFilter(getSummary().complete, projectFilter.status)
-    const matchesTargetDate = matchesProjectListTargetDate(project,
-      projectFilter.targetDate === 'overdue' ? getSummary() : undefined, projectFilter.targetDate, today.value)
-    return matchesStatus && matchesTargetDate
-      && (!projectFilter.customer || project.customer.trim() === projectFilter.customer)
-      && (!projectFilter.owner || project.owner.trim() === projectFilter.owner)
+    if (customer && project.customer.trim() !== customer) return false
+    if (owner && project.owner.trim() !== owner) return false
+    if (!matchesSearchTerms([project.name, project.customer, project.owner], terms)) return false
+    if (status !== 'all' && !matchesCompletionFilter(projectSummary(project).complete, status)) return false
+    return matchesProjectTargetDate(project, targetDate, today.value,
+      targetDate === 'overdue' ? projectSummary(project).hasGaps : undefined)
   })
 })
 function sortedUnique(values: string[]) {
@@ -1119,9 +1108,7 @@ function showToast(message: string, tone: 'success' | 'error' = 'success') {
   if (tone === 'success') toastTimer = setTimeout(() => { toast.value.visible = false }, 3000)
   else if (modal.value) nextTick(() => modalFeedback.value?.scrollIntoView({ block: 'nearest' }))
 }
-function projectProgress(project: Project) { return progress(project.events.flatMap(event => event.items)) }
 function eventProgress(event: BusinessEvent) { return progress(event.items) }
-function projectMissingAttachments(project: Project) { return missingAttachmentCount(project.events.flatMap(event => event.items)) }
 function eventMissingAttachments(event: BusinessEvent) { return missingAttachmentCount(event.items) }
 function eventPending(event: BusinessEvent) { return event.items.filter(item => gaps(item).length).length }
 function projectActivity(project: Project) { return project.events.reduce((latest, event) => event.date > latest ? event.date : latest, '') }
@@ -2417,7 +2404,7 @@ onBeforeUnmount(() => {
                   <template v-else>{{ activeProject.plannedStart ? '开始' : '目标' }}</template>
                   <time v-if="activeProject.plannedStart" :datetime="activeProject.plannedStart" title="计划开始">{{ formatDate(activeProject.plannedStart, today) }}</time>
                   <template v-if="activeProject.plannedStart && activeProject.targetDate">→</template>
-                  <time v-if="activeProject.targetDate" :datetime="activeProject.targetDate" title="目标完成">{{ formatDate(activeProject.targetDate, today) }}<span v-if="projectOverdue(activeProject, today)" class="overdue"> · 已逾期</span></time>
+                  <time v-if="activeProject.targetDate" :datetime="activeProject.targetDate" title="目标完成">{{ formatDate(activeProject.targetDate, today) }}<span v-if="projectOverdue(activeProject, today, projectSummary(activeProject).hasGaps)" class="overdue"> · 已逾期</span></time>
                 </span>
               </div>
               <p v-if="activeProject.note" class="project-note">{{ activeProject.note }}</p>
@@ -2425,7 +2412,7 @@ onBeforeUnmount(() => {
                 :busy="busy" :run="withBusyFocus" :refresh="() => refresh(false)" />
             </div>
             <div v-if="!activeProject.folderExists" class="warning-banner"><UiIcon name="warning" /><span>项目目录不可用</span><button class="button secondary small" @click="relocateProject(activeProject)"><span>重新定位</span></button></div>
-            <div class="project-overview-grid"><article><span>待办进度</span><strong><MotionNumber :value="projectProgress(activeProject).percent" />%</strong><div class="progress-track"><i :style="{ width: `${projectProgress(activeProject).percent}%` }"></i></div><AttachmentHealth :count="projectMissingAttachments(activeProject)" /></article><article><span>文件清单</span><strong>{{ activeProject.events.reduce((total, event) => total + event.items.length, 0) }} 个</strong></article></div>
+            <div class="project-overview-grid"><article><span>待办进度</span><strong><MotionNumber :value="projectSummary(activeProject).percent" />%</strong><div class="progress-track"><i :style="{ width: `${projectSummary(activeProject).percent}%` }"></i></div><AttachmentHealth :count="projectSummary(activeProject).missingAttachments" /></article><article><span>文件清单</span><strong>{{ projectSummary(activeProject).itemCount }} 个</strong></article></div>
             <div class="event-list-section" tabindex="-1"><div class="section-heading"><h2>业务事项</h2><label v-if="activeProject.events.length > 1 && activeProject.events.some(e => e.deadline || effectiveUrgency(e, activeProject!) !== 'none')" class="date-sort"><select v-model="eventDateSort" aria-label="事项排序"><option value="default">默认排序</option><option value="date">按截止日期排序</option><option value="urgency">按紧急程度排序</option></select></label><div class="inline-actions"><button v-if="activeProject.linear" type="button" class="button secondary" :disabled="busy" @click="openLinearIssues"><span>Linear 事项</span></button><button class="button primary" @click="openEventModal(activeProject)"><UiIcon name="plus" /><span>新建事项</span></button></div></div>
               <div v-if="activeProject.events.length || matterSearch" class="filter-bar matter-filters">
                 <FilterSearch ref="matterSearchField" v-model="matterSearch" label="搜索项目事项" placeholder="搜索事项、编号、经办人、文件项或待办" />

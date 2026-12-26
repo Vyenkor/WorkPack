@@ -100,6 +100,9 @@ function update(changes: Partial<CalendarView>) {
   const keepGroup = 'expansion' in changes || 'mode' in changes
   view.value = { ...view.value, pendingFileIds: keepGroup ? view.value.pendingFileIds : undefined, ...changes }
 }
+watch(() => props.today, (today, previous) => {
+  if (!view.value.day && view.value.selectedForScheduling === previous) update({ selectedForScheduling: today })
+})
 function showAllDeadlines() {
   update({ pendingFileIds: undefined })
   void nextTick(() => agenda.value?.focus({ preventScroll: true }))

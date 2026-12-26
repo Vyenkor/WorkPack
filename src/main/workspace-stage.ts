@@ -2,16 +2,16 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
-type Entry = { stat: fs.BigIntStats; document?: boolean }
+type Entry = { stat: fs.BigIntStats; sealed?: boolean }
 const changed = '临时目录中的文件已变化，请暂停同步或更换位置后重试。'
 const inspect = (file: string) => fs.lstatSync(file, { bigint: true, throwIfNoEntry: false })
 
 function matches(current: fs.BigIntStats, entry?: Entry) {
   if (!entry || !entry.stat.ino) return false
-  const { stat, document } = entry
+  const { stat, sealed } = entry
   return current.dev === stat.dev && current.ino === stat.ino && current.birthtimeNs === stat.birthtimeNs &&
     (stat.isDirectory() ? current.isDirectory() : current.isFile()) &&
-    (!document || (current.size === stat.size && current.mtimeNs === stat.mtimeNs &&
+    (!sealed || (current.size === stat.size && current.mtimeNs === stat.mtimeNs &&
       (current.nlink > 1n || current.ctimeNs === stat.ctimeNs)))
 }
 
@@ -49,15 +49,24 @@ export function createWorkspaceStage(parent: string, kind: 'backup' | 'restore')
     directory(folder)
   }
 
-  function write(file: string, data: string | Buffer) {
+  // After the last writer closes, also preserve in-place user edits. SQLite
+  // may checkpoint a database up to the point where its connection closes.
+  function seal(file: string) {
+    const stat = inspect(file)
+    if (!stat?.isFile() || !matches(stat, owned.get(file)) || stat.nlink !== 1n) throw new Error(changed)
+    owned.set(file, { stat, sealed: true })
+  }
+
+  function write(file: string, data: string | Buffer, kind: 'file' | 'database' = 'file') {
     mkdir(path.dirname(file))
     const fd = fs.openSync(file, 'wx', 0o600)
     try {
       const stat = fs.fstatSync(fd, { bigint: true })
       owned.set(file, { stat })
       fs.writeFileSync(fd, data)
-      return stat
     } finally { fs.closeSync(fd) }
+    if (kind === 'file') seal(file)
+    return owned.get(file)!.stat
   }
 
   async function copy(source: string, target: string, document = false) {
@@ -65,7 +74,7 @@ export function createWorkspaceStage(parent: string, kind: 'backup' | 'restore')
     await fs.promises.copyFile(source, target, fs.constants.COPYFILE_EXCL)
     const stat = fs.lstatSync(target, { bigint: true })
     if (!stat.isFile() || stat.nlink !== 1n) throw new Error(changed)
-    owned.set(target, { stat, document })
+    owned.set(target, { stat, sealed: document })
   }
 
   // Git creates several known children in a new repository. Only claim the
@@ -77,7 +86,7 @@ export function createWorkspaceStage(parent: string, kind: 'backup' | 'restore')
       const stat = inspect(file)
       if (!stat) continue
       if (owned.has(file) || !(stat.isDirectory() || stat.isFile())) throw new Error(changed)
-      owned.set(file, { stat })
+      owned.set(file, { stat, sealed: stat.isFile() })
     }
   }
 
@@ -132,7 +141,7 @@ export function createWorkspaceStage(parent: string, kind: 'backup' | 'restore')
   }
 
   return {
-    root, verify, verifyTree, mkdir, write, copy, gitEntries,
+    root, verify, verifyTree, mkdir, write, seal, copy, gitEntries,
     createInputs() {
       verify()
       mkdir(inputs)
@@ -146,8 +155,8 @@ export function createWorkspaceStage(parent: string, kind: 'backup' | 'restore')
       try {
         await remove(root)
       } catch (cleanupError) {
-        const reason = error instanceof Error ? error.message : String(error)
-        throw new AggregateError([error, cleanupError], `${reason}；临时目录未能安全清理，可能含未加密的副本，请检查。\n${root}`, { cause: cleanupError })
+        const reason = (error instanceof Error ? error.message : String(error)).replace(/[。；]$/, '')
+        throw new AggregateError([error, cleanupError], `${reason}。临时目录未能安全清理，可能含未加密的副本，请检查。\n${root}`, { cause: cleanupError })
       }
       throw error
     }

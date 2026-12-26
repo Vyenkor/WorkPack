@@ -198,7 +198,7 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
     const { ordinary, packs, temporary, checks } = await copyFiles(index, root, staging, folders, report)
     staging.verify()
     verifyDatabaseFiles(databaseFile)
-    const created = staging.write(databaseFile, '')
+    const created = staging.write(databaseFile, '', 'database')
     if (verifyDatabaseFiles(databaseFile, created)?.size !== 0n) throw new Error(databaseChanged)
     const service = new WorkPackService(stage, undefined, {
       projectRoot: paths.project, templateRoot: paths.template, databaseMustExist: true
@@ -235,6 +235,7 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
       if (service.db.pragma('data_version', { simple: true }) !== version) throw new Error(databaseChanged)
     } finally { service.close() }
     const database = closedDatabaseFingerprint(databaseFile, created)
+    staging.seal(databaseFile)
     await staging.removeInputs()
     report({ phase: 'check', done: 1, total: 1 })
     checks.verify()

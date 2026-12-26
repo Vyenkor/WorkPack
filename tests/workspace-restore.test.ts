@@ -263,15 +263,15 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     expect(live.snapshot().projects[0].folder).toBe(project.folder)
   })
 
-  it.each(['template', 'manifest', 'edited document'])('preserves a changed staged backup file: %s', async scenario => {
+  it.each(['template', 'manifest', 'edited document', 'edited manifest'])('preserves a changed staged backup file: %s', async scenario => {
     const { templateId } = fixture()
-    const name = scenario === 'manifest' ? backupIndexName : path.join('templates', templateId, '交付.docx')
+    const name = scenario.endsWith('manifest') ? backupIndexName : path.join('templates', templateId, '交付.docx')
     let target = ''
     await expect(createWorkspaceBackup(live, git, destination, progress => {
       if (progress.phase !== 'check' || !progress.total || progress.done !== progress.total) return
       const stage = fs.readdirSync(destination).find(file => file.startsWith('.workpack-backup-'))!
       target = path.join(destination, stage, name)
-      if (scenario !== 'edited document') fs.renameSync(target, target + '.old')
+      if (!scenario.startsWith('edited')) fs.renameSync(target, target + '.old')
       fs.writeFileSync(target, 'replaced with user data')
     })).rejects.toThrow('临时目录')
     expect(fs.readFileSync(target, 'utf8')).toBe('replaced with user data')
@@ -481,7 +481,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     if (scenario.startsWith('-')) expect(fs.existsSync(path.join(path.dirname(target), libraryDatabaseFile))).toBe(false)
   })
 
-  it.each(['edited during import', 'replaced after close', 'new WAL'])('rejects changes to the generated workspace database: %s', async scenario => {
+  it.each(['edited during import', 'replaced after close', 'edited after close', 'new WAL'])('rejects changes to the generated workspace database: %s', async scenario => {
     const { project } = fixture()
     const backup = await createWorkspaceBackup(live, git, root)
     const original = path.join(backup.folder, backupDatabaseName)
@@ -497,6 +497,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
       } else {
         if (!progress.total) return
         if (scenario === 'new WAL') fs.writeFileSync(database + '-wal', 'unexpected', { flag: 'wx' })
+        else if (scenario === 'edited after close') fs.writeFileSync(database, 'unexpected')
         else {
           // The original database points to the live project, not the restored copy.
           fs.renameSync(database, database + '.old')
@@ -512,6 +513,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
       expect(entries).toEqual([expect.stringMatching(/^\.workpack-restore-/)])
       const database = path.join(destination, entries[0], libraryDatabaseFile)
       if (scenario === 'new WAL') expect(fs.readFileSync(database + '-wal', 'utf8')).toBe('unexpected')
+      else if (scenario === 'edited after close') expect(fs.readFileSync(database, 'utf8')).toBe('unexpected')
       else expect(await sha256File(database)).toBe(before)
     }
     expect(await sha256File(original)).toBe(before)

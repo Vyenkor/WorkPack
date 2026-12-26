@@ -53,7 +53,7 @@ function snapshotDatabase(service: WorkPackService, staging: WorkspaceStage) {
   const file = path.join(staging.root, backupDatabaseName)
   const image = service.db.serialize()
   if (!image?.byteLength) throw new Error('无法生成数据库备份')
-  staging.write(file, image)
+  staging.write(file, image, 'database')
   staging.verifyTree()
   const db = new Database(file, { fileMustExist: true })
   try {
@@ -63,7 +63,7 @@ function snapshotDatabase(service: WorkPackService, staging: WorkspaceStage) {
       throw new Error('备份数据库未通过完整性检查。')
     }
     return db.pragma('user_version', { simple: true }) as number
-  } finally { db.close() }
+  } finally { db.close(); staging.seal(file) }
 }
 
 function registeredFiles(service: WorkPackService) {

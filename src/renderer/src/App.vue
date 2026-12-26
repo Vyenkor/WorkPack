@@ -2346,7 +2346,7 @@ onBeforeUnmount(() => {
           </label>
           <p>已选择 {{ batchRows.length }} 份产出</p>
           <ul class="batch-result-list"><li v-for="row in batchRows" :key="row.id">
-            <strong>{{ row.name }}</strong><small>{{ row.projectName }} · {{ row.eventName }}</small>
+            <strong>{{ row.name }}</strong><small>{{ row.projectName }} · {{ row.eventName }}{{ row.disambiguator ? ' · ' + row.disambiguator : '' }}</small>
             <span v-if="batchMode === 'current'">当前 V{{ row.currentVersion }}</span>
             <span v-else-if="batchMode === 'final'">{{ row.final ? '最终版 V' + row.final.version : '未指定最终版' }}</span>
           </li></ul>

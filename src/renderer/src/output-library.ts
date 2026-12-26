@@ -80,6 +80,7 @@ export interface OutputLibraryRow {
   customer: string
   eventId: string
   eventName: string
+  disambiguator?: string
   updatedAt?: string
   currentVersion: number
   currentVersionLabel?: string
@@ -143,7 +144,33 @@ export function buildOutputLibraryRows(projects: readonly Project[], outputs: re
       supported: isSupportedDocumentName(output.fileName)
     })
   }
+  distinguishDuplicateNames(rows)
   return rows
+}
+
+// Label only duplicates. Use the current file index, without expanding history or depending on the active sort.
+function distinguishDuplicateNames(rows: OutputLibraryRow[]) {
+  const groups = new Map<string, OutputLibraryRow[]>()
+  for (const row of rows) {
+    const key = row.eventId + '\0' + row.name
+    const group = groups.get(key)
+    if (group) group.push(row)
+    else groups.set(key, [row])
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue
+    const names = group.map(row => row.files?.find(file => file.version === row.currentVersion)?.name ||
+      row.historySource?.fileName || '未记录')
+    const totals = new Map<string, number>()
+    for (const name of names) totals.set(name, (totals.get(name) ?? 0) + 1)
+    const seen = new Map<string, number>()
+    group.forEach((row, index) => {
+      const name = names[index]
+      const ordinal = (seen.get(name) ?? 0) + 1
+      seen.set(name, ordinal)
+      row.disambiguator = `原文件名「${name}」${totals.get(name)! > 1 ? `（第 ${ordinal} 份）` : ''}`
+    })
+  }
 }
 
 export function outputLibraryActionState(row: OutputLibraryRow) {

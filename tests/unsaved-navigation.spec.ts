@@ -174,11 +174,20 @@ test('项目来源与事项来源同时修改时只确认一次，取消保留�
     await expect(follow('经办人')).toBeChecked()
     await expect(projectPanel.locator('input[aria-label="负责人跟随 Linear"]')).not.toBeChecked()
 
+    // A native window close also covers both editors in a single prompt.
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
+    await expect.poll(dialogs.unsaved).toHaveLength(2)
+    const closing = (await dialogs.unsaved())[1]
+    expect(closing.detail).toContain('事项「验收文件确认」')
+    expect(closing.detail).toContain('项目「培训室改造」')
+    await expect(follow('经办人')).toBeChecked()
+    await expect(projectPanel.locator('input[aria-label="负责人跟随 Linear"]')).not.toBeChecked()
+
     // Accepting navigates away.
     await dialogs.push(1)
     await page.locator('.sidebar button').filter({hasText: '工作台'}).dispatchEvent('click')
-    await expect.poll(() => dialogs.unsaved()).toHaveLength(2)
-    expect((await dialogs.unsaved())[1].response).toBe(1)
+    await expect.poll(() => dialogs.unsaved()).toHaveLength(3)
+    expect((await dialogs.unsaved())[2].response).toBe(1)
     await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible()
   } finally {
     await app.close()

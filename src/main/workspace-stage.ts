@@ -42,7 +42,7 @@ export function createWorkspaceStage(parent: string, kind: 'backup' | 'restore')
         await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3 })
       } catch (cleanupError) {
         const reason = error instanceof Error ? error.message : String(error)
-        throw new Error(`${reason}；临时目录未能安全清理，请检查。\n${root}`, { cause: new AggregateError([error, cleanupError]) })
+        throw new AggregateError([error, cleanupError], `${reason}；临时目录未能安全清理，请检查。\n${root}`, { cause: cleanupError })
       }
       throw error
     }

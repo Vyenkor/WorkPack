@@ -204,15 +204,18 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
     let done = 0
     for (const [name, source] of sources) {
       report({ phase: 'copy', done: done++, total: sources.size })
+      staging.verify()
       contents.push(await copySource(stage, name, source))
     }
     verifyPhysicalOutputs(outputChecks, contents)
     const histories = projects.filter(project => project.repository)
     for (const [index, project] of histories.entries()) {
       report({ phase: 'history', done: index, total: histories.length })
+      staging.verify()
       await copyHistory(stage, git, project, contents)
     }
     report({ phase: 'check', done: 0, total: 0 })
+    staging.verify()
     const index = {
       format: 'workpack-backup', version: 1, createdAt, schema,
       projects: projects.map(({ id, name, head }) => ({ id, name, head })),

@@ -88,6 +88,7 @@ async function copyFiles(index: Index, root: string, staging: ReturnType<typeof 
   const inputs = stagedFileChecks(temporary)
   for (const [i, entry] of index.files.entries()) {
     report({ phase: 'copy', done: i, total: index.files.length })
+    staging.verify()
     const [kind, id, ...tail] = entry.path.split('/')
     let target: string | undefined
     if (entry.path === backupDatabaseName) target = inside(temporary, backupDatabaseName)
@@ -185,8 +186,12 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
       // copyFiles has checked each file against the manifest. Compare those digests
       // with the imported database before publishing the workspace.
       verifyPhysicalOutputs(physicalOutputChecks(service), index.files)
-      await restoreHistories(service, git, projects, packs, report)
+      await restoreHistories(service, git, projects, packs, progress => {
+        report(progress)
+        staging.verify()
+      })
       report({ phase: 'check', done: 0, total: 0 })
+      staging.verify()
       service.snapshot()
       const update = service.db.prepare('UPDATE projects SET folder=? WHERE id=?')
       service.db.transaction(() => {

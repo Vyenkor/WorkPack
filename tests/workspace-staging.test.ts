@@ -33,6 +33,23 @@ function replace(directory: string) {
   fs.writeFileSync(path.join(directory, '其他文件.txt'), '保留')
 }
 
+it.each(['backup', 'restore'])('does not write into a substituted directory during a copy: %s', async mode => {
+  const swap = (progress: WorkspaceBackupProgress) => {
+    if (progress.phase === 'copy' && !progress.done) replace(stage())
+  }
+  if (mode === 'backup') {
+    live.saveLibraryFile({ name: '签收单', purpose: '' })
+    const source = path.join(root, '签收单.docx')
+    fs.writeFileSync(source, '仅用于备份')
+    live.importLibraryFile(live.listTemplates()[0].id, [source])
+  }
+  const operation = mode === 'backup'
+    ? createWorkspaceBackup(live, git, destination, swap)
+    : restoreWorkspaceBackup(live, git, backup, destination, swap)
+  await expect(operation).rejects.toThrow('临时目录')
+  expect(fs.readdirSync(stage())).toEqual(['其他文件.txt'])
+})
+
 it.each(['backup', 'restore'])('does not remove a substituted staging directory on cancellation: %s', async mode => {
   const cancel = (progress: WorkspaceBackupProgress) => {
     if (progress.phase !== 'check' || !progress.total || progress.done !== progress.total) return

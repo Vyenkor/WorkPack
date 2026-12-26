@@ -514,16 +514,34 @@ test('sidebar slides linearly without blocking the toggle or search', async () =
 
 test('the project page accepts a mouse click during its entrance', async () => {
   await launch('on')
+  // Pause at creation. The 200 ms fade can finish before a Playwright
+  // round trip returns on a busy desktop.
+  await page.evaluate(() => {
+    const animate = Element.prototype.animate
+    Element.prototype.animate = function (frames, options) {
+      const animation = animate.call(this, frames, options)
+      if (this.matches('.page-section.projects-page')) {
+        Element.prototype.animate = animate
+        animation.pause()
+        animation.currentTime = 100
+      }
+      return animation
+    }
+  })
   await page.locator('.nav').getByRole('button', { name: '项目', exact: true }).click()
   const action = page.getByRole('button', { name: '新建项目', exact: true })
-  const box = await action.evaluate(el => {
+  const position = await action.evaluate(async el => {
     const fade = el.closest('.page-section')!.getAnimations()[0]
-    fade.pause()
-    fade.currentTime = 100
+    if (!fade) throw new Error('Missing project page entrance')
+    await fade.ready
     const { x, y, width, height } = el.getBoundingClientRect()
-    return { x: x + width / 2, y: y + height / 2 }
+    return {
+      x: x + width / 2, y: y + height / 2,
+      time: fade.currentTime, state: fade.playState, duration: fade.effect?.getTiming().duration
+    }
   })
-  await page.mouse.click(box.x, box.y)
+  expect(position).toMatchObject({ time: 100, duration: 200, state: 'paused' })
+  await page.mouse.click(position.x, position.y)
   await expect(page.locator('.modal-card')).toBeVisible()
 })
 

@@ -12,7 +12,7 @@ import type { PreparedOutput } from './git-output-store'
 import Database from 'better-sqlite3'
 import fs from 'node:fs'
 import path from 'node:path'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { hasInvalidWindowsCharacter } from './windows-characters'
 import {
@@ -42,7 +42,7 @@ import {
   type Snapshot,
   type Template
 } from '../shared/model'
-import { fileDigest } from './file-digest'
+import { fileDigest, fileDigestSync } from './file-digest'
 import { outputVersionDetails } from './output-version-details'
 import { extraDraftFiles } from './draft-files'
 
@@ -1479,7 +1479,7 @@ export class WorkPackService {
         if (!expectedSha256) {
           currentVerified = true
         } else {
-          const existingDigest = createHash('sha256').update(fs.readFileSync(existingFull)).digest('hex')
+          const existingDigest = fileDigestSync(existingFull)
           currentVerified = existingDigest === expectedSha256
         }
       }
@@ -1500,7 +1500,7 @@ export class WorkPackService {
       const reserved = this.reservedProjectPaths(projectId, root, exclude)
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
       const copied = this.copy(source, target, files, managedFileName(targetName), reserved)
-      const copiedDigest = createHash('sha256').update(fs.readFileSync(copied)).digest('hex')
+      const copiedDigest = fileDigestSync(copied)
       if (copiedDigest !== expectedSha256) throw new Error(originalRequired)
       onCopied(path.basename(copied), path.relative(root, copied))
     })
@@ -2299,15 +2299,7 @@ export class WorkPackService {
     try {
       const fullPath = inside(projectFolder, relPath)
       if (!present(fullPath)) return null
-      // Startup recovery must also handle large documents without buffering the whole file.
-      const hash = createHash('sha256')
-      const chunk = Buffer.allocUnsafe(1024 * 1024)
-      const fd = fs.openSync(fullPath, 'r')
-      try {
-        let count: number
-        while ((count = fs.readSync(fd, chunk)) > 0) hash.update(chunk.subarray(0, count))
-        return hash.digest('hex')
-      } finally { fs.closeSync(fd) }
+      return fileDigestSync(fullPath)
     } catch {
       return null
     }
@@ -2360,7 +2352,7 @@ export class WorkPackService {
       const project = this.get('projects', output.project_id)
       const fullPath = inside(this.root(project), row.path)
       if (!present(fullPath)) throw new Error('找不到该版本的文件。请恢复文件或撤回关联。')
-      const actualDigest = createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex')
+      const actualDigest = fileDigestSync(fullPath)
       this.db.prepare(`UPDATE output_versions SET sha256=?, source='user_confirmed' WHERE id=?`).run(actualDigest, parsed.versionId)
       return
     }
@@ -2401,7 +2393,7 @@ export class WorkPackService {
     const project = this.get('projects', output.project_id)
     const fullPath = inside(this.root(project), attachment.path)
     if (!present(fullPath)) throw new Error('找不到所选附件。请恢复文件或选择其他附件。')
-    const digest = createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex')
+    const digest = fileDigestSync(fullPath)
     this.db.prepare(`INSERT INTO output_versions
       (id, output_id, version, attachment_id, file_name, path, sha256, created_at, source)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'user_confirmed')`)
@@ -2727,7 +2719,7 @@ export class WorkPackService {
   private checkedOutputPath(target: OutputFileTarget) {
     if (target.archive) throw new Error('请从版本列表打开历史副本。')
     if (target.expectedSha256) {
-      this.verifyOutputCopy(target, createHash('sha256').update(fs.readFileSync(target.sourceFile)).digest('hex'))
+      this.verifyOutputCopy(target, fileDigestSync(target.sourceFile))
     }
     return target.sourceFile
   }

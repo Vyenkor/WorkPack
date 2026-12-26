@@ -18,7 +18,7 @@ for (const partial of [true, false]) test(partial
       const now = new Date()
       return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(number => String(number).padStart(2, '0')).join('-')
     })
-    await app.evaluate(({ net, dialog, BrowserWindow }, { project, issue, identity, today }) => {
+    await app.evaluate(({ net, BrowserWindow }, { project, issue, identity, today }) => {
       BrowserWindow.getAllWindows()[0].setContentSize(1050, 700)
       const batch = (nodes: unknown[], next: string | null = null) => ({ nodes, pageInfo: { hasNextPage: !!next, endCursor: next } })
       const respond = (extra: object) => Response.json({ data: { ...identity, ...extra } })

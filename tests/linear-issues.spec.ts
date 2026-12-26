@@ -15,6 +15,7 @@ test('查看项目关联的 Linear 事项，按编号区分同名、翻页重试
       const batch = (nodes: unknown[], next: string | null = null) => ({ nodes, pageInfo: { hasNextPage: Boolean(next), endCursor: next } })
       const respond = (extra: object) => Response.json({ data: { ...identity, ...extra } })
       let failed = false
+      let cancelled = false
       Object.defineProperty(dialog, 'showMessageBox', { configurable: true, value: async () => ({ response: 1 }) })
       Object.defineProperty(net, 'fetch', { configurable: true, value: async (_url: string, init: RequestInit) => {
         const { query, variables } = JSON.parse(String(init.body))
@@ -25,9 +26,13 @@ test('查看项目关联的 Linear 事项，按编号区分同名、翻页重试
         }
         const term = variables.filter?.title?.containsIgnoreCase
         if (term === '不存在') return respond({ issues: batch([]) })
-        if (term === '取消') return new Promise((_resolve, reject) => {
-          init.signal!.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
-        })
+        if (term === '取消') {
+          if (cancelled) return respond({ issues: batch([issue]) })
+          cancelled = true
+          return new Promise((_resolve, reject) => {
+            init.signal!.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+          })
+        }
         if (variables.after === 'more') {
           if (!failed) { failed = true; return new Response('', { status: 503 }) }
           return respond({ issues: batch([issue, { ...issue, id: 'issue2', identifier: 'WP-22', priority: 0,
@@ -87,6 +92,9 @@ test('查看项目关联的 Linear 事项，按编号区分同名、翻页重试
     await search.press('Enter')
     await panel.getByRole('button', { name: '取消读取' }).click()
     await expect(panel.getByRole('alert')).toContainText('已取消')
+    await panel.getByRole('button', { name: '重试' }).click()
+    await expect(panel.getByRole('alert')).toHaveCount(0)
+    await expect(first).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(open).toBeFocused()
     expect(await page.evaluate(async () => (await window.workpack.snapshot()).projects[0])).toEqual(project)

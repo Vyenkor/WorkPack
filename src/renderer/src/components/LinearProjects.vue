@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { submitOnEnter } from '../keyboard'
 import { confirmUnsaved } from '../confirm-unsaved'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { linearDateLabel, type LinearCustomer, type LinearProject } from '../../../shared/linear'
@@ -138,7 +139,7 @@ onMounted(() => read('search'))
     <template v-if="!selected">
       <div class="linear-tools">
         <label class="filter-search"><UiIcon name="search" /><input ref="searchField" v-model="term" type="search" aria-label="搜索 Linear 项目" placeholder="搜索项目名称"
-          maxlength="200" :disabled="busy" @keydown.enter.prevent="read('search')"></label>
+          maxlength="200" :disabled="busy" @keydown.enter="submitOnEnter($event, () => read('search'))"></label>
         <button type="button" class="button secondary" :disabled="busy" @click="read('search')"><span>搜索</span></button>
       </div>
       <div v-if="projects.length" class="news-card">

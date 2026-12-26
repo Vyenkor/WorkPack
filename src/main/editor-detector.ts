@@ -192,6 +192,10 @@ export function editorLaunchArgs(editor: Pick<DetectedEditor, 'kind' | 'executab
   return [filePath]
 }
 
+function systemEditor(): DetectedEditor {
+  return { id: 'system', kind: 'system', name: '系统默认程序', executablePath: null, available: true, source: 'system' }
+}
+
 export class EditorDetector {
   private readonly platform: NodeJS.Platform
   private readonly env: NodeJS.ProcessEnv
@@ -215,11 +219,10 @@ export class EditorDetector {
     return this.platform === 'win32' ? path.win32.isAbsolute(value) : path.posix.isAbsolute(value)
   }
 
-  private validExecutable(raw: string | null): string | null {
-    if (!raw || raw.includes('\0')) return null
-    const expanded = this.platform === 'win32' ? expandWindowsEnvVars(raw, this.env) : raw
-    const candidate = normalizeExecutableValue(expanded)
-    if (!candidate || !this.isAbsoluteForPlatform(candidate)) return null
+  // File picker results and resolved paths are literal, including %...% and
+  // directory names containing ".exe ". Only the registry supplies commands.
+  private validExecutable(candidate: string): string | null {
+    if (!candidate || candidate.includes('\0') || !this.isAbsoluteForPlatform(candidate)) return null
     if (this.platform === 'win32' && !/\.exe$/i.test(candidate)) return null
     return this.existsFile(candidate) ? candidate : null
   }
@@ -227,13 +230,15 @@ export class EditorDetector {
   private async detectCandidate(candidate: EditorCandidate): Promise<DetectedEditor> {
     if (this.platform === 'win32') {
       for (const key of candidate.registryAppPaths) {
-        const found = this.validExecutable(await this.queryRegistry(key))
+        const value = await this.queryRegistry(key)
+        if (!value) continue
+        const found = this.validExecutable(expandWindowsEnvVars(value, this.env))
         if (found) return { id: candidate.id, kind: candidate.id, name: candidate.name, executablePath: found, available: true, source: 'registry' }
       }
       for (const rootEntry of candidate.registryInstallRoots ?? []) {
         const root = await this.queryRegistry(rootEntry.key, rootEntry.valueName)
         if (!root) continue
-        const found = this.validExecutable(path.win32.join(root, rootEntry.relativeBinary))
+        const found = this.validExecutable(path.win32.join(expandWindowsEnvVars(root, this.env), rootEntry.relativeBinary))
         if (found) return { id: candidate.id, kind: candidate.id, name: candidate.name, executablePath: found, available: true, source: 'registry' }
       }
       const seen = new Set<string>()
@@ -253,43 +258,47 @@ export class EditorDetector {
     return { id: candidate.id, kind: candidate.id, name: candidate.name, executablePath: null, available: false, source: 'path' }
   }
 
-  async detect(preference?: EditorPreference): Promise<DetectedEditor[]> {
-    const editors: DetectedEditor[] = [
-      { id: 'system', kind: 'system', name: '系统默认程序', executablePath: null, available: true, source: 'system' }
-    ]
-    const detected = await Promise.all(EDITOR_CANDIDATES.map(candidate => this.detectCandidate(candidate)))
-    editors.push(...detected)
+  private customEditor(preference?: EditorPreference): DetectedEditor | undefined {
     const customPath = preference?.customEditorPath?.trim()
-    if (customPath) {
-      const valid = this.validExecutable(customPath)
-      editors.push({
-        id: 'custom',
-        kind: 'custom',
-        name: valid ? `自定义编辑器（${path.win32.basename(valid)}）` : '自定义编辑器',
-        executablePath: valid ?? customPath,
-        available: Boolean(valid),
-        source: 'custom'
-      })
+    if (!customPath) return
+    const valid = this.validExecutable(customPath)
+    return {
+      id: 'custom', kind: 'custom', source: 'custom',
+      name: valid ? `自定义编辑器（${path.win32.basename(valid)}）` : '自定义编辑器',
+      executablePath: valid ?? customPath, available: Boolean(valid)
     }
+  }
+
+  async detect(preference?: EditorPreference): Promise<DetectedEditor[]> {
+    const detected = await Promise.all(EDITOR_CANDIDATES.map(candidate => this.detectCandidate(candidate)))
+    const editors = [systemEditor(), ...detected]
+    const custom = this.customEditor(preference)
+    if (custom) editors.push(custom)
     return editors
   }
 
+  private async findEditor(id: string, preference?: EditorPreference) {
+    if (id === 'system') return systemEditor()
+    if (id === 'custom') return this.customEditor(preference)
+    const candidate = EDITOR_CANDIDATES.find(editor => editor.id === id)
+    if (candidate) return this.detectCandidate(candidate)
+  }
+
   async resolve(editorId: string | undefined, preference?: EditorPreference): Promise<DetectedEditor> {
-    const editors = await this.detect(preference)
-    const requested = editorId?.trim() || preference?.preferredEditorId?.trim() || 'system'
-    const exact = editors.find(editor => editor.id === requested)
+    const explicit = editorId?.trim()
+    const requested = explicit || preference?.preferredEditorId?.trim() || 'system'
+    const exact = await this.findEditor(requested, preference)
     if (exact && exact.available) return exact
-    if (editorId?.trim() && editorId.trim() !== 'system') {
+    if (explicit) {
       throw new Error(exact ? `${exact.name} 不可用。请检查编辑器路径，或选择系统默认程序。` : '编辑器不可用。请重新选择。')
     }
-    return editors[0]
+    return systemEditor()
   }
 
   async resolveExecutablePath(editorId: string, preference?: EditorPreference): Promise<string> {
     const requested = editorId.trim()
     if (!requested || requested === 'system') throw new Error('系统默认程序没有固定安装目录。')
-    const editors = await this.detect(preference)
-    const exact = editors.find(editor => editor.id === requested)
+    const exact = await this.findEditor(requested, preference)
     if (!exact || !exact.available || !exact.executablePath || !this.validExecutable(exact.executablePath)) {
       throw new Error(exact ? `找不到 ${exact.name} 的程序位置。` : '找不到该编辑器的程序位置。')
     }

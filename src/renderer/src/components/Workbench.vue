@@ -11,6 +11,8 @@ import MotionNumber from './MotionNumber.vue'
 import ProjectUrgency from './ProjectUrgency.vue'
 import UiIcon from './UiIcon.vue'
 
+defineOptions({ name: 'WorkbenchPage' })
+
 const props = defineProps<{ busy: boolean; retryRecovery: (projectId: string) => Promise<void>; snapshot: Snapshot; rows: { event: BusinessEvent; gaps: string[] }[]; today: string }>()
 const emit = defineEmits<{ removed: []; project: [project: Project]; event: [project: Project, event: BusinessEvent]; pending: [label: string]; overdue: []; agenda: [day: string]; unplanned: [] }>()
 const dateSort = defineModel<DateUrgencySort>('sort', { required: true })

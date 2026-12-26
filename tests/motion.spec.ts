@@ -1,4 +1,4 @@
-import { header, setStatus } from './header-controls'
+import { chooseColumn, header, setStatus } from './header-controls'
 import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -78,11 +78,14 @@ test('表头平时隐藏列宽手柄，靠近边界、拖动或键盘聚焦时�
   await head.screenshot({ path: info.outputPath('header-hover.png') })
   const box = (await category.boundingBox())!
   await page.mouse.down()
+  await expect(category).toHaveAttribute('data-dragging', '')
   await page.mouse.move(box.x + 60, box.y + 80)
+  expect(await category.evaluate(el => getComputedStyle(el, '::after').transitionDuration)).toBe('0s')
   expect(await opacity()).toBe(1)
   expect(await visible()).toEqual([1])
   await head.screenshot({ path: info.outputPath('header-drag.png') })
   await page.mouse.up()
+  await expect(category).not.toHaveAttribute('data-dragging')
   await expect.poll(visible).toEqual([])
   await header.focus()
   await page.keyboard.press('Tab')
@@ -347,6 +350,31 @@ test('the pending hand sweeps clockwise once on pointer entry and resets without
   expect(await idle()).toEqual(['none', 0])
 })
 
+test('产出列表只在切换筛选时淡入，输入和清除搜索词不重复淡入', async () => {
+  await launch('on')
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '文件库' }).click()
+  await page.getByRole('tab', { name: '产出文件' }).click()
+  const table = page.getByRole('tabpanel', { name: '产出文件' }).locator('.table-wrap')
+  await table.evaluate(element => {
+    const animate = element.animate.bind(element)
+    let fades = 0
+    element.animate = (frames, options) => {
+      if (frames && 'opacity' in frames) element.dataset.fadeCount = String(++fades)
+      return animate(frames, options)
+    }
+  })
+  const search = page.getByRole('searchbox', { name: '搜索产出文件' })
+  await search.fill('签收')
+  await chooseColumn(page, '当前版本', '已指定最终版')
+  await expect(table).toHaveAttribute('data-fade-count', '1')
+  await expect(search).toHaveValue('签收')
+  await page.getByRole('button', { name: '清除搜索', exact: true }).click()
+  await expect(search).toBeFocused()
+  await expect(search).toHaveValue('')
+  await expect(header(page, '当前版本')).toHaveText('已指定最终版')
+  await expect(table).toHaveAttribute('data-fade-count', '1')
+})
+
 test('reduced motion keeps fades but removes movement', async () => {
   await launch('on')
   await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -478,10 +506,21 @@ test('sidebar slides linearly without blocking the toggle or search', async () =
   const button = page.locator('.sidebar-toggle')
   const box = (await button.boundingBox())!
   const toggle = () => page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
-  // Hold the transition mid-flight. Locator.click() would wait for stability and mask dropped clicks.
-  const sample = () => page.locator('.app-shell').evaluate(shell => {
-    const slide = shell.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === '--sidebar-fold')!
-    slide.pause()
+  // Pause on the class change. A round trip to the test process can outlast the entire transition.
+  const shell = page.locator('.app-shell')
+  const holdNextCollapse = () => shell.evaluate(el => {
+    const observer = new MutationObserver(() => {
+      if (!el.classList.contains('sidebar-collapsed')) return
+      observer.disconnect()
+      el.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === '--sidebar-fold')?.pause()
+    })
+    observer.observe(el, { attributes: true, attributeFilter: ['class'] })
+  })
+  const sample = () => shell.evaluate(async shell => {
+    const slide = shell.getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === '--sidebar-fold')
+    if (!slide) throw new Error('Missing sidebar collapse transition')
+    await slide.ready
+    if (slide.playState !== 'paused') throw new Error('Sidebar transition was not paused')
     const duration = Number(slide.effect!.getTiming().duration)
     return [0, .5, .9].map(progress => {
       slide.currentTime = duration * progress
@@ -491,6 +530,8 @@ test('sidebar slides linearly without blocking the toggle or search', async () =
       return { x: rect.x, width: panel.right, live: icon.contains(document.elementFromPoint(rect.x + 5, rect.y + 5)) }
     })
   })
+  // Locator.click() would wait for stability and mask dropped clicks.
+  await holdNextCollapse()
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
   await page.mouse.down()
   await expect(button.locator('svg')).toHaveCSS('scale', 'none')
@@ -503,7 +544,8 @@ test('sidebar slides linearly without blocking the toggle or search', async () =
   expect([start, mid, end].every(frame => frame.live)).toBe(true)
   await toggle()
   await expect(button).toHaveAttribute('aria-expanded', 'true')
-  await page.locator('.app-shell').evaluate(el => el.getAnimations().forEach(a => a.finish()))
+  await shell.evaluate(el => el.getAnimations().forEach(a => a.finish()))
+  await holdNextCollapse()
   await toggle()
   await sample()
   const search = page.locator('.global-search input')
@@ -514,16 +556,34 @@ test('sidebar slides linearly without blocking the toggle or search', async () =
 
 test('the project page accepts a mouse click during its entrance', async () => {
   await launch('on')
+  // Pause at creation. The 200 ms fade can finish before a Playwright
+  // round trip returns on a busy desktop.
+  await page.evaluate(() => {
+    const animate = Element.prototype.animate
+    Element.prototype.animate = function (frames, options) {
+      const animation = animate.call(this, frames, options)
+      if (this.matches('.page-section.projects-page')) {
+        Element.prototype.animate = animate
+        animation.pause()
+        animation.currentTime = 100
+      }
+      return animation
+    }
+  })
   await page.locator('.nav').getByRole('button', { name: '项目', exact: true }).click()
   const action = page.getByRole('button', { name: '新建项目', exact: true })
-  const box = await action.evaluate(el => {
+  const position = await action.evaluate(async el => {
     const fade = el.closest('.page-section')!.getAnimations()[0]
-    fade.pause()
-    fade.currentTime = 100
+    if (!fade) throw new Error('Missing project page entrance')
+    await fade.ready
     const { x, y, width, height } = el.getBoundingClientRect()
-    return { x: x + width / 2, y: y + height / 2 }
+    return {
+      x: x + width / 2, y: y + height / 2,
+      time: fade.currentTime, state: fade.playState, duration: fade.effect?.getTiming().duration
+    }
   })
-  await page.mouse.click(box.x, box.y)
+  expect(position).toMatchObject({ time: 100, duration: 200, state: 'paused' })
+  await page.mouse.click(position.x, position.y)
   await expect(page.locator('.modal-card')).toBeVisible()
 })
 

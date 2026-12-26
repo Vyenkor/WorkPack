@@ -25,6 +25,10 @@ const issues = issuePage({ issues: pageOf([exampleIssue, { ...exampleIssue, id: 
 const row = (issue: LinearIssue) => ({ issue, values: linearIssueFields(issue) })
 const selected = (issue: LinearIssue) => ({ externalId: issue.id, updatedAt: issue.updatedAt, values: linearIssueFields(issue) })
 
+it('rejects a Linear issue title with a lone surrogate before import', () => {
+  expect(() => issuePage({ issues: pageOf([{ ...exampleIssue, title: '事项\uD800' }]) }, project.id, null)).toThrow('不完整')
+})
+
 let root: string, projects: string, data: string, projectId: string, service: WorkPackService
 function addProject(externalId: string, name: string, workspace = workspaceId) {
   return service.importLinearProject({
@@ -156,7 +160,7 @@ it('rolls back only a failed row and permits retry without duplicate local event
   expect(JSON.stringify(batches)).not.toMatch(/private|trigger|description|https:|source_json|assignee|previewId/)
 })
 
-it('rejects mismatched projects, separates workspaces, and leaves transferred or removed records in place', () => {
+it('rejects mismatches, preserves transferred or removed records, and deduplicates after restore', () => {
   const one = issues[0]
   const moved = { ...one, projectId: 'other' }
   const otherId = addProject('other', '另一项目')
@@ -170,6 +174,7 @@ it('rejects mismatched projects, separates workspaces, and leaves transferred or
   })
   expect(service.importLinearIssues(nextId, { workspaceId: 'work2', rows: [row(one)] })[0].status).toBe('created')
   const eventId = events()[0].id
+  service.updateEvent({ ...events()[0], name: '本地事项名', owner: '本地经办' })
   service.saveItem({ eventId, name: '验收单', note: '' })
   const itemId = events()[0].items[0].id
   const file = path.join(root, '确认.pdf')
@@ -185,7 +190,9 @@ it('rejects mismatched projects, separates workspaces, and leaves transferred or
   expect(() => service.linearIssueSource(eventId)).toThrow('没有找到')
   service.restoreRecord(service.snapshot().removed![0].id)
   expect(events()[0].id).toBe(eventId)
+  expect(events()[0]).toMatchObject({ name: '本地事项名', owner: '本地经办', linear: { identifier: 'WP-21' } })
   expect(service.snapshot().outputs).toHaveLength(1)
+  expect(save([one])[0]).toMatchObject({ status: 'skipped', message: expect.stringContaining('已导入当前项目') })
   const history = service.linearImportHistory(projectId, null)
   service.removeRecord({ kind: 'project', targetId: projectId })
   expect(() => service.linearImportHistory(projectId, null)).toThrow('没有找到')

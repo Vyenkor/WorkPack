@@ -1,9 +1,10 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { EditSession, WorkPackAPI, WorkspaceBackupProgress } from '../shared/model'
+import type { IpcArgs, IpcChannel, IpcReply, IpcValue } from '../shared/ipc'
 import type { UpdateState } from '../shared/software-update'
 
-async function call(channel: string, input?: unknown) {
-  const result = await ipcRenderer.invoke(`workpack:${channel}`, input)
+async function call<C extends IpcChannel>(channel: C, ...args: IpcArgs<C>): Promise<IpcValue<C>> {
+  const result: IpcReply<C> = await ipcRenderer.invoke(`workpack:${channel}`, ...args)
   if (!result.ok) throw new Error(result.error)
   return result.value
 }

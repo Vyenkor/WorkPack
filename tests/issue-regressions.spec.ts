@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { recordMessageBoxes } from './native-dialog'
+import type { InvokeHandler, TestIpcMain } from './ipc-handler-types'
 
 let app: ElectronApplication
 let page: Page
@@ -56,11 +57,11 @@ test('issue 35: busy drawer rejects Escape, back and scrim until the operation c
   await page.locator('.event-card').click()
   const drawer = page.locator('.event-drawer')
   await app.evaluate(({ ipcMain }) => {
-    const state = globalThis as unknown as { releaseUpload: () => void }
+    const state = globalThis as typeof globalThis & { releaseUpload: () => void }
     ipcMain.removeHandler('workpack:importAttachments')
     ipcMain.handle('workpack:importAttachments', async () => {
       await new Promise<void>(resolve => { state.releaseUpload = resolve })
-      return { ok: true, value: false }
+      return { ok: false, error: '测试上传失败' }
     })
   })
   const upload = drawer.getByRole('button', { name: '添加附件', exact: true })
@@ -73,7 +74,8 @@ test('issue 35: busy drawer rejects Escape, back and scrim until the operation c
   await expect(drawer).toBeVisible()
   await page.locator('.drawer-scrim').click({ position: { x: 8, y: 8 } })
   await expect(drawer).toBeVisible()
-  await app.evaluate(() => (globalThis as unknown as { releaseUpload: () => void }).releaseUpload())
+  await app.evaluate(() => (globalThis as typeof globalThis & { releaseUpload: () => void }).releaseUpload())
+  await expect(page.locator('.toast.error')).toContainText('测试上传失败')
   await expect(upload).toBeEnabled()
   await page.keyboard.press('Escape')
   await expect(drawer).toHaveCount(0)
@@ -81,9 +83,10 @@ test('issue 35: busy drawer rejects Escape, back and scrim until the operation c
 
 test('issue 36: failed preference write drains a newer queued change and persists it', async () => {
   await app.evaluate(({ ipcMain }) => {
-    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...args: any[]) => unknown> })._invokeHandlers
-    const original = handlers.get('workpack:savePendingView')!
-    const state = globalThis as unknown as { preferenceWrites: unknown[]; releasePreference: () => void }
+    const handlers = (ipcMain as TestIpcMain)._invokeHandlers
+    const original = handlers.get('workpack:savePendingView')
+    if (!original) throw new Error('Missing main handler: workpack:savePendingView')
+    const state = globalThis as typeof globalThis & { preferenceWrites: unknown[]; releasePreference: () => void }
     state.preferenceWrites = []
     ipcMain.removeHandler('workpack:savePendingView')
     ipcMain.handle('workpack:savePendingView', async (event, value) => {
@@ -98,12 +101,12 @@ test('issue 36: failed preference write drains a newer queued change and persist
   await nav('待处理').click()
   const search = page.getByRole('searchbox', { name: '搜索待处理', exact: true })
   await search.fill('第一次')
-  await expect.poll(() => app.evaluate(() => (globalThis as unknown as { preferenceWrites: unknown[] }).preferenceWrites.length)).toBe(1)
+  await expect.poll(() => app.evaluate(() => (globalThis as typeof globalThis & { preferenceWrites: unknown[] }).preferenceWrites.length)).toBe(1)
   await search.fill('最后一次')
   await setGroup(page, 'owner')
-  await app.evaluate(() => (globalThis as unknown as { releasePreference: () => void }).releasePreference())
+  await app.evaluate(() => (globalThis as typeof globalThis & { releasePreference: () => void }).releasePreference())
   await expect.poll(() => page.evaluate(async () => (await window.workpack.snapshot()).pendingView)).toMatchObject({ filter: { keyword: '最后一次' }, groupBy: 'owner' })
-  expect(await app.evaluate(() => (globalThis as unknown as { preferenceWrites: unknown[] }).preferenceWrites.length)).toBe(2)
+  expect(await app.evaluate(() => (globalThis as typeof globalThis & { preferenceWrites: unknown[] }).preferenceWrites.length)).toBe(2)
   await page.reload()
   await nav('待处理').click()
   await expect(search).toHaveValue('最后一次')
@@ -149,8 +152,11 @@ test('issue 51: a rejected task toggle leaves each checkbox matching the saved s
   expect(await savedTasks()).toEqual([false, false])
 
   await app.evaluate(({ ipcMain }) => {
-    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...args: any[]) => unknown> })._invokeHandlers
-    ;(globalThis as unknown as { setDone: unknown }).setDone = handlers.get('workpack:setDocumentTaskDone')
+    const state = globalThis as typeof globalThis & { setDone?: InvokeHandler }
+    const handlers = (ipcMain as TestIpcMain)._invokeHandlers
+    const original = handlers.get('workpack:setDocumentTaskDone')
+    if (!original) throw new Error('Missing main handler: workpack:setDocumentTaskDone')
+    state.setDone = original
     ipcMain.removeHandler('workpack:setDocumentTaskDone')
     ipcMain.handle('workpack:setDocumentTaskDone', async () => ({ ok: false, error: '测试写入失败' }))
   })
@@ -161,7 +167,9 @@ test('issue 51: a rejected task toggle leaves each checkbox matching the saved s
 
   await app.evaluate(({ ipcMain }) => {
     ipcMain.removeHandler('workpack:setDocumentTaskDone')
-    ipcMain.handle('workpack:setDocumentTaskDone', (globalThis as unknown as { setDone: (...args: any[]) => unknown }).setDone)
+    const state = globalThis as typeof globalThis & { setDone?: InvokeHandler }
+    if (!state.setDone) throw new Error('Saved main handler is unavailable.')
+    ipcMain.handle('workpack:setDocumentTaskDone', state.setDone)
   })
   await sign.click()
   await expect(sign).toBeChecked()
@@ -171,15 +179,15 @@ test('issue 51: a rejected task toggle leaves each checkbox matching the saved s
 test('issue 54: closed action menus register no global listeners', async () => {
   await page.addInitScript(() => {
     const live = { pointerdown: 0, scroll: 0, resize: 0 } as Record<string, number>
-    ;(window as unknown as { menuListeners: typeof live }).menuListeners = live
+    ;(window as typeof window & { menuListeners: typeof live }).menuListeners = live
     const add = EventTarget.prototype.addEventListener, remove = EventTarget.prototype.removeEventListener
     const tracked = (target: EventTarget, type: string) => (target === document || target === window) && type in live
-    EventTarget.prototype.addEventListener = function (type: string, ...rest: any[]) { if (tracked(this, type)) live[type]++; return add.call(this, type, ...rest as [any, any]) }
-    EventTarget.prototype.removeEventListener = function (type: string, ...rest: any[]) { if (tracked(this, type)) live[type]--; return remove.call(this, type, ...rest as [any, any]) }
+    EventTarget.prototype.addEventListener = function (type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) { if (tracked(this, type)) live[type]++; return add.call(this, type, listener, options) }
+    EventTarget.prototype.removeEventListener = function (type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | EventListenerOptions) { if (tracked(this, type)) live[type]--; return remove.call(this, type, listener, options) }
   })
   await page.evaluate(async () => { for (let n = 1; n <= 30; n++) await window.workpack.saveLibraryFile({ name: `模板${n}`, purpose: '' }) })
   await page.reload()
-  const listeners = () => page.evaluate(() => (window as unknown as { menuListeners: Record<string, number> }).menuListeners)
+  const listeners = () => page.evaluate(() => (window as typeof window & { menuListeners: Record<string, number> }).menuListeners)
   await nav('文件库').click()
   await expect(page.locator('.library-table tbody tr')).toHaveCount(30)
   expect(await listeners()).toEqual({ pointerdown: 0, scroll: 0, resize: 0 })
@@ -215,12 +223,13 @@ test('issue 40: opening a project folder does not reload the whole workspace unl
   await app.evaluate(({ dialog, ipcMain, shell }, folder) => {
     Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: false, filePaths: [folder] }) })
     Object.defineProperty(shell, 'openPath', { configurable: true, value: async () => '' })
-    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...args: any[]) => unknown> })._invokeHandlers
-    const snapshot = handlers.get('workpack:snapshot')!
-    const state = globalThis as unknown as { snapshots: number }
+    const handlers = (ipcMain as TestIpcMain)._invokeHandlers
+    const snapshot = handlers.get('workpack:snapshot')
+    if (!snapshot) throw new Error('Missing main handler: workpack:snapshot')
+    const state = globalThis as typeof globalThis & { snapshots: number }
     state.snapshots = 0
     ipcMain.removeHandler('workpack:snapshot')
-    ipcMain.handle('workpack:snapshot', (...args) => { state.snapshots++; return snapshot(...args) })
+    ipcMain.handle('workpack:snapshot', event => { state.snapshots++; return snapshot(event) })
   }, projects)
   const folder = await page.evaluate(async () => {
     await window.workpack.chooseStorageLocation('project')
@@ -230,7 +239,7 @@ test('issue 40: opening a project folder does not reload the whole workspace unl
   await page.reload()
   await nav('项目').click()
   await page.locator('.project-card-main').click()
-  const snapshots = () => app.evaluate(() => (globalThis as unknown as { snapshots: number }).snapshots)
+  const snapshots = () => app.evaluate(() => (globalThis as typeof globalThis & { snapshots: number }).snapshots)
   await expect.poll(snapshots).toBeGreaterThan(0)
   const before = await snapshots()
   const open = page.getByRole('button', { name: '打开项目文件夹', exact: true })
@@ -266,4 +275,8 @@ test('issue 37: Escape dismisses the open category picker before the dirty templ
   expect(prompt.response).toBe(0)
   await expect(page.locator('.modal-card')).toBeVisible()
   await expect(name).toHaveValue('保留模板内容')
+  await dialogs.push(1)
+  await page.keyboard.press('Escape')
+  await expect(name).toBeHidden()
+  expect((await dialogs.unsaved()).map(dialog => dialog.response)).toEqual([0, 1])
 })

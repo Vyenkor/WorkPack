@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { submitOnEnter } from '../keyboard'
 import { nextTick, onMounted, ref } from 'vue'
 import type { LinearStatus } from '../../../shared/linear'
 import type { Project, RemovedRecord } from '../../../shared/model'
@@ -89,7 +90,7 @@ onMounted(load)
         <p>在 Linear 的「Security &amp; Access」中创建个人 API 密钥，只勾选读取权限。</p>
         <div class="linear-actions">
           <input ref="keyField" type="password" aria-label="个人 API 密钥" placeholder="个人 API 密钥" autocomplete="off"
-            spellcheck="false" :disabled="busy" @keydown.enter.prevent="perform('connect')">
+            spellcheck="false" :disabled="busy" @keydown.enter="submitOnEnter($event, () => perform('connect'))">
           <button type="button" :class="{ 'is-busy': operation === 'connect' }" class="button primary" :disabled="busy" @click="perform('connect')">
             <span :key="String(operation === 'connect')" class="button-label">{{ operation === 'connect' ? '正在连接…' : '连接 Linear' }}</span>
           </button>

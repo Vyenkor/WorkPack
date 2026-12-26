@@ -46,9 +46,29 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
-  service?.close()
-  await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3 })
+  vi.restoreAllMocks()
+  try {
+    service?.close()
+  } finally {
+    if (root) await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3 })
+  }
 })
+
+async function startDraftBeforeRestart(itemId: string, detector: EditorDetector, content?: string) {
+  const manager = new EditSessionManager(service, detector)
+  try {
+    const draft = await manager.startTemplateEdit({ itemId })
+    if (content !== undefined) fs.writeFileSync(draft.draftFullPath, content)
+    return draft
+  } finally { manager.close() }
+}
+
+function removeVersionTableFromBackup(file: string) {
+  const db = new Database(file)
+  try {
+    db.exec('DROP TABLE output_versions')
+  } finally { db.close() }
+}
 
 // Build pre-Git, one-file-per-version fixtures for the migration and relocation tests.
 function legacyManager(detector: EditorDetector) {
@@ -60,6 +80,21 @@ function legacyManager(detector: EditorDetector) {
     return version
   })
   return manager
+}
+
+// Pause after resolving the source and before copying the file, so removal
+// races exercise the same ownership checks regardless of editor discovery.
+function pauseDraftCopy() {
+  let release!: () => void, ready!: () => void
+  const gate = new Promise<void>(r => { release = r })
+  const preparing = new Promise<void>(r => { ready = r })
+  const copyFile = fs.promises.copyFile
+  const copy = vi.spyOn(fs.promises, 'copyFile').mockImplementationOnce(async (...args) => {
+    ready()
+    await gate
+    return copyFile(...args)
+  })
+  return { release, preparing, copy }
 }
 
 // These scenarios launch real Git processes and Windows file-lock probes for multiple versions.
@@ -170,14 +205,21 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const disk = vi.spyOn(fs.promises, 'copyFile').mockRejectedValueOnce(new Error('磁盘空间不足'))
     try { await expect(createWorkspaceBackup(service, git, destination)).rejects.toThrow('空间不足') }
     finally { disk.mockRestore() }
-    await expect(createWorkspaceBackup(service, git, destination, progress => {
+    expect(fs.readdirSync(destination)).toEqual(['不要覆盖'])
+    let modified = ''
+    const damaged = createWorkspaceBackup(service, git, destination, progress => {
       if (progress.phase !== 'check') return
       const stage = fs.readdirSync(destination).find(name => name.startsWith('.workpack-backup-'))!
-      fs.writeFileSync(path.join(destination, stage, backupDatabaseName), 'damaged')
-    })).rejects.toThrow('校验失败')
+      modified = path.join(destination, stage, backupDatabaseName)
+      fs.writeFileSync(modified, 'damaged')
+    })
+    await expect(damaged).rejects.toThrow('校验失败')
+    await expect(damaged).rejects.toThrow('未加密')
     fs.unlinkSync(templateAssetPath)
     await expect(createWorkspaceBackup(service, git, destination)).rejects.toThrow('登记文件')
-    expect(fs.readdirSync(destination)).toEqual(['不要覆盖'])
+    expect(fs.readdirSync(destination).sort()).toEqual([path.basename(path.dirname(modified)), '不要覆盖'])
+    expect(fs.readdirSync(path.dirname(modified))).toEqual([backupDatabaseName])
+    expect(fs.readFileSync(modified, 'utf8')).toBe('damaged')
     expect(fs.readFileSync(path.join(destination, '不要覆盖'), 'utf8')).toBe('keep')
     expect(service.snapshot().projects[0].events[0].items[0].tasks.some(task => task.name === '并发保存')).toBe(true)
   })
@@ -279,6 +321,48 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       })).rejects.toThrow('版本已变化')
       expect(service.listOutputs()[0].versions).toHaveLength(2)
     } finally { manager.close() }
+  })
+  it('shortens only automatic batch names rejected by a byte-limited destination', async () => {
+    const { projectId, eventId, itemId } = makeFixture()
+    const history = new OutputHistory(service, developmentGit())
+    const project = '项目归档'.repeat(8), event = '签收回执'.repeat(8), original = '验收😀记录'.repeat(5) + '.docx'
+    service.saveProject({ id: projectId, name: project, customer: '甲', owner: '甲', contact: '', note: '' })
+    service.updateEvent({ id: eventId, projectId, name: event, date: '2026-12-09', owner: '' })
+    const source = path.join(root, original)
+    fs.writeFileSync(source, '原始内容')
+    await history.importFile(itemId, null, source)
+    const output = service.listOutputs()[0]
+    const versionId = output.versions[0].id
+    const input = { mode: 'current' as const, items: [{ outputId: output.id, versionId }] }
+    const destination = path.join(root, '客户导出')
+    fs.mkdirSync(destination)
+    const folder = await fs.promises.realpath(destination)
+    const attempts: string[] = []
+    const copy = fs.promises.copyFile
+    const mock = vi.spyOn(fs.promises, 'copyFile').mockImplementation(async (from, to, flags) => {
+      if (path.dirname(String(to)) === folder) {
+        const file = path.basename(String(to))
+        attempts.push(file)
+        if (Buffer.byteLength(file) > 255) throw Object.assign(new Error('name too long'), { code: 'ENAMETOOLONG' })
+      }
+      return copy(from, to, flags)
+    })
+    try {
+      const preferred = outputExportName(project, event, original, 1)
+      const [first] = await history.exportBatch(input, destination)
+      expect(attempts[0]).toBe(preferred)
+      expect(first.fileName).toMatch(/^WP_项目归档.*_签收回执.*_验收😀记录.*_V1[.]docx$/)
+      expect(Buffer.byteLength(first.fileName!)).toBeLessThanOrEqual(247)
+      expect(first.fileName).not.toMatch(/[\uD800-\uDFFF]/u)
+      const [second] = await history.exportBatch(input, destination)
+      expect(second.fileName).toBe(numberedFileName(first.fileName!, 2))
+      for (const result of [first, second]) expect(fs.readFileSync(path.join(folder, result.fileName!), 'utf8')).toBe('原始内容')
+
+      const selected = '指定文件'.repeat(22) + '.docx'
+      await expect(history.exportVersion(versionId, async () => path.join(folder, selected))).rejects.toThrow('缩短')
+      expect(attempts.at(-1)).toBe(selected)
+      expect(fs.readdirSync(folder)).toHaveLength(2)
+    } finally { mock.mockRestore() }
   })
   it('exports selected current or final versions without overwriting or accepting another output version', async () => {
     const { itemId, projectFolder } = makeFixture()
@@ -558,14 +642,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     service.saveLibraryFile({ name: '复核表', purpose: '核对清单' })
     const templateId = service.snapshot().templates.find(template => template.name === '复核表')!.id
     service.importLibraryFile(templateId, [source])
-    const resolve = detector.resolve.bind(detector)
-    let release!: () => void, ready!: () => void, calls = 0
-    const gate = new Promise<void>(r => { release = r })
-    const preparing = new Promise<void>(r => { ready = r })
-    vi.spyOn(detector, 'resolve').mockImplementation(async (...args) => {
-      if (++calls === 2) { ready(); await gate }
-      return resolve(...args)
-    })
+    const { release, preparing, copy } = pauseDraftCopy()
     try {
       const opening = manager.startTemplateEdit({ eventId, templateId })
       await preparing
@@ -580,7 +657,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(restored.items.some(item => item.id === created.id)).toBe(changed)
       if (changed) expect(restored.items.find(item => item.id === created.id)?.tasks.at(-1)?.name).toBe('补发回执')
       expect(service.listEditSessions()).toHaveLength(0)
-    } finally { release(); manager.close() }
+    } finally { release(); copy.mockRestore(); manager.close() }
   })
 
   it('leaves a hidden output intact when a legacy attachment is claimed by a visible backup', async () => {
@@ -656,8 +733,12 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       await manager.history.removeRecord({ kind: 'project', targetId: projectId })
       const newLocation = path.join(projectRoot, '已移动')
       fs.renameSync(projectFolder, newLocation)
+      const fields = { customer: '客户', contact: '', owner: '负责人', note: '' }
+      const other = service.saveProject({ ...fields, name: '另一个项目' })
+      expect(() => service.saveProject({ ...fields, id: other, name: path.basename(projectFolder) })).toThrow('已移除')
+      expect(fs.existsSync(projectFolder)).toBe(false)
       service.restoreRecord(service.snapshot().removed![0].id)
-      expect(service.snapshot().projects[0].folderExists).toBe(false)
+      expect(service.snapshot().projects.find(project => project.id === projectId)?.folderExists).toBe(false)
       expect(fs.existsSync(projectFolder)).toBe(false)
       service.relocateProject(projectId, newLocation)
       expect(service.listOutputs()[0].exists).toBe(true)
@@ -666,7 +747,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
 
   it('confirms stale drafts inside the project queue and preserves them on cancellation', async () => {
     const { itemId } = makeFixture()
-    const confirm = vi.fn(async (_version: number) => false)
+    const confirm = vi.fn<(version: number) => Promise<boolean>>().mockResolvedValue(false)
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }), undefined, { confirmCurrent: confirm })
     try {
       const first = await manager.startTemplateEdit({ itemId })
@@ -711,7 +792,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       manager.close()
       service.close()
       service = new WorkPackService(dataDir, undefined, { projectRoot })
-      const confirm = vi.fn(async (_version: number) => {
+      const confirm = vi.fn<(version: number) => Promise<boolean>>(async () => {
         // Simulate a current-version change while confirmation is open.
         service.db.prepare('UPDATE outputs SET current_version=1 WHERE id=?').run(output.id)
         return true
@@ -1020,6 +1101,26 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally { manager.close() }
   })
 
+  it('retains the busy file diagnostic and the draft after exhausting copy retries', async () => {
+    const { itemId } = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const session = await manager.startTemplateEdit({ itemId })
+      fs.writeFileSync(session.draftFullPath, 'draft remains')
+      const busy = Object.assign(new Error('busy ' + session.draftFullPath), { code: 'EBUSY' })
+      const copy = vi.spyOn(fs.promises, 'copyFile').mockRejectedValue(busy)
+      try {
+        await expect(manager.commit({ sessionId: session.id })).rejects.toMatchObject({
+          message: '文档占用中。请在编辑器中保存并关闭文档，再保存到项目。', cause: busy
+        })
+        expect(copy).toHaveBeenCalledTimes(3)
+      } finally { copy.mockRestore() }
+      expect(fs.readFileSync(session.draftFullPath, 'utf8')).toBe('draft remains')
+      expect(service.listEditSessions()).toHaveLength(1)
+      expect(service.listOutputs()).toHaveLength(0)
+    } finally { manager.close() }
+  })
+
   it('edits template via isolated project draft, blocks locked/unsaved commits, saves searchable output, and preserves template original', async () => {
     const fixture = makeFixture()
     const originalTemplateHash = await fileDigest(fixture.templateAssetPath)
@@ -1132,6 +1233,26 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     }
   })
 
+  it('selects the editor once per new template, attachment or output draft', async () => {
+    const { itemId } = makeFixture()
+    const file = path.join(root, '源文件.docx')
+    fs.writeFileSync(file, '文件')
+    service.importAttachments(itemId, [file])
+    const attachment = service.snapshot().projects[0].events[0].items[0].attachments[0]
+    const detector = new EditorDetector({ openWithSystem: async () => {} })
+    const resolve = vi.spyOn(detector, 'resolve')
+    const manager = legacyManager(detector)
+    try {
+      await manager.history.importFile(itemId, null, file)
+      const outputId = service.listOutputs()[0].id
+      await manager.startTemplateEdit({ itemId })
+      await manager.startAttachmentEdit({ attachmentId: attachment.id })
+      await manager.startOutputEdit({ outputId })
+      expect(resolve).toHaveBeenCalledTimes(3)
+      expect(service.listEditSessions().map(row => row.editorId)).toEqual(['system', 'system', 'system'])
+    } finally { manager.close() }
+  })
+
   it('rolls back newly created item and tasks when editor detection or rename validation fails from File Library', async () => {
     const fixture = makeFixture()
     const secondTemplateSource = path.join(root, '验收单.docx')
@@ -1148,14 +1269,15 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       queryRegistry: async () => null
     })
     const unavailableManager = new EditSessionManager(service, unavailableDetector)
-    await expect(unavailableManager.startTemplateEdit({
-      eventId: fixture.eventId,
-      templateId: secondTemplateId,
-      editorId: 'wps'
-    })).rejects.toThrow(/WPS Office 文字 不可用/)
-    expect(service.snapshot().projects[0].events[0].items).toHaveLength(1)
-    expect(service.listEditSessions()).toHaveLength(0)
-    unavailableManager.close()
+    try {
+      await expect(unavailableManager.startTemplateEdit({
+        eventId: fixture.eventId,
+        templateId: secondTemplateId,
+        editorId: 'wps'
+      })).rejects.toThrow(/WPS Office 文字 不可用/)
+      expect(service.snapshot().projects[0].events[0].items).toHaveLength(1)
+      expect(service.listEditSessions()).toHaveLength(0)
+    } finally { unavailableManager.close() }
 
     // 2. Mismatched extension (.pdf for .docx) must also roll back any created item.
     const okDetector = new EditorDetector({ openWithSystem: async () => {} })
@@ -1183,7 +1305,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('protects an item and its draft until the session is handled', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    let manager = new EditSessionManager(service, detector)
+    const manager = new EditSessionManager(service, detector)
     try {
       const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
       const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
@@ -1204,15 +1326,12 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('protects project and matter drafts after restart and leaves unrelated records deletable', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    let manager = new EditSessionManager(service, detector)
-    const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
+    const session = await startDraftBeforeRestart(fixture.itemId, detector, '待恢复草稿')
     const draft = session.draftFullPath
-    fs.writeFileSync(draft, '待恢复草稿')
     const otherEvent = service.createLibraryEvent({ projectId: fixture.projectId, templateIds: [fixture.templateId], name: '其他事项', date: '', owner: '' })
-    manager.close()
     service.close()
     service = new WorkPackService(dataDir, undefined, { projectRoot })
-    manager = new EditSessionManager(service, detector)
+    const manager = new EditSessionManager(service, detector)
     try {
       for (const remove of [
         () => service.deleteProject(fixture.projectId),
@@ -1256,14 +1375,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('rejects a draft created after its target was removed during editor preparation', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    const resolve = detector.resolve.bind(detector)
-    let release!: () => void, ready!: () => void, calls = 0
-    const gate = new Promise<void>(r => { release = r })
-    const preparing = new Promise<void>(r => { ready = r })
-    vi.spyOn(detector, 'resolve').mockImplementation(async (...args) => {
-      if (++calls === 2) { ready(); await gate }
-      return resolve(...args)
-    })
+    const { release, preparing, copy } = pauseDraftCopy()
     const manager = new EditSessionManager(service, detector)
     try {
       const opening = manager.startTemplateEdit({ itemId: fixture.itemId })
@@ -1273,7 +1385,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       await expect(opening).rejects.toThrow('草稿所属')
       expect(service.listEditSessions()).toHaveLength(0)
       expect(fs.existsSync(fixture.templateAssetPath)).toBe(true)
-    } finally { release(); manager.close() }
+    } finally { release(); copy.mockRestore(); manager.close() }
   })
 
   it('rejects an attachment draft if its source is removed during editor preparation', async () => {
@@ -1287,14 +1399,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       randomUUID(), fixture.itemId, attachment.name, attachment.path, new Date().toISOString()
     )
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    const resolve = detector.resolve.bind(detector)
-    let release!: () => void, ready!: () => void, calls = 0
-    const gate = new Promise<void>(r => { release = r })
-    const preparing = new Promise<void>(r => { ready = r })
-    vi.spyOn(detector, 'resolve').mockImplementation(async (...args) => {
-      if (++calls === 2) { ready(); await gate }
-      return resolve(...args)
-    })
+    const { release, preparing, copy } = pauseDraftCopy()
     const manager = new EditSessionManager(service, detector)
     try {
       const opening = manager.startAttachmentEdit({ attachmentId: attachment.id })
@@ -1303,17 +1408,13 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       release()
       await expect(opening).rejects.toThrow('草稿来源')
       expect(service.listEditSessions()).toHaveLength(0)
-    } finally { release(); manager.close() }
+    } finally { release(); copy.mockRestore(); manager.close() }
   })
 
   it('persists uncommitted edit sessions across restart and cleans deferred draft folders on recovery', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    let manager = new EditSessionManager(service, detector)
-    const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
-    const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
-    fs.writeFileSync(draftFullPath, Buffer.from('EDITED-BEFORE-RESTART'))
-    manager.close()
+    const session = await startDraftBeforeRestart(fixture.itemId, detector, 'EDITED-BEFORE-RESTART')
     service.close()
 
     service = new WorkPackService(dataDir, undefined, { projectRoot })
@@ -1349,6 +1450,72 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally {
       reopenedManager.close()
     }
+  })
+
+  it('preserves edits made after a save when delayed draft cleanup resumes at startup', async () => {
+    const { itemId, projectFolder } = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const draft = await manager.startTemplateEdit({ itemId })
+      fs.writeFileSync(draft.draftFullPath, 'saved version')
+      const unlink = fs.promises.unlink
+      const lock = vi.spyOn(fs.promises, 'unlink').mockImplementation(async file => {
+        if (file === draft.draftFullPath) throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+        return unlink(file)
+      })
+      try { await manager.commit({ sessionId: draft.id }) }
+      finally { lock.mockRestore() }
+      expect(service.db.prepare("SELECT 1 FROM pending_operations WHERE kind='cleanup-edit-draft'").get()).toBeTruthy()
+      manager.close()
+      service.close()
+      fs.writeFileSync(draft.draftFullPath, 'late editor save')
+      service = new WorkPackService(dataDir, undefined, { projectRoot })
+      expect(fs.readFileSync(draft.draftFullPath, 'utf8')).toBe('late editor save')
+      expect(fs.readFileSync(service.outputPath(service.listOutputs()[0].id), 'utf8')).toBe('saved version')
+      expect(await listRetainedCopies(projectFolder, new Set())).toMatchObject([{ name: draft.fileName }])
+      expect(service.db.prepare('SELECT 1 FROM pending_operations').get()).toBeUndefined()
+    } finally { manager.close() }
+  })
+
+  it('keeps replacements and legacy entries without proof during delayed draft cleanup', async () => {
+    const { projectFolder } = makeFixture()
+    const dir = path.join(projectFolder, '.workpack', 'editing', randomUUID())
+    fs.mkdirSync(dir, { recursive: true })
+    const [replaced, legacy, unchanged] = ['replaced', 'legacy', 'unchanged'].map(name => path.join(dir, name + '.docx'))
+    for (const file of [replaced, legacy, unchanged]) {
+      fs.writeFileSync(file, 'original')
+      service.queueDraftCleanup(projectFolder, dir, file)
+    }
+    service.db.prepare("UPDATE pending_operations SET payload=? WHERE json_extract(payload, '$.draftFile')=?")
+      .run(JSON.stringify({ root: projectFolder, draftDir: dir, draftFile: legacy }), legacy)
+    service.close()
+    fs.renameSync(replaced, path.join(root, 'moved.docx'))
+    fs.writeFileSync(replaced, 'original')
+    service = new WorkPackService(dataDir, undefined, { projectRoot })
+    expect(fs.existsSync(unchanged)).toBe(false)
+    expect(fs.readFileSync(replaced, 'utf8')).toBe('original')
+    expect(fs.readFileSync(legacy, 'utf8')).toBe('original')
+    const retained = await listRetainedCopies(projectFolder, new Set())
+    expect(retained.map(file => file.name).sort()).toEqual(['legacy.docx', 'replaced.docx'])
+    expect(service.db.prepare('SELECT 1 FROM pending_operations').get()).toBeUndefined()
+  })
+
+  it('does not prune a replacement folder when resuming cleanup of a nested Save As draft', () => {
+    const { projectFolder } = makeFixture()
+    const sessionDir = path.join(projectFolder, '.workpack', 'editing', randomUUID())
+    const file = path.join(sessionDir, '终稿', '记录.docx')
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, 'draft')
+    service.queueDraftCleanup(projectFolder, sessionDir, file)
+    service.close()
+
+    const replacement = path.join(root, '新目录')
+    fs.mkdirSync(path.join(replacement, '终稿'), { recursive: true })
+    fs.renameSync(sessionDir, path.join(root, '旧目录'))
+    fs.symlinkSync(replacement, sessionDir, 'junction')
+    service = new WorkPackService(dataDir, undefined, { projectRoot })
+    expect(fs.existsSync(path.join(replacement, '终稿'))).toBe(true)
+    expect(service.db.prepare('SELECT 1 FROM pending_operations').get()).toBeUndefined()
   })
 
   it('keeps independent same-name outputs separate and only bumps version via explicit startOutputEdit', async () => {
@@ -1403,7 +1570,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('requires explicit selection when secondary Save-As exists in draft dir and preserves unsubmitted files', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    let manager = new EditSessionManager(service, detector)
+    const manager = new EditSessionManager(service, detector)
     try {
       const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
       const draftFullPath = path.join(fixture.projectFolder, session.draftPath)
@@ -1438,14 +1605,60 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     }
   })
 
+  it.each(['close', 'launch error', 'replacement'])('cleans only the read-only preview and preserves nearby Save-As documents on %s', async scenario => {
+    const { itemId, templateAssetPath } = makeFixture()
+    service.importAttachments(itemId, [templateAssetPath])
+    const attachment = service.snapshot().projects[0].events[0].items[0].attachments[0]
+    let preview = ''
+    const manager = new EditSessionManager(service, new EditorDetector({
+      openWithSystem: async file => {
+        preview = file
+        const folder = path.dirname(file)
+        // The file is read-only, but the editor can still save another document in its folder.
+        expect(fs.statSync(file).mode & 0o200).toBe(0)
+        fs.writeFileSync(path.join(folder, '另存稿.docx'), 'edits')
+        fs.chmodSync(path.join(folder, '另存稿.docx'), 0o444)
+        fs.mkdirSync(path.join(folder, '签收'))
+        fs.writeFileSync(path.join(folder, '签收', '确认稿.docx'), 'signed')
+        if (scenario === 'replacement') {
+          fs.chmodSync(file, 0o600)
+          fs.renameSync(file, path.join(root, 'preview.docx'))
+          fs.writeFileSync(file, 'replacement')
+        }
+        if (scenario === 'launch error') throw new Error('viewer failed')
+      }
+    }))
+    try {
+      if (scenario === 'launch error') await expect(manager.openAttachmentPreview(attachment.id)).rejects.toThrow('viewer failed')
+      else await manager.openAttachmentPreview(attachment.id)
+      manager.close()
+      const folder = path.dirname(preview)
+      if (scenario === 'replacement') expect(fs.readFileSync(preview, 'utf8')).toBe('replacement')
+      else expect(fs.existsSync(preview)).toBe(false)
+      expect(fs.readFileSync(path.join(folder, '另存稿.docx'), 'utf8')).toBe('edits')
+      expect(fs.statSync(path.join(folder, '另存稿.docx')).mode & 0o200).toBe(0)
+      expect(fs.readFileSync(path.join(folder, '签收', '确认稿.docx'), 'utf8')).toBe('signed')
+    } finally {
+      manager.close()
+      if (preview) {
+        const folder = path.dirname(preview)
+        // Windows requires the test's read-only Save As file to be writable before removal.
+        const saved = path.join(folder, '另存稿.docx')
+        if (fs.existsSync(saved)) fs.chmodSync(saved, 0o600)
+        if (fs.existsSync(path.join(folder, '签收'))) fs.chmodSync(path.join(folder, '签收'), 0o700)
+        fs.rmSync(folder, { recursive: true, force: true })
+      }
+    }
+  })
+
   it('opens registered outputs via an isolated read-only preview copy without mutating registered version bytes', async () => {
     const fixture = makeFixture()
     const openedPaths: string[] = []
     const detector = new EditorDetector({
       openWithSystem: async filePath => { openedPaths.push(filePath) }
     })
-    let manager = new EditSessionManager(service, detector)
-    let previewFile = ''
+    const manager = new EditSessionManager(service, detector)
+    let previewFile: string
     try {
       const session = await manager.startTemplateEdit({ itemId: fixture.itemId })
       fs.writeFileSync(path.join(fixture.projectFolder, session.draftPath), Buffer.from('REGISTERED-V1-BYTES'))
@@ -1483,7 +1696,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('detects and preserves Save-As files inside nested draft subfolders on both commit and discard', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    let manager = new EditSessionManager(service, detector)
+    const manager = new EditSessionManager(service, detector)
     try {
       // Case A: Commit original tracked draft while a newer file exists inside a subfolder -> subfolder file preserved.
       const sessionA = await manager.startTemplateEdit({ itemId: fixture.itemId })
@@ -1559,7 +1772,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const detector = new EditorDetector({
       openWithSystem: async filePath => { openedPaths.push(filePath) }
     })
-    let manager = new EditSessionManager(service, detector)
+    const manager = new EditSessionManager(service, detector)
     const previewFiles: string[] = []
     try {
       // Commit V1
@@ -1696,7 +1909,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     async phase => {
       const fixture = makeFixture()
       const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
-      let oldId = '', original = '', numbered = ''
+      let oldId: string, original: string, numbered: string
       try {
         const draft = await manager.startTemplateEdit({ itemId: fixture.itemId })
         fs.writeFileSync(draft.draftFullPath, 'first')
@@ -1764,6 +1977,42 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally { manager.close() }
   })
 
+  it.each(['single', 'batch'] as const)('protects missing library templates during %s output exports', async mode => {
+    const { itemId } = makeFixture()
+    const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
+    try {
+      const signed = path.join(root, '签字稿.docx')
+      fs.writeFileSync(signed, 'signed')
+      await manager.history.importFile(itemId, null, signed)
+      const output = service.listOutputs()[0], version = output.versions[0]
+      const name = mode === 'batch'
+        ? outputExportName('测试项目A', '设备交付', path.basename(signed), 1) : '空白表格.docx'
+      service.saveLibraryFile({ name: '客户表', purpose: '' })
+      const template = service.listTemplates().find(t => t.name === '客户表')!
+      const source = path.join(root, name)
+      fs.writeFileSync(source, 'blank form')
+      service.importLibraryFile(template.id, [source])
+      const asset = () => service.listTemplates().find(t => t.id === template.id)!.assets[0]
+      const missing = path.join(service.templateRoot, asset().path)
+      fs.unlinkSync(missing)
+      const alias = path.join(root, 'template-folder')
+      fs.symlinkSync(path.dirname(missing), alias, 'junction')
+      if (mode === 'single') {
+        await expect(manager.history.exportVersion(version.id, async () => path.join(alias, name))).rejects.toThrow(/模板文件/)
+      } else {
+        const [result] = await manager.history.exportBatch({
+          mode: 'current', items: [{ outputId: output.id, versionId: version.id }]
+        }, alias)
+        expect(result.error).toContain('模板文件')
+      }
+      expect(fs.existsSync(missing)).toBe(false)
+      expect(asset().exists).toBe(false)
+      const separate = path.join(alias, '其他副本.docx')
+      expect(await manager.history.exportVersion(version.id, async () => separate)).toBe(true)
+      expect(fs.readFileSync(separate, 'utf8')).toBe('signed')
+    } finally { manager.close() }
+  })
+
   it('blocks exports to a missing attachment in another project through a directory alias', async () => {
     const fixture = makeFixture()
     const manager = new EditSessionManager(service, new EditorDetector({ openWithSystem: async () => {} }))
@@ -1808,13 +2057,15 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const [v1, v2] = before[0].versions
       const store = await GitOutputStore.open(developmentGit(), fixture.projectFolder, fixture.projectId, false)
       const head = await store.head()
-      const choose = vi.fn(async (_name: string) => undefined)
+      const choose = vi.fn<(name: string) => Promise<string | undefined>>().mockResolvedValue(undefined)
       expect(await manager.history.exportVersion(v1.id, choose)).toBe(false)
       expect(choose).toHaveBeenCalledWith('WP_测试项目A_设备交付_货物签收单_V1.docx')
       const copy = path.join(root, '发给客户.docx')
       expect(await manager.history.exportVersion(v1.id, async () => path.join(root, '发给客户'))).toBe(true)
       expect(fs.readFileSync(copy)).toEqual(bytes)
-      await expect(manager.history.exportVersion(v2.id, async () => copy)).rejects.toThrow(/同名/)
+      await expect(manager.history.exportVersion(v2.id, async () => copy)).rejects.toMatchObject({
+        message: '已存在同名文件，请更换文件名或位置。', cause: expect.objectContaining({ code: 'EEXIST' })
+      })
       expect(fs.readFileSync(copy)).toEqual(bytes)
       await expect(manager.history.exportVersion(v1.id, async () => currentFile)).rejects.toThrow(/项目文件/)
       await expect(manager.history.exportVersion(v1.id, async () => copy + '.pdf')).rejects.toThrow(/扩展名/)
@@ -1932,9 +2183,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
   it('rebinds open draft watchers when a missing project is relocated to a renamed directory', async () => {
     const fixture = makeFixture()
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    const first = new EditSessionManager(service, detector)
-    const draft = await first.startTemplateEdit({ itemId: fixture.itemId })
-    first.close()
+    const draft = await startDraftBeforeRestart(fixture.itemId, detector)
     const moved = path.join(root, '已转交的存档')
     fs.renameSync(fixture.projectFolder, moved)
     const manager = new EditSessionManager(service, detector, undefined, { debounceMs: 30 })
@@ -2140,12 +2389,12 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     service.importAttachments(fixture.itemId, [preSeed])
     const initialAttachmentId = service.snapshot().projects[0].events[0].items[0].attachments[0].id
     const manager = legacyManager(detector)
-    let v1AttachmentId = ''
-    let ordinaryAttachmentId = ''
+    let v1AttachmentId: string
+    let ordinaryAttachmentId: string
     let v2AttachmentId = ''
-    let v3AttachmentId = ''
+    let v3AttachmentId: string
     let mainOutputId = ''
-    let v2Path = ''
+    let v2Path: string
     try {
       // 1. Create V1
       const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
@@ -2183,7 +2432,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
 
     service = new WorkPackService(dataDir, undefined, { projectRoot })
     const upgradedManager = new EditSessionManager(service, detector)
-    let previewFile = ''
+    let previewFile: string
     try {
       const mainOutput = service.snapshot().outputs.find(o => o.id === mainOutputId)!
       // Step 1: ONLY current version (V3) is migrated; V1 and V2 stay pending, and the ordinary upload is NOT misclassified!
@@ -2233,7 +2482,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const detector = new EditorDetector({ openWithSystem: async () => {} })
     const manager = legacyManager(detector)
     let outputId = ''
-    let unrelatedAttachmentId = ''
+    let unrelatedAttachmentId: string
     try {
       const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
       fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('V1-TO-REMOVE'))
@@ -2282,10 +2531,10 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const manager = legacyManager(detector)
     const v2BackupPath = path.join(root, 'backup-at-v2.sqlite')
     let outputId = ''
-    let v1AttachmentId = ''
-    let ordinaryAttachmentId = ''
-    let realV2AttachmentId = ''
-    let v3AttachmentId = ''
+    let v1AttachmentId: string
+    let ordinaryAttachmentId: string
+    let realV2AttachmentId: string
+    let v3AttachmentId: string
     try {
       const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
       fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('REPAIR-V1'))
@@ -2315,10 +2564,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     }
 
     // Strip `output_versions` from the backup so it represents a true pre-upgrade backup.
-    const Database = (await import('better-sqlite3')).default
-    const backupDb = new Database(v2BackupPath)
-    backupDb.exec('DROP TABLE output_versions')
-    backupDb.close()
+    removeVersionTableFromBackup(v2BackupPath)
 
     // Simulate a workspace that was already mis-migrated by the earlier heuristic build (no `source` column,
     // where the ordinary attachment was wrongly linked as V2 instead of realV2AttachmentId).
@@ -2392,11 +2638,11 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const detector = new EditorDetector({ openWithSystem: async () => {} })
     const manager = legacyManager(detector)
     const v1BackupPath = path.join(root, 'backup-at-v1.sqlite')
-    let outputId = ''
-    let v1AttachmentId = ''
-    let ordinaryAttachmentId = ''
-    let originalV1Sha = ''
-    let originalV1SavedCopy = ''
+    let outputId: string
+    let v1AttachmentId: string
+    let ordinaryAttachmentId: string
+    let originalV1Sha: string
+    let originalV1SavedCopy: string
     try {
       // 1. Create V1 and take a true pre-upgrade backup at V1.
       const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
@@ -2426,10 +2672,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       manager.close()
     }
 
-    const Database = (await import('better-sqlite3')).default
-    const stripDb = new Database(v1BackupPath)
-    stripDb.exec('DROP TABLE output_versions')
-    stripDb.close()
+    removeVersionTableFromBackup(v1BackupPath)
 
     // Simulate what happened in the old version BEFORE output_versions existed:
     // V1's attachment record was relocated to a different file with WRONG content, and output_versions didn't exist yet.
@@ -2571,9 +2814,9 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const manager = legacyManager(detector)
     const v1BackupPath = path.join(root, 'backup-v1-unattached.sqlite')
     let outputId = ''
-    let v1AttachmentId = ''
-    let originalV1Sha = ''
-    let originalV1FileName = ''
+    let v1AttachmentId: string
+    let originalV1Sha: string
+    let originalV1FileName: string
     try {
       const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
       fs.writeFileSync(path.join(fixture.projectFolder, s1.draftPath), Buffer.from('KEPT-ON-DISK-V1-BYTES'))
@@ -2593,10 +2836,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       manager.close()
     }
 
-    const Database = (await import('better-sqlite3')).default
-    const stripDb = new Database(v1BackupPath)
-    stripDb.exec('DROP TABLE output_versions')
-    stripDb.close()
+    removeVersionTableFromBackup(v1BackupPath)
 
     // Keep the original V1 file intact on disk, while pointing v1AttachmentId to another file.
     const itemDir = path.join(fixture.projectFolder, '事项', fs.readdirSync(path.join(fixture.projectFolder, '事项'))[0], fixture.itemId)
@@ -2877,12 +3117,15 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     const fixture = makeFixture()
     const originalTemplateHash = await fileDigest(fixture.templateAssetPath)
     const detector = new EditorDetector({ openWithSystem: async () => {} })
-    let manager = new EditSessionManager(service, detector)
-    const readOnlyPathsToRestore: string[] = []
+    const manager = new EditSessionManager(service, detector)
+    const originalModes = new Map<string, number>()
+    function makeReadOnly(file: string) {
+      originalModes.set(file, fs.statSync(file).mode & 0o777)
+      fs.chmodSync(file, 0o444)
+    }
     try {
       // 1. Mark template original read-only (0o444).
-      fs.chmodSync(fixture.templateAssetPath, 0o444)
-      readOnlyPathsToRestore.push(fixture.templateAssetPath)
+      makeReadOnly(fixture.templateAssetPath)
       expect((fs.statSync(fixture.templateAssetPath).mode & 0o200) === 0).toBe(true)
 
       const s1 = await manager.startTemplateEdit({ itemId: fixture.itemId })
@@ -2908,8 +3151,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       const s2 = await manager.startTemplateEdit({ itemId: fixture.itemId })
       const draft2Full = path.join(fixture.projectFolder, s2.draftPath)
       fs.writeFileSync(draft2Full, Buffer.from('EDITED-READONLY-DRAFT-BYTES'))
-      fs.chmodSync(draft2Full, 0o444)
-      readOnlyPathsToRestore.push(draft2Full)
+      makeReadOnly(draft2Full)
 
       const probeReadOnlyDraft = await manager.probe(s2.id)
       expect(probeReadOnlyDraft.locked).toBe(false)
@@ -2921,10 +3163,10 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       expect(fs.readFileSync(service.outputPath(output2.id), 'utf8')).toBe('EDITED-READONLY-DRAFT-BYTES')
       expect((fs.statSync(service.outputPath(output2.id)).mode & 0o200) !== 0).toBe(true)
     } finally {
-      for (const filePath of readOnlyPathsToRestore) {
-        try { if (fs.existsSync(filePath)) fs.chmodSync(filePath, 0o666) } catch { /* ignore */ }
-      }
       manager.close()
+      for (const [file, mode] of originalModes) {
+        if (fs.existsSync(file)) fs.chmodSync(file, mode)
+      }
     }
   })
 

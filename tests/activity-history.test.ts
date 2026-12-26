@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { WorkPackService } from '../src/main/service'
 import { recentActivity } from '../src/renderer/src/workbench'
 
@@ -70,3 +70,36 @@ it('keeps original activity times for active and restored records after many rem
     expect(service.snapshot().projects.find(project => project.id === active.projectId)!.createdAt).toBeUndefined()
   } finally { service.close(); fs.rmSync(root, { recursive: true, force: true }) }
 }, 30_000)
+
+it('reads visible tasks once, keeping tied positions in insertion order and missing timestamps unknown', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-task-activity-'))
+  const projectRoot = path.join(root, 'projects')
+  fs.mkdirSync(projectRoot)
+  const service = new WorkPackService(path.join(root, 'data'), undefined, { projectRoot })
+  try {
+    const projectId = service.saveProject({ name: '交付', customer: '客户', owner: '负责人', contact: '', note: '' })
+    const eventId = service.createLibraryEvent({ projectId, name: '验收' })
+    service.saveItem({ eventId, name: '资料', note: '' })
+    const item = service.snapshot().projects[0].events[0].items[0]
+    const [first, second, third] = [randomUUID(), randomUUID(), randomUUID()]
+    const add = service.db.prepare('INSERT INTO document_tasks VALUES (?, ?, ?, 0, ?)')
+    add.run(first, item.id, '发送', 2)
+    add.run(second, item.id, '复核', 1)
+    add.run(third, item.id, '签字', 1)
+    service.setDocumentTaskDone({ id: second, done: true })
+    service.setDocumentTaskDone({ id: third, done: true })
+    service.db.prepare('DELETE FROM activity_times WHERE task_id=?').run(third)
+    const recorded = service.db.prepare('SELECT recorded_at FROM activity_times WHERE task_id=?').pluck().get(second)
+    expect(recorded).toBeTypeOf('string')
+    const prepare = vi.spyOn(service.db, 'prepare')
+    const tasks = service.snapshot().projects[0].events[0].items[0].tasks
+    expect(tasks.map(task => [task.id, task.done, task.completedAt])).toEqual([
+      [item.tasks[0].id, false, undefined], [second, true, recorded], [third, true, undefined], [first, false, undefined]
+    ])
+    expect(prepare.mock.calls.filter(([sql]) => /\bactive_document_tasks\b/i.test(sql))).toHaveLength(1)
+  } finally {
+    vi.restoreAllMocks()
+    service.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

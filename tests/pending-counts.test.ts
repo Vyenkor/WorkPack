@@ -51,4 +51,31 @@ describe('pending filter menu counts', () => {
     expect(counts.get('客户乙')).toBe(2)
     expect(counts.get('')).toBe(1)
   })
+
+  it('looks up the selected event once for all rows, even when its files are filtered out', () => {
+    const alpha = project('alpha', 'other', Array.from({ length: 100 }, (_, i) => item(String(i))), '甲')
+    const selected = project('alpha', 'selected', [item('done', true, true)], '甲').events[0]
+    alpha.events.push(selected)
+    const beta = project('beta', 'beta-event', [item('other-project')], '乙')
+    const allRows = [...rows(alpha), ...rows(beta)]
+    let lookups = 0
+    const events = alpha.events
+    Object.defineProperty(alpha, 'events', { get() { lookups++; return events } })
+    const filter = { ...defaultPendingFilter(), eventId: selected.id, status: 'open' as const }
+    const counts = pendingColumnCounts(allRows, [alpha, beta], filter, 'projectId', '2026-12-25', [])
+    expect(counts.get('') ?? 0).toBe(0)
+    expect(counts.get('alpha') ?? 0).toBe(0)
+    expect(counts.get('beta')).toBe(1)
+    expect(lookups).toBeLessThanOrEqual(1)
+  })
+
+  it('keeps the selected event for its whole customer and drops a stale event for every option', () => {
+    const projects = [project('a', 'first', [item('1')], '甲'), project('b', 'second', [item('2')], '甲'),
+      project('c', 'third', [item('3')], '乙')]
+    const allRows = projects.flatMap(rows)
+    const counts = (eventId: string) => pendingColumnCounts(allRows, projects, { ...defaultPendingFilter(), eventId },
+      'customer', '2026-12-25', [])
+    expect(Object.fromEntries(counts('first'))).toEqual({ '': 1, 甲: 1, 乙: 1 })
+    expect(Object.fromEntries(counts('deleted'))).toEqual({ '': 3, 甲: 2, 乙: 1 })
+  })
 })

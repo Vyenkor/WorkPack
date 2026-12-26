@@ -1,3 +1,4 @@
+import type { WorkspaceBackupProgress } from '../src/shared/model'
 import Database from 'better-sqlite3'
 import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -6,11 +7,11 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EditSessionManager } from '../src/main/edit-session'
 import { EditorDetector } from '../src/main/editor-detector'
-import { developmentGit } from '../src/main/output-history'
+import { developmentGit, OutputHistory } from '../src/main/output-history'
 import { sha256File } from '../src/main/git-output-store'
-import { currentSchemaVersion, WorkPackService } from '../src/main/service'
+import { currentSchemaVersion, libraryDatabaseFile, WorkPackService } from '../src/main/service'
 import { StorageManager } from '../src/main/storage'
-import { backupDatabaseName, backupIndexName, createWorkspaceBackup } from '../src/main/workspace-backup'
+import { backupDatabaseName, backupIndexName, collectSources, createWorkspaceBackup } from '../src/main/workspace-backup'
 import { readBackupIndex, restoreWorkspaceBackup } from '../src/main/workspace-restore'
 
 let root: string, data: string, projectRoot: string, destination: string
@@ -48,6 +49,19 @@ function fixture() {
 }
 
 describe('isolated workspace recovery', { timeout: 60_000 }, () => {
+  it('accepts both supported schema bounds and rejects manifests outside them', async () => {
+    const { folder } = await createWorkspaceBackup(live, git, root)
+    const index = await readBackupIndex(folder)
+    expect(index.schema).toBe(currentSchemaVersion)
+    const writeSchema = (schema: number) => fs.writeFileSync(path.join(folder, backupIndexName), JSON.stringify({ ...index, schema }))
+    writeSchema(8)
+    await expect(readBackupIndex(folder)).resolves.toMatchObject({ schema: 8 })
+    for (const schema of [7, currentSchemaVersion + 1]) {
+      writeSchema(schema)
+      await expect(readBackupIndex(folder)).rejects.toThrow('备份数据库版本不匹配')
+    }
+  })
+
   it('verifies the selected source at save and keeps its number after removal and backup', async () => {
     const { itemId, source } = fixture()
     const original = manager(live)
@@ -137,6 +151,65 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     } finally { original.close() }
   })
 
+  it('receives cancellation during a large template-only scan before copying starts', async () => {
+    const source = path.join(root, '模板.docx')
+    fs.writeFileSync(source, 'template')
+    for (let i = 0; i < 130; i++) live.saveLibraryFile({ name: `模板${i}`, purpose: '' })
+    for (const template of live.snapshot().templates) live.importLibraryFile(template.id, [source])
+    const controller = new AbortController()
+    // Without projects the scan has no asynchronous directory reads to yield on.
+    setImmediate(() => controller.abort(new Error('已取消备份。')))
+    await expect(collectSources(live, [], () => controller.signal.throwIfAborted())).rejects.toThrow('已取消备份。')
+  })
+
+  it('honours cancellation during the final draft scan without publishing another backup', async () => {
+    const { project } = fixture()
+    const relative = path.join('.workpack', 'editing', randomUUID(), '稿件.docx')
+    const draft = path.join(project.folder, relative)
+    fs.mkdirSync(path.dirname(draft), { recursive: true })
+    fs.writeFileSync(draft, 'original')
+    const previous = await createWorkspaceBackup(live, git, destination)
+    fs.writeFileSync(draft, 'latest')
+    const controller = new AbortController()
+    const check = () => controller.signal.throwIfAborted()
+    const history = new OutputHistory(live, git)
+    await expect(history.backupWorkspace(destination, progress => {
+      check()
+      if (progress.phase === 'check' && progress.total && progress.done === progress.total) {
+        // Simulate IPC delivery after the last progress notification returns,
+        // while the project folders are being read again asynchronously.
+        queueMicrotask(() => controller.abort(new Error('已取消备份。')))
+      }
+    }, check)).rejects.toThrow('已取消备份。')
+    expect(controller.signal.aborted).toBe(true)
+    expect(fs.readdirSync(destination)).toEqual([path.basename(previous.folder)])
+    expect(fs.readFileSync(path.join(previous.folder, 'projects', project.id, relative), 'utf8')).toBe('original')
+    expect(fs.readFileSync(draft, 'utf8')).toBe('latest')
+  })
+
+  it.each(['last file', 'final progress'])('rejects a draft added during verification and restores both drafts on retry: %s', async when => {
+    const { project } = fixture()
+    const relative = path.join('.workpack', 'editing', randomUUID())
+    const drafts = path.join(project.folder, relative)
+    fs.mkdirSync(drafts, { recursive: true })
+    fs.writeFileSync(path.join(drafts, '原稿.docx'), 'original')
+    const previous = await createWorkspaceBackup(live, git, destination)
+    await expect(createWorkspaceBackup(live, git, destination, progress => {
+      if (progress.phase === 'check' && progress.total && progress.done === progress.total - (when === 'last file' ? 1 : 0)) {
+        fs.writeFileSync(path.join(drafts, '另存稿.docx'), 'latest')
+      }
+    })).rejects.toThrow('备份期间文件有变化')
+    expect(fs.readdirSync(destination)).toEqual([path.basename(previous.folder)])
+    expect(fs.readFileSync(path.join(previous.folder, 'projects', project.id, relative, '原稿.docx'), 'utf8')).toBe('original')
+    expect(fs.readFileSync(path.join(drafts, '另存稿.docx'), 'utf8')).toBe('latest')
+
+    const retry = await createWorkspaceBackup(live, git, destination)
+    const restored = await restoreWorkspaceBackup(live, git, retry.folder, destination)
+    const copies = path.join(restored.project, project.name, relative)
+    expect(fs.readFileSync(path.join(copies, '原稿.docx'), 'utf8')).toBe('original')
+    expect(fs.readFileSync(path.join(copies, '另存稿.docx'), 'utf8')).toBe('latest')
+  })
+
   it('rejects changed current output in backup and in an older self-consistent manifest', async () => {
     const { itemId, source, project } = fixture()
     const original = manager(live)
@@ -215,14 +288,59 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     } finally { original.close() }
   })
 
-  it('rejects a reserved path during backup before publishing an unusable directory', async () => {
+  it('rejects Windows device names for new uploads and drafts while preserving the existing draft', async () => {
     const { itemId } = fixture()
+    for (const name of ['COM¹.docx', 'lpt².extra.docx', 'Com³.docx', 'CONIN$.docx', 'conout$.docx', 'NuL .docx']) {
+      expect(() => live.outputImportTarget(itemId, null, path.join(root, name))).toThrow('Windows 保留')
+    }
+    expect(live.outputImportTarget(itemId, null, path.join(root, 'COM¹签收.docx'))).toBeTruthy()
+    const editor = manager(live)
+    try {
+      await expect(editor.startTemplateEdit({ itemId, fileName: 'LPT³' })).rejects.toThrow('Windows 保留')
+      const draft = await editor.startTemplateEdit({ itemId, fileName: '可用名称' })
+      fs.writeFileSync(draft.draftFullPath, '保留编辑内容')
+      await expect(editor.commit({ sessionId: draft.id, targetName: 'COM².docx' })).rejects.toThrow('Windows 保留')
+      expect(fs.readFileSync(draft.draftFullPath, 'utf8')).toBe('保留编辑内容')
+      expect(live.listOutputs()).toEqual([])
+      await editor.commit({ sessionId: draft.id, targetName: '合规名称.docx' })
+      expect(fs.readFileSync(live.outputPath(live.listOutputs()[0].id), 'utf8')).toBe('保留编辑内容')
+    } finally { editor.close() }
+  })
+
+  it('allows metadata edits and renaming a legacy project with a reserved display name', () => {
+    const { projectId, project } = fixture()
+    const input = { name: 'LPT¹', owner: '甲', customer: '客户', contact: '乙', note: '' }
+    expect(() => live.saveProject(input)).toThrow('Windows 保留')
+    expect(() => live.saveProject({ id: projectId, ...input })).toThrow('Windows 保留')
+    live.db.prepare('UPDATE projects SET name=? WHERE id=?').run(input.name, projectId)
+    live.saveProject({ id: projectId, ...input })
+    expect(live.snapshot().projects[0]).toMatchObject({ folder: project.folder, contact: '乙' })
+    live.saveProject({ id: projectId, ...input, name: '新名称' })
+    expect(path.basename(live.projectPath(projectId))).toBe('新名称')
+  })
+
+  it('rejects reserved imports before they block backup and still checks legacy records', async () => {
+    const { project, itemId, source, templateId } = fixture()
     const reserved = path.join(root, '.git')
     fs.writeFileSync(reserved, 'ordinary data')
-    live.importAttachments(itemId, [reserved])
+    live.removeTemplateAsset(live.listTemplates()[0].assets[0].id)
+    expect(() => live.importLibraryFile(templateId, [reserved])).toThrow('备份')
+    expect(() => live.importAttachments(itemId, [source, reserved])).toThrow('备份')
+    expect(live.snapshot().projects[0].events[0].items[0].attachments).toEqual([])
+    await expect(createWorkspaceBackup(live, git, root)).resolves.toMatchObject({ projects: 1 })
+
+    // Recreate a record from a release that allowed this attachment name.
+    live.importAttachments(itemId, [source])
+    const attachment = live.snapshot().projects[0].events[0].items[0].attachments[0]
+    const legacy = path.join(path.dirname(attachment.path), '.git')
+    fs.renameSync(path.join(project.folder, attachment.path), path.join(project.folder, legacy))
+    live.db.prepare('UPDATE attachments SET path=?, name=? WHERE id=?').run(legacy, '.git', attachment.id)
     await expect(createWorkspaceBackup(live, git, destination)).rejects.toThrow('不安全的文件路径')
     expect(fs.readdirSync(destination)).toHaveLength(0)
     expect(fs.readFileSync(reserved, 'utf8')).toBe('ordinary data')
+    live.relocateAttachment(attachment.id, source)
+    expect(fs.readFileSync(live.attachmentPath(attachment.id), 'utf8')).toBe('template')
+    await expect(createWorkspaceBackup(live, git, destination)).resolves.toMatchObject({ projects: 1 })
   })
 
   it('rejects unsafe or changed backups and never replaces an existing workspace or file', async () => {
@@ -260,6 +378,97 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     expect(fs.readFileSync(unchanged, 'utf8')).toBe('original')
     expect(fs.readdirSync(destination)).toEqual(['用户文件'])
     expect(live.snapshot().projects[0].folder).toBe(project.folder)
+  })
+
+  it.each(['template', 'manifest', 'edited document', 'edited manifest'])('preserves a changed staged backup file: %s', async scenario => {
+    const { templateId } = fixture()
+    const name = scenario.endsWith('manifest') ? backupIndexName : path.join('templates', templateId, '交付.docx')
+    let target = ''
+    await expect(createWorkspaceBackup(live, git, destination, progress => {
+      if (progress.phase !== 'check' || !progress.total || progress.done !== progress.total) return
+      const stage = fs.readdirSync(destination).find(file => file.startsWith('.workpack-backup-'))!
+      target = path.join(destination, stage, name)
+      if (!scenario.startsWith('edited')) fs.renameSync(target, target + '.old')
+      fs.writeFileSync(target, 'replaced with user data')
+    })).rejects.toThrow('临时目录')
+    expect(fs.readFileSync(target, 'utf8')).toBe('replaced with user data')
+    expect(fs.readdirSync(destination)).toEqual([expect.stringMatching(/^\.workpack-backup-/)])
+    const backup = await createWorkspaceBackup(live, git, destination)
+    expect(fs.readFileSync(path.join(backup.folder, 'templates', templateId, '交付.docx'), 'utf8')).toBe('template')
+  })
+
+  it.each(['backup', 'restore'])('cleans only Git files generated by the cancelled operation: %s', async mode => {
+    const { projectId, project, itemId, source } = fixture()
+    const original = manager(live)
+    try { await original.history.importFile(itemId, null, source) } finally { original.close() }
+    const backup = await createWorkspaceBackup(live, git, root)
+    for (const extra of [false, true]) {
+      let repository = ''
+      const cancel = (progress: WorkspaceBackupProgress) => {
+        if (progress.phase !== 'check') return
+        const stage = path.join(destination, fs.readdirSync(destination)[0])
+        repository = path.join(stage, 'projects', mode === 'backup' ? projectId : project.name, '.workpack', 'outputs-repo')
+        if (extra) fs.writeFileSync(path.join(repository, '另存.txt'), '保留')
+        throw new Error('用户取消')
+      }
+      const operation = mode === 'backup'
+        ? createWorkspaceBackup(live, git, destination, cancel)
+        : restoreWorkspaceBackup(live, git, backup.folder, destination, cancel)
+      await expect(operation).rejects.toThrow(extra ? /用户取消.*未加密/ : /^用户取消$/)
+      expect(repository).not.toBe('')
+      if (extra) {
+        expect(fs.readdirSync(repository)).toEqual(['另存.txt'])
+        expect(fs.readFileSync(path.join(repository, '另存.txt'), 'utf8')).toBe('保留')
+      } else expect(fs.readdirSync(destination)).toEqual([])
+    }
+  })
+
+  it('rejects a hard-linked staged file that the restore reader would refuse', async () => {
+    const { templateId } = fixture()
+    const other = path.join(root, '外部副本.docx')
+    await expect(createWorkspaceBackup(live, git, destination, progress => {
+      if (progress.phase !== 'check' || progress.total) return
+      const stage = fs.readdirSync(destination).find(file => file.startsWith('.workpack-backup-'))!
+      fs.linkSync(path.join(destination, stage, 'templates', templateId, '交付.docx'), other)
+    })).rejects.toThrow('无效文件')
+    expect(fs.readFileSync(other, 'utf8')).toBe('template')
+    expect(fs.readdirSync(destination)).toEqual([])
+  })
+
+  it('does not publish a restored workspace if a copied file changes after its digest check', async () => {
+    const { templateId, project } = fixture()
+    const backup = await createWorkspaceBackup(live, git, root)
+    const relative = path.join('templates', templateId, '交付.docx')
+    await expect(restoreWorkspaceBackup(live, git, backup.folder, destination, progress => {
+      if (progress.phase !== 'check' || !progress.total || progress.done !== progress.total) return
+      const stage = fs.readdirSync(destination).find(file => file.startsWith('.workpack-restore-'))!
+      const target = path.join(destination, stage, relative)
+      fs.renameSync(target, target + '.old')
+      fs.writeFileSync(target, 'replaced')
+    })).rejects.toThrow('临时目录')
+    const entries = fs.readdirSync(destination)
+    expect(entries).toEqual([expect.stringMatching(/^\.workpack-restore-/)])
+    expect(fs.readFileSync(path.join(destination, entries[0], relative), 'utf8')).toBe('replaced')
+    expect(live.snapshot().projects[0].folder).toBe(project.folder)
+    expect(fs.readFileSync(path.join(backup.folder, relative), 'utf8')).toBe('template')
+    const restored = await restoreWorkspaceBackup(live, git, backup.folder, destination)
+    expect(fs.readFileSync(path.join(restored.workspace, relative), 'utf8')).toBe('template')
+  })
+
+  it('rejects a changed temporary database before importing the checked records', async () => {
+    const { project } = fixture()
+    const backup = await createWorkspaceBackup(live, git, root)
+    const index = await readBackupIndex(backup.folder)
+    index.files.sort((a, b) => Number(b.path === backupDatabaseName) - Number(a.path === backupDatabaseName))
+    fs.writeFileSync(path.join(backup.folder, backupIndexName), JSON.stringify(index))
+    await expect(restoreWorkspaceBackup(live, git, backup.folder, destination, progress => {
+      if (progress.phase !== 'copy' || progress.done !== 1) return
+      const stage = fs.readdirSync(destination).find(file => file.startsWith('.workpack-restore-'))!
+      const db = new Database(path.join(destination, stage, '.restore-data', backupDatabaseName), { fileMustExist: true })
+      try { db.prepare('UPDATE projects SET customer=?').run('错误客户') } finally { db.close() }
+    })).rejects.toThrow('临时目录')
+    expect(fs.readdirSync(destination)).toEqual([])
+    expect(live.snapshot().projects[0].customer).toBe(project.customer)
   })
 
   it('migrates v8 removal records in place and from a backup with the same columns', async () => {
@@ -357,6 +566,77 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     } finally { next.close() }
   })
 
+  it.each(['database', '-wal', '-shm', '-journal', 'cancel'])('protects files present before opening the restore database: %s', async scenario => {
+    const backup = await createWorkspaceBackup(live, git, root)
+    let target = ''
+    let before: Buffer | undefined
+    // Windows TEMP may contain an 8.3 alias. Exercise the same distinction on
+    // other systems and require the error to identify the canonical location.
+    const alias = path.join(root, '恢复入口')
+    fs.symlinkSync(destination, alias, 'junction')
+    const restore = restoreWorkspaceBackup(live, git, backup.folder, alias, progress => {
+      if (progress.phase !== 'copy' || target) return
+      const stage = fs.readdirSync(destination).find(name => name.startsWith('.workpack-restore-'))!
+      const database = path.join(alias, stage, libraryDatabaseFile)
+      if (scenario === 'database') {
+        const other = new WorkPackService(path.join(root, 'other'))
+        try { other.saveLibraryCategory({ name: '外来分类' }) } finally { other.close() }
+        target = database
+        fs.copyFileSync(other.db.name, target, fs.constants.COPYFILE_EXCL)
+      } else {
+        target = scenario === 'cancel' ? database : database + scenario
+        fs.writeFileSync(target, '外来数据', { flag: 'wx' })
+      }
+      before = fs.readFileSync(target)
+      if (scenario === 'cancel') throw new Error('取消恢复')
+    })
+    await expect(restore).rejects.toThrow(scenario === 'cancel' ? '取消恢复' : '恢复数据库')
+    expect(target).not.toBe('')
+    await expect(restore).rejects.toThrow(await fs.promises.realpath(path.dirname(target)))
+    expect(fs.readdirSync(destination)).toEqual([path.basename(path.dirname(target))])
+    expect(fs.readFileSync(target)).toEqual(before)
+    if (scenario.startsWith('-')) expect(fs.existsSync(path.join(path.dirname(target), libraryDatabaseFile))).toBe(false)
+  })
+
+  it.each(['edited during import', 'replaced after close', 'edited after close', 'new WAL'])('rejects changes to the generated workspace database: %s', async scenario => {
+    const { project } = fixture()
+    const backup = await createWorkspaceBackup(live, git, root)
+    const original = path.join(backup.folder, backupDatabaseName)
+    const before = await sha256File(original)
+    let changed = false
+    await expect(restoreWorkspaceBackup(live, git, backup.folder, destination, progress => {
+      if (progress.phase !== 'check' || changed) return
+      const stage = fs.readdirSync(destination).find(name => name.startsWith('.workpack-restore-'))!
+      const database = path.join(destination, stage, libraryDatabaseFile)
+      if (scenario === 'edited during import') {
+        const other = new Database(database, { fileMustExist: true })
+        try { other.prepare('UPDATE projects SET customer=?').run('错误客户') } finally { other.close() }
+      } else {
+        if (!progress.total) return
+        if (scenario === 'new WAL') fs.writeFileSync(database + '-wal', 'unexpected', { flag: 'wx' })
+        else if (scenario === 'edited after close') fs.writeFileSync(database, 'unexpected')
+        else {
+          // The original database points to the live project, not the restored copy.
+          fs.renameSync(database, database + '.old')
+          fs.copyFileSync(original, database)
+        }
+      }
+      changed = true
+    })).rejects.toThrow('恢复数据库')
+    expect(changed).toBe(true)
+    if (scenario === 'edited during import') expect(fs.readdirSync(destination)).toEqual([])
+    else {
+      const entries = fs.readdirSync(destination)
+      expect(entries).toEqual([expect.stringMatching(/^\.workpack-restore-/)])
+      const database = path.join(destination, entries[0], libraryDatabaseFile)
+      if (scenario === 'new WAL') expect(fs.readFileSync(database + '-wal', 'utf8')).toBe('unexpected')
+      else if (scenario === 'edited after close') expect(fs.readFileSync(database, 'utf8')).toBe('unexpected')
+      else expect(await sha256File(database)).toBe(before)
+    }
+    expect(await sha256File(original)).toBe(before)
+    expect(live.snapshot().projects[0]).toMatchObject({ folder: project.folder, customer: project.customer })
+  })
+
   it('switches to a restored copy, retains the previous pointer over restart and recovers a failed config write', async () => {
     const { projectId, project } = fixture()
     const backup = await createWorkspaceBackup(live, git, root)
@@ -391,6 +671,21 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
       reopened.activateWorkspace()
       expect(reopened.service.snapshot().projects[0].events).toHaveLength(2)
     } finally { reopened.close() }
+  })
+
+  it('restores a valid project whose name begins with two dots', async () => {
+    const name = '..客户资料'
+    const id = live.saveProject({ name, customer: '客户', owner: '经办', contact: '', note: '' })
+    const backup = await createWorkspaceBackup(live, git, root)
+    const locations = await restoreWorkspaceBackup(live, git, backup.folder, destination)
+    const restored = new WorkPackService(locations.workspace, undefined, {
+      projectRoot: locations.project, templateRoot: locations.template
+    })
+    try {
+      expect(restored.snapshot().projects).toMatchObject([{ id, name, folderExists: true }])
+      expect(path.basename(restored.projectPath(id))).toBe(name)
+      expect(path.basename(live.projectPath(id))).toBe(name)
+    } finally { restored.close() }
   })
 
   it('restores an offline workspace with removed records, drafts, template files, finals and continued Git saves', async () => {

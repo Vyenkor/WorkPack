@@ -77,6 +77,11 @@ test('分批查看 Linear 项目和关联客户，保留同名、日期精度、
     }
     await back.click()
     await search.fill('不存在')
+    const allowed = await search.evaluate(input => input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true })
+    ))
+    expect(allowed).toBe(true)
+    await expect(rows).toHaveCount(2)
     await search.press('Enter')
     await expect(panel.getByRole('status')).toContainText('没有找到')
     await search.fill('取消')

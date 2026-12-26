@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
+import { setImmediate } from 'node:timers/promises'
 
 // Compile the Win32 bindings once per test. Read each geometry from the current
 // window, including its origin, after the corresponding layout has settled.
 const script = `
 $ErrorActionPreference = 'Stop'
+[Console]::Error.WriteLine('Compiling Win32 bindings')
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -18,7 +20,11 @@ public static class WindowProbe {
 }
 "@
 [WindowProbe]::SetProcessDpiAwarenessContext([IntPtr](-4)) | Out-Null
-while ($null -ne ($line = [Console]::ReadLine())) {
+while ($true) {
+  [Console]::Error.WriteLine('Waiting for window request')
+  $line = [Console]::ReadLine()
+  if ($null -eq $line) { break }
+  [Console]::Error.WriteLine('Processing window request')
   $request = $line | ConvertFrom-Json
   $hwnd = [IntPtr]$request.hwnd
   if ($null -eq $request.points) {
@@ -52,20 +58,48 @@ export function startWindowProbe() {
   const reader = createInterface({ input: child.stdout })
   const lines = reader[Symbol.asyncIterator]()
   let diagnostic = ''
-  child.stderr.on('data', data => { diagnostic += data.toString() })
-  child.on('error', err => { diagnostic += err.message })
-  child.stdin.on('error', err => { diagnostic += err.message })
+  let stopped: string | undefined
+
+  // A descendant may still own a copy of the output pipe. Neither killing the
+  // probe nor observing its exit guarantees EOF, so release pending reads here.
+  function stop(reason: string) {
+    if (stopped) return
+    stopped = reason
+    reader.close()
+    child.stdin.destroy()
+    child.stdout.destroy()
+    child.stderr.destroy()
+    if (child.exitCode === null && child.signalCode === null) child.kill()
+  }
+
+  child.stderr.on('data', data => { diagnostic += data.toString().slice(0, 1024 - diagnostic.length) })
+  child.on('error', error => stop(error.message))
+  child.stdin.on('error', error => stop(error.message))
+  child.stderr.on('error', error => stop(error.message))
+  reader.on('error', error => stop(error.message))
+  child.once('exit', (code, signal) => stop(`Windows probe exited with ${signal ?? `code ${code}`}`))
 
   async function read(hwnd: number, points?: Points) {
     const label = points ? 'WM_NCHITTEST' : 'GetWindowRgnBox'
-    const timeout = setTimeout(() => {
-      diagnostic += `Timed out waiting for ${label} after 30s`
-      child.kill()
-    }, 30_000)
+    function failure() {
+      // Compiler errors can contain the runner's temporary directory.
+      const details = diagnostic.trim().replace(/(?:[a-z]:[\\/]|\\\\|\/)[^\r\n]*/gi, '[path omitted]')
+      return new Error(`${label}: ${stopped}` + (details ? '\n' + details : ''))
+    }
+    if (stopped) throw failure()
+    const timeout = setTimeout(() => stop(`Timed out waiting for ${label} after 30s`), 30_000)
     try {
       child.stdin.write(JSON.stringify({ hwnd, points }) + '\n')
-      const line = await lines.next()
-      if (line.done) throw new Error(`${label}: ${diagnostic || 'Windows probe closed without a result'}`)
+      const line = await lines.next().catch((error: Error) => {
+        stop(error.message)
+        throw failure()
+      })
+      if (line.done && !stopped) {
+        // stdout may end just before Node delivers the exit code and stderr.
+        await setImmediate()
+        stop('Windows probe closed without a result')
+      }
+      if (line.done || stopped) throw failure()
       return JSON.parse(line.value) as unknown
     } finally {
       clearTimeout(timeout)
@@ -75,10 +109,6 @@ export function startWindowProbe() {
   return {
     hitTest: (hwnd: number, points: Points) => read(hwnd, points),
     region: (hwnd: number) => read(hwnd),
-    close() {
-      reader.close()
-      child.stdin.end()
-      child.kill()
-    }
+    close: () => stop('Windows probe closed')
   }
 }

@@ -3,26 +3,35 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { clearCommittedMarker, prepareWorkspaceMove, watchDatabase } from './workspace-move'
 import type { StorageChangeResult } from '../shared/model'
 import { fileDigest } from './file-digest'
-import { inside, isSameOrInside, libraryDatabaseFile, WorkPackService } from './service'
+import { fileFingerprint, inside, isSameOrInside, libraryDatabaseFile, WorkPackService } from './service'
 
 export { fileDigest } from './file-digest'
 
 export type StorageKind = 'project' | 'template' | 'workspace'
 export interface StorageLocations { project: string; template: string; workspace: string }
 const locationsSchema = z.object({ project: z.string(), template: z.string(), workspace: z.string() })
-const keptDatabaseMessage = '目标目录仍保留着 workpack-v3.sqlite。更换工作空间时原数据库不会删除，迁回前请先把 workpack-v3.sqlite 以及旁边的 -wal、-shm 文件移走或删除。'
 const unixSystemRoots = new Set(['bin', 'sbin', 'usr', 'lib', 'lib64', 'etc', 'var', 'dev', 'proc', 'sys', 'boot', 'run', 'lost+found', 'root', 'System', 'Library', 'private', 'Applications', 'cores'])
 const windowsSystemRoots = new Set(['windows', 'program files', 'program files (x86)', 'programdata', '$recycle.bin', 'system volume information'])
 
+// On Windows unlink uses libuv's read-only-aware delete. Do not chmod a
+// staging link: the published template would also become writable.
+function unlinkTemplateIfPresent(file: string) {
+  try { fs.unlinkSync(file) }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+}
 function selectedDirectory(value: string) {
   if (!path.isAbsolute(value) || !fs.existsSync(value) || !fs.statSync(value).isDirectory()) throw new Error('请选择已存在的目录')
   return fs.realpathSync(value)
 }
 function isDirectory(value: string) { try { return fs.statSync(value).isDirectory() } catch { return false } }
 function isFile(value: string) { try { return fs.statSync(value).isFile() } catch { return false } }
-const templateManifestSchema = z.object({ source: z.string(), publication: z.literal('link').optional(), files: z.array(z.object({ path: z.string(), sha256: z.string(), staging: z.string().optional() })) })
+const templateManifestSchema = z.object({
+  source: z.string(), publication: z.literal('link').optional(),
+  files: z.array(z.object({ path: z.string(), sha256: z.string(), staging: z.string().optional(), assetId: z.string().optional() }))
+})
 type TemplateManifest = z.infer<typeof templateManifestSchema>
 function createdDirectory(directory: string) {
   try { fs.mkdirSync(directory, { recursive: true }); return isDirectory(directory) } catch { return false }
@@ -120,7 +129,7 @@ export class StorageManager {
     if (recovery && 'locate' in recovery) stored.workspace = recovery.locate
     const mustExist = (configured || initialized) && !(recovery && 'create' in recovery)
     this.locations = this.canonicalize(stored, mustExist)
-    this.clearCommittedMarker(this.locations.workspace)
+    clearCommittedMarker(this.databasePath(this.locations.workspace))
     // An older offline relocation may point at an unfinished move; only clean proven published aliases.
     this.clearCommittedTemplateManifest(this.locations.template)
     this.service = this.open(this.locations, mustExist)
@@ -185,99 +194,58 @@ export class StorageManager {
     return warning ? { locations, unavailable, warning } : { locations, unavailable }
   }
   private databasePath(workspace: string) { return path.join(workspace, libraryDatabaseFile) }
-  private markerPath(destination: string) { return path.join(path.dirname(destination), `.${path.basename(destination)}.migrating`) }
-  private readMarker(destination: string): { source: string } | null {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(this.markerPath(destination), 'utf8')) as { source?: unknown }
-      if (!parsed || typeof parsed.source !== 'string' || !path.isAbsolute(parsed.source)) return null
-      return { source: parsed.source }
-    } catch { return null }
-  }
-  private writeMarker(destination: string) {
-    const marker = this.markerPath(destination)
-    const temp = `${marker}.${randomUUID()}.tmp`
-    fs.writeFileSync(temp, JSON.stringify({ source: this.locations.workspace }), { flag: 'wx' })
-    try { fs.renameSync(temp, marker) }
-    catch (error) { fs.rmSync(temp, { force: true }); throw error }
-  }
-  /** A marker left in the directory config already points at was committed; drop the marker only. */
-  private clearCommittedMarker(workspace: string) {
-    const destination = this.databasePath(workspace)
-    if (!this.readMarker(destination)) return
-    try { fs.rmSync(this.markerPath(destination), { force: true }) } catch { /* A leftover marker must not block launch. */ }
-  }
-  private workspaceFilesPresent(destination: string) {
-    return [destination, `${destination}-wal`, `${destination}-shm`].some(file => fs.existsSync(file))
-  }
-  private removeIncompleteDatabase(destination: string) {
-    const live = path.resolve(this.service.db.name)
-    if ([destination, `${destination}-wal`, `${destination}-shm`].some(file => path.resolve(file) === live)) throw new Error('不能清理正在使用的数据库')
-    for (const file of [destination, `${destination}-wal`, `${destination}-shm`]) fs.rmSync(file, { force: true })
-    const dir = path.dirname(destination)
-    const prefix = `.${path.basename(destination)}.`
-    if (!fs.existsSync(dir)) return
-    for (const entry of fs.readdirSync(dir)) {
-      if (entry.startsWith(prefix) && entry.endsWith('.tmp')) fs.rmSync(path.join(dir, entry), { force: true })
-    }
-  }
-  /** An unfinished copy keeps its marker. A database without that marker is the one we intentionally left behind. */
-  private prepareWorkspaceDestination(destination: string) {
-    const marker = this.readMarker(destination)
-    const ours = marker?.source === this.locations.workspace
-    if (this.workspaceFilesPresent(destination)) {
-      if (!ours) throw new Error(keptDatabaseMessage)
-      this.removeIncompleteDatabase(destination)
-    }
-    if (ours) fs.rmSync(this.markerPath(destination), { force: true })
-    this.writeMarker(destination)
-  }
-  private abandonWorkspaceCopy(reopened: WorkPackService | undefined, destination: string) {
-    if (reopened) try { reopened.close() } catch { /* The unfinished copy is still removed below. */ }
-    try { this.removeIncompleteDatabase(destination) }
-    catch { return /* Keep the marker so the next attempt can remove this residue. */ }
-    try { fs.rmSync(this.markerPath(destination), { force: true }) } catch { /* Keep the marker so the next attempt can remove this residue. */ }
-  }
   private restoreClosedService(previous: WorkPackService) {
     if (previous.db.open) { this.service = previous; return }
     this.service = this.open(this.locations)
   }
-  /**
-   * Close the old connection before the pointer moves. A crash after the copy and before
-   * the pointer is written leaves a marker, so the next attempt can replace that residue.
-   */
   private changeWorkspace(directory: string, next: StorageLocations, warning?: string): StorageChangeResult {
     const destination = this.databasePath(directory)
-    this.prepareWorkspaceDestination(destination)
     const previous = this.service
+    if (this.sameFile(destination, previous.db.name)) return this.result(warning)
+    const sourceUnchanged = watchDatabase(previous.db)
+    const move = prepareWorkspaceMove(this.locations.workspace, destination)
     let reopened: WorkPackService | undefined
+    let targetUnchanged: (() => boolean) | undefined
     try {
-      previous.backupDatabase(destination)
-      reopened = this.open(next)
-      reopened.snapshot()
+      move.write(previous.db.serialize())
+      reopened = this.open(next, true)
+      targetUnchanged = watchDatabase(reopened.db)
+      // Validation must not repair stale preferences while both databases are watched.
+      reopened.snapshot({ persistPendingView: false })
+      if (!sourceUnchanged()) throw new Error('迁移期间原数据库已变化，请等待保存完成后重试。')
+      move.verify()
       previous.close()
+      move.verify()
+      if (!targetUnchanged()) throw new Error(`迁移期间目标数据库已变化，已保留该副本，请核对。\n${destination}`)
+      this.write(next)
     } catch (error) {
-      this.abandonWorkspaceCopy(reopened, destination)
+      try {
+        let unchanged = false
+        try { unchanged = !reopened || Boolean(targetUnchanged?.()) }
+        finally { reopened?.close() }
+        move.rollback(unchanged)
+      } catch { /* Keep an unconfirmed copy for inspection. */ }
       try { this.restoreClosedService(previous) } catch { /* Config still names the original database. */ }
-      throw error
-    }
-    try { this.write(next) }
-    catch (error) {
-      this.abandonWorkspaceCopy(reopened, destination)
-      try { this.restoreClosedService(previous) } catch { /* Config still names the original database. */ }
+      if (move.warning) throw new Error(`${error instanceof Error ? error.message : String(error)}\n${move.warning}`, { cause: error })
       throw error
     }
     this.service = reopened
     this.locations = next
-    try { fs.rmSync(this.markerPath(destination), { force: true }) } catch { /* The next launch removes a marker in the committed directory. */ }
-    return this.result(warning)
+    move.finish()
+    return this.result(move.warning ?? warning)
   }
   /** Lists the copies a template move is about to create, so an interrupted move can recognise its own files. */
   private templateManifestPath(directory: string) { return path.join(directory, '.workpack-templates.migrating') }
+  private templateAssets() {
+    return this.service.db.prepare<[], { id: string; path: string }>('SELECT id, path FROM assets').all()
+  }
   private writeTemplateManifest(directory: string, manifest: TemplateManifest) {
+    const ids = new Map(this.templateAssets().map(asset => [asset.path, asset.id]))
+    for (const file of manifest.files) file.assetId = ids.get(file.path)
     const target = this.templateManifestPath(directory), temp = `${target}.${randomUUID()}.tmp`
     fs.writeFileSync(temp, JSON.stringify(manifest), { flag: 'wx' })
     try { fs.renameSync(temp, target) }
-    catch (error) { fs.rmSync(temp, { force: true }); throw error }
+    catch (error) { unlinkTemplateIfPresent(temp); throw error }
   }
   private readTemplateManifest(directory: string): TemplateManifest | null {
     try {
@@ -306,6 +274,15 @@ export class StorageManager {
         if (state?.published === false) return true
         if (!state) withoutStaging.push(file)
       }
+      // A removed template file can be reimported at the same path with a new asset ID.
+      // Older manifests only record paths and hashes, so retain their existing checks.
+      const key = (file: string) => process.platform === 'win32' ? path.normalize(file).toLowerCase() : file
+      const ids = new Map(manifest.files.map(file => [key(file.path), file.assetId]))
+      const assets = this.templateAssets()
+      for (const asset of assets) {
+        const previous = ids.get(key(asset.path))
+        if (previous !== undefined && previous !== asset.id && isFile(inside(directory, asset.path, '模板'))) return true
+      }
       // A manifest with no staging files can be left behind by a rollback.
       if (withoutStaging.length === manifest.files.length) return false
 
@@ -315,7 +292,7 @@ export class StorageManager {
         if (!isFile(target) || await fileDigest(target) !== file.sha256) return true
       }
       // Imports can change the template library after this migration was interrupted.
-      for (const asset of this.service.snapshot().templates.flatMap(template => template.assets)) {
+      for (const asset of assets) {
         if (!isFile(inside(directory, asset.path, '模板'))) return true
       }
       return false
@@ -330,9 +307,9 @@ export class StorageManager {
         const state = this.templateStagingState(directory, file)
         if (!state) continue
         if (!state.published) { unfinished = true; continue }
-        fs.rmSync(state.staging, { force: true })
+        unlinkTemplateIfPresent(state.staging)
       }
-      if (!unfinished) fs.rmSync(this.templateManifestPath(directory), { force: true })
+      if (!unfinished) unlinkTemplateIfPresent(this.templateManifestPath(directory))
     } catch { /* Keep the manifest so the next launch can finish cleaning its staging files. */ }
   }
   private sameFile(left: string, right: string) {
@@ -340,6 +317,19 @@ export class StorageManager {
       const a = fs.statSync(left, { bigint: true }), b = fs.statSync(right, { bigint: true })
       return a.dev === b.dev && a.ino === b.ino
     } catch { return false }
+  }
+  /** A published template may have been edited or replaced while later files were copying. */
+  private async removePublishedTemplate(staging: string, target: string, sha256: string) {
+    const before = fileFingerprint(target)
+    if (!before || !this.sameFile(staging, target)) return
+    if (await fileDigest(target) === sha256 && fileFingerprint(target) === before) fs.unlinkSync(target)
+  }
+  private async rollbackTemplateMove(directory: string, published: Array<{ staging: string; target: string; sha256: string }>,
+    staged: string[], createdDirs: string[]) {
+    for (const { staging, target, sha256 } of published.reverse()) await this.removePublishedTemplate(staging, target, sha256)
+    for (const file of staged.reverse()) unlinkTemplateIfPresent(file)
+    for (const folder of createdDirs.reverse()) if (!fs.readdirSync(folder).length) fs.rmdirSync(folder)
+    unlinkTemplateIfPresent(this.templateManifestPath(directory))
   }
   /**
    * Removes copies left by an interrupted move from the same source. A staging file has a name no one else uses and is
@@ -354,14 +344,13 @@ export class StorageManager {
         target = inside(directory, file.path, '模板')
         if (file.staging) staging = inside(directory, file.staging, '模板')
       } catch { continue }
-      const owned = manifest.publication === 'link'
-        ? Boolean(staging && this.sameFile(staging, target)) && await fileDigest(target) === file.sha256
-        : isFile(target) && await fileDigest(target) === file.sha256
-      if (owned) fs.rmSync(target)
-      if (staging && isFile(staging)) fs.rmSync(staging)
+      if (manifest.publication === 'link') {
+        if (staging) await this.removePublishedTemplate(staging, target, file.sha256)
+      } else if (isFile(target) && await fileDigest(target) === file.sha256) fs.unlinkSync(target)
+      if (staging && isFile(staging)) fs.unlinkSync(staging)
       for (let dir = path.dirname(target); dir !== directory && isSameOrInside(dir, directory) && isDirectory(dir) && !fs.readdirSync(dir).length; dir = path.dirname(dir)) fs.rmdirSync(dir)
     }
-    fs.rmSync(this.templateManifestPath(directory), { force: true })
+    unlinkTemplateIfPresent(this.templateManifestPath(directory))
   }
   /** Project and template folders that cannot be reached right now, such as a disconnected drive. */
   unavailable(): StorageKind[] { return (['project', 'template'] as const).filter(kind => !isDirectory(this.locations[kind])) }
@@ -377,7 +366,7 @@ export class StorageManager {
       return this.result(warning)
     }
     const plan: Array<{ asset: { name: string; path: string }; source: string; target: string; staging: string; sha256: string }> = []
-    for (const asset of this.service.snapshot().templates.flatMap(template => template.assets)) {
+    for (const asset of this.service.listTemplates().flatMap(template => template.assets)) {
       const source = inside(sourceRoot, asset.path, '模板')
       if (!asset.exists) throw new Error(`模板文件已失效：${asset.name}`)
       const target = inside(directory, asset.path, '模板')
@@ -389,11 +378,13 @@ export class StorageManager {
     const taken = plan.find(file => fs.existsSync(file.target))
     if (taken) throw new Error(`目标目录已有同名文件：${taken.asset.name}`)
     this.writeTemplateManifest(directory, { source: sourceRoot, publication: 'link', files: plan.map(file => ({ path: file.asset.path, sha256: file.sha256, staging: path.relative(directory, file.staging) })) })
-    const createdFiles: string[] = []
+    const staged: string[] = []
+    const published: typeof plan = []
     const createdDirs: string[] = []
     try {
       // A copy is written under its staging name and takes its final name only once verified, so a final name never holds a partial file.
-      for (const { asset, source, target, staging, sha256 } of plan) {
+      for (const file of plan) {
+        const { asset, source, target, staging, sha256 } = file
         if (fs.existsSync(target)) throw new Error(`目标目录已有同名文件：${asset.name}`)
         const parts = path.relative(directory, path.dirname(target)).split(path.sep)
         let current = directory
@@ -405,22 +396,20 @@ export class StorageManager {
         }
         try { await fs.promises.copyFile(source, staging, fs.constants.COPYFILE_EXCL) }
         catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EEXIST' && fs.existsSync(staging)) createdFiles.push(staging)
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST' && fs.existsSync(staging)) staged.push(staging)
           throw error
         }
-        createdFiles.push(staging)
+        staged.push(staging)
         if (await fileDigest(staging) !== sha256) throw new Error(`模板文件校验失败：${asset.name}`)
         if (fs.existsSync(target)) throw new Error(`目标目录已有同名文件：${asset.name}`)
         // link publishes atomically and fails with EEXIST instead of replacing another writer's file.
         // Keep staging until the pointer commits: its file identity proves which final files we own after a crash.
         await fs.promises.link(staging, target)
-        createdFiles.push(target)
+        published.push(file)
       }
       this.write(next)
     } catch (error) {
-      for (const file of createdFiles.reverse()) fs.rmSync(file, { force: true })
-      for (const folder of createdDirs.reverse()) if (!fs.readdirSync(folder).length) fs.rmdirSync(folder)
-      fs.rmSync(this.templateManifestPath(directory), { force: true })
+      await this.rollbackTemplateMove(directory, published, staged, createdDirs)
       throw error
     }
     this.service.templateRoot = directory

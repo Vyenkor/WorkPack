@@ -50,10 +50,15 @@ export async function checkOutputSpace(location: string, required: bigint, read:
   }
 }
 
-export async function outputWriteFailure(error: unknown, location: string, required?: bigint, read: SpaceReader = availableOutputSpace): Promise<never> {
+export async function outputWriteFailure(error: unknown, location: string, required?: bigint | { source: string }, read: SpaceReader = availableOutputSpace): Promise<never> {
   if (error instanceof OutputSpaceError || !diskFull(error)) throw error
+  // Only inspect a staged export after a real capacity error. Successful
+  // exports, name collisions and permission errors need no extra disk reads.
+  const bytes = typeof required === 'object'
+    ? await fs.stat(required.source, { bigint: true }).then(stat => stat.size, () => undefined)
+    : required
   const current = await read(location).catch(() => undefined)
-  throw new OutputSpaceError(spaceMessage(location, current, required), { cause: error })
+  throw new OutputSpaceError(spaceMessage(location, current, bytes), { cause: error })
 }
 
 export async function withOutputSpace<T>(

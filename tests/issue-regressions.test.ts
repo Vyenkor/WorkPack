@@ -4,6 +4,8 @@ import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileDigest, StorageManager, WorkspaceMissingError } from '../src/main/storage'
+import { createWorkspaceBackup } from '../src/main/workspace-backup'
+import { developmentGit } from '../src/main/output-history'
 import { numberedFileName, safeFileName } from '../src/main/service'
 import { findSearchTarget, localDateInput, type BusinessEvent, type Project } from '../src/shared/model'
 
@@ -122,6 +124,169 @@ function reopen(w: ReturnType<typeof workspace>) {
 function pendingOperations(manager: StorageManager) {
   return (manager.service.db.prepare('SELECT kind FROM pending_operations').all() as Array<{ kind: string }>).map(row => row.kind)
 }
+
+describe('interrupted attachment deletion after a project move', () => {
+  function interrupt(w: ReturnType<typeof workspace>, committed: boolean) {
+    const { projectId, project } = seedEvent(w.manager, w.root)
+    const attachment = project.events[0].items[0].attachments[0]
+    const original = path.join(project.folder, attachment.path)
+    const service = w.manager.service
+    const rename = fs.renameSync, unlink = fs.unlinkSync
+    if (!committed) service.db.exec("CREATE TEMP TRIGGER stop_delete BEFORE DELETE ON attachments BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    const restore = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to) === original) throw new Error('文件被占用')
+      rename(from, to)
+    })
+    const remove = vi.spyOn(fs, 'unlinkSync').mockImplementation(target => {
+      if (path.basename(String(target)).startsWith('.workpack-delete-')) throw new Error('文件被占用')
+      unlink(target)
+    })
+    try {
+      if (committed) service.removeAttachment(attachment.id)
+      else expect(() => service.removeAttachment(attachment.id)).toThrow('disk full')
+    } finally { restore.mockRestore(); remove.mockRestore() }
+    expect(pendingOperations(w.manager)).toEqual([committed ? 'cleanup-deleted-file' : 'restore-deleted-file'])
+    const parent = path.dirname(original)
+    const staged = fs.readdirSync(parent).find(name => name.startsWith('.workpack-delete-'))
+    if (!staged) throw new Error('未找到暂存文件')
+    return { projectId, project, attachment, staged: path.join(path.dirname(attachment.path), staged) }
+  }
+
+  it('retires an unowned legacy cleanup without deleting the file', () => {
+    const w = workspace()
+    try {
+      const token = randomUUID()
+      const staged = file(w.root, '.workpack-delete-' + token, '外来文件')
+      const payload = { root: w.root, token, relative: '旧文件.docx' }
+      w.manager.service.db.prepare("INSERT INTO pending_operations VALUES (?, 'cleanup-deleted-file', ?)").run(randomUUID(), JSON.stringify(payload))
+      reopen(w)
+      expect(fs.readFileSync(staged, 'utf8')).toBe('外来文件')
+      expect(pendingOperations(w.manager)).toEqual([])
+    } finally { w.cleanup() }
+  })
+
+  it('retires a deleted project journal without modifying its former folder', async () => {
+    const w = workspace()
+    try {
+      const { projectId, project, staged } = interrupt(w, true)
+      w.manager.service.deleteProject(projectId)
+      const service = reopen(w)
+      expect(pendingOperations(w.manager)).toEqual([])
+      expect(fs.readFileSync(path.join(project.folder, staged), 'utf8')).toBe('content')
+      await createWorkspaceBackup(service, developmentGit(), w.root)
+    } finally { w.cleanup() }
+  })
+
+  it('recovers a removed project before restoring visibility', () => {
+    const w = workspace()
+    try {
+      const { projectId, project, attachment } = interrupt(w, false)
+      const source = file(w.root, '签收.pdf', '签收')
+      w.manager.service.recordOutput(source, { projectId, itemId: project.events[0].items[0].id, outputId: randomUUID(),
+        version: 1, imported: true, sha256: createHash('sha256').update('签收').digest('hex') })
+      w.manager.service.removeRecord({ kind: 'project', targetId: projectId })
+      const service = reopen(w)
+      expect(service.snapshot().projects).toHaveLength(0)
+      expect(pendingOperations(w.manager)).toEqual([])
+      const removal = service.snapshot().removed?.find(row => row.targetId === projectId)
+      if (!removal) throw new Error('缺少项目移除记录')
+      service.restoreRecord(removal.id)
+      expect(fs.readFileSync(service.attachmentPath(attachment.id), 'utf8')).toBe('content')
+    } finally { w.cleanup() }
+  })
+
+  it('waits for the original marker when the registered project is unavailable', () => {
+    const w = workspace()
+    try {
+      const { project, staged } = interrupt(w, true)
+      const marker = path.join(project.folder, '.workpack-project.json')
+      fs.renameSync(marker, marker + '.old')
+      reopen(w)
+      expect(pendingOperations(w.manager)).toEqual(['cleanup-deleted-file'])
+      expect(fs.readFileSync(path.join(project.folder, staged), 'utf8')).toBe('content')
+      fs.renameSync(marker + '.old', marker)
+      reopen(w)
+      expect(pendingOperations(w.manager)).toEqual([])
+      expect(fs.existsSync(path.join(project.folder, staged))).toBe(false)
+    } finally { w.cleanup() }
+  })
+
+  it.each([true, false])('settles after an in-app project rename (committed: %s)', async committed => {
+    const w = workspace()
+    try {
+      const { projectId, attachment, staged } = interrupt(w, committed)
+      w.manager.service.saveProject({ id: projectId, name: '项目乙', customer: '客户', contact: '', owner: '张三', note: '' })
+      const service = reopen(w)
+      const root = service.projectPath(projectId)
+      expect(pendingOperations(w.manager)).toEqual([])
+      expect(fs.existsSync(path.join(root, staged))).toBe(false)
+      expect(fs.existsSync(path.join(root, attachment.path))).toBe(!committed)
+      const backup = await createWorkspaceBackup(service, developmentGit(), w.root)
+      if (!committed) expect(fs.readFileSync(path.join(backup.folder, 'projects', projectId, attachment.path), 'utf8')).toBe('content')
+    } finally { w.cleanup() }
+  })
+
+  it.each([[true, false], [false, false], [true, true], [false, true]])('never touches unrelated files at the old address (committed: %s, legacy: %s)', (committed, legacy) => {
+    const w = workspace()
+    try {
+      const { projectId, project, attachment, staged } = interrupt(w, committed)
+      if (legacy) w.manager.service.db.exec(`UPDATE pending_operations SET payload=json_object(
+        'root',json_extract(payload,'$.root'), 'token',json_extract(payload,'$.token'), 'relative',json_extract(payload,'$.relative'))`)
+      const relocated = path.join(w.root, '搬迁')
+      fs.renameSync(project.folder, relocated)
+      const foreign = path.join(project.folder, staged)
+      fs.mkdirSync(path.dirname(foreign), { recursive: true })
+      fs.writeFileSync(foreign, '另一份文件')
+      const service = reopen(w)
+      expect(fs.readFileSync(foreign, 'utf8')).toBe('另一份文件')
+      expect(pendingOperations(w.manager)).toHaveLength(1)
+      service.relocateProject(projectId, relocated)
+      expect(pendingOperations(w.manager)).toEqual([])
+      reopen(w)
+      expect(pendingOperations(w.manager)).toEqual([])
+      expect(fs.existsSync(path.join(relocated, staged))).toBe(false)
+      expect(fs.existsSync(path.join(relocated, attachment.path))).toBe(!committed)
+      expect(fs.readFileSync(foreign, 'utf8')).toBe('另一份文件')
+    } finally { w.cleanup() }
+  })
+  it.each([true, false])('keeps a replacement at the staged path until the original returns (committed: %s)', committed => {
+    const w = workspace()
+    try {
+      const { project, attachment, staged } = interrupt(w, committed)
+      const target = path.join(project.folder, staged)
+      const old = target + '-保留'
+      fs.renameSync(target, old)
+      fs.writeFileSync(target, '替换后的文件')
+      reopen(w)
+      expect(fs.readFileSync(target, 'utf8')).toBe('替换后的文件')
+      expect(pendingOperations(w.manager)).toHaveLength(1)
+      fs.unlinkSync(target)
+      fs.renameSync(old, target)
+      reopen(w)
+      expect(pendingOperations(w.manager)).toEqual([])
+      expect(fs.existsSync(path.join(project.folder, attachment.path))).toBe(!committed)
+    } finally { w.cleanup() }
+  })
+  it('does not overwrite another file at the original path after relocation', () => {
+    const w = workspace()
+    try {
+      const { projectId, project, attachment, staged } = interrupt(w, false)
+      const relocated = path.join(w.root, '新目录')
+      fs.renameSync(project.folder, relocated)
+      const target = path.join(relocated, attachment.path)
+      fs.writeFileSync(target, '新文件')
+      w.manager.service.relocateProject(projectId, relocated)
+      reopen(w)
+      expect(fs.readFileSync(target, 'utf8')).toBe('新文件')
+      expect(fs.readFileSync(path.join(relocated, staged), 'utf8')).toBe('content')
+      expect(pendingOperations(w.manager)).toEqual(['restore-deleted-file'])
+      fs.unlinkSync(target)
+      reopen(w)
+      expect(fs.readFileSync(target, 'utf8')).toBe('content')
+      expect(pendingOperations(w.manager)).toEqual([])
+    } finally { w.cleanup() }
+  })
+})
 
 describe('#39 deleting a matter across a crash', () => {
   it('preserves unregistered files in a matter folder', () => {
@@ -290,10 +455,10 @@ describe('#39 deleting a matter across a crash', () => {
 })
 
 describe('#47 renames interrupted before the records are saved', () => {
-  function crashDuring(action: () => void, restoreTarget: string, commit: { mock: () => void }) {
+  function crashDuring(action: () => void, restoreTarget: string, commit?: { mock: () => void }) {
     const rename = fs.renameSync
     const renames = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => { if (String(to) === restoreTarget) throw new Error('进程中断'); rename(from, to) })
-    try { commit.mock(); expect(action).toThrow() }
+    try { commit?.mock(); expect(action).toThrow() }
     finally { renames.mockRestore(); vi.restoreAllMocks() }
   }
   it('restores the project folder name on the next launch', () => {
@@ -338,6 +503,166 @@ describe('#47 renames interrupted before the records are saved', () => {
       expect(saved.items[0].attachments[0].exists).toBe(true)
     } finally { w.cleanup() }
   })
+  function interruptEventMove(w: ReturnType<typeof workspace>) {
+    const { projectId, eventId, eventDir, project } = seedEvent(w.manager, w.root)
+    const update = { id: eventId, projectId, name: '借用', owner: '张三', date: '2026-11-09' }
+    const db = w.manager.service.db
+    crashDuring(() => w.manager.service.updateEvent(update), eventDir, {
+      mock: () => vi.spyOn(db, 'transaction').mockImplementation(() => (() => { throw new Error('进程中断') }) as never)
+    })
+    expect(pendingOperations(w.manager)).toEqual(['move-event'])
+    const moved = path.join(project.folder, '事项', `${update.date}_${eventId}`)
+    return { projectId, eventId, eventDir, project, update, moved }
+  }
+  it.each(['rename project', 'third date'])('settles an interrupted move before a new change: %s', async action => {
+    const w = workspace()
+    try {
+      const { projectId, update } = interruptEventMove(w)
+      const rename = action === 'rename project'
+      if (rename) w.manager.service.saveProject({ id: projectId, name: '新名字', customer: '甲', contact: '', owner: '乙', note: '' })
+      else w.manager.service.updateEvent({ ...update, date: '2026-11-12' })
+      const service = reopen(w)
+      const project = service.snapshot().projects[0]
+      expect(project.name).toBe(rename ? '新名字' : '项目甲')
+      expect(project.events[0].date).toBe(rename ? '2026-11-07' : '2026-11-12')
+      const attachment = project.events[0].items[0].attachments[0]
+      expect(attachment.exists).toBe(true)
+      expect(pendingOperations(w.manager)).toEqual([])
+      const backup = await createWorkspaceBackup(service, developmentGit(), w.root)
+      expect(fs.readFileSync(path.join(backup.folder, 'projects', projectId, attachment.path), 'utf8')).toBe('content')
+    } finally { w.cleanup() }
+  })
+  it('keeps both directories on conflict after an interrupted move and allows retrying the original target', () => {
+    const w = workspace()
+    try {
+      const { projectId, eventDir, moved, update } = interruptEventMove(w)
+      const service = w.manager.service
+      fs.mkdirSync(eventDir)
+      const own = file(eventDir, '自己的文件.docx', 'keep')
+      expect(() => service.saveProject({ id: projectId, name: '新名字', customer: '甲', contact: '', owner: '乙', note: '' })).toThrow('事项改期尚未恢复')
+      expect(() => service.updateEvent({ ...update, date: '2026-11-12' })).toThrow('事项改期尚未恢复')
+      expect(service.snapshot().projects[0].events[0].date).toBe('2026-11-07')
+      expect(fs.readFileSync(own, 'utf8')).toBe('keep')
+      expect(fs.existsSync(moved)).toBe(true)
+      expect(pendingOperations(w.manager)).toEqual(['move-event'])
+      fs.unlinkSync(own)
+      fs.rmdirSync(eventDir)
+      const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('文件被占用') })
+      try { service.updateEvent(update) } finally { rename.mockRestore() }
+      expect(service.snapshot().projects[0].events[0].items[0].attachments[0].exists).toBe(true)
+      expect(pendingOperations(w.manager)).toEqual([])
+    } finally { w.cleanup() }
+  })
+  it('retires an interrupted move for a deleted matter without touching its offline files', () => {
+    const w = workspace()
+    try {
+      const { eventId, project, moved } = interruptEventMove(w)
+      const offline = project.folder + '-offline'
+      fs.renameSync(project.folder, offline)
+      w.manager.service.deleteEvent(eventId)
+      reopen(w)
+      expect(pendingOperations(w.manager)).toEqual([])
+      expect(fs.existsSync(path.join(offline, path.relative(project.folder, moved)))).toBe(true)
+    } finally { w.cleanup() }
+  })
+  function interruptedReschedule(w: ReturnType<typeof workspace>) {
+    const { projectId, eventId, eventDir, project, update } = interruptEventMove(w)
+    w.manager.close()
+    fs.renameSync(w.projects, path.join(w.root, '重新连接'))
+    const relocated = fs.realpathSync(path.join(w.root, '重新连接', project.name))
+    w.manager = new StorageManager(w.system, w.projects)
+    expect(w.manager.service.snapshot().projects[0].folderExists).toBe(false)
+    const from = path.join(relocated, '事项', path.basename(eventDir))
+    const to = path.join(relocated, '事项', `2026-11-09_${eventId}`)
+    return { projectId, update, relocated, from, to }
+  }
+  it.each(['immediately', 'after restart'])('recovers a relocated matter %s and allows rescheduling and backup', async timing => {
+    const w = workspace()
+    try {
+      const { projectId, update, relocated, from, to } = interruptedReschedule(w)
+      const rename = fs.renameSync
+      const locked = vi.spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+        if (timing === 'after restart' && String(source) === to) throw new Error('文件夹被占用')
+        rename(source, target)
+      })
+      try { w.manager.service.relocateProject(projectId, relocated) }
+      finally { locked.mockRestore() }
+      if (timing === 'after restart') {
+        expect(pendingOperations(w.manager)).toEqual(['move-event'])
+        reopen(w)
+      }
+      const service = w.manager.service
+      expect(fs.existsSync(from)).toBe(true)
+      expect(fs.existsSync(to)).toBe(false)
+      expect(pendingOperations(w.manager)).toEqual([])
+      const event = service.snapshot().projects[0].events[0]
+      expect(event.date).toBe('2026-11-07')
+      expect(event.items[0].attachments[0].exists).toBe(true)
+      service.updateEvent(update)
+      const saved = reopen(w).snapshot().projects[0].events[0]
+      expect(saved.date).toBe(update.date)
+      const attachment = saved.items[0].attachments[0]
+      expect(attachment.exists).toBe(true)
+      const backup = await createWorkspaceBackup(w.manager.service, developmentGit(), w.root)
+      expect(fs.readFileSync(path.join(backup.folder, 'projects', projectId, attachment.path), 'utf8')).toBe('content')
+    } finally { w.cleanup() }
+  })
+  it('keeps a relocated matter at its new date on disk until the new project location is committed', () => {
+    const w = workspace()
+    try {
+      const { projectId, relocated, from, to } = interruptedReschedule(w)
+      const service = w.manager.service
+      const before = service.snapshot().projects[0].folder
+      service.db.exec("CREATE TEMP TRIGGER block_move BEFORE UPDATE ON pending_operations BEGIN SELECT RAISE(ABORT, '写入失败'); END")
+      expect(() => service.relocateProject(projectId, relocated)).toThrow('写入失败')
+      expect(service.snapshot().projects[0].folder).toBe(before)
+      expect(fs.existsSync(from)).toBe(false)
+      expect(fs.existsSync(to)).toBe(true)
+      reopen(w).relocateProject(projectId, relocated)
+      expect(fs.existsSync(from)).toBe(true)
+      expect(pendingOperations(w.manager)).toEqual([])
+    } finally { w.cleanup() }
+  })
+  it('only rebinds a relocated matter with matching project, original root and date directories', () => {
+    const w = workspace()
+    try {
+      const { projectId, relocated, from } = interruptedReschedule(w)
+      const service = w.manager.service
+      const row = service.db.prepare<[], { payload: string }>('SELECT payload FROM pending_operations').get()!
+      const move = JSON.parse(row.payload)
+      const other = service.saveProject({ name: '其他项目', customer: '客户', owner: '甲', contact: '', note: '' })
+      const eventId = service.createLibraryEvent({ projectId: other, name: '其他事项', date: '2026-11-07' })
+      const unrelated = [
+        { ...move, root: w.root },
+        { ...move, to: path.join(move.root, '事项', `2026-11-09_${eventId}`) },
+        { ...move, eventId, from: path.join(move.root, '事项', `2026-11-07_${eventId}`),
+          to: path.join(move.root, '事项', `2026-11-09_${eventId}`) }
+      ].map(entry => ({ id: randomUUID(), payload: JSON.stringify(entry) }))
+      for (const entry of unrelated) service.db.prepare("INSERT INTO pending_operations VALUES (?, 'move-event', ?)").run(entry.id, entry.payload)
+      service.relocateProject(projectId, relocated)
+      expect(fs.existsSync(from)).toBe(true)
+      expect(service.db.prepare('SELECT id, payload FROM pending_operations ORDER BY rowid').all()).toEqual(unrelated)
+    } finally { w.cleanup() }
+  })
+  it.each(['conflicting destination', 'unregistered file'])('retains a relocated matter and its journal on %s', scenario => {
+    const w = workspace()
+    try {
+      const { projectId, relocated, from, to } = interruptedReschedule(w)
+      const directory = scenario === 'conflicting destination' ? from : to
+      fs.mkdirSync(directory, { recursive: true })
+      const extra = file(directory, '自己的文件.docx', 'keep')
+      w.manager.service.relocateProject(projectId, relocated)
+      reopen(w)
+      expect(fs.readFileSync(extra, 'utf8')).toBe('keep')
+      expect(fs.existsSync(to)).toBe(true)
+      expect(pendingOperations(w.manager)).toEqual(['move-event'])
+      fs.unlinkSync(extra)
+      if (directory === from) fs.rmdirSync(from)
+      expect(reopen(w).snapshot().projects[0].events[0].items[0].attachments[0].exists).toBe(true)
+      expect(pendingOperations(w.manager)).toEqual([])
+    } finally { w.cleanup() }
+  })
+
   it('keeps the new date across a restart after a retry succeeds where the first save could not roll back', () => {
     const w = workspace()
     try {
@@ -379,6 +704,48 @@ describe('#47 renames interrupted before the records are saved', () => {
       expect(service.snapshot().projects[0]).toMatchObject({ name: '项目乙', folderExists: true })
     } finally { w.cleanup() }
   })
+  it.each([false, true])('rolls back all three sets of matter file paths on a version write failure (blocked rename: %s)', blocked => {
+    const w = workspace()
+    try {
+      const { projectId, eventId, eventDir, project } = seedEvent(w.manager, w.root)
+      const itemId = project.events[0].items[0].id, outputId = randomUUID()
+      const service = w.manager.service
+      for (const version of [1, 2]) {
+        const content = `签收件${version}`
+        service.recordOutput(file(w.root, `签收件${version}.pdf`, content), {
+          projectId, itemId, outputId, version, imported: true, sha256: createHash('sha256').update(content).digest('hex')
+        })
+      }
+      const paths = () => ['attachments', 'outputs', 'output_versions'].map(table =>
+        w.manager.service.db.prepare<[], { path: string }>(`SELECT path FROM ${table} ORDER BY rowid`).all().map(row => row.path))
+      const initial = paths()
+      expect(initial.map(rows => rows.length)).toEqual([3, 1, 2])
+      const update = { id: eventId, projectId, name: '新名称', date: '2026-11-11', owner: '李四' }
+      const moved = path.join(project.folder, '事项', `${update.date}_${eventId}`)
+      service.db.exec(`CREATE TEMP TRIGGER fail_version BEFORE UPDATE OF path ON output_versions
+        WHEN OLD.version=2 BEGIN SELECT RAISE(ABORT, '版本写入失败'); END`)
+      if (blocked) crashDuring(() => service.updateEvent(update), eventDir)
+      else expect(() => service.updateEvent(update)).toThrow('版本写入失败')
+      expect(paths()).toEqual(initial)
+      expect(fs.existsSync(moved)).toBe(blocked)
+      expect(pendingOperations(w.manager)).toEqual(blocked ? ['move-event'] : [])
+
+      const recovered = reopen(w)
+      expect(pendingOperations(w.manager)).toEqual([])
+      expect(paths()).toEqual(initial)
+      expect(recovered.snapshot().projects[0].events[0]).toMatchObject({ date: '2026-11-07', name: '借用', owner: '张三' })
+      expect(fs.existsSync(moved)).toBe(false)
+      for (const relative of initial.flat()) expect(fs.existsSync(path.join(project.folder, relative))).toBe(true)
+
+      recovered.updateEvent(update)
+      const saved = reopen(w).snapshot()
+      expect(saved.projects[0].events[0]).toMatchObject(update)
+      expect(paths()).toEqual(initial.map(rows => rows.map(relative => relative.replace('2026-11-07_', '2026-11-11_'))))
+      expect(saved.outputs[0].versions.map(row => row.exists)).toEqual([true, true])
+      expect(fs.existsSync(eventDir)).toBe(false)
+      expect(pendingOperations(w.manager)).toEqual([])
+    } finally { w.cleanup() }
+  })
   it('repairs attachment paths when the folder already carries the new date without a recovery record', () => {
     const w = workspace()
     try {
@@ -406,10 +773,53 @@ describe('#44 template move interrupted before the pointer is written', () => {
   }
   async function interruptMove(w: ReturnType<typeof workspace>, target: string, message = '进程中断') {
     const write = vi.spyOn(w.manager as unknown as { write: () => void }, 'write').mockImplementation(() => { throw new Error('进程中断') })
-    const remove = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw new Error('进程中断') })
+    const remove = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => { throw new Error('进程中断') })
     try { await expect(w.manager.change('template', target)).rejects.toThrow(message) }
     finally { write.mockRestore(); remove.mockRestore() }
   }
+  it.each(['commit', 'rollback', 'retry'])('cleans read-only template links in a Chinese directory: %s', async scenario => {
+    const w = workspace()
+    try {
+      const templates = seedTemplates(w), target = path.join(w.root, '迁移后的模板')
+      fs.mkdirSync(target)
+      const source = w.manager.locations.template
+      const relative = templates[0].assets[0].path
+      const original = path.join(source, relative)
+      fs.chmodSync(original, 0o444)
+      if (scenario === 'retry') await interruptMove(w, target)
+
+      // Windows rmSync can terminate the process while formatting an error
+      // for a read-only file on a path outside the active ANSI code page.
+      const remove = fs.rmSync
+      const guard = vi.spyOn(fs, 'rmSync').mockImplementation((file, options) => {
+        const stat = fs.statSync(file, { throwIfNoEntry: false })
+        if (stat?.isFile() && !(stat.mode & 0o200)) throw new Error('只读文件无法删除')
+        return remove(file, options)
+      })
+      const link = fs.promises.link
+      const publish = vi.spyOn(fs.promises, 'link')
+      if (scenario === 'rollback') publish.mockImplementationOnce(link).mockRejectedValueOnce(new Error('无法发布第二份模板'))
+      try {
+        if (scenario === 'rollback') {
+          await expect(w.manager.change('template', target)).rejects.toThrow('无法发布第二份模板')
+          expect(w.manager.locations.template).toBe(source)
+          expect(fs.readdirSync(target)).toEqual([])
+        } else {
+          await w.manager.change('template', target)
+          const final = path.join(target, relative)
+          expect(fs.readFileSync(final, 'utf8')).toBe('甲内容')
+          expect(fs.statSync(final).mode & 0o200).toBe(0)
+          expect(fs.statSync(final).nlink).toBe(1)
+          expect(fs.existsSync(path.join(target, '.workpack-templates.migrating'))).toBe(false)
+        }
+        expect(fs.readFileSync(original, 'utf8')).toBe('甲内容')
+        expect(fs.statSync(original).mode & 0o200).toBe(0)
+      } finally { publish.mockRestore(); guard.mockRestore() }
+    } finally {
+      w.manager.close()
+      await fs.promises.rm(w.root, { recursive: true, force: true, maxRetries: 3 })
+    }
+  })
   it('retries the same destination by removing only its own copies', async () => {
     const w = workspace()
     try {
@@ -475,7 +885,7 @@ describe('#44 template move interrupted before the pointer is written', () => {
         fs.writeFileSync(destination, '半')
         throw new Error('进程中断')
       })
-      const remove = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw new Error('进程中断') })
+      const remove = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => { throw new Error('进程中断') })
       try { await expect(w.manager.change('template', target)).rejects.toThrow('进程中断') }
       finally { copy.mockRestore(); remove.mockRestore() }
       for (const name of finalNames) expect(fs.existsSync(name)).toBe(false)
@@ -508,6 +918,34 @@ describe('#44 template move interrupted before the pointer is written', () => {
       expect(fs.existsSync(path.join(target, '.workpack-templates.migrating'))).toBe(false)
     } finally { w.cleanup() }
   })
+  it.each(['edited', 'replaced', 'unchanged'])('rolls back only unchanged template copies when a later link fails: %s', async scenario => {
+    const w = workspace()
+    try {
+      const templates = seedTemplates(w), target = path.join(w.root, 'destination')
+      fs.mkdirSync(target)
+      const [first, second] = templates.map(t => path.join(target, t.assets[0].path))
+      const link = fs.promises.link
+      const publish = vi.spyOn(fs.promises, 'link').mockImplementationOnce(link).mockImplementationOnce(async () => {
+        if (scenario === 'edited') fs.writeFileSync(first, '用户修改')
+        if (scenario === 'replaced') {
+          fs.rmSync(first)
+          fs.writeFileSync(first, '甲内容', { flag: 'wx' })
+        }
+        throw new Error('无法发布第二份模板')
+      })
+      try { await expect(w.manager.change('template', target)).rejects.toThrow('无法发布第二份模板') }
+      finally { publish.mockRestore() }
+      if (scenario === 'unchanged') expect(fs.readdirSync(target)).toEqual([])
+      else {
+        expect(fs.readFileSync(first, 'utf8')).toBe(scenario === 'edited' ? '用户修改' : '甲内容')
+        expect(fs.readdirSync(path.dirname(first))).toEqual([path.basename(first)])
+        await expect(w.manager.change('template', target)).rejects.toThrow('已有同名文件')
+      }
+      expect(fs.existsSync(second)).toBe(false)
+      expect(fs.existsSync(path.join(target, '.workpack-templates.migrating'))).toBe(false)
+      expect(w.manager.locations.template).toBe(fs.realpathSync(path.join(w.system, 'templates')))
+    } finally { w.cleanup() }
+  })
   it('keeps an identical concurrent file across a crash before publication', async () => {
     const w = workspace()
     try {
@@ -518,7 +956,7 @@ describe('#44 template move interrupted before the pointer is written', () => {
         fs.writeFileSync(userFile, '甲内容', { flag: 'wx' })
         throw new Error('interrupted')
       })
-      const remove = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw new Error('interrupted') })
+      const remove = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => { throw new Error('interrupted') })
       try { await expect(w.manager.change('template', target)).rejects.toThrow('interrupted') }
       finally { publish.mockRestore(); remove.mockRestore() }
       const identity = fs.statSync(userFile, { bigint: true }).ino
@@ -533,10 +971,10 @@ describe('#44 template move interrupted before the pointer is written', () => {
     try {
       const templates = seedTemplates(w), target = path.join(w.root, 'destination')
       fs.mkdirSync(target)
-      const remove = fs.rmSync
-      const failure = vi.spyOn(fs, 'rmSync').mockImplementation((file, options) => {
+      const remove = fs.unlinkSync
+      const failure = vi.spyOn(fs, 'unlinkSync').mockImplementation(file => {
         if (String(file).endsWith('.tmp')) throw new Error('temporarily locked')
-        return remove(file, options)
+        return remove(file)
       })
       try { await w.manager.change('template', target) } finally { failure.mockRestore() }
       expect(fs.existsSync(path.join(target, '.workpack-templates.migrating'))).toBe(true)
@@ -555,7 +993,7 @@ describe('#44 template move interrupted before the pointer is written', () => {
     seedTemplates(w)
     for (const name of ['甲.docx', '乙.docx']) fs.rmSync(path.join(w.root, name))
     const publish = vi.spyOn(fs.promises, 'link').mockRejectedValue(new Error('interrupted before publication'))
-    const remove = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw new Error('interrupted') })
+    const remove = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => { throw new Error('interrupted') })
     try { await expect(w.manager.change('template', target)).rejects.toThrow('interrupted') }
     finally { publish.mockRestore(); remove.mockRestore() }
     const manifest = path.join(target, '.workpack-templates.migrating')
@@ -602,7 +1040,7 @@ describe('#44 template move interrupted before the pointer is written', () => {
       const copyFile = fs.promises.copyFile
       const copy = vi.spyOn(fs.promises, 'copyFile').mockImplementationOnce(copyFile)
         .mockRejectedValueOnce(new Error('interrupted before the second copy'))
-      const remove = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw new Error('interrupted') })
+      const remove = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => { throw new Error('interrupted') })
       try { await expect(w.manager.change('template', target)).rejects.toThrow('interrupted') }
       finally { copy.mockRestore(); remove.mockRestore() }
       const manifest = path.join(target, '.workpack-templates.migrating'), recorded = fs.readFileSync(manifest, 'utf8')
@@ -635,7 +1073,7 @@ describe('#44 template move interrupted before the pointer is written', () => {
       expect(fs.existsSync(manifest)).toBe(false)
     } finally { w.cleanup() }
   })
-  it.each(['new template', 'replacement file'])('#63 rejects an offline recovery missing a template imported after interruption: %s', async scenario => {
+  it.each(['new template', 'replacement file', 'same path'])('#63 rejects an offline recovery missing a template imported after interruption: %s', async scenario => {
     const w = workspace()
     try {
       const source = path.join(w.root, 'source-templates'), target = path.join(w.root, 'destination'), offline = source + '-offline'
@@ -647,13 +1085,23 @@ describe('#44 template move interrupted before the pointer is written', () => {
       const entries = (JSON.parse(recorded) as { files: Array<{ path: string; staging: string }> }).files
       const service = w.manager.service
       let templateId = templates[0].id
+      const previous = templates[0].assets[0]
+      if (scenario === 'same path') {
+        fs.renameSync(path.join(source, previous.path), path.join(w.root, '移出的原稿.docx'))
+        expect(service.listTemplates()[0].assets[0].exists).toBe(false)
+      }
       if (scenario === 'new template') {
         service.saveLibraryFile({ name: '新增模板', purpose: '', categoryId: null })
         templateId = service.snapshot().templates.find(t => t.name === '新增模板')!.id
-      } else service.removeTemplateAsset(templates[0].assets[0].id)
-      service.importLibraryFile(templateId, [file(w.root, '新增文件.docx', '新增内容')])
+      } else service.removeTemplateAsset(previous.id)
+      const name = scenario === 'same path' ? previous.name : '新增文件.docx'
+      service.importLibraryFile(templateId, [file(w.root, name, '新增内容')])
       const asset = service.snapshot().templates.find(t => t.id === templateId)!.assets[0]
-      expect(fs.existsSync(path.join(target, asset.path))).toBe(false)
+      if (scenario === 'same path') {
+        expect(asset.id).not.toBe(previous.id)
+        expect(asset.path).toBe(previous.path)
+        expect(fs.readFileSync(path.join(target, asset.path), 'utf8')).toBe('甲内容')
+      } else expect(fs.existsSync(path.join(target, asset.path))).toBe(false)
 
       w.manager.close(); fs.renameSync(source, offline)
       w.manager = new StorageManager(w.system, w.projects)
@@ -678,7 +1126,7 @@ describe('#44 template move interrupted before the pointer is written', () => {
       expect(fs.existsSync(manifest)).toBe(false)
     } finally { w.cleanup() }
   })
-  it.each(['all aliases remain', 'one alias already removed'])('#63 adopts published templates offline and cleans only aliases on restart: %s', async scenario => {
+  it.each(['all aliases remain', 'one alias already removed', 'legacy manifest'])('#63 adopts published templates offline and cleans only aliases on restart: %s', async scenario => {
     const w = workspace()
     try {
       const source = path.join(w.root, 'source-templates'), target = path.join(w.root, 'destination')
@@ -686,7 +1134,12 @@ describe('#44 template move interrupted before the pointer is written', () => {
       await w.manager.change('template', source)
       seedTemplates(w)
       await interruptMove(w, target)
-      const manifest = path.join(target, '.workpack-templates.migrating'), recorded = fs.readFileSync(manifest, 'utf8')
+      const manifest = path.join(target, '.workpack-templates.migrating')
+      if (scenario === 'legacy manifest') {
+        const legacy = JSON.parse(fs.readFileSync(manifest, 'utf8'), (key, value) => key === 'assetId' ? undefined : value)
+        fs.writeFileSync(manifest, JSON.stringify(legacy))
+      }
+      const recorded = fs.readFileSync(manifest, 'utf8')
       const entries = (JSON.parse(recorded) as { files: Array<{ path: string; staging: string }> }).files
       expect(entries).toHaveLength(2)
       const copies = entries.map(entry => {

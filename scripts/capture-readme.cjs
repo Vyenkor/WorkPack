@@ -7,11 +7,6 @@ const zlib = require('node:zlib')
 
 const repo = path.resolve(__dirname, '..')
 const artifactBase = path.join(repo, 'Agent', 'Codex', 'artifacts')
-fs.mkdirSync(artifactBase, { recursive: true })
-const fixture = fs.mkdtempSync(path.join(artifactBase, 'readme-fixtures-'))
-const projects = path.join(fixture, 'projects')
-const originals = path.join(fixture, 'originals')
-for (const folder of [projects, originals]) fs.mkdirSync(folder)
 const output = path.join(repo, 'docs', 'assets')
 const xml = value => value.replace(/[&<>]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[char])
 
@@ -116,7 +111,10 @@ async function previewLinear(page) {
   await expect(panel).toContainText(customer.name)
 }
 
-async function capture() {
+async function capture(fixture) {
+  const projects = path.join(fixture, 'projects')
+  const originals = path.join(fixture, 'originals')
+  for (const folder of [projects, originals]) fs.mkdirSync(folder)
   for (const template of templates) writeDocument(path.join(originals, template.name + '.docx'), template)
   const env = { ...process.env, WORKPACK_TEST_DATA: path.join(fixture, 'data') }
   delete env.ELECTRON_RUN_AS_NODE
@@ -282,14 +280,14 @@ async function capture() {
   await shot('backup.png', page.getByRole('region', { name: '工作空间备份' }))
   await previewLinear(page)
   await shot('linear.png')
-  await socialPreview()
+  await socialPreview(fixture)
   screenshots.push('social-preview.png')
   expect(errors).toEqual([])
   return { projects: 4, events: 4, templates: 5, items: 9, screenshots }
 }
 
 // Render a separate share card with the actual workbench, without changing the app page.
-async function socialPreview() {
+async function socialPreview(fixture) {
   const { pathToFileURL } = require('node:url')
   const html = path.join(fixture, 'preview.html')
   const logo = pathToFileURL(path.join(repo, 'src/renderer/src/assets/workpack-logo.png'))
@@ -312,28 +310,54 @@ async function socialPreview() {
       return card.loadFile(file)
     }, html)
   ])
-  try {
+  await withCleanup(async () => {
     await preview.evaluate(() => Promise.all(Array.from(document.images, img => img.decode())))
     await preview.screenshot({
       path: path.join(output, 'social-preview.png'), scale: 'css',
       clip: { x: 0, y: 0, width: 1280, height: 640 }
     })
-  } finally {
-    await preview.close()
-  }
+  }, () => preview.close())
   // Convert the final PNG, including the canvas background and antialiased text.
   execFileSync(process.execPath, [path.join(__dirname, 'sync-brand-assets.cjs'), '--preview-only'], { windowsHide: true })
 }
 
-async function main() {
-  try { console.log(JSON.stringify(await capture())) }
+// Attempt every cleanup step, even if an earlier step or the capture itself failed.
+async function withCleanup(run, ...steps) {
+  const errors = []
+  try { await run() }
+  catch (error) { errors.push(error) }
   finally {
-    if (application) await application.close()
-    const resolved = fs.realpathSync(fixture), base = fs.realpathSync(artifactBase), relative = path.relative(base, resolved)
-    if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || !path.basename(resolved).startsWith('readme-fixtures-')) throw new Error('Refusing to clean an unexpected fixture path')
-    fs.rmSync(resolved, { recursive: true, force: true })
-    console.log('Temporary example projects, database and files removed.')
+    for (const step of steps) {
+      try { await step() }
+      catch (error) { errors.push(error) }
+    }
   }
+  if (errors.length === 1) throw errors[0]
+  if (errors.length) throw new AggregateError(errors, 'README capture encountered multiple failures', { cause: errors[0] })
+}
+
+async function main() {
+  fs.mkdirSync(artifactBase, { recursive: true })
+  const base = fs.realpathSync(artifactBase)
+  const fixture = fs.mkdtempSync(path.join(base, 'readme-fixtures-'))
+  let created
+  await withCleanup(async () => {
+    created = fs.lstatSync(fixture, { bigint: true })
+    console.log(JSON.stringify(await capture(fixture)))
+  }, async () => {
+    if (application) await application.close()
+  }, () => {
+    const resolved = fs.realpathSync(fixture)
+    const relative = path.relative(base, resolved)
+    const current = fs.lstatSync(fixture, { bigint: true })
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || !relative.startsWith('readme-fixtures-') ||
+      relative !== path.basename(fixture) || !current.isDirectory() || !created?.ino || current.dev !== created.dev ||
+      current.ino !== created.ino || current.birthtimeNs !== created.birthtimeNs) {
+      throw new Error(`Refusing to clean an unexpected fixture path: ${fixture}`)
+    }
+    fs.rmSync(resolved, { recursive: true, force: true, maxRetries: 3 })
+    console.log('Temporary example projects, database and files removed.')
+  })
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1 })

@@ -4,14 +4,17 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { StorageLocations, WorkspaceBackupProgress } from '../shared/model'
 import { GitOutputStore, sha256File, type ManagedGit } from './git-output-store'
-import { currentSchemaVersion, fileFingerprint, inside, isSameOrInside, safeName, WorkPackService } from './service'
+import { currentSchemaVersion, fileFingerprint, inside, isSameOrInside, libraryDatabaseFile, safeName, WorkPackService } from './service'
 import { rejectUnsuitable } from './storage'
-import { backupDatabaseName, backupIndexName, backupProjects, collectSources, requireSeparateDestination, type ProjectRow } from './workspace-backup'
+import { backupDatabaseName, backupIndexName, backupProjects, collectSources, requireSeparateDestination, stagedFileChecks, type ProjectRow } from './workspace-backup'
 import { importWorkspaceRows } from './workspace-restore-db'
 import { maxIndexBytes, validateBackupPaths } from './workspace-backup-paths'
 import { physicalOutputChecks, verifyPhysicalOutputs } from './workspace-output-check'
+import { createWorkspaceStage, type WorkspaceStage } from './workspace-stage'
 
 const files = fs.promises
+// v9 only extends the kind constraint in record_removals. The v8 columns are compatible.
+const minimumBackupSchemaVersion = 8
 const indexSchema = z.object({
   format: z.literal('workpack-backup'), version: z.literal(1), createdAt: z.string().datetime(),
   schema: z.number().int().positive(),
@@ -41,8 +44,7 @@ export async function readBackupIndex(folder: string) {
   let index: Index
   try { index = indexSchema.parse(JSON.parse(await files.readFile(source.full, 'utf8'))) }
   catch { throw new Error('备份清单格式无效，请选择 WorkPack 创建的备份文件夹。') }
-  // v9 only extends the kind constraint in record_removals. The source columns are unchanged.
-  if (index.schema < 8 || index.schema > currentSchemaVersion) throw new Error('备份数据库版本不匹配，请使用兼容版本的 WorkPack 恢复。')
+  if (index.schema < minimumBackupSchemaVersion || index.schema > currentSchemaVersion) throw new Error('备份数据库版本不匹配，请使用兼容版本的 WorkPack 恢复。')
   if (new Set(index.projects.map(row => row.id.toLowerCase())).size !== index.projects.length) throw new Error('备份中有重复的项目。')
   validateBackupPaths(index.files.map(file => file.path))
   if (!index.files.some(file => file.path === backupDatabaseName)) throw new Error('备份清单缺少工作空间数据库。')
@@ -62,16 +64,31 @@ function makeFolders(index: Index, projectsRoot: string) {
   return folders
 }
 
-async function copyFiles(index: Index, root: string, stage: string, folders: Map<string, string>, report: Report) {
+async function copyCheckedEntry(root: string, entry: Index['files'][number], target: string | undefined,
+  checks: ReturnType<typeof stagedFileChecks>, staging: WorkspaceStage, document: boolean) {
+  const source = sourceFile(root, entry.path)
+  const before = fileFingerprint(source.full)
+  if (!before || source.bytes !== entry.bytes) throw new Error(`备份文件大小不符。\n${entry.path}`)
+  if (target) {
+    await staging.copy(source.full, target, document)
+    checks.watch(target)
+  }
+  if (await sha256File(target ?? source.full) !== entry.sha256 ||
+      fileFingerprint(sourceFile(root, entry.path).full) !== before) {
+    throw new Error(`备份文件校验失败。\n${entry.path}`)
+  }
+}
+
+async function copyFiles(index: Index, root: string, staging: WorkspaceStage, folders: Map<string, string>, report: Report) {
+  const stage = staging.root
   const packs = new Map<string, string>()
   const ordinary = new Set<string>()
-  const temporary = inside(stage, '.restore-data')
-  await files.mkdir(temporary)
+  const checks = stagedFileChecks(stage)
+  const temporary = staging.createInputs()
+  const inputs = stagedFileChecks(temporary)
   for (const [i, entry] of index.files.entries()) {
     report({ phase: 'copy', done: i, total: index.files.length })
-    const source = sourceFile(root, entry.path)
-    const before = fileFingerprint(source.full)
-    if (!before || source.bytes !== entry.bytes) throw new Error(`备份文件大小不符。\n${entry.path}`)
+    staging.verify()
     const [kind, id, ...tail] = entry.path.split('/')
     let target: string | undefined
     if (entry.path === backupDatabaseName) target = inside(temporary, backupDatabaseName)
@@ -97,19 +114,16 @@ async function copyFiles(index: Index, root: string, stage: string, folders: Map
         ordinary.add(entry.path)
       }
     } else throw new Error('文件与备份清单中的项目不匹配。')
-    if (target) {
-      await files.mkdir(path.dirname(target), { recursive: true })
-      await files.copyFile(source.full, target, fs.constants.COPYFILE_EXCL)
-    }
-    if (await sha256File(target ?? source.full) !== entry.sha256 ||
-        fileFingerprint(sourceFile(root, entry.path).full) !== before) {
-      throw new Error(`备份文件校验失败。\n${entry.path}`)
-    }
+    const document = ordinary.has(entry.path)
+    await copyCheckedEntry(root, entry, target, document ? checks : inputs, staging, document)
   }
-  return { packs, ordinary, temporary }
+  // The database and packs are consumed during import, then removed before publication.
+  inputs.verify()
+  staging.verifyTree(temporary)
+  return { packs, ordinary, temporary, checks }
 }
 
-async function restoreHistories(service: WorkPackService, git: ManagedGit, projects: ProjectRow[], packs: Map<string, string>, report: Report) {
+async function restoreHistories(service: WorkPackService, git: ManagedGit, projects: ProjectRow[], packs: Map<string, string>, staging: WorkspaceStage, report: Report) {
   const versions = service.db.prepare<[string], { commitId: string; outputId: string; version: number; sha256: string }>(`
     SELECT v.git_commit AS commitId, v.output_id AS outputId, v.version, v.sha256
     FROM output_versions v JOIN outputs o ON o.id = v.output_id
@@ -123,8 +137,8 @@ async function restoreHistories(service: WorkPackService, git: ManagedGit, proje
       throw new Error(`项目「${project.name}」缺少对应的版本存档。`)
     }
     if (!project.repository) continue
-    const store = await GitOutputStore.open(git, project.folder, project.id)
-    if (project.head && pack) await store.restorePack(pack, project.head)
+    const store = await GitOutputStore.open(git, project.folder, project.id, staging)
+    if (project.head && pack) await store.restorePack(pack, project.head, staging)
     for (const row of saved) {
       report({ phase: 'history', done: i, total: projects.length })
       await store.checkVersion(row.commitId, row)
@@ -134,6 +148,31 @@ async function restoreHistories(service: WorkPackService, git: ManagedGit, proje
 
 function locations(root: string): StorageLocations {
   return { workspace: root, project: path.join(root, 'projects'), template: path.join(root, 'templates') }
+}
+
+const databaseChanged = '恢复数据库在校验期间发生变化，请暂停同步或更换存放位置后重试。'
+
+// SQLite can read or remove sidecars as soon as it opens a database. Check
+// ownership before opening it, after close and before removing the stage.
+function verifyDatabaseFiles(file: string, created?: fs.BigIntStats) {
+  const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  const unexpected = created
+    ? !stat?.isFile() || stat.nlink !== 1n || stat.dev !== created.dev || stat.ino !== created.ino ||
+      stat.birthtimeNs !== created.birthtimeNs
+    : Boolean(stat)
+  if (unexpected || ['-wal', '-shm', '-journal'].some(suffix => fs.lstatSync(file + suffix, { throwIfNoEntry: false }))) {
+    throw new Error(created ? databaseChanged : '恢复数据库位置已被占用，请暂停同步或更换存放位置后重试。')
+  }
+  return stat
+}
+
+// Closing the last SQLite connection checkpoints the WAL. Only then is the main
+// file stable and ready for publication without a journal or shared-memory file.
+function closedDatabaseFingerprint(file: string, created: fs.BigIntStats) {
+  verifyDatabaseFiles(file, created)
+  const fingerprint = fileFingerprint(file)
+  if (!fingerprint) throw new Error(databaseChanged)
+  return fingerprint
 }
 
 /** Build a self-contained copy. Only the caller may choose to make it the current workspace. */
@@ -149,15 +188,25 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
   const index = await readBackupIndex(root)
   if (confirmed && JSON.stringify(index) !== JSON.stringify(confirmed)) throw new Error('备份清单已变化，请重新选择。')
   const published = locations(path.join(destination, 'WorkPack-恢复-' + index.createdAt.slice(0, 10) + '-' + randomUUID().slice(0, 8)))
-  const stage = await files.mkdtemp(path.join(destination, '.workpack-restore-'))
+  const staging = createWorkspaceStage(destination, 'restore')
+  const stage = staging.root
+  const databaseFile = path.join(stage, libraryDatabaseFile)
   try {
     const paths = locations(stage)
-    await files.mkdir(paths.project)
-    await files.mkdir(paths.template)
+    staging.mkdir(paths.project)
+    staging.mkdir(paths.template)
     const folders = makeFolders(index, paths.project)
-    const { ordinary, packs, temporary } = await copyFiles(index, root, stage, folders, report)
-    const service = new WorkPackService(stage, undefined, { projectRoot: paths.project, templateRoot: paths.template })
+    const { ordinary, packs, temporary, checks } = await copyFiles(index, root, staging, folders, report)
+    staging.verify()
+    verifyDatabaseFiles(databaseFile)
+    const created = staging.write(databaseFile, '', 'database')
+    if (verifyDatabaseFiles(databaseFile, created)?.size !== 0n) throw new Error(databaseChanged)
+    const service = new WorkPackService(stage, undefined, {
+      projectRoot: paths.project, templateRoot: paths.template, databaseMustExist: true
+    })
     try {
+      // SQLite data_version tracks commits by other connections, excluding our own imports.
+      const version = service.db.pragma('data_version', { simple: true })
       importWorkspaceRows(path.join(temporary, backupDatabaseName), service, folders, index.schema)
       const projects = backupProjects(service)
       const expected = new Map(index.projects.map(row => [row.id, row]))
@@ -172,23 +221,32 @@ export async function restoreWorkspaceBackup(live: WorkPackService, git: Managed
       // copyFiles has checked each file against the manifest. Compare those digests
       // with the imported database before publishing the workspace.
       verifyPhysicalOutputs(physicalOutputChecks(service), index.files)
-      await restoreHistories(service, git, projects, packs, report)
+      await restoreHistories(service, git, projects, packs, staging, progress => {
+        report(progress)
+        staging.verify()
+      })
       report({ phase: 'check', done: 0, total: 0 })
+      staging.verify()
       service.snapshot()
       const update = service.db.prepare('UPDATE projects SET folder=? WHERE id=?')
       service.db.transaction(() => {
         for (const project of projects) update.run(inside(published.project, path.basename(project.folder)), project.id)
       })()
       if (service.db.pragma('quick_check', { simple: true }) !== 'ok') throw new Error('恢复后的工作空间未通过检查。')
+      if (service.db.pragma('data_version', { simple: true }) !== version) throw new Error(databaseChanged)
     } finally { service.close() }
-    await files.rm(temporary, { recursive: true })
+    const database = closedDatabaseFingerprint(databaseFile, created)
+    staging.seal(databaseFile)
+    await staging.removeInputs()
     report({ phase: 'check', done: 1, total: 1 })
+    checks.verify()
     if (fs.existsSync(published.workspace)) throw new Error('恢复目录已存在，请重试。')
+    staging.verify()
+    if (closedDatabaseFingerprint(databaseFile, created) !== database) throw new Error(databaseChanged)
+    staging.verifyTree()
     fs.renameSync(stage, published.workspace)
     return published
   } catch (error) {
-    try { await files.rm(stage, { recursive: true, force: true, maxRetries: 3 }) }
-    catch { throw new Error(`恢复未完成，请检查临时目录。\n${stage}`, { cause: error }) }
-    throw error
+    return staging.rollback(error)
   }
 }

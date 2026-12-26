@@ -3,7 +3,7 @@ import { issuePage, issuesQuery, issueUpdateQuery, linkedIssue } from './linear-
 import type { LinearIssueDetails, LinearIssuesInput } from '../shared/linear-issues'
 import type { LinearIdentity, LinearProjectSource } from '../shared/linear'
 import {
-  linearId as id, linearLabel as label, projectsInput, customersInput,
+  linearId as id, linearLabel as label, linearResponseLabel, projectsInput, customersInput,
   projectsQuery, customersQuery, projectPage, customerPage, linkedProject, projectUpdateQuery, linkedCustomerQuery
 } from './linear-projects'
 
@@ -16,8 +16,8 @@ const identityQuery = `query WorkPackIdentity {
 }`
 
 const identityResponse = z.object({
-  organization: z.object({ id, name: label }),
-  viewer: z.object({ id, displayName: label })
+  organization: z.object({ id, name: linearResponseLabel }),
+  viewer: z.object({ id, displayName: linearResponseLabel })
 })
 export const identitySchema = z.object({
   workspaceId: id, workspace: label, accountId: id, account: label
@@ -31,22 +31,26 @@ const responseSchema = z.object({
 const accessError = 'Linear 拒绝了请求，请检查密钥及读取权限。'
 const rateLimit = 'Linear 请求次数已达上限，请稍后重试。'
 const invalidResponse = 'Linear 返回的信息不完整，请重试。'
+function requestAbortError(caller: AbortSignal, timed: AbortSignal) {
+  if (caller.aborted) return new Error('已取消 Linear 请求。')
+  if (timed.aborted) return new Error('连接 Linear 超时，请检查网络后重试。')
+}
 
 // Twenty projects may each contain a 100,000-character description. Count decoded
 // response bytes as well as the advertised length, since transfer encoding can differ.
 const maxResponseBytes = 16 * 1024 * 1024
-class InvalidLinearBody extends Error {}
-
+// Invalid JSON and rejected sizes produce no value. The response schema rejects
+// undefined without passing the raw text or parse exception to the renderer.
 async function readJson(response: Response, signal: AbortSignal): Promise<unknown> {
   const length = response.headers.get('content-length')
   const reader = response.body?.getReader()
-  if (!reader) throw new InvalidLinearBody()
+  if (!reader) return undefined
   const cancel = () => { void reader.cancel().catch(() => {}) }
   signal.addEventListener('abort', cancel, { once: true })
   try {
     if (signal.aborted || (length && /^\d+$/.test(length) && Number(length) > maxResponseBytes)) {
       cancel()
-      throw new InvalidLinearBody()
+      return undefined
     }
     const chunks: Buffer[] = []
     let block = Buffer.alloc(0)
@@ -54,12 +58,12 @@ async function readJson(response: Response, signal: AbortSignal): Promise<unknow
     let bytes = 0
     for (;;) {
       const { done, value } = await reader.read()
-      if (signal.aborted) throw new InvalidLinearBody()
+      if (signal.aborted) return undefined
       if (done) break
       bytes += value.byteLength
       if (bytes > maxResponseBytes) {
         cancel()
-        throw new InvalidLinearBody()
+        return undefined
       }
       let offset = 0
       while (offset < value.byteLength) {
@@ -76,7 +80,7 @@ async function readJson(response: Response, signal: AbortSignal): Promise<unknow
     }
     try {
       return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, bytes))) as unknown
-    } catch { throw new InvalidLinearBody() }
+    } catch { return undefined }
   } finally {
     signal.removeEventListener('abort', cancel)
     reader.releaseLock()
@@ -98,14 +102,14 @@ export class LinearReader {
         headers: { Authorization: key, 'Content-Type': 'application/json' },
         body: JSON.stringify({ query, variables }), signal: requestSignal
       })
-      if (response.ok || response.status === 400) body = await readJson(response, requestSignal)
+      if (!requestSignal.aborted && (response.ok || response.status === 400)) body = await readJson(response, requestSignal)
       else void response.body?.cancel().catch(() => {})
-    } catch (error) {
-      if (signal.aborted) throw new Error('已取消 Linear 请求。')
-      if (timed.aborted) throw new Error('连接 Linear 超时，请检查网络后重试。')
-      if (error instanceof InvalidLinearBody) throw new Error(invalidResponse)
-      throw new Error('暂时无法读取 Linear，请检查网络后重试。')
+    } catch {
+      // Transport errors may contain credentials. Never forward them as a cause.
+      throw requestAbortError(signal, timed) ?? new Error('暂时无法读取 Linear，请检查网络后重试。')
     }
+    const aborted = requestAbortError(signal, timed)
+    if (aborted) throw aborted
     if (response.status === 401 || response.status === 403) throw new Error(accessError)
     if (response.status === 429) throw new Error(rateLimit)
     if (!response.ok && response.status !== 400) throw new Error('Linear 暂时不可用，请稍后重试。')
@@ -118,7 +122,6 @@ export class LinearReader {
     }
     // Discard partial data and all server-provided error text.
     if (!response.ok || errors.length) throw new Error(invalidResponse)
-    if (signal.aborted) throw new Error('已取消 Linear 请求。')
     return result.data.data
   }
 

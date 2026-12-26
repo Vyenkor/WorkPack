@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import re
 import unittest
 
@@ -10,6 +11,7 @@ PLAN = BASELINE / "技术方案_MVP.md"
 PHASE_ONE = PLANNING / "02_第一阶段迭代" / "第一阶段迭代开发方案.md"
 CURRENT_ARCHITECTURE = PLANNING / "03_当前实现" / "当前技术架构.md"
 SERVICE = ROOT / "src" / "main" / "service.ts"
+RESTORE = ROOT / "src" / "main" / "workspace-restore.ts"
 DEVELOPMENT = ROOT / "docs" / "DEVELOPMENT.md"
 
 
@@ -121,7 +123,6 @@ class TechnicalPlanTest(unittest.TestCase):
             "客户档案尚未独立建表",
             "无系统 Git",
             "大文件产品限额",
-            "schema 版本为 15",
             "Windows 开发、测试和安装包均由 `scripts/mingit.cjs` 准备固定版本的项目内 MinGit",
         ]:
             with self.subTest(topic=topic):
@@ -144,20 +145,29 @@ class TechnicalPlanTest(unittest.TestCase):
                 self.assertNotIn(phrase, phase_one)
         self.assertNotIn("附件/版本/说明/阶段/待办", architecture)
 
-    def test_current_architecture_matches_the_service_schema_and_documents_the_real_stack(self):
+    def test_all_current_schema_and_backup_range_claims_match_the_app(self):
+        def version(source, constant):
+            match = re.search(rf"\bconst\s+{constant}\s*=\s*(\d+)\b", source.read_text(encoding="utf-8"))
+            self.assertIsNotNone(match, f"{source.name} 缺少 {constant}")
+            return match.group(1)
+
+        current = version(SERVICE, "currentSchemaVersion")
+        minimum = version(RESTORE, "minimumBackupSchemaVersion")
+        for document in (PHASE_ONE, CURRENT_ARCHITECTURE, DEVELOPMENT):
+            content = document.read_text(encoding="utf-8")
+            with self.subTest(document=document.name, claim="当前版本"):
+                versions = re.findall(r"schema\s*(?:版本为|已迭代到)\s*(\d+)", content)
+                self.assertEqual(set(versions), {current})
+            with self.subTest(document=document.name, claim="备份兼容范围"):
+                ranges = re.findall(r"schema\s+(\d+)\s*至\s*(\d+)", content)
+                self.assertEqual(set(ranges), {(minimum, current)})
+
+    def test_current_architecture_documents_the_real_stack(self):
         content = CURRENT_ARCHITECTURE.read_text(encoding="utf-8")
-        service = SERVICE.read_text(encoding="utf-8")
-        match = re.search(r"currentSchemaVersion\s*=\s*(\d+)", service)
-        self.assertIsNotNone(match)
-        version = match.group(1)
-        self.assertIn(f"schema 版本为 {version}", content)
-        self.assertIn(f"schema 版本为 {version}", DEVELOPMENT.read_text(encoding="utf-8"))
         for topic in [
             "Node.js 26",
-            "Electron 42",
             "Vue 3",
             "zod 4",
-            "better-sqlite3 12",
             "MinGit",
             "output_git_heads",
             "safeStorage",
@@ -168,6 +178,13 @@ class TechnicalPlanTest(unittest.TestCase):
         ]:
             with self.subTest(topic=topic):
                 self.assertIn(topic, content)
+
+    def test_architecture_runtime_majors_match_installed_versions(self):
+        content = CURRENT_ARCHITECTURE.read_text(encoding="utf-8")
+        packages = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+        for package, label in [("electron", "Electron"), ("better-sqlite3", "better-sqlite3")]:
+            major = packages[f"node_modules/{package}"]["version"].split(".")[0]
+            self.assertRegex(content, rf"{label} {major}\b")
 
 
 if __name__ == "__main__":

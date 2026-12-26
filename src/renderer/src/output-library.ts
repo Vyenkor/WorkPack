@@ -1,5 +1,5 @@
 import { normalizeSearchText, searchTerms } from '../../shared/search-text'
-import { isSupportedDocumentName, localDateInput } from '../../shared/model'
+import { finalVersion, isSupportedDocumentName, localDateInput } from '../../shared/model'
 import type { OutputVersion, Project, ProjectOutput } from '../../shared/model'
 import type { VersionTechnical } from './version-technical'
 import { compareNames } from './name-sort'
@@ -47,8 +47,10 @@ export interface OutputHistoryEntry {
   warning: string
 }
 
+function inOutputHistory(version: OutputVersion) { return version.status !== 'deleted' }
+
 export function outputHistoryEntries(output: ProjectOutput): OutputHistoryEntry[] {
-  return output.versions.filter(version => version.status !== 'deleted')
+  return output.versions.filter(inOutputHistory)
     .map(version => ({
       id: version.id, version: version.version, label: version.label, restoredFrom: version.restoredFrom,
       details: version.details,
@@ -78,6 +80,7 @@ export interface OutputLibraryRow {
   customer: string
   eventId: string
   eventName: string
+  disambiguator?: string
   updatedAt?: string
   currentVersion: number
   currentVersionLabel?: string
@@ -85,7 +88,8 @@ export interface OutputLibraryRow {
   canExportCurrent?: boolean
   final?: { id: string; version: number; canExport: boolean }
   files?: readonly OutputFileName[]
-  history?: readonly OutputHistoryEntry[]
+  historySource?: ProjectOutput
+  historyCount?: number
   matchedFile?: OutputFileName
   canDelete?: boolean
   visibleVersionCount?: number
@@ -93,6 +97,80 @@ export interface OutputLibraryRow {
   contentMismatch: boolean
   archiveMissing: boolean
   supported: boolean
+}
+
+// Index each relevant project once. Only the expanded row needs the full history details.
+export function buildOutputLibraryRows(projects: readonly Project[], outputs: readonly ProjectOutput[]): OutputLibraryRow[] {
+  if (!outputs.length) return []
+  const byProject = new Map(projects.map(project => [project.id, project]))
+  const events = new Map<string, Map<string, Project['events'][number]>>()
+  const rows: OutputLibraryRow[] = []
+  for (const output of outputs) {
+    const project = byProject.get(output.projectId)
+    if (!project) continue
+    let byEvent = events.get(project.id)
+    if (!byEvent) {
+      byEvent = new Map(project.events.map(event => [event.id, event]))
+      events.set(project.id, byEvent)
+    }
+    const event = byEvent.get(output.eventId)
+    if (!event) continue
+    const current = output.versions.find(version => version.version === output.currentVersion)
+    const selected = finalVersion(output)
+    rows.push({
+      id: output.id,
+      name: output.name,
+      projectId: project.id,
+      projectName: project.name,
+      customer: project.customer,
+      eventId: event.id,
+      eventName: event.name,
+      updatedAt: output.updatedAt,
+      currentVersion: output.currentVersion,
+      currentVersionLabel: current?.label ?? '',
+      currentId: current?.id,
+      canExportCurrent: canExportSavedVersion(current),
+      historySource: output,
+      historyCount: output.versions.filter(inOutputHistory).length,
+      final: selected && { id: selected.id, version: selected.version, canExport: canExportSavedVersion(selected) },
+      files: output.versions.filter(version => version.status === 'confirmed').reverse().map(version => ({
+        version: version.version, name: version.originalName || version.fileName
+      })),
+      canDelete: canDeleteOutputVersion(output, current),
+      visibleVersionCount: visibleVersionCount(output),
+      exists: output.exists,
+      contentMismatch: output.contentMismatch,
+      archiveMissing: current?.archiveMissing ?? false,
+      supported: isSupportedDocumentName(output.fileName)
+    })
+  }
+  distinguishDuplicateNames(rows)
+  return rows
+}
+
+// Label only duplicates. Use the current file index, without expanding history or depending on the active sort.
+function distinguishDuplicateNames(rows: OutputLibraryRow[]) {
+  const groups = new Map<string, OutputLibraryRow[]>()
+  for (const row of rows) {
+    const key = row.eventId + '\0' + row.name
+    const group = groups.get(key)
+    if (group) group.push(row)
+    else groups.set(key, [row])
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue
+    const names = group.map(row => row.files?.find(file => file.version === row.currentVersion)?.name ||
+      row.historySource?.fileName || '未记录')
+    const totals = new Map<string, number>()
+    for (const name of names) totals.set(name, (totals.get(name) ?? 0) + 1)
+    const seen = new Map<string, number>()
+    group.forEach((row, index) => {
+      const name = names[index]
+      const ordinal = (seen.get(name) ?? 0) + 1
+      seen.set(name, ordinal)
+      row.disambiguator = `原文件名「${name}」${totals.get(name)! > 1 ? `（第 ${ordinal} 份）` : ''}`
+    })
+  }
 }
 
 export function outputLibraryActionState(row: OutputLibraryRow) {

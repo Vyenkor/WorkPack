@@ -31,7 +31,7 @@ async function saveDraft(id: string, event: MouseEvent) {
   const neighbors = [...rows.value.slice(index + 1), ...rows.value.slice(0, index).reverse()].map(row => row.session.id)
   const origin = event.currentTarget as HTMLElement
   saving.value = id
-  let saved = false
+  let saved: boolean
   try { saved = await flipRows(inbox.value ?? null, () => props.save(id)) } finally { saving.value = '' }
   await nextTick()
   if (!inbox.value?.isConnected || (document.activeElement !== document.body && document.activeElement !== origin)) return

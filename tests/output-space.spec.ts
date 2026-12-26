@@ -36,10 +36,13 @@ test('上传空间不足时显示存储位置并保留原文件', async () => {
     await choose(source)
     await app.evaluate((_, folder) => {
       const fs = process.getBuiltinModule('fs') as typeof import('node:fs')
+      const path = process.getBuiltinModule('path') as typeof import('node:path')
       const original = fs.promises.statfs.bind(fs.promises)
-      Object.defineProperty(fs.promises, 'statfs', { configurable: true, value: async (location: string, options: any) => {
-        if (String(location).startsWith(folder)) return { bsize: 1n, bavail: 0n }
-        return original(location, options)
+      Object.defineProperty(fs.promises, 'statfs', { configurable: true, value: async (location: fs.PathLike, options?: { bigint?: boolean }) => {
+        const real = await original(location, options)
+        const relative = path.relative(folder, String(location))
+        if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return real
+        return { ...real, bavail: typeof real.bavail === 'bigint' ? 0n : 0 }
       } })
     }, projectFolder)
     const group = page.getByRole('region', { name: '产出文件' })

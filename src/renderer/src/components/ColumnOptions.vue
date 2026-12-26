@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isImeKey } from '../keyboard'
 import { computed, ref } from 'vue'
 import { normalizeSearchText } from '../../../shared/search-text'
 import UiIcon from './UiIcon.vue'
@@ -19,7 +20,7 @@ const choices = computed(() => {
   return props.options.filter(option => query.every(term => normalizeSearchText(option.label).includes(term)))
 })
 function chooseFirst(event: KeyboardEvent) {
-  if (event.isComposing) return
+  if (isImeKey(event)) return
   event.preventDefault()
   list.value?.querySelector<HTMLButtonElement>('button')?.click()
 }

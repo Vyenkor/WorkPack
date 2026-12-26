@@ -20,7 +20,8 @@ test('模板文件状态组合筛选并保留页签选择', async ({}, info) => 
     await page.locator('.storage-row').first().getByRole('button', { name: '更改位置' }).click()
     await expect(page.locator('.storage-row').first()).toContainText(projects)
     await page.keyboard.press('Escape')
-    await app.evaluate(({ dialog }, file) => {
+    await app.evaluate(({ dialog, shell }, file) => {
+      Object.defineProperty(shell, 'openPath', { configurable: true, value: async () => '' })
       Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: false, filePaths: [file] }) })
     }, source)
     const templates = await page.evaluate(async () => {
@@ -118,6 +119,21 @@ test('模板文件状态组合筛选并保留页签选择', async ({}, info) => 
     await selectHealth('有失效文件')
     await expect(rows).toHaveCount(3)
     fs.renameSync(completePath + '.moved', completePath)
+    // A running editor can report a lock change before the template check replies.
+    const draft = await page.evaluate(async templateId => {
+      const projectId = await window.workpack.saveProject({ name: '模板项目', customer: '客户', owner: '负责人', contact: '', note: '' })
+      const eventId = await window.workpack.createLibraryEvent({ projectId, name: '收件' })
+      return window.workpack.startTemplateEdit({ eventId, templateId, editorId: 'system' })
+    }, templates.find(t => t.name === '验收完整')!.id)
+    await app.evaluate(({ ipcMain }, draft) => {
+      const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...args: unknown[]) => unknown> })._invokeHandlers
+      const original = handlers.get('workpack:listTemplates')!
+      ipcMain.removeHandler('workpack:listTemplates')
+      ipcMain.handle('workpack:listTemplates', (event, ...args) => {
+        event.sender.send('workpack:edit-session-updated', { ...draft, locked: true })
+        return original(event, ...args)
+      })
+    }, draft)
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await expect(rows).toHaveCount(2)
     expect(fs.readFileSync(source, 'utf8')).toBe('原始模板')

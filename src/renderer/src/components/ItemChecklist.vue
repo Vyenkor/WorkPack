@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isImeKey } from '../keyboard'
 import { confirmUnsaved } from '../confirm-unsaved'
 import FileProgress from './FileProgress.vue'
 import VersionDetails from './VersionDetails.vue'
@@ -7,6 +8,7 @@ import { computed, nextTick, reactive, ref } from 'vue'
 import { finalVersion, formatOutputVersion, isSupportedDocumentName, type DetectedEditor, type EditSession, type Item, type OutputVersion, type ProjectOutput, type ResolveOutputVersionInput, type Template } from '../../../shared/model'
 import { visibleVersionCount, outputDeleteLabel, canDeleteOutputVersion, canExportSavedVersion } from '../output-library'
 import { draftBadge as sessionBadge, hasSupportedDraft } from '../draft-inbox'
+import { groupChecklistFiles } from '../checklist-files'
 import UiIcon from './UiIcon.vue'
 import ActionMenu from './ActionMenu.vue'
 
@@ -135,13 +137,11 @@ function itemTemplate(item: Item) {
   return props.templates.find(template => template.id === item.templateId)
 }
 
-function itemSessions(itemId: string) {
-  return props.editSessions.filter(session => session.itemId === itemId)
-}
+const sessionsByItem = computed(() => groupChecklistFiles(props.items, props.editSessions))
+const outputsByItem = computed(() => groupChecklistFiles(props.items, props.outputs))
 
-function itemOutputs(itemId: string) {
-  return props.outputs.filter(output => output.itemId === itemId)
-}
+function itemSessions(itemId: string) { return sessionsByItem.value.get(itemId) ?? [] }
+function itemOutputs(itemId: string) { return outputsByItem.value.get(itemId) ?? [] }
 
 function pendingOutputsForItem(itemId: string) {
   return itemOutputs(itemId).filter(output => output.pendingVersions.length > 0 || output.versions.some(ver => ver.status === 'unverified'))
@@ -433,9 +433,16 @@ function commitVersionLabelEdit(row: ChecklistFileRow, restoreFocus = false) {
   emit('updateOutputVersionLabel', version.id, normalized, restoreFocus)
 }
 
-function submitVersionLabelEdit(event: KeyboardEvent, row: ChecklistFileRow) {
-  if (event.isComposing) return
-  commitVersionLabelEdit(row, true)
+function versionLabelKeydown(event: KeyboardEvent, row: ChecklistFileRow) {
+  if (isImeKey(event)) return
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    commitVersionLabelEdit(row, true)
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    if (row.info) void cancelVersionLabelEdit(row.info.version)
+  }
 }
 
 async function cancelVersionLabelEdit(version: OutputVersion) {
@@ -640,8 +647,7 @@ function toggle(id: string, event: Event) {
                   class="version-tag-input"
                   maxlength="40"
                   :aria-label="`修改${formatOutputVersion(row.info.version.version)}标签`"
-                  @keydown.enter.prevent="submitVersionLabelEdit($event, row)"
-                  @keydown.esc.stop.prevent="cancelVersionLabelEdit(row.info.version)"
+                  @keydown="versionLabelKeydown($event, row)"
                   @blur="commitVersionLabelEdit(row)"
                 >
                 <button

@@ -6,6 +6,7 @@ import {
   isSupportedDocumentName,
   type CommitEditSessionInput,
   type DeleteOutputVersionInput,
+  type DetectedEditor,
   type EditSession,
   type ReopenEditSessionInput,
   type StartAttachmentEditInput,
@@ -17,7 +18,7 @@ import { reportOutputCleanupFailure, withOutputSpace } from './output-space'
 import type { ManagedGit } from './git-output-store'
 import { EditorDetector } from './editor-detector'
 import { fileDigest } from './file-digest'
-import { fileFingerprint, inside, isSameOrInside, safeFileName, type OutputFileTarget, type WorkPackService } from './service'
+import { fileFingerprint, inside, isSameOrInside, managedFileName, safeFileName, type OutputFileTarget, type WorkPackService } from './service'
 import { extraDraftFiles, isEditorLockFileName } from './draft-files'
 
 export { isEditorLockFileName } from './draft-files'
@@ -26,6 +27,30 @@ const WATCH_DEBOUNCE_MS = 600
 const DIGEST_RETRY_COUNT = 3
 const DIGEST_RETRY_DELAY_MS = 150
 const BUSY_ERROR_CODES = new Set(['EBUSY', 'EACCES', 'EPERM'])
+
+type DraftCreation = {
+  projectRoot: string
+  file: string
+  directory: fs.BigIntStats
+  copy?: { fingerprint: string; sha256: string }
+}
+
+// Editors and sync clients can save into the new folder before launch returns.
+// Remove only the verified, unchanged copy and then only an empty directory.
+async function undoDraftCreation(created: DraftCreation, source: string, expectedSha256?: string) {
+  const { projectRoot, file, directory, copy } = created
+  try {
+    if (copy && copy.sha256 !== (expectedSha256 ?? await fileDigest(source))) return false
+    inside(projectRoot, path.relative(projectRoot, file))
+    const folder = path.dirname(file)
+    const current = fs.lstatSync(folder, { bigint: true })
+    if (!current.isDirectory() || !directory.ino || current.ino !== directory.ino ||
+      current.dev !== directory.dev || current.birthtimeNs !== directory.birthtimeNs) return false
+    if (copy && fileFingerprint(file) === copy.fingerprint) fs.unlinkSync(file)
+    fs.rmdirSync(folder)
+    return true
+  } catch { return false }
+}
 
 function isBusyError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | undefined)?.code
@@ -156,7 +181,7 @@ async function stageReadableCopy(source: string, destination: string) {
       // An incomplete or replaced destination remains available for review.
       if (isBusyError(error) && !fs.existsSync(destination)) {
         if (attempt + 1 < DIGEST_RETRY_COUNT) { await sleep(DIGEST_RETRY_DELAY_MS); continue }
-        throw new Error('文档占用中。请在编辑器中保存并关闭文档，再保存到项目。')
+        throw new Error('文档占用中。请在编辑器中保存并关闭文档，再保存到项目。', { cause: error })
       }
       throw error
     }
@@ -178,15 +203,20 @@ async function pruneEmptyDirectoriesUpTo(startDir: string, stopDir: string) {
   }
 }
 
-function removePreviewDirectory(directory: string) {
-  if (!fs.existsSync(directory)) return
+// A viewer can save other documents beside the read-only copy, or replace its path.
+function removePreview(file: string, original?: fs.BigIntStats) {
+  const directory = path.dirname(file)
   try {
-    for (const entry of fs.readdirSync(directory)) {
-      const target = path.join(directory, entry)
-      try { fs.chmodSync(target, 0o666) } catch { /* ignore */ }
+    if (!fs.lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) return
+    const current = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false })
+    if (current) {
+      if (!current.isFile() || (original && (current.dev !== original.dev || current.ino !== original.ino ||
+        current.birthtimeNs !== original.birthtimeNs))) return
+      if (process.platform === 'win32' && current.nlink === 1n) fs.chmodSync(file, 0o600)
+      fs.unlinkSync(file)
     }
-  } catch { /* ignore */ }
-  try { fs.rmSync(directory, { recursive: true, force: true }) } catch { /* ignore */ }
+    fs.rmdirSync(directory)
+  } catch { /* A viewer can still hold the copy or leave the directory non-empty. */ }
 }
 
 interface WatchEntry {
@@ -198,7 +228,7 @@ export class EditSessionManager {
   private readonly watchers = new Map<string, WatchEntry>()
   private readonly lockedState = new Map<string, boolean>()
   private readonly extraFilesState = new Map<string, string[]>()
-  private readonly previewDirs = new Set<string>()
+  private readonly previews = new Map<string, fs.BigIntStats>()
   private rebindFailed = false
   private readonly debounceMs: number
   private readonly git: ManagedGit
@@ -325,11 +355,12 @@ export class EditSessionManager {
    */
   private async removeHandledFileAndPruneEmpty(fileToRemove: string, sessionDir: string, projectRoot: string) {
     if (fs.existsSync(fileToRemove)) {
+      const fingerprint = fileFingerprint(fileToRemove)
       try {
         await ensureWritable(fileToRemove)
         await fs.promises.unlink(fileToRemove)
       } catch {
-        this.service.queueDraftCleanup(projectRoot, sessionDir, fileToRemove)
+        this.service.queueDraftCleanup(projectRoot, sessionDir, fileToRemove, fingerprint)
         return
       }
     }
@@ -346,33 +377,37 @@ export class EditSessionManager {
     baseCurrentVersionId?: string
     sourceFile: string
     fileName: string
-    editorId?: string
+    editor: DetectedEditor
     rollbackNewItem?: () => void
     outputTarget?: OutputFileTarget
   }): Promise<EditSession> {
     const sessionId = randomUUID()
-    let sessionDir: string | null = null
-    let createdDir = false
+    let created: DraftCreation | undefined
     let insertedRecord = false
     try {
-      const preference = this.service.editorPreference()
-      const editor = await this.detector.resolve(params.editorId, preference)
+      const { editor } = params
       const projectRoot = this.service.projectPath(params.projectId)
       const editingRoot = inside(projectRoot, path.join('.workpack', 'editing'))
-      sessionDir = inside(projectRoot, path.join('.workpack', 'editing', sessionId))
-      const safeName = normalizeDraftFileName(params.fileName, path.basename(params.sourceFile))
+      const sessionDir = inside(projectRoot, path.join('.workpack', 'editing', sessionId))
+      const originalName = path.basename(params.sourceFile)
+      const safeName = normalizeDraftFileName(params.fileName, originalName)
+      // Older drafts can still be opened and saved under a different name.
+      if (safeName !== originalName) managedFileName(safeName)
       if (!isSupportedDocumentName(safeName)) throw new Error('请在项目文件夹中核对并打开此文件。')
       const draftFile = inside(projectRoot, path.join('.workpack', 'editing', sessionId, safeName))
       const draftRelativePath = path.relative(projectRoot, draftFile)
 
       await fs.promises.mkdir(editingRoot, { recursive: true })
       await fs.promises.mkdir(sessionDir, { recursive: false })
-      createdDir = true
+      created = { projectRoot, file: draftFile, directory: fs.lstatSync(sessionDir, { bigint: true }) }
       // Copy from template/attachment/output into the project's isolated draft folder and ensure it is writable.
       if (params.outputTarget) await this.history.copy(params.outputTarget, draftFile)
       else await fs.promises.copyFile(params.sourceFile, draftFile, fs.constants.COPYFILE_EXCL)
       await ensureWritable(draftFile)
+      const fingerprint = fileFingerprint(draftFile)
       const initialSha256 = await fileDigest(draftFile)
+      if (!fingerprint || fileFingerprint(draftFile) !== fingerprint) throw new Error('准备期间草稿已变化，请核对后重试。')
+      created.copy = { fingerprint, sha256: initialSha256 }
       if (params.outputTarget) this.service.verifyOutputCopy(params.outputTarget, initialSha256)
       const session = this.service.createEditSession({
         id: sessionId,
@@ -394,22 +429,32 @@ export class EditSessionManager {
       this.extraFilesState.set(session.id, [])
       this.ensureWatcher(session)
       const enriched = this.enrichSession(session)
-      this.onChanged?.(enriched)
+      // The editor already owns a live document. A closed window cannot undo that handoff.
+      try { this.onChanged?.(enriched) } catch { /* The next snapshot includes the session. */ }
       return enriched
     } catch (error) {
       this.stopWatcher(sessionId)
       this.lockedState.delete(sessionId)
       this.extraFilesState.delete(sessionId)
-      if (insertedRecord) try { this.service.deleteEditSessionRecord(sessionId) } catch { /* ignore */ }
-      if (createdDir && sessionDir) await fs.promises.rm(sessionDir, { recursive: true, force: true }).catch(() => {})
+      if (insertedRecord) {
+        try { this.service.deleteEditSessionRecord(sessionId) }
+        catch (cleanupError) {
+          throw new AggregateError([error, cleanupError], '编辑器启动失败，未能清理草稿记录，请在草稿箱中核对。', { cause: cleanupError })
+        }
+      }
+      const retained = created && !await undoDraftCreation(created, params.sourceFile, params.outputTarget?.expectedSha256)
       try { params.rollbackNewItem?.() } catch { /* Keep the original editor error. */ }
+      if (retained) {
+        const reason = error instanceof Error ? error.message : '编辑器启动失败。'
+        throw new Error(`${reason}\n草稿目录仍有文件或无法清理，请在项目操作中查看保留稿件。`, { cause: error })
+      }
       throw error
     }
   }
 
   async startTemplateEdit(input: StartTemplateEditInput): Promise<EditSession> {
     // Validate editor availability before creating any item record in SQLite.
-    await this.detector.resolve(input.editorId, this.service.editorPreference())
+    const editor = await this.detector.resolve(input.editorId, this.service.editorPreference())
     const resolved = this.service.resolveTemplateEditTarget(input)
     return this.createAndLaunch({
       projectId: resolved.projectId,
@@ -420,13 +465,13 @@ export class EditSessionManager {
       outputId: null,
       sourceFile: resolved.sourceFile,
       fileName: input.fileName ?? resolved.originalFileName,
-      editorId: input.editorId,
+      editor,
       rollbackNewItem: resolved.rollbackNewItem
     })
   }
 
   async startAttachmentEdit(input: StartAttachmentEditInput): Promise<EditSession> {
-    await this.detector.resolve(input.editorId, this.service.editorPreference())
+    const editor = await this.detector.resolve(input.editorId, this.service.editorPreference())
     const resolved = this.service.resolveAttachmentEditTarget(input.attachmentId)
     return this.createAndLaunch({
       projectId: resolved.projectId,
@@ -437,12 +482,12 @@ export class EditSessionManager {
       outputId: null,
       sourceFile: resolved.sourceFile,
       fileName: resolved.originalFileName,
-      editorId: input.editorId
+      editor
     })
   }
 
   async startOutputEdit(input: StartOutputEditInput): Promise<EditSession> {
-    await this.detector.resolve(input.editorId, this.service.editorPreference())
+    const editor = await this.detector.resolve(input.editorId, this.service.editorPreference())
     const resolved = this.service.resolveOutputEditTarget(input.outputId, input.versionId)
     return this.createAndLaunch({
       projectId: resolved.projectId,
@@ -454,26 +499,30 @@ export class EditSessionManager {
       baseCurrentVersionId: resolved.currentVersionId,
       sourceFile: resolved.sourceFile,
       fileName: resolved.originalFileName,
-      editorId: input.editorId,
+      editor,
       outputTarget: resolved
     })
   }
 
   private async openReadOnlyPreview(sourceFile: string, outputTarget?: OutputFileTarget): Promise<string> {
+    const name = safeFileName(path.basename(sourceFile))
     const previewDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-output-preview-'))
-    const previewFile = path.join(previewDir, safeFileName(path.basename(sourceFile)))
+    const previewFile = path.join(previewDir, name)
+    let original: fs.BigIntStats | undefined
     try {
       if (outputTarget) await this.history.copy(outputTarget, previewFile)
       else await fs.promises.copyFile(sourceFile, previewFile, fs.constants.COPYFILE_EXCL)
+      original = fs.lstatSync(previewFile, { bigint: true })
       if (outputTarget?.expectedSha256) this.service.verifyOutputCopy(outputTarget, await fileDigest(previewFile))
       await fs.promises.chmod(previewFile, 0o444).catch(() => { /* Best-effort read-only flag. */ })
-      this.previewDirs.add(previewDir)
+      this.previews.set(previewFile, original)
       const systemEditor = await this.detector.resolve('system')
       await this.detector.launch(systemEditor, previewFile)
       return previewFile
     } catch (error) {
-      this.previewDirs.delete(previewDir)
-      removePreviewDirectory(previewDir)
+      this.previews.delete(previewFile)
+      // A failed exclusive copy never owned a destination that already existed.
+      if (original || (error as NodeJS.ErrnoException)?.code !== 'EEXIST') removePreview(previewFile, original)
       throw error
     }
   }
@@ -544,12 +593,9 @@ export class EditSessionManager {
     const locked = hasLock || writeLocked || busy
     this.lockedState.set(sessionId, locked)
     this.extraFilesState.set(sessionId, extraFiles)
-    let updated = previous
-    if (exists && nextSha !== previous.currentSha256) {
-      updated = this.service.updateEditSessionDigest(sessionId, nextSha)
-    } else {
-      updated = { ...previous, fileExists: exists, modified: nextSha !== previous.initialSha256 }
-    }
+    const updated = exists && nextSha !== previous.currentSha256
+      ? this.service.updateEditSessionDigest(sessionId, nextSha)
+      : { ...previous, fileExists: exists, modified: nextSha !== previous.initialSha256 }
     const enriched: EditSession = { ...updated, fileExists: exists, locked, extraFiles, draftFullPath: resolved.draftFile }
     if (
       enriched.currentSha256 !== previous.currentSha256 ||
@@ -622,7 +668,7 @@ export class EditSessionManager {
         throw new Error(`草稿内容未变（${resolved.draftFile}）。请保存修改后重试。`)
       }
       await this.history.save(staging.file, {
-        draft: { file: chosenFile, fingerprint },
+        draft: { file: chosenFile, fingerprint, operation: staging.operation },
         sessionId: latest.id, itemId: latest.itemId, projectId: latest.projectId, outputId: latest.outputId,
         confirmCurrent: this.confirmCurrent,
         completePrepTask: input.completePrepTask ?? true,
@@ -683,9 +729,7 @@ export class EditSessionManager {
 
   close() {
     this.resetWatchers()
-    for (const dir of [...this.previewDirs]) {
-      removePreviewDirectory(dir)
-      this.previewDirs.delete(dir)
-    }
+    for (const [file, original] of this.previews) removePreview(file, original)
+    this.previews.clear()
   }
 }

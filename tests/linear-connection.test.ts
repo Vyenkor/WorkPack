@@ -16,7 +16,7 @@ afterEach(() => {
 function fixture() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-linear-'))
   directories.push(directory)
-  const request = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ data }))
+  const request = vi.fn<ConstructorParameters<typeof LinearReader>[0]>(async () => Response.json({ data }))
   const confirm = vi.fn(async () => true)
   // A fake OS vault. Exercise the real Windows protection in the desktop suite.
   const vault: string[] = []
@@ -30,6 +30,14 @@ function fixture() {
 }
 
 describe('optional Linear connection', () => {
+  it('does not store a malformed account name sent by Linear', async () => {
+    const f = fixture()
+    f.request.mockResolvedValueOnce(Response.json({ data: { ...data, viewer: { id: 'a1', displayName: '用户\ud800' } } }))
+    await expect(f.client.connect({ key, remember: true })).rejects.toThrow('不完整')
+    expect(f.protection.encryptStringAsync).not.toHaveBeenCalled()
+    expect(fs.existsSync(f.file)).toBe(false)
+  })
+
   it('makes a single fixed read, requires confirmation and keeps the default connection in memory', async () => {
     const f = fixture()
     expect(await f.client.status()).toEqual({ state: 'idle', canRemember: true })
@@ -65,6 +73,47 @@ describe('optional Linear connection', () => {
     expect(await again.disconnect()).toMatchObject({ state: 'idle' })
     expect(fs.readdirSync(f.directory)).toEqual([])
     expect(f.request).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a readable saved binding when re-encryption fails and still removes it on disconnect', async () => {
+    const f = fixture()
+    const expected = await f.client.connect({ key, remember: true })
+    const saved = fs.readFileSync(f.file)
+    f.client.close()
+    f.protection.decryptStringAsync.mockResolvedValueOnce({ result: JSON.stringify({ key, identity }), shouldReEncrypt: true })
+    f.protection.encryptStringAsync.mockRejectedValueOnce(new Error(key))
+
+    const restored = f.open()
+    expect(await restored.status()).toEqual(expected)
+    expect(fs.readFileSync(f.file)).toEqual(saved)
+    expect(fs.existsSync(f.file + '.tmp')).toBe(false)
+
+    restored.close()
+    const reopened = f.open()
+    expect(await reopened.status()).toEqual(expected)
+    expect(await reopened.disconnect()).toEqual({ state: 'idle', canRemember: true })
+    expect(fs.existsSync(f.file)).toBe(false)
+    expect(fs.existsSync(f.file + '.tmp')).toBe(false)
+    expect(f.request).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['removed', 'changed', 'oversized'] as const)('does not reactivate a %s binding after a failed migration', async change => {
+    const f = fixture()
+    await f.client.connect({ key, remember: true })
+    f.client.close()
+    f.protection.decryptStringAsync.mockResolvedValueOnce({ result: JSON.stringify({ key, identity }), shouldReEncrypt: true })
+    const replacement = change === 'changed' ? Buffer.from('2') : Buffer.alloc(65537)
+    f.protection.encryptStringAsync.mockImplementationOnce(async () => {
+      if (change === 'removed') fs.unlinkSync(f.file)
+      else fs.writeFileSync(f.file, replacement)
+      throw new Error(key)
+    })
+    const reopened = f.open()
+    expect(await reopened.status()).toEqual({ state: 'unreadable' })
+    if (change === 'removed') expect(fs.existsSync(f.file)).toBe(false)
+    else expect(fs.readFileSync(f.file)).toEqual(replacement)
+    expect(f.request).toHaveBeenCalledTimes(1)
+    reopened.close()
   })
 
   it('refuses to persist without encryption, supports session-only use and clears unreadable bindings', async () => {

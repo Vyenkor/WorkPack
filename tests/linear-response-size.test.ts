@@ -79,15 +79,66 @@ describe('Linear response body limits', () => {
   it('reports a timeout during response reading', async () => {
     const timeout = new AbortController()
     const spy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal)
+    const cancel = vi.fn()
     try {
       let started!: () => void
       const reading = new Promise<void>(resolve => { started = resolve })
-      const stream = new ReadableStream<Uint8Array>({ pull() { started() } })
+      const stream = new ReadableStream<Uint8Array>({ pull() { started() }, cancel })
       const result = readerFor(new Response(stream)).projects(binding, input, new AbortController().signal)
       await reading
       timeout.abort()
-      await expect(result).rejects.toThrow('超时')
+      const error = await result.catch(error => error)
+      expect(error.message).toContain('超时')
+      expect(error.cause).toBeUndefined()
+      expect(error.message).not.toContain(binding.key)
+      expect(cancel).toHaveBeenCalledOnce()
     } finally { spy.mockRestore() }
+  })
+
+  it('distinguishes pending request timeout from user cancellation without retaining transport errors', async () => {
+    for (const reason of ['timeout', 'cancel'] as const) {
+      const timeout = new AbortController()
+      const spy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal)
+      const caller = new AbortController()
+      const request = vi.fn(async (_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new Error(binding.key)), { once: true })
+      }))
+      try {
+        const result = new LinearReader(request).projects(binding, input, caller.signal)
+        if (reason === 'timeout') timeout.abort()
+        else caller.abort()
+        const error = await result.catch(error => error)
+        expect(error).toBeInstanceOf(Error)
+        expect(error.message).toContain(reason === 'timeout' ? '超时' : '已取消')
+        expect(error.message).not.toContain(binding.key)
+        expect(error.cause).toBeUndefined()
+      } finally { spy.mockRestore() }
+    }
+  })
+
+  it('redacts a rejected request without retaining its error cause', async () => {
+    const request = vi.fn(async () => { throw new Error(binding.key) })
+    const result = new LinearReader(request).projects(binding, input, new AbortController().signal)
+    const error = await result.catch(error => error)
+    expect(error.message).toContain('网络')
+    expect(error.message).not.toContain(binding.key)
+    expect(error.cause).toBeUndefined()
+  })
+
+  it('reports caller cancellation when a non-success response races with the abort', async () => {
+    const caller = new AbortController()
+    const cancelBody = vi.fn()
+    let resolveResponse!: (response: Response) => void
+    const request = vi.fn(() => new Promise<Response>(resolve => { resolveResponse = resolve }))
+    const result = new LinearReader(request).projects(binding, input, caller.signal)
+    const response = new Response(new ReadableStream<Uint8Array>({ cancel: cancelBody }), { status: 503 })
+    caller.abort()
+    resolveResponse(response)
+    const error = await result.catch(error => error)
+    expect(error.message).toContain('已取消')
+    expect(error.message).not.toContain(binding.key)
+    expect(error.cause).toBeUndefined()
+    expect(cancelBody).toHaveBeenCalledOnce()
   })
 
   it('redacts stream failures, malformed JSON and GraphQL errors', async () => {
@@ -100,8 +151,10 @@ describe('Linear response body limits', () => {
       Response.json({ data: {}, errors: [{ message: binding.key, extensions: { code: 'FORBIDDEN' } }] }, { status: 400 })]
     for (const response of cases) {
       const result = readerFor(response).projects(binding, input, new AbortController().signal)
-      await expect(result).rejects.not.toThrow(binding.key)
-      await expect(result).rejects.toThrow(/读取|不完整|权限/)
+      const error = await result.catch(error => error)
+      expect(error.message).toMatch(/读取|不完整|权限/)
+      expect(error.message).not.toContain(binding.key)
+      expect(error.cause).toBeUndefined()
     }
   })
 })

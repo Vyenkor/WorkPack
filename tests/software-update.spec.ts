@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { defaultUpdatePreferences, type UpdateState } from '../src/shared/software-update'
+import { recordMessageBoxes } from './native-dialog'
 
 test('update preferences, progress, restart and unsaved form guard', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-update-ui-'))
@@ -62,6 +63,10 @@ test('update preferences, progress, restart and unsaved form guard', async () =>
     await expect(page.getByText('请先保存或取消正在编辑的内容，再安装更新。')).toBeVisible()
     await expect(name).toHaveValue('未保存的项目')
     expect(await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle())).toBe('restart requested')
+    const dialogs = await recordMessageBoxes(application, [1])
+    await page.keyboard.press('Escape')
+    await expect(name).toBeHidden()
+    expect((await dialogs.unsaved()).map(dialog => dialog.response)).toEqual([1])
   } finally {
     await application.close()
     fs.rmSync(root, { recursive: true, force: true })

@@ -14,11 +14,11 @@ const signal = new AbortController().signal
 const read = (rows: unknown[]) => issuePage({ issues: pageOf(rows) }, link.externalId, null).items
 
 it('limits remote queries to the linked project and transmits the title only as a variable', async () => {
-  const request = vi.fn(async (_url: string, _init: RequestInit) => Response.json({
+  const request = vi.fn<ConstructorParameters<typeof LinearReader>[0]>(async () => Response.json({
     data: { ...identity, issues: pageOf([issue], 'next') }
   }))
   const reader = new LinearReader(request)
-  const input = { search: '测试 \" } 事项', after: 'start' }
+  const input = { search: '测试 " } 事项', after: 'start' }
   expect(await reader.issues(binding, link, input, signal)).toMatchObject({
     items: [{ title: issue.title, identifier: issue.identifier, urgency: 'high', projectId: issue.project.id }], next: 'next'
   })

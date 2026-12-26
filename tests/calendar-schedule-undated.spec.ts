@@ -57,7 +57,7 @@ test('未排期事项就地安排日期，保留清单和文件', async ({}, inf
     const scrollTop = await list.evaluate(el => el.scrollTop)
     expect(scrollTop).toBeGreaterThan(0)
     await page.keyboard.press('Enter')
-    const modal = page.getByRole('dialog', { name: '编辑业务事项' })
+    const modal = page.getByRole('dialog', { name: '编辑事项' })
     const date = modal.getByLabel('事项日期（可选）')
     const deadline = modal.getByLabel('资料截止日期（可选）')
     await expect(date).toHaveValue('')

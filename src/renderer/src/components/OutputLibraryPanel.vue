@@ -23,6 +23,7 @@ import {
   groupOutputLibrary,
   type OutputGroupBy,
   outputEventOptions,
+  outputHistoryEntries,
   outputLibraryActionState,
   outputProjectCounts,
   outputSearchMatch,
@@ -73,7 +74,8 @@ function order(column: OutputSort['column'], direction: OutputSort['direction'] 
   sort.value = direction ? { column, direction } : null
 }
 const filterKey = computed(() => {
-  const { keyword, ...criteria } = filters.value
+  const criteria = { ...filters.value }
+  delete criteria.keyword
   return JSON.stringify(criteria)
 })
 const visibleRows = computed(() => sortedOutputs(filterOutputLibrary(props.rows, filters.value), sort.value))
@@ -89,9 +91,14 @@ const contentScope = computed<LibraryContentScope>(previous => {
       outputIds.every((id, index) => id === previous.outputIds[index])) return previous
   return { outputIds, historyId }
 })
+const expandedRow = computed(() => expandedId.value ? visibleRows.value.find(item => item.id === expandedId.value) : undefined)
+const expandedHistory = computed(() => {
+  const source = expandedRow.value?.historySource
+  return source ? outputHistoryEntries(source) : []
+})
 const matchingVersions = computed(() => {
   const terms = searchTerms(filters.value.keyword ?? '')
-  const row = expandedId.value && visibleRows.value.find(item => item.id === expandedId.value)
+  const row = expandedRow.value
   return new Set(row && terms.length ? outputSearchMatch(row, terms).files.map(file => file.version) : [])
 })
 const selectedRows = computed(() => visibleRows.value.filter(row => selectedIds.value.has(row.id)))
@@ -235,17 +242,17 @@ function setGroupBy(value: OutputGroupBy) {
         <tr :data-flip-key="row.id" @focusin="rememberRowFocus($event, row.id)">
           <td>
             <div class="library-name">
-              <input type="checkbox" class="output-row-check" :aria-label="'选择 ' + row.projectName + ' · ' + row.eventName + ' · ' + row.name"
+              <input type="checkbox" class="output-row-check" :aria-label="'选择 ' + row.projectName + ' · ' + row.eventName + ' · ' + row.name + (row.disambiguator ? ' · ' + row.disambiguator : '')"
                 :checked="selectedIds.has(row.id)" @change="selectRow(row.id, ($event.target as HTMLInputElement).checked)">
               <span class="file-tile"><UiIcon name="file" /></span>
               <div>
-                <button type="button" class="title-button" title="打开只读副本" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)">{{ row.name }}</button>
+                <button type="button" class="title-button" title="打开只读副本" :aria-label="row.disambiguator ? `${row.name} · ${row.disambiguator}` : undefined" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)">{{ row.name }}</button>
                 <div v-if="row.matchedFile" class="output-filename-match">匹配 V{{ row.matchedFile.version }} · {{ row.matchedFile.name }}</div>
-                <button v-if="row.history?.length" type="button" class="output-history-toggle"
+                <button v-if="row.historyCount" type="button" class="output-history-toggle"
                   :aria-expanded="expandedId === row.id" :aria-controls="expandedId === row.id ? 'output-history-' + row.id : undefined"
-                  :aria-label="`${row.name} 版本历史`"
+                  :aria-label="`${row.name} 版本历史${row.disambiguator ? ' · ' + row.disambiguator : ''}`"
                   @click="expandedId = expandedId === row.id ? '' : row.id">
-                  {{ expandedId === row.id ? '收起历史' : '版本历史' }} · {{ row.history.length }}
+                  {{ expandedId === row.id ? '收起历史' : '版本历史' }} · {{ row.historyCount }}
                 </button>
               </div>
             </div>
@@ -260,8 +267,8 @@ function setGroupBy(value: OutputGroupBy) {
           <td><time v-if="formattedTimes.get(row.id) !== '—'" :datetime="row.updatedAt">{{ formattedTimes.get(row.id) }}</time><span v-else>—</span></td>
           <td>
             <div class="inline-actions">
-              <button type="button" class="button secondary small" title="打开只读副本" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)"><span>只读打开</span></button>
-              <ActionMenu :label="`${row.name}操作`" :disabled="busy">
+              <button type="button" class="button secondary small" title="打开只读副本" :aria-label="row.disambiguator ? `只读打开 ${row.name} · ${row.disambiguator}` : undefined" :disabled="busy || !outputLibraryActionState(row).canOpen" @click="emit('open', row.id)"><span>只读打开</span></button>
+              <ActionMenu :label="`${row.name}${row.disambiguator ? ' · ' + row.disambiguator : ''}操作`" :disabled="busy">
                 <button @click="emit('renameOutput', row)"><UiIcon name="edit" />修改显示名称</button>
                 <button :disabled="busy || !outputLibraryActionState(row).canEdit" :title="outputLibraryActionState(row).warning || '基于当前版本编辑新版本'" @click="emit('editNewVersion', row)"><UiIcon name="edit" />编辑新版本</button>
                 <button v-if="row.currentId" :disabled="busy || !row.canExportCurrent" @click="emit('exportCurrent', row.currentId)">导出当前版</button>
@@ -280,7 +287,7 @@ function setGroupBy(value: OutputGroupBy) {
               <section :aria-label="`${row.name} 的版本历史`" class="output-history">
                 <h3>版本历史</h3>
                 <ol>
-                  <li v-for="version in row.history" :key="version.id" :class="{ 'history-match': matchingVersions.has(version.version) }">
+                  <li v-for="version in expandedHistory" :key="version.id" :class="{ 'history-match': matchingVersions.has(version.version) }">
                     <div class="history-info">
                       <div class="history-heading">
                         <strong>V{{ version.version }}</strong>

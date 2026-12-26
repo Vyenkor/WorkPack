@@ -2,11 +2,14 @@
 
 ## 本地运行
 
-项目使用 Node.js 26 和 npm，依赖版本由 `package-lock.json` 锁定。`npm ci` 会触发 `postinstall`，为 Electron 编译 better-sqlite3 原生模块；本机需要能运行 node-gyp 的 Python 和 C++ 构建环境。
+开发工具使用 Node.js 26 和 npm，桌面运行时为 Electron 45。依赖版本由 `package-lock.json` 锁定。首次运行测试或启动桌面应用时需要下载对应版本的 Electron。Python 3.9 及以上用于运行仓库测试。
+
+better-sqlite3 13 随 npm 包提供 Node-API 二进制文件。Windows x64、Linux x64 等受支持平台无需按 Electron ABI 重新编译 SQLite。当前安装包仅面向 Windows x64，构建时关闭 `nativeModules.npmRebuild`，只打包 `prebuilds/win32-x64.node`。引入其他原生依赖或新增目标架构时，需重新核对模块兼容性、文件筛选和安装冒烟测试。
 
 ```bash
 npm ci
 npm run dev
+npm run lint
 npm run typecheck
 npm run build
 npm start
@@ -55,7 +58,7 @@ Vue 3 与 TypeScript 负责界面，Electron 主进程通过固定 IPC 接口操
 
 在 GitHub 的 PR 检查列表中打开 Codeac，或进入 [WorkPack 分析页](https://app.codeac.io/github/Vyenkor/WorkPack) 选择对应的分支或 PR。审查时先看本次新增和修复的问题。当前未设置问题数量或覆盖率阈值，分析完成后仍需查看报告中的具体问题。
 
-`npm run lint` 按 `eslint.config.mjs` 检查 JavaScript、TypeScript 和 Vue 组件。只检查改动文件时可运行 `npm exec -- eslint src/main/service.ts`。ESLint 发现错误时会返回非零退出码，现有 CI 未将此命令列为合并条件。
+`npm run lint` 按 `eslint.config.mjs` 检查 JavaScript、TypeScript 和 Vue 组件。只检查改动文件时可运行 `npm exec -- eslint src/main/service.ts`。ESLint 错误会使 CI 的 `typecheck and test` 检查失败。复杂度警告保留在日志中，供评审时参考。
 
 `.codeac.yml` 管理分析工具，`.jscpd.json` 调整重复代码检测的文件大小和行数上限。重复代码检测会跳过构建产物、工作资料和锁文件，OSV 仍可检查依赖。修改规则后可运行 `npm test` 验证配置和 Vue 解析。
 
@@ -65,7 +68,7 @@ Windows 安装版使用 `electron-updater`，从 `Vyenkor/WorkPack` 的 GitHub R
 
 本地构建保留 `--publish never`。构建生成安装包、差分块映射和更新清单。应用内置的 Ed25519 公钥来自 `build.updateManifest.publicKey`。更新器先验签，差分下载不可用时回退到完整安装包。主进程在安装前再次核对 SHA-512。清单签名与 Windows Authenticode 分开管理，当前安装包没有 Windows 发布者证书。
 
-`electron-builder` 固定为 `27.0.0-alpha.17`，以使用修复了已知漏洞的 `tar 8`、`minimatch 11` 和 `@electron/asar 4` 依赖线；配置已迁移到 v27 的 `fileOptions` 和 `asar.unpack`，并明确保留 `win.sign: false`。每次升级都必须通过 Windows 安装、启动和卸载检查。
+`electron-builder` 和 `electron-updater` 分别固定为 `27.0.0-alpha.17` 与 `7.0.0-alpha.17`，一起使用修复了已知漏洞的 `tar 8`、`minimatch 11` 和 `@electron/asar 4` 依赖线；v27 的 `fileOptions`、`asar.unpack`、更新清单 Ed25519 签名配置和 v7 运行时验证接口与稳定版不兼容，必须成对升级。`win.sign: false` 保持不变。`tests/software-update-offline.test.ts` 用临时 Ed25519 密钥调用真实 `electron-builder sign-update-manifest`/`--verify`，再用真实 `NsisUpdater` 和项目 `SoftwareUpdates` 访问 loopback 清单。测试通过 `builder-util-runtime` 的实际 `doDownload` 管线检查文件 SHA-512，覆盖签名清单篡改、传输中等长安装包篡改、下载后安装前文件改动三种拒绝路径，并验证合法更新进入就绪状态。Node HTTP 适配器只允许 loopback；安装调用由 spy 截断，测试不启动安装器，也不覆盖 ElectronHttpExecutor 的 Electron 网络会话或 Windows Authenticode 检查。每次升级仍须通过 Windows 安装、启动和卸载检查。
 
 构建依赖有两项定向覆盖。`@electron/rebuild` 请求的 `node-gyp 12` 使用 `13.2.0`，`app-builder-lib` 请求的 `semver ~7.7.3` 使用 `7.8.6`。直接给 `node-gyp 12` 替换 `tar 8` 会导致首次下载头文件时解压失败。`node-gyp 13` 已适配新接口。测试会检查实际加载的版本，并验证头文件的流式解压和过滤。
 
@@ -86,7 +89,7 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 
 `npm run test:e2e` 先构建，再用 Playwright 启动真实 Electron 窗口。`playwright.config.ts` 将界面测试限定为 `*.spec.ts`，服务测试使用 `*.test.ts`。
 
-Windows 下的导航测试在每个用例中启动一个独立的 PowerShell 进程，复用 Win32 绑定。切换窗口尺寸、侧栏或对话框后，测试会重新读取窗口位置并检查原生命中区域和窗口区域。用例结束时关闭进程。
+Windows 下的导航测试在每个用例中启动一个独立的 PowerShell 进程，复用 Win32 绑定。切换窗口尺寸、侧栏或对话框后，测试会重新读取窗口位置并检查原生命中区域和窗口区域。用例结束时关闭进程。探针异常退出、管道出错或单次请求超过 30 秒时，测试会结束等待并关闭管道。排查失败时可查看错误中附带的标准错误输出，区分 Win32 绑定编译、等待请求和处理请求三个阶段。
 
 本地运行复制路径和动效测试时，每个 Electron 进程使用独立的测试剪贴板，避免覆盖桌面内容或干扰同时运行的测试。GitHub 托管的 Windows 测试机仍会验证系统剪贴板。
 
@@ -135,6 +138,8 @@ npm run brand:sync
 
 文件库在后台核对当前已显示的产出文件内容。切换筛选、分组或显示更多时，按最新列表的产出 ID 重新安排核对，展开历史时还检查该产出的本地历史原件。相同文件状态可复用已有的内容摘要。切换至事项清单时仍检查该事项的所有产出。实际打开、编辑和导出的校验独立执行。
 
+如果原件在后台读取期间保存，WorkPack 会重新读取一次。只有两次检查的文件指纹一致时才缓存摘要。文件持续变化时留待下次核对，切换页面或筛选条件后取消旧请求。
+
 读取产出时按登记顺序遍历可见产出，每 128 份以一组 ID 查询版本，沿用产出和版本号的联合索引。版本按编号升序返回。单个事项或单份附件只读取所属产出。每次读取按项目缓存目录核对结果，批次之间共用。完整快照仍包含全部可见记录，便于跨项目搜索、日历匹配和批量导出。
 
 Windows 开发、构建和测试会通过 `scripts/mingit.cjs` 准备固定版本的 MinGit，下载后校验 SHA-256。离线构建可用 `WORKPACK_MINGIT_ARCHIVE` 指定同一份压缩包。正式版只使用安装目录中的 `resources/mingit/cmd/git.exe`，Linux 单元测试使用 `/usr/bin/git`。
@@ -169,7 +174,7 @@ Windows 可选用 [Electron safeStorage](https://www.electronjs.org/docs/latest/
 
 数据库版本 13 增加 `linear_issue_imports` 表。每次确认导入或重试在同一事务中保存事项、来源和一份批次记录，每项使用独立保存点。单项失败时，其余事项可继续写入。整笔事务中断或批次记录写入失败时，撤销本批变更。每批记录导入或重试时间，明细只保留来源 ID、编号、当时的标题、固定结果和另填的字段名。异常文本、密钥、预览凭据及事项说明不进入批次记录。项目页按序号倒序每次读取 5 批，快照不携带导入历史。
 
-事项更新按工作空间和来源事项 ID 精确查询，包含已归档记录。读取时核对项目归属，区分归档、移入回收站、转移及无法访问。预览凭据只对应本次读取的来源和本地值，关闭或断开连接后清除。主进程在同一事务中复查来源及本地字段，只写入名称、经办人、资料截止日和紧急程度，更新来源快照与保留字段。业务日期和文件树保持原样。
+事项更新按工作空间和来源事项 ID 精确查询，包含已归档记录。读取时核对项目归属，区分归档、移入回收站、转移及无法访问。预览凭据只对应本次读取的来源和本地值，关闭或断开连接后清除。主进程在同一事务中复查来源及本地字段，只写入名称、经办人、资料截止日和紧急程度，更新来源快照与保留字段。事项日期和文件树保持原样。
 
 项目更新按工作空间、来源项目 ID 及已选客户 ID 精确读取。确认更新时接收本次预览编号和跟随字段列表。改选客户时，只接受本次预览中明确属于该项目的客户 ID。主进程在事务中再次比较本地字段、来源、名称冲突及日期关系。取消、预览过期及来源不可用时不会保存。变更项目显示名时不移动磁盘目录。
 
@@ -196,7 +201,7 @@ npm run pack
 npm run dist
 ```
 
-`pack` 在 `release` 下生成程序目录，`dist` 生成 `WorkPack-<版本>-Setup.exe`。在 Windows 上构建，以保证 better-sqlite3 原生模块与目标系统一致。
+`pack` 在 `release` 下生成程序目录，`dist` 生成 `WorkPack-<版本>-Setup.exe`。在 Windows x64 上构建和验证。安装冒烟测试会检查 SQLite 模块的架构和数量，并用安装后的程序写入、重启和读取工作空间。
 
 安装向导支持安装范围、目录和桌面快捷方式选项。自动部署示例：
 
@@ -208,7 +213,7 @@ WorkPack-<版本>-Setup.exe /S /currentuser /D=C:\Apps\WorkPack
 
 ## CI 与发布
 
-[CI 工作流](../.github/workflows/ci.yml) 在 PR 和 main 推送时运行。Linux 检查类型与单元测试；Windows 运行界面回归、构建安装包，再执行 `scripts/installer-smoke.ps1` 完成安装、启动、重启及卸载检查。运行截图保存为 `WorkPack-UI-evidence`，安装包保存为 `WorkPack-Setup`。
+[CI 工作流](../.github/workflows/ci.yml) 在 PR 和 main 推送时运行。Linux 依次执行 ESLint、类型检查和单元测试。Windows 运行界面回归、构建安装包，再执行 `scripts/installer-smoke.ps1` 完成安装、启动、重启及卸载检查。运行截图保存为 `WorkPack-UI-evidence`，安装包保存为 `WorkPack-Setup`。
 
 [发布工作流](../.github/workflows/release.yml) 由版本标签触发：
 

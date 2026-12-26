@@ -1,5 +1,5 @@
 import type { UpdatePreferences, UpdateState } from './software-update'
-import { matchesSearchTerms, normalizeSearchText, searchTerms } from './search-text'
+import { normalizeSearchText, searchTerms } from './search-text'
 import { globalSearchResults } from './global-search'
 import type { ApplyProjectUpdate, LinearProjectField, LinearProjectPreview, LinearCustomer, LinearCustomersInput, LinearPage, LinearProject, LinearProjectDetails, LinearProjectImport, LinearProjectLink, LinearProjectsInput, LinearStatus } from './linear'
 
@@ -15,6 +15,11 @@ export interface WorkspaceBackupResult {
 export interface Template { id: string; name: string; purpose: string; categoryId: string | null; assets: Asset[] }
 export interface LibraryCategory { id: string; name: string }
 export interface DocumentTask { completedAt?: string; id: string; itemId: string; name: string; done: boolean; position: number }
+export interface DocumentTaskDoneResult {
+  id: string; itemId: string; eventId: string; projectId: string; position: number
+  done: boolean; completedAt?: string; folder: string; folderExists: boolean
+  attachments: Array<{ id: string; path: string; exists: boolean }>
+}
 export interface Attachment extends Asset { itemId: string; createdAt: string }
 export interface Item { id: string; eventId: string; name: string; note: string; attachments: Attachment[]; tasks: DocumentTask[]; templateId: string | null }
 export interface BusinessEvent { linear?: import('./linear-issues').LinearIssueLink; urgency?: EventUrgency; deadline?: string; createdAt?: string; id: string; projectId: string; templateId: string; templateIds: string[]; name: string; date: string; owner: string; items: Item[] }
@@ -193,7 +198,7 @@ export interface WorkPackAPI {
   saveLibraryFile(input: { id?: string; name: string; purpose: string; categoryId?: string | null }): Promise<void>
   createLibraryEvent(input: EventInput): Promise<string>
   saveDocumentTask(input: { id?: string; itemId: string; name: string }): Promise<void>
-  setDocumentTaskDone(input: { id: string; done: boolean }): Promise<void>
+  setDocumentTaskDone(input: { id: string; done: boolean }): Promise<DocumentTaskDoneResult>
   deleteDocumentTask(id: string): Promise<void>
   createWorkspaceBackup(): Promise<WorkspaceBackupResult | null>
   restoreWorkspaceBackup(): Promise<boolean>
@@ -274,8 +279,8 @@ export function matchesPendingDeadline(deadline: string | undefined, unfinished:
 }
 
 /** Project targets use the same local-day windows as pending deadlines. */
-export function matchesProjectTargetDate(project: Project, filter: PendingDeadlineFilter, today = localDateInput()) {
-  if (filter === 'overdue') return projectOverdue(project, today)
+export function matchesProjectTargetDate(project: Project, filter: PendingDeadlineFilter, today = localDateInput(), hasGaps?: boolean) {
+  if (filter === 'overdue') return projectOverdue(project, today, hasGaps)
   return matchesPendingDeadline(project.targetDate, false, filter, today)
 }
 
@@ -304,7 +309,7 @@ export function pendingKeywordTarget(row: PendingSearchRow, keyword: string): { 
   if (file) return { kind: 'attachment', id: file.id }
 }
 
-export function matchesPendingQuery(row: { project: Project; event: BusinessEvent; item: Item }, query: PendingFilterQuery, today = localDateInput()) {
+export function matchesPendingFilters(row: PendingSearchRow, query: Omit<PendingFilterQuery, 'keyword'>, today = localDateInput()) {
   if (query.projectId && row.project.id !== query.projectId) return false
   if (query.eventId && row.event.id !== query.eventId) return false
   if (query.customer.trim() && row.project.customer.trim() !== query.customer.trim()) return false
@@ -316,15 +321,35 @@ export function matchesPendingQuery(row: { project: Project; event: BusinessEven
   const unfinished = query.status !== 'all' || query.deadline === 'overdue' ? gaps(row.item).length > 0 : false
   if (!matchesPendingDeadline(row.event.deadline, unfinished, query.deadline, today)) return false
   if (query.status !== 'all' && (query.status === 'done' ? unfinished || !row.item.tasks.length : !unfinished)) return false
-  const terms = searchTerms(query.keyword)
-  if (!terms.length) return true
-  const fields = [
+  return true
+}
+
+function pendingSearchText(row: PendingSearchRow) {
+  return normalizeSearchText([
     ...pendingContext(row),
     ...row.item.tasks.flatMap(task => pendingTaskNames(row.item, task)),
     ...row.item.attachments.map(file => file.name),
     ...(row.item.attachments.some(file => !file.exists) ? ['附件失效'] : [])
-  ]
-  return matchesSearchTerms(fields, terms)
+  ].join(' '))
+}
+
+function matchesPendingTerms(text: string, terms: readonly string[]) {
+  return terms.every(term => text.includes(term))
+}
+
+/** Reuse one normalized string per candidate while the user types. Keep the original rows for navigation. */
+export function createPendingSearchIndex<T extends PendingSearchRow>(rows: readonly T[]) {
+  const text = rows.map(pendingSearchText)
+  return (keyword: string) => {
+    const terms = searchTerms(keyword)
+    return rows.filter((_, i) => matchesPendingTerms(text[i], terms))
+  }
+}
+
+export function matchesPendingQuery(row: PendingSearchRow, query: PendingFilterQuery, today = localDateInput()) {
+  if (!matchesPendingFilters(row, query, today)) return false
+  const terms = searchTerms(query.keyword)
+  return !terms.length || matchesPendingTerms(pendingSearchText(row), terms)
 }
 export type SearchTarget = { project: Project; event?: BusinessEvent }
 /** Compatibility for callers which only need the first destination. */
@@ -409,8 +434,9 @@ export function compareDates(a?: string, b?: string) {
   return a && b ? a.localeCompare(b) : a ? -1 : b ? 1 : 0
 }
 
-export function projectOverdue(project: Project, today = localDateInput()) {
-  return Boolean(project.targetDate && project.targetDate < today && project.events.some(event => event.items.some(item => gaps(item).length > 0)))
+export function projectOverdue(project: Project, today = localDateInput(), hasGaps?: boolean) {
+  if (!project.targetDate || project.targetDate >= today) return false
+  return hasGaps ?? project.events.some(event => event.items.some(item => gaps(item).length > 0))
 }
 
 export const urgencyLevels = ['none', 'low', 'normal', 'high', 'urgent'] as const

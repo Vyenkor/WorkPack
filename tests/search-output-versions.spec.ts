@@ -53,6 +53,20 @@ test('搜索产出原名定位版本并保留原页面筛选', async ({}, info) 
     await page.reload()
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(1050)
+    // Hold the filtered list's real disk check until the second result is selected.
+    await app.evaluate(({ ipcMain }) => {
+      const channel = 'workpack:checkLibraryOutputContents'
+      const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...args: unknown[]) => unknown> })._invokeHandlers
+      const check = handlers.get(channel)!
+      const state = globalThis as unknown as { releaseFileCheck?: () => void }
+      ipcMain.removeHandler(channel)
+      ipcMain.handle(channel, async (event, scope: { outputIds: string[] }) => {
+        if (scope.outputIds.length === 1 && !state.releaseFileCheck) {
+          await new Promise<void>(resolve => { state.releaseFileCheck = resolve })
+        }
+        return check(event, scope)
+      })
+    })
     await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '文件库' }).click()
     await page.getByRole('tab', { name: '产出文件' }).click()
     const panel = page.getByRole('tabpanel', { name: '产出文件' })
@@ -67,8 +81,21 @@ test('搜索产出原名定位版本并保留原页面筛选', async ({}, info) 
     await expect(options.nth(1)).toContainText('最终版')
     await page.screenshot({ path: info.outputPath('search-versions-1050.png'), scale: 'css' })
     await page.keyboard.press('ArrowDown')
+    await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true')
+    const before = await page.evaluate(() => window.workpack.snapshot())
+    const first = before.outputs.find(o => o.id === ids[0])!
+    const second = before.outputs.find(o => o.id === ids[1])!
+    const original = path.join(before.projects.find(p => p.id === first.projectId)!.folder, first.path)
+    const moved = path.join(root, '暂时移走.pdf')
+    fs.renameSync(original, moved)
+    await expect.poll(() => app.evaluate(() => Boolean((globalThis as unknown as { releaseFileCheck?: () => void }).releaseFileCheck))).toBe(true)
+    await app.evaluate(() => (globalThis as unknown as { releaseFileCheck: () => void }).releaseFileCheck())
+    await expect(panel).toContainText('文件失效')
+    fs.renameSync(moved, original)
+    await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true')
     await page.keyboard.press('Enter')
     const drawer = page.locator('.event-drawer')
+    await expect(drawer.getByTestId('item-' + second.itemId)).toBeVisible()
     await expect(drawer.locator('.document-attachment:focus')).toContainText('签字原稿.pdf')
     await expect(drawer.locator('.document-attachment:focus')).toBeInViewport()
     await page.keyboard.press('Escape')

@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import unittest
 
@@ -17,7 +18,7 @@ LOCKFILE_NAMES = {
 
 
 class CiWorkflowTest(unittest.TestCase):
-    def test_pull_requests_and_main_run_install_typecheck_and_tests(self):
+    def test_pull_requests_and_main_run_install_lint_typecheck_and_tests(self):
         self.assertTrue(WORKFLOW.is_file())
         text = WORKFLOW.read_text(encoding="utf-8")
 
@@ -33,11 +34,11 @@ class CiWorkflowTest(unittest.TestCase):
             with self.subTest(package=package):
                 self.assertIn(package, text)
 
-        install = text.index("npm ci")
-        typecheck = text.index("npm run typecheck")
-        test = text.index("npm test")
-        self.assertLess(install, typecheck)
-        self.assertLess(typecheck, test)
+        check = text[text.index("  check:"):text.index("  windows:")]
+        steps = ["npm ci", "npm run lint", "npm run typecheck", "npm test"]
+        positions = [check.index("run: " + step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn("continue-on-error: true", check)
         self.assertNotIn("pnpm", text)
 
     def test_only_the_npm_lockfile_remains(self):
@@ -77,6 +78,7 @@ class CiWorkflowTest(unittest.TestCase):
         self.assertIn("docs/DEVELOPMENT.md", README)
         self.assertIn(".github/workflows/ci.yml", DEVELOPMENT)
         self.assertIn("npm ci", README)
+        self.assertIn("npm run lint", README)
         self.assertIn("npm run typecheck", README)
         self.assertIn("npm test", README)
         self.assertIn("npm run test:e2e", README)
@@ -85,6 +87,17 @@ class CiWorkflowTest(unittest.TestCase):
         self.assertIn(".github/workflows/release.yml", DEVELOPMENT)
         self.assertIn("git tag v", DEVELOPMENT)
 
+    def test_node_major_matches_local_install_ci_and_release(self):
+        major = (ROOT / ".nvmrc").read_text(encoding="utf-8").strip()
+        self.assertTrue(major.isdigit())
+        manifest = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["engines"]["node"], f"{major}.x")
+        for workflow in [WORKFLOW, WORKFLOW.with_name("release.yml")]:
+            with self.subTest(workflow=workflow.name):
+                versions = [line.split(":", 1)[1].strip() for line in workflow.read_text(encoding="utf-8").splitlines()
+                            if line.strip().startswith("node-version:")]
+                self.assertTrue(versions)
+                self.assertEqual(set(versions), {major})
 
 if __name__ == "__main__":
     unittest.main()

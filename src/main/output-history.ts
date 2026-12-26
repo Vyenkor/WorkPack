@@ -7,8 +7,9 @@ import { createWorkspaceBackup } from './workspace-backup'
 import type { OutputRecoveryProject, WorkspaceBackupProgress, OutputBatchInput, OutputBatchResult, SetOutputFinalInput, OutputUploadConfirmation } from '../shared/model'
 import { GitOutputStore, ManagedGit, sha256File } from './git-output-store'
 import { fileFingerprint, inside, numberedFileName, safeFileName, type ArchiveLocator, type OutputCopy, type OutputFileTarget, type WorkPackService } from './service'
-import { outputExportName } from './output-export-name'
+import { exportNameLimit, outputExportName } from './output-export-name'
 import { checkOutputSpace, outputWriteFailure, reportOutputCleanupFailure, withOutputSpace } from './output-space'
+import { ExportReservations } from './export-reservations'
 
 export class DraftSaveCancelled extends Error {}
 
@@ -18,7 +19,7 @@ type Save = {
   imported?: boolean
   restoredFrom?: { id: string; version: number }
   projectId: string; itemId: string; outputId: string | null; sessionId?: string
-  sha256: string; completePrepTask?: boolean; draft?: { file: string; fingerprint: string }
+  sha256: string; completePrepTask?: boolean; draft?: { file: string; fingerprint: string; operation: string }
   confirmation?: OutputUploadConfirmation
 }
 type Previous = {
@@ -38,9 +39,9 @@ export class OutputHistory {
   private readonly publishing = new Set<string>()
   constructor(private readonly service: WorkPackService, private readonly git: ManagedGit) {}
 
-  async backupWorkspace(parent: string, report: (value: WorkspaceBackupProgress) => void) {
+  async backupWorkspace(parent: string, report: (value: WorkspaceBackupProgress) => void, checkCancelled?: () => void) {
     if (this.queues.size) throw new Error('正在处理项目文件，请稍后再备份。')
-    return createWorkspaceBackup(this.service, this.git, parent, report)
+    return createWorkspaceBackup(this.service, this.git, parent, report, checkCancelled)
   }
 
   async restoreWorkspace(folder: string, parent: string, report: (progress: WorkspaceBackupProgress) => void,
@@ -108,13 +109,12 @@ export class OutputHistory {
     if (manifest.sha256 !== target.expectedSha256) throw new Error('历史文件与版本记录不一致。')
   }
 
-  private async withVerifiedCopy<T>(target: OutputFileTarget, name: string, use: (staged: string) => Promise<T>, opened?: GitOutputStore, saving = false) {
+  private async withVerifiedCopy<T>(target: OutputFileTarget, name: string, use: (staged: string) => Promise<T>, opened?: GitOutputStore) {
     const create = () => fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-version-'))
-    const directory = saving ? await withOutputSpace(os.tmpdir(), undefined, create) : await create()
+    const directory = await withOutputSpace(os.tmpdir(), undefined, create)
     try {
       const staged = path.join(directory, name)
-      if (saving) await withOutputSpace(directory, undefined, () => this.copy(target, staged, opened))
-      else await this.copy(target, staged, opened)
+      await withOutputSpace(directory, undefined, () => this.copy(target, staged, opened))
       const sha256 = await sha256File(staged)
       this.service.verifyOutputCopy(target, sha256)
       return await use(staged)
@@ -139,7 +139,7 @@ export class OutputHistory {
     const { target, projectId, itemId, outputId, name } = this.service.savedOutputVersion(versionId)
     return this.withVerifiedCopy(target, name, staged => this.save(staged, {
       projectId, itemId, outputId, sha256: target.expectedSha256, restoredFrom: { id: versionId, version: target.version }
-    }), undefined, true)
+    }))
   }
 
   async deleteVersion(input: { outputId: string; versionId?: string }) {
@@ -184,7 +184,12 @@ export class OutputHistory {
     if (!(await fs.promises.stat(parent)).isDirectory() || parent.split(path.sep).some(part => part.toLowerCase() === '.workpack')) {
       throw new Error('请选择项目内部数据目录以外的文件夹。')
     }
+    // A sync client can move a finished file while the rest of the batch is still exporting.
+    const nameKey = (name: string) => process.platform === 'win32' ? name.toLowerCase() : name
+    const assigned = new Set<string>()
+    const nextNumber = new Map<string, number>()
     const results: OutputBatchResult[] = []
+    const reservations = input.items.length > 1 ? new ExportReservations(this.service.db, input.items.length) : undefined
     for (const item of input.items) {
       let name = `产出 ${item.outputId}`
       try {
@@ -201,22 +206,37 @@ export class OutputHistory {
           checkVersion()
           const saved = this.service.savedOutputVersion(item.versionId!)
           if (saved.outputId !== item.outputId) throw new Error('所选版本不属于该产出文件。')
-          const base = outputExportName(context.projectName, context.eventName, saved.name, saved.target.version)
-          return this.withVerifiedCopy(saved.target, saved.name, async staged => {
+          const write = async (staged: string, base: string) => {
             checkVersion()
-            for (let n = 1; n <= 10000; n++) {
+            const baseKey = nameKey(base)
+            for (let n = nextNumber.get(baseKey) ?? 1; n <= 10000; n++) {
               const fileName = n === 1 ? base : numberedFileName(base, n)
+              const key = nameKey(fileName)
+              if (assigned.has(key)) continue
               const destination = path.join(parent, fileName)
-              if (await this.service.exportPathIsReserved(destination)) throw new Error('目标路径已登记为项目文件。')
+              if (await this.service.exportPathIsReserved(destination, reservations)) throw new Error('目标路径已登记为项目文件或模板文件。')
               try {
                 await fs.promises.copyFile(staged, destination, fs.constants.COPYFILE_EXCL)
+                assigned.add(key)
+                nextNumber.set(baseKey, n + 1)
                 return fileName
               } catch (error) {
                 if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
-                throw error
+                return outputWriteFailure(error, parent, { source: staged })
               }
             }
             throw new Error('同名文件过多，请选择其他文件夹。')
+          }
+          const preferred = outputExportName(context.projectName, context.eventName, saved.name, saved.target.version)
+          return this.withVerifiedCopy(saved.target, saved.name, async staged => {
+            try {
+              return await write(staged, preferred)
+            } catch (error) {
+              // Some destinations limit UTF-8 bytes even when the name fits on NTFS.
+              if ((error as NodeJS.ErrnoException).code !== 'ENAMETOOLONG' || Buffer.byteLength(preferred) <= exportNameLimit) throw error
+              const shorter = outputExportName(context.projectName, context.eventName, saved.name, saved.target.version, 'utf8')
+              return write(staged, shorter)
+            }
           })
         })
         results.push({ outputId: item.outputId, name, fileName: result })
@@ -260,12 +280,15 @@ export class OutputHistory {
     }
     const destination = path.join(parent, exportName)
     return this.withVerifiedCopy(target, name, async staged => {
-      if (await this.service.exportPathIsReserved(destination)) throw new Error('该路径已登记为项目文件，请更换文件名或位置。')
+      if (await this.service.exportPathIsReserved(destination)) throw new Error('该路径已登记为项目文件或模板文件，请更换文件名或位置。')
       try {
         await fs.promises.copyFile(staged, destination, fs.constants.COPYFILE_EXCL)
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('已存在同名文件，请更换文件名或位置。')
-        throw error
+        if ((error as NodeJS.ErrnoException).code === 'ENAMETOOLONG') throw new Error('文件路径过长，请缩短文件名或选择更浅的目录。', { cause: error })
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw new Error('已存在同名文件，请更换文件名或位置。', { cause: error })
+        }
+        return outputWriteFailure(error, parent, { source: staged })
       }
       return true
     }, store)
@@ -327,6 +350,9 @@ export class OutputHistory {
       this.publishing.add(projectId)
       try {
         await withOutputSpace(repositoryLocation, undefined, () => store.publish(prepared))
+        // Verify the staging bytes before consuming the copy. Keep the final file
+        // identity checks and SQLite commit together, without another await.
+        if (input.draft && await sha256File(staged) !== sha256) throw new Error('暂存文件已变化，请重新保存。')
         if (!fingerprint || fileFingerprint(staged) !== fingerprint ||
           (input.draft && fileFingerprint(input.draft.file) !== input.draft.fingerprint)) {
           throw new Error('保存期间稿件已变化，请确认后重新保存。')
@@ -337,7 +363,7 @@ export class OutputHistory {
         // Validate and commit synchronously after the final draft fingerprint check.
         try {
           current = this.service.recordOutput(staged, {
-            ...input, outputId, version, previousVersion: previous?.version ?? 0, prepared
+            ...input, stagedOperation: input.draft?.operation, outputId, version, previousVersion: previous?.version ?? 0, prepared
           })
         } catch (error) {
           // Await the diagnostic here so the outer catch can roll the published head back.

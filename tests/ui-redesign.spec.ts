@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { isolateClipboard } from './clipboard'
 import { recordMessageBoxes } from './native-dialog'
+import type { TestIpcMain } from './ipc-handler-types'
 
 let app: ElectronApplication
 let page: Page
@@ -288,7 +289,7 @@ test('unsafe markup stays text, cancellation preserves data, and long content st
   await page.getByRole('textbox', { name: '项目名称' }).fill('很长的项目名称'.repeat(10))
   await page.getByRole('textbox', { name: '项目备注' }).fill('<img src=x onerror="window.hacked=1">')
   await submit()
-  expect(await page.evaluate(() => (window as unknown as { hacked?: number }).hacked)).toBeUndefined()
+  expect(await page.evaluate(() => (window as typeof window & { hacked?: number }).hacked)).toBeUndefined()
   await expect(page.locator('.project-note')).toHaveText('<img src=x onerror="window.hacked=1">')
   await page.getByRole('button', { name: '编辑项目', exact: true }).click()
   await page.getByRole('textbox', { name: '负责人' }).fill('未保存')
@@ -945,9 +946,10 @@ test('saving locks the form, prevents duplicate submissions, and preserves faile
   await nav('文件库').click(); await page.getByRole('button', { name: '添加文件模板', exact: true }).click()
   await page.getByRole('textbox', { name: '文件名称' }).fill('保留的内容')
   await app.evaluate(({ ipcMain }) => {
-    const handlers = (ipcMain as unknown as { _invokeHandlers: Map<string, (...args: any[]) => unknown> })._invokeHandlers
-    const original = handlers.get('workpack:saveLibraryFile')!
-    const state = globalThis as unknown as { saveCalls: number; releaseSave: () => void }
+    const handlers = (ipcMain as TestIpcMain)._invokeHandlers
+    const original = handlers.get('workpack:saveLibraryFile')
+    if (!original) throw new Error('Missing main handler: workpack:saveLibraryFile')
+    const state = globalThis as typeof globalThis & { saveCalls: number; releaseSave: () => void }
     state.saveCalls = 0
     ipcMain.removeHandler('workpack:saveLibraryFile')
     ipcMain.handle('workpack:saveLibraryFile', async (event, value) => {
@@ -961,16 +963,20 @@ test('saving locks the form, prevents duplicate submissions, and preserves faile
   const modal = page.locator('.modal-card')
   await modal.locator('button[type="submit"]').click()
   await expect(page.getByRole('textbox', { name: '文件名称' })).toBeDisabled()
+  const dialogs = await recordMessageBoxes(app)
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
+  await expect(modal.getByRole('alert')).toContainText('操作进行中')
+  expect(await dialogs.unsaved()).toHaveLength(0)
   await page.keyboard.press('Escape'); await modal.getByRole('button', { name: '关闭弹窗' }).click()
   await expect(modal).toBeVisible()
   await modal.locator('form').evaluate(form => (form as HTMLFormElement).requestSubmit())
-  expect(await app.evaluate(() => (globalThis as unknown as { saveCalls: number }).saveCalls)).toBe(1)
-  await app.evaluate(() => (globalThis as unknown as { releaseSave: () => void }).releaseSave())
+  expect(await app.evaluate(() => (globalThis as typeof globalThis & { saveCalls: number }).saveCalls)).toBe(1)
+  await app.evaluate(() => (globalThis as typeof globalThis & { releaseSave: () => void }).releaseSave())
   await expect(modal.getByRole('alert')).toContainText('测试保存失败')
   const name = modal.getByRole('textbox', { name: '文件名称' })
   await name.click()
   await expect(name).toBeFocused()
   await expect(name).toHaveValue('保留的内容')
   await submit(); await expect(page.locator('.library-table')).toContainText('保留的内容')
-  expect(await app.evaluate(() => (globalThis as unknown as { saveCalls: number }).saveCalls)).toBe(2)
+  expect(await app.evaluate(() => (globalThis as typeof globalThis & { saveCalls: number }).saveCalls)).toBe(2)
 })

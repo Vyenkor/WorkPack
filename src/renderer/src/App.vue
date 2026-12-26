@@ -2743,13 +2743,15 @@ onBeforeUnmount(() => {
                   <div class="storage-row-head">
                     <h3>{{ location.label }}</h3>
                     <span v-if="unavailableStorage.includes(location.key)" class="availability warning"><i></i>当前不可用</span>
+                    <small v-if="location.key === 'project'" id="project-storage-scope" class="muted">仅影响新建项目，已有项目仍在原位置。</small>
                   </div>
                   <div class="storage-control">
                     <div class="path-field">
                       <span :title="storageLocations[location.key]">{{ storageLocations[location.key] }}</span>
                       <button class="icon-button" :aria-label="`复制${location.label}`" :disabled="!storageLocations[location.key]" @click="copyPath(storageLocations[location.key])"><UiIcon :key="String(copiedPath === storageLocations[location.key])" class="icon-swap" :name="copiedPath === storageLocations[location.key] ? 'check' : 'copy'" /></button>
                     </div>
-                    <button class="button secondary" :disabled="busy" @click="chooseStorage(location.key)"><span>更改位置</span></button>
+                    <button class="button secondary" :disabled="busy" :aria-describedby="location.key === 'project' ? 'project-storage-scope' : undefined"
+                      @click="chooseStorage(location.key)"><span>更改位置</span></button>
                   </div>
                 </div>
               </div>

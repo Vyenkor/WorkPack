@@ -109,13 +109,12 @@ export class OutputHistory {
     if (manifest.sha256 !== target.expectedSha256) throw new Error('历史文件与版本记录不一致。')
   }
 
-  private async withVerifiedCopy<T>(target: OutputFileTarget, name: string, use: (staged: string) => Promise<T>, opened?: GitOutputStore, saving = false) {
+  private async withVerifiedCopy<T>(target: OutputFileTarget, name: string, use: (staged: string) => Promise<T>, opened?: GitOutputStore) {
     const create = () => fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-version-'))
-    const directory = saving ? await withOutputSpace(os.tmpdir(), undefined, create) : await create()
+    const directory = await withOutputSpace(os.tmpdir(), undefined, create)
     try {
       const staged = path.join(directory, name)
-      if (saving) await withOutputSpace(directory, undefined, () => this.copy(target, staged, opened))
-      else await this.copy(target, staged, opened)
+      await withOutputSpace(directory, undefined, () => this.copy(target, staged, opened))
       const sha256 = await sha256File(staged)
       this.service.verifyOutputCopy(target, sha256)
       return await use(staged)
@@ -140,7 +139,7 @@ export class OutputHistory {
     const { target, projectId, itemId, outputId, name } = this.service.savedOutputVersion(versionId)
     return this.withVerifiedCopy(target, name, staged => this.save(staged, {
       projectId, itemId, outputId, sha256: target.expectedSha256, restoredFrom: { id: versionId, version: target.version }
-    }), undefined, true)
+    }))
   }
 
   async deleteVersion(input: { outputId: string; versionId?: string }) {
@@ -223,7 +222,7 @@ export class OutputHistory {
                 return fileName
               } catch (error) {
                 if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
-                throw error
+                return outputWriteFailure(error, parent, { source: staged })
               }
             }
             throw new Error('同名文件过多，请选择其他文件夹。')
@@ -289,7 +288,7 @@ export class OutputHistory {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
           throw new Error('已存在同名文件，请更换文件名或位置。', { cause: error })
         }
-        throw error
+        return outputWriteFailure(error, parent, { source: staged })
       }
       return true
     }, store)

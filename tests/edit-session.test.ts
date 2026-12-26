@@ -1376,7 +1376,7 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     } finally { manager.close() }
   })
 
-  it('keeps replacements and legacy entries without proof during delayed draft cleanup', () => {
+  it('keeps replacements and legacy entries without proof during delayed draft cleanup', async () => {
     const { projectFolder } = makeFixture()
     const dir = path.join(projectFolder, '.workpack', 'editing', randomUUID())
     fs.mkdirSync(dir, { recursive: true })
@@ -1394,6 +1394,8 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     expect(fs.existsSync(unchanged)).toBe(false)
     expect(fs.readFileSync(replaced, 'utf8')).toBe('original')
     expect(fs.readFileSync(legacy, 'utf8')).toBe('original')
+    const retained = await listRetainedCopies(projectFolder, new Set())
+    expect(retained.map(file => file.name).sort()).toEqual(['legacy.docx', 'replaced.docx'])
     expect(service.db.prepare('SELECT 1 FROM pending_operations').get()).toBeUndefined()
   })
 

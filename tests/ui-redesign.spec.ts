@@ -6,9 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { isolateClipboard } from './clipboard'
 import { recordMessageBoxes } from './native-dialog'
-import type { IpcMainInvokeEvent } from 'electron'
-
-type InvokeHandler = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown
+import type { TestIpcMain } from './ipc-handler-types'
 
 let app: ElectronApplication
 let page: Page
@@ -948,7 +946,7 @@ test('saving locks the form, prevents duplicate submissions, and preserves faile
   await nav('文件库').click(); await page.getByRole('button', { name: '添加文件模板', exact: true }).click()
   await page.getByRole('textbox', { name: '文件名称' }).fill('保留的内容')
   await app.evaluate(({ ipcMain }) => {
-    const handlers = Reflect.get(ipcMain, '_invokeHandlers') as Map<string, InvokeHandler>
+    const handlers = (ipcMain as TestIpcMain)._invokeHandlers
     const original = handlers.get('workpack:saveLibraryFile')
     if (!original) throw new Error('Missing main handler: workpack:saveLibraryFile')
     const state = globalThis as typeof globalThis & { saveCalls: number; releaseSave: () => void }

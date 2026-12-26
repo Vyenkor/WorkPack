@@ -4,9 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { recordMessageBoxes } from './native-dialog'
-import type { IpcMain, IpcMainInvokeEvent } from 'electron'
-
-type InvokeHandler = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown
+import type { InvokeHandler, TestIpcMain } from './ipc-handler-types'
 
 let app: ElectronApplication
 let page: Page
@@ -85,7 +83,7 @@ test('issue 35: busy drawer rejects Escape, back and scrim until the operation c
 
 test('issue 36: failed preference write drains a newer queued change and persists it', async () => {
   await app.evaluate(({ ipcMain }) => {
-    const handlers = Reflect.get(ipcMain, '_invokeHandlers') as Map<string, InvokeHandler>
+    const handlers = (ipcMain as TestIpcMain)._invokeHandlers
     const original = handlers.get('workpack:savePendingView')
     if (!original) throw new Error('Missing main handler: workpack:savePendingView')
     const state = globalThis as typeof globalThis & { preferenceWrites: unknown[]; releasePreference: () => void }
@@ -155,7 +153,7 @@ test('issue 51: a rejected task toggle leaves each checkbox matching the saved s
 
   await app.evaluate(({ ipcMain }) => {
     const state = globalThis as typeof globalThis & { setDone?: InvokeHandler }
-    const handlers = Reflect.get(ipcMain, '_invokeHandlers') as Map<string, InvokeHandler>
+    const handlers = (ipcMain as TestIpcMain)._invokeHandlers
     const original = handlers.get('workpack:setDocumentTaskDone')
     if (!original) throw new Error('Missing main handler: workpack:setDocumentTaskDone')
     state.setDone = original
@@ -171,7 +169,7 @@ test('issue 51: a rejected task toggle leaves each checkbox matching the saved s
     ipcMain.removeHandler('workpack:setDocumentTaskDone')
     const state = globalThis as typeof globalThis & { setDone?: InvokeHandler }
     if (!state.setDone) throw new Error('Saved main handler is unavailable.')
-    ipcMain.handle('workpack:setDocumentTaskDone', (event, value) => state.setDone!(event, value))
+    ipcMain.handle('workpack:setDocumentTaskDone', state.setDone)
   })
   await sign.click()
   await expect(sign).toBeChecked()
@@ -225,7 +223,7 @@ test('issue 40: opening a project folder does not reload the whole workspace unl
   await app.evaluate(({ dialog, ipcMain, shell }, folder) => {
     Object.defineProperty(dialog, 'showOpenDialog', { configurable: true, value: async () => ({ canceled: false, filePaths: [folder] }) })
     Object.defineProperty(shell, 'openPath', { configurable: true, value: async () => '' })
-    const handlers = Reflect.get(ipcMain, '_invokeHandlers') as Map<string, InvokeHandler>
+    const handlers = (ipcMain as TestIpcMain)._invokeHandlers
     const snapshot = handlers.get('workpack:snapshot')
     if (!snapshot) throw new Error('Missing main handler: workpack:snapshot')
     const state = globalThis as typeof globalThis & { snapshots: number }

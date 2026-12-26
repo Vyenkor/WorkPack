@@ -48,7 +48,8 @@ import CustomerDirectory from './components/CustomerDirectory.vue'
 import CustomerDetail from './components/CustomerDetail.vue'
 import CustomerForm from './components/CustomerForm.vue'
 import CustomerPicker from './components/CustomerPicker.vue'
-import { customerBatch, customerContact, customerDirectory, newCustomerView, type Customer, type CustomerView } from './customers'
+import { customerContact, customerDirectory, newCustomerFilter, newCustomerView, type Customer, type CustomerFilter, type CustomerView } from './customers'
+import { columnCounts } from './column-counts'
 import EventDates from './components/EventDates.vue'
 import ProjectUrgency from './components/ProjectUrgency.vue'
 import workpackLogo from './assets/workpack-logo.png'
@@ -117,6 +118,7 @@ type PageLocation = {
   libraryTab?: LibraryTab
   customerName?: string
   customerView?: CustomerView
+  customerList?: CustomerFilter
   customerFocus?: string
   pendingShortcut?: PendingShortcut | null
   pendingView?: PendingViewState
@@ -190,8 +192,7 @@ const storageNotice = ref('')
 const unavailableStorage = ref<(keyof StorageLocations)[]>([])
 const activeProjectId = ref<string | null>(null)
 const directory = computed(() => customerDirectory(snapshot.value.projects, snapshot.value.customers))
-const customerQuery = ref('')
-const customerLimit = ref(customerBatch)
+const customerList = ref(newCustomerFilter())
 const customerView = ref(newCustomerView())
 const activeCustomerName = ref('')
 const activeCustomer = computed(() => directory.value.get(activeCustomerName.value))
@@ -379,6 +380,7 @@ const projectColumns = computed(() => (['customer', 'owner'] as const).map(key =
   return {
     label, value, activeLabel: value,
     options: [{ value: '', label: '全部' + label }, ...names.map(name => ({ value: name, label: name }))],
+    counts: () => columnCounts(matchingProjects({ ...projectFilter.value, [key]: '' }), project => project[key].trim()),
     onSelect: (next: string) => { projectFilter.value[key] = next },
     onClear: () => { projectFilter.value[key] = '' }
   }
@@ -507,6 +509,7 @@ function capturePageScroll(location: PageLocation) {
   const main = document.querySelector<HTMLElement>('main.view')
   location.scrollTop = main?.scrollTop ?? 0
   if (location.view === 'templates') location.libraryTab = libraryTab.value
+  if (location.view === 'customers') location.customerList = clone(customerList.value)
   if (location.view === 'customer') location.customerView = clone(customerView.value)
   if (location.view === 'customers' || location.view === 'customer') {
     const focus = (document.activeElement as HTMLElement | null)?.dataset.customerRow
@@ -623,6 +626,7 @@ async function travelPage(direction: -1 | 1) {
     shortcut.value = location.view === 'pending' ? restorePendingShortcut(location.pendingShortcut) : null
     if (location.calendar) calendarView.value = { ...location.calendar }
     if (location.libraryTab) libraryTab.value = location.libraryTab
+    if (location.customerList) customerList.value = clone(location.customerList)
     if (location.customerName) {
       activeCustomerName.value = location.customerName
       customerView.value = location.customerView ? clone(location.customerView) : newCustomerView()
@@ -649,8 +653,8 @@ const projectRows = computed(() => sortedProjects.value.map(project => {
   const summary = projectSummary(project)
   return { project, summary, complete: summary.complete, overdue: projectOverdue(project, today.value, summary.hasGaps) }
 }))
-const filteredProjects = computed(() => {
-  const { keyword, customer, owner, status, targetDate } = projectFilter.value
+const filteredProjects = computed(() => matchingProjects(projectFilter.value))
+function matchingProjects({ keyword, customer, owner, status, targetDate }: ReturnType<typeof defaultProjectFilter>) {
   const terms = searchTerms(keyword)
   return scopedProjects.value.filter(project => {
     if (customer && project.customer.trim() !== customer) return false
@@ -660,7 +664,7 @@ const filteredProjects = computed(() => {
     return matchesProjectTargetDate(project, targetDate, today.value,
       targetDate === 'overdue' ? projectSummary(project).hasGaps : undefined)
   })
-})
+}
 function sortedUnique(values: string[]) {
   return [...new Set(values.map(value => value.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
 }
@@ -1280,11 +1284,12 @@ function openCustomerModal(customer?: Customer) {
 function updateCustomerReferences(previous: string, name: string) {
   for (const location of pageLocations.value) {
     if (location.customerName === previous) location.customerName = name
+    if (location.customerList?.selected.customer === previous) location.customerList.selected.customer = name
     if (location.customerFocus === 'customer:' + previous) location.customerFocus = 'customer:' + name
     if (location.pendingView?.filter.customer === previous) location.pendingView.filter.customer = name
     if (location.pendingShortcut?.filter.customer === previous) location.pendingShortcut.filter.customer = name
   }
-  for (const filter of [pendingFilter, projectFilters.current, projectFilters.archived]) {
+  for (const filter of [pendingFilter, projectFilters.current, projectFilters.archived, customerList.value.selected]) {
     if (filter.customer === previous) filter.customer = name
   }
   activeCustomerName.value = name
@@ -2269,7 +2274,7 @@ onBeforeUnmount(() => {
           <Workbench v-if="view === 'home'" key="home" v-model:sort="homeSort" v-model:expanded="homeExpanded"
             :snapshot="snapshot" :current-projects="currentProjects" :rows="itemRows" :today="today" :busy="busy" :retry-recovery="retryOutputRecovery" @removed="go('removed')"
             @project="openProject" @event="openEvent" @pending="openPendingGroup" @overdue="openPendingOverdue" @agenda="openAgenda" @unplanned="openUnplanned" />
-          <CustomerDirectory v-else-if="view === 'customers'" v-model:query="customerQuery" v-model:limit="customerLimit"
+          <CustomerDirectory v-else-if="view === 'customers'" v-model="customerList"
             :directory="directory" :busy="busy" @open="openCustomer($event.name)" @create="openCustomerModal()" />
           <CustomerDetail v-else-if="view === 'customer' && activeCustomer" :key="activeCustomer.name" v-model="customerView"
             :customer="activeCustomer" :outputs="snapshot.outputs" :busy="busy" @edit="openCustomerModal(activeCustomer)"

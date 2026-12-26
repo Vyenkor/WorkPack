@@ -39,9 +39,9 @@ export class OutputHistory {
   private readonly publishing = new Set<string>()
   constructor(private readonly service: WorkPackService, private readonly git: ManagedGit) {}
 
-  async backupWorkspace(parent: string, report: (value: WorkspaceBackupProgress) => void) {
+  async backupWorkspace(parent: string, report: (value: WorkspaceBackupProgress) => void, checkCancelled?: () => void) {
     if (this.queues.size) throw new Error('正在处理项目文件，请稍后再备份。')
-    return createWorkspaceBackup(this.service, this.git, parent, report)
+    return createWorkspaceBackup(this.service, this.git, parent, report, checkCancelled)
   }
 
   async restoreWorkspace(folder: string, parent: string, report: (progress: WorkspaceBackupProgress) => void,

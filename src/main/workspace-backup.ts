@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises'
 import Database from 'better-sqlite3'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -78,7 +79,12 @@ function registeredFiles(service: WorkPackService) {
   `).all()
 }
 
-export async function collectSources(service: WorkPackService, projects: ProjectRow[]) {
+export async function collectSources(service: WorkPackService, projects: ProjectRow[], checkCancelled?: () => void) {
+  // Give the main process a chance to receive cancellation IPC between batches
+  // of synchronous path checks. Final verification and rename stay synchronous.
+  let scanned = 0
+  const batchComplete = () => checkCancelled && ++scanned % 128 === 0
+  const yieldToIPC = () => setImmediate().then(checkCancelled)
   const sources = new Map<string, Source>()
   const roots = new Map<string, string>()
   const add = (prefix: string, base: string, relative: string) => {
@@ -95,21 +101,29 @@ export async function collectSources(service: WorkPackService, projects: Project
       throw new Error(`项目「${name}」当前不可用或标识不符，请连接磁盘或重新定位。\n${folder}`)
     }
     const root = await files.realpath(folder)
+    checkCancelled?.()
     roots.set(id, root)
     const prefix = `projects/${id}`
     add(prefix, root, '.workpack-project.json')
     // Include active and retained session files, excluding editor locks and temporary files.
-    for (const copy of await listRetainedCopies(root, new Set())) {
+    const drafts = await listRetainedCopies(root, new Set())
+    checkCancelled?.()
+    for (const copy of drafts) {
+      if (batchComplete()) await yieldToIPC()
       add(prefix, root, path.join('.workpack', 'editing', copy.relative))
     }
   }
   for (const { projectId, file } of registeredFiles(service)) {
+    if (batchComplete()) await yieldToIPC()
     const root = roots.get(projectId)
     if (!root) throw new Error('有文件找不到所属项目。')
     add(`projects/${projectId}`, root, file)
   }
   const assets = service.db.prepare<[], { path: string }>('SELECT DISTINCT path FROM assets').all()
-  for (const asset of assets) add('templates', service.templateRoot, asset.path)
+  for (const asset of assets) {
+    if (batchComplete()) await yieldToIPC()
+    add('templates', service.templateRoot, asset.path)
+  }
   return sources
 }
 
@@ -182,12 +196,13 @@ export async function requireSeparateDestination(service: WorkPackService, desti
 
 /** The last step publishes a new folder. No existing backup is reused. */
 export async function createWorkspaceBackup(service: WorkPackService, git: ManagedGit, parent: string,
-  report: (value: WorkspaceBackupProgress) => void = () => {}): Promise<WorkspaceBackupResult> {
+  report: (value: WorkspaceBackupProgress) => void = () => {}, checkCancelled?: () => void): Promise<WorkspaceBackupResult> {
   report({ phase: 'collect', done: 0, total: 0 })
   if (!path.isAbsolute(parent)) throw new Error('请先选择备份目录。')
   const destination = await files.realpath(parent)
   if (!(await files.stat(destination)).isDirectory()) throw new Error('请选择一个可写入的文件夹。')
   await requireSeparateDestination(service, destination, '备份位置')
+  checkCancelled?.()
   const starting = revision(service)
   const projects = backupProjects(service)
   const outputChecks = physicalOutputChecks(service)
@@ -195,7 +210,8 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
     LEFT JOIN output_git_heads h ON h.project_id=o.project_id
     WHERE v.git_commit IS NOT NULL AND h.head IS NULL LIMIT 1`).get()
   if (incomplete) throw new Error('找不到产出版本对应的版本库记录，请先核对工作空间。')
-  const sources = await collectSources(service, projects)
+  const sources = await collectSources(service, projects, checkCancelled)
+  checkCancelled?.()
   validateBackupPaths(sources.keys())
   assertRevision(service, starting)
   const createdAt = new Date().toISOString()
@@ -241,7 +257,8 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
     }
     report({ phase: 'check', done: entries.length, total: entries.length })
     // Re-read after all progress callbacks, including the last one.
-    const current = await collectSources(service, projects)
+    const current = await collectSources(service, projects, checkCancelled)
+    checkCancelled?.()
     if (sources.size !== current.size || [...sources].some(([name, source]) => current.get(name)?.fingerprint !== source.fingerprint)) {
       throw new Error('备份期间文件有变化，请关闭编辑器后重试。')
     }

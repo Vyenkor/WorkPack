@@ -332,7 +332,7 @@ function registerIPC(editSessions: EditSessionManager) {
       try {
         let lastUpdate = 0, lastPhase = ''
         return await action(progress => {
-          if (controller.signal.aborted || window.isDestroyed()) throw new Error(label === '创建备份' ? '已取消备份。' : '已取消恢复。')
+          checkWorkspaceCancellation()
           if (progress.phase !== lastPhase || Date.now() - lastUpdate >= 120) {
             lastUpdate = Date.now()
             lastPhase = progress.phase
@@ -340,6 +340,11 @@ function registerIPC(editSessions: EditSessionManager) {
           }
         })
       } finally { backup = undefined }
+    }
+  }
+  function checkWorkspaceCancellation() {
+    if (backup && (backup.controller.signal.aborted || window.isDestroyed())) {
+      throw new Error(backup.label === '创建备份' ? '已取消备份。' : '已取消恢复。')
     }
   }
   window.on('focus', () => {
@@ -376,7 +381,7 @@ function registerIPC(editSessions: EditSessionManager) {
       title: '选择备份存放位置', buttonLabel: '在此创建备份', properties: ['openDirectory', 'createDirectory']
     })
     if (choice.canceled || !choice.filePaths[0]) return null
-    return editSessions.history.backupWorkspace(choice.filePaths[0], report)
+    return editSessions.history.backupWorkspace(choice.filePaths[0], report, checkWorkspaceCancellation)
   }))
   handle('restoreWorkspaceBackup', workspaceAction('恢复备份', async report => {
     const source = await dialog.showOpenDialog(window, {

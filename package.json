@@ -15,7 +15,6 @@
     "lint": "eslint .",
     "build": "npm run typecheck && electron-vite build",
     "brand:sync": "node scripts/sync-brand-assets.cjs",
-    "postinstall": "electron-builder install-app-deps",
     "test": "node scripts/test.cjs",
     "test:e2e": "npm run build && playwright test",
     "pack": "npm run build && electron-builder --win --dir --publish never",
@@ -24,7 +23,7 @@
     "test:m0-git": "python scripts/m0-git-verify.py"
   },
   "dependencies": {
-    "better-sqlite3": "^12.0.0",
+    "better-sqlite3": "^13.2.0",
     "electron-updater": "7.0.0-alpha.17",
     "zod": "^4.0.0"
   },
@@ -34,7 +33,7 @@
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^24.0.0",
     "@vitejs/plugin-vue": "^6.0.0",
-    "electron": "^42.11.18",
+    "electron": "^45.8.2",
     "electron-builder": "27.0.0-alpha.17",
     "electron-vite": "^5.0.0",
     "eslint": "^10.17.0",
@@ -51,6 +50,9 @@
   },
   "build": {
     "appId": "com.workpack.desktop",
+    "nativeModules": {
+      "npmRebuild": false
+    },
     "publish": {
       "provider": "github",
       "owner": "Vyenkor",
@@ -109,7 +111,8 @@
       "files": [
         "out/**/*",
         "package.json",
-        "!node_modules/better-sqlite3/{deps,src}/**"
+        "!node_modules/better-sqlite3/{build,deps,src}/**",
+        "!node_modules/better-sqlite3/prebuilds/!(win32-x64.node)"
       ],
       "extraResources": [
         {

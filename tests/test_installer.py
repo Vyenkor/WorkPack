@@ -103,7 +103,9 @@ class InstallerConfigTest(unittest.TestCase):
                 self.assertIn(name, package["devDependencies"])
         self.assertNotIn("element-plus", package["devDependencies"])
         self.assertEqual(BUILD["electronLanguages"], ["zh-CN", "en-US"])
-        self.assertIn("!node_modules/better-sqlite3/{deps,src}/**", BUILD["fileOptions"]["files"])
+        self.assertFalse(BUILD["nativeModules"]["npmRebuild"])
+        self.assertIn("!node_modules/better-sqlite3/{build,deps,src}/**", BUILD["fileOptions"]["files"])
+        self.assertIn("!node_modules/better-sqlite3/prebuilds/!(win32-x64.node)", BUILD["fileOptions"]["files"])
 
     def test_executable_gets_the_icon_without_requiring_a_certificate(self):
         win = BUILD["win"]
@@ -137,7 +139,7 @@ class InstallerConfigTest(unittest.TestCase):
 
     def test_smoke_script_covers_install_launch_and_uninstall(self):
         text = SMOKE.read_text(encoding="utf-8-sig")
-        for needle in ["/S /currentuser", "/D=$installDir", "Uninstall WorkPack.exe", "better_sqlite3.node", "--no-desktop-shortcut",
+        for needle in ["/S /currentuser", "/D=$installDir", "Uninstall WorkPack.exe", "win32-x64.node", "--no-desktop-shortcut",
                        "WORKPACK_INSTALLED_EXE", "tests/installed-app.spec.ts", "InstallLocation", "-not (Test-Path $root)", "Uninstall-WorkPack -ExpectParentRemoved", "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"]:
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)

@@ -2,7 +2,9 @@
 
 ## 本地运行
 
-项目使用 Node.js 26 和 npm，依赖版本由 `package-lock.json` 锁定。`npm ci` 会触发 `postinstall`，为 Electron 编译 better-sqlite3 原生模块；本机需要能运行 node-gyp 的 Python 和 C++ 构建环境。
+开发工具使用 Node.js 26 和 npm，桌面运行时为 Electron 45。依赖版本由 `package-lock.json` 锁定。首次运行测试或启动桌面应用时需要下载对应版本的 Electron。Python 3.9 及以上用于运行仓库测试。
+
+better-sqlite3 13 随 npm 包提供 Node-API 二进制文件。Windows x64、Linux x64 等受支持平台无需按 Electron ABI 重新编译 SQLite。当前安装包仅面向 Windows x64，构建时关闭 `nativeModules.npmRebuild`，只打包 `prebuilds/win32-x64.node`。引入其他原生依赖或新增目标架构时，需重新核对模块兼容性、文件筛选和安装冒烟测试。
 
 ```bash
 npm ci
@@ -196,7 +198,7 @@ npm run pack
 npm run dist
 ```
 
-`pack` 在 `release` 下生成程序目录，`dist` 生成 `WorkPack-<版本>-Setup.exe`。在 Windows 上构建，以保证 better-sqlite3 原生模块与目标系统一致。
+`pack` 在 `release` 下生成程序目录，`dist` 生成 `WorkPack-<版本>-Setup.exe`。在 Windows x64 上构建和验证。安装冒烟测试会检查 SQLite 模块的架构和数量，并用安装后的程序写入、重启和读取工作空间。
 
 安装向导支持安装范围、目录和桌面快捷方式选项。自动部署示例：
 

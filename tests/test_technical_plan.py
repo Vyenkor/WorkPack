@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import re
 import unittest
 
@@ -154,10 +155,8 @@ class TechnicalPlanTest(unittest.TestCase):
         self.assertIn(f"schema 版本为 {version}", DEVELOPMENT.read_text(encoding="utf-8"))
         for topic in [
             "Node.js 26",
-            "Electron 42",
             "Vue 3",
             "zod 4",
-            "better-sqlite3 12",
             "MinGit",
             "output_git_heads",
             "safeStorage",
@@ -168,6 +167,13 @@ class TechnicalPlanTest(unittest.TestCase):
         ]:
             with self.subTest(topic=topic):
                 self.assertIn(topic, content)
+
+    def test_architecture_runtime_majors_match_installed_versions(self):
+        content = CURRENT_ARCHITECTURE.read_text(encoding="utf-8")
+        packages = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+        for package, label in [("electron", "Electron"), ("better-sqlite3", "better-sqlite3")]:
+            major = packages[f"node_modules/{package}"]["version"].split(".")[0]
+            self.assertRegex(content, rf"{label} {major}\b")
 
 
 if __name__ == "__main__":

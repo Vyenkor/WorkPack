@@ -132,7 +132,8 @@ class NavIconMotionTest(unittest.TestCase):
         self.assertIn("<SidebarNav ", APP)
         self.assertIn('v-for="(page, index) in order" :key="page"', nav)
         self.assertIn('''<NavIcon class="nav-icon" :name="page === 'templates' ? 'library' : page" />''', nav)
-        names = ("home", "projects", "pending", "calendar", "drafts", "library", "customers", "removed")
+        # Drafts keep their icon for the library empty state.
+        names = ("home", "projects", "pending", "calendar", "library", "customers", "removed", "drafts")
         for name in names:
             with self.subTest(icon=name):
                 self.assertIn(f"'{name}'", self.NAV_ICON)
@@ -180,7 +181,10 @@ class PageAndDataMotionTest(unittest.TestCase):
         self.assertNotIn("view-transition-name", MOTION)
 
     def test_selection_marks_slide_and_keyboard_jumps(self):
-        for label in ("项目完成状态", "文件库视图", "设置分类", "界面动效"):
+        tabs = (RENDERER / "components" / "ViewTabs.vue").read_text(encoding="utf-8")
+        self.assertRegex(tabs, r'v-slide-indicator[^>]*:aria-label="label"')
+        self.assertRegex(APP, r'<ViewTabs[^>]*label="文件库视图"')
+        for label in ("项目完成状态", "设置分类", "界面动效"):
             self.assertRegex(APP, rf'v-slide-indicator[^>]*aria-label="{label}"')
         self.assertIn("clip-path: inset(0 calc(100% - var(--indicator-end)) 0 var(--indicator-x))", MOTION)
         self.assertIn(':root[data-motion-input="keyboard"] :is(.status-tabs, .segmented)[data-indicator="ready"]::after { transition: none; }', MOTION)
@@ -189,7 +193,8 @@ class PageAndDataMotionTest(unittest.TestCase):
         number = (RENDERER / "components" / "MotionNumber.vue").read_text(encoding="utf-8")
         self.assertIn("transition: width var(--motion-duration-data)", MOTION)
         sidebar = (RENDERER / "components" / "SidebarNav.vue").read_text(encoding="utf-8")
-        self.assertIn('<MotionNumber :value="counts[page]!" mode="roll"', sidebar)
+        for kind in ("pending", "drafts"):
+            self.assertIn(f'<MotionNumber :value="counts.{kind}" mode="roll"', sidebar)
         self.assertIn('<MotionNumber :value="summary.percent"', APP)
         self.assertIn("requestAnimationFrame(tick)", number)
         self.assertIn("const shown = ref(props.value)", number)

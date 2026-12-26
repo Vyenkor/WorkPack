@@ -1,30 +1,26 @@
 <script setup lang="ts">
 import { formatTimestamp } from '../date-format'
-import { projectFilterOptions } from '../project-filter-options'
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { isSupportedDocumentName, type EditSession, type Project } from '../../../shared/model'
 import { canSaveDraftDirectly, draftRows, hasCompetingDraft } from '../draft-inbox'
 import { flipRows, vFadeOnChange } from '../motion'
 import ActionMenu from './ActionMenu.vue'
 import NavIcon from './NavIcon.vue'
-import FilterSearch from './FilterSearch.vue'
-import FilterSelect from './FilterSelect.vue'
 import UiIcon from './UiIcon.vue'
 
-const props = defineProps<{ projects: Project[]; sessions: EditSession[]; busy: boolean; save: (id: string) => Promise<boolean> }>()
+const props = defineProps<{
+  projects: Project[]; sessions: EditSession[]; busy: boolean; save: (id: string) => Promise<boolean>
+  search: string; projectId: string
+}>()
 const emit = defineEmits<{
+  clear: []
+  focusSearch: []
   locate: [session: EditSession, origin: HTMLElement]
   action: [action: 'reopen' | 'folder' | 'refresh', sessionId: string, origin: HTMLElement]
 }>()
-const search = ref('')
-const projectId = ref('')
 const inbox = ref<HTMLElement | null>(null)
 const saving = ref('')
-const projectOptions = computed(() => projectFilterOptions(props.projects))
-watch(() => props.projects, projects => {
-  if (projectId.value && !projects.some(project => project.id === projectId.value)) projectId.value = ''
-}, { immediate: true })
-const rows = computed(() => draftRows(props.projects, props.sessions, search.value, projectId.value))
+const rows = computed(() => draftRows(props.projects, props.sessions, props.search, props.projectId))
 async function saveDraft(id: string, event: MouseEvent) {
   if (props.busy || saving.value) return
   const index = rows.value.findIndex(row => row.session.id === id)
@@ -38,7 +34,8 @@ async function saveDraft(id: string, event: MouseEvent) {
   if (!saved && origin.isConnected) { origin.focus({ preventScroll: true }); return }
   const next = neighbors.find(key => rows.value.some(row => row.session.id === key))
   const target = next ? inbox.value.querySelector<HTMLElement>(`[data-draft-id="${CSS.escape(next)}"] [data-draft-focus]:not(:disabled)`) : null
-  ;(target ?? inbox.value.querySelector<HTMLElement>('[aria-label="搜索草稿"]'))?.focus()
+  if (target) target.focus()
+  else emit('focusSearch')
 }
 function locate(session: EditSession, event: MouseEvent) {
   // The menu item unmounts when the menu closes; return focus to the stable trigger.
@@ -49,23 +46,14 @@ function locate(session: EditSession, event: MouseEvent) {
 function action(kind: 'reopen' | 'folder' | 'refresh', sessionId: string, event: MouseEvent) {
   if (event.currentTarget instanceof HTMLElement) emit('action', kind, sessionId, event.currentTarget)
 }
-function clearFilters() {
-  projectId.value = ''
-  search.value = ''
-  inbox.value?.querySelector<HTMLInputElement>('input[type=search]')?.focus()
-}
 </script>
 
 <template>
-  <section ref="inbox" class="page-section draft-inbox">
-    <div class="page-heading"><h1>草稿箱</h1></div>
-    <FilterSearch class="filter-bar" v-model="search" label="搜索草稿" placeholder="搜索项目、事项、文件项或稿件" :other-filters="projectId ? 1 : 0" @reset="clearFilters">
-      <FilterSelect v-model="projectId" label="草稿项目" reset=""><option value="">全部项目</option><option v-for="project in projectOptions" :key="project.id" :value="project.id">{{ project.label }}</option></FilterSelect>
-    </FilterSearch>
+  <div ref="inbox" class="draft-inbox">
     <div v-if="!rows.length" class="empty">
       <NavIcon name="drafts" class="empty-icon" />
       <h3>{{ search.trim() || projectId ? '没有符合条件的草稿' : '暂无草稿' }}</h3>
-      <button v-if="search || projectId" type="button" class="link" @click="clearFilters">查看全部草稿</button>
+      <button v-if="search || projectId" type="button" class="link" @click="emit('clear')">查看全部草稿</button>
     </div>
     <div v-else v-fade-on-change="projectId" class="draft-list">
       <article v-for="row in rows" :key="row.session.id" class="draft-row" :data-flip-key="row.session.id" :data-draft-id="row.session.id"
@@ -92,7 +80,7 @@ function clearFilters() {
         </div>
       </article>
     </div>
-  </section>
+  </div>
 </template>
 
 <style scoped>

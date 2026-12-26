@@ -28,7 +28,7 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     await expect(page.locator('body')).toHaveCSS('font-size', '14px')
     await expect(page.locator('.home-page .empty')).toHaveText('暂无项目')
     const nav = page.getByRole('navigation', { name: '主导航' })
-    await expect(nav.getByRole('button')).toHaveText(['工作台', '项目', '待处理', '日历', '草稿箱', '文件库', '客户档案', '已移除'])
+    await expect(nav.getByRole('button')).toHaveText(['工作台', '项目', '待处理', '日历', '文件库', '客户档案', '已移除'])
     await expect(nav.getByRole('button', { name: '工作台' })).toHaveAttribute('aria-current', 'page')
     const footer = (await page.locator('.app-footer').boundingBox())!
     const emblem = (await page.locator('.footer-emblem').boundingBox())!

@@ -1438,6 +1438,49 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
     }
   })
 
+  it.each(['close', 'launch error', 'replacement'])('cleans only the read-only preview and preserves nearby Save-As documents on %s', async scenario => {
+    const { itemId, templateAssetPath } = makeFixture()
+    service.importAttachments(itemId, [templateAssetPath])
+    const attachment = service.snapshot().projects[0].events[0].items[0].attachments[0]
+    let preview = ''
+    const manager = new EditSessionManager(service, new EditorDetector({
+      openWithSystem: async file => {
+        preview = file
+        const folder = path.dirname(file)
+        // The file is read-only, but the editor can still save another document in its folder.
+        expect(fs.statSync(file).mode & 0o200).toBe(0)
+        fs.writeFileSync(path.join(folder, '另存稿.docx'), 'edits')
+        fs.chmodSync(path.join(folder, '另存稿.docx'), 0o444)
+        fs.mkdirSync(path.join(folder, '签收'))
+        fs.writeFileSync(path.join(folder, '签收', '确认稿.docx'), 'signed')
+        if (scenario === 'replacement') {
+          fs.chmodSync(file, 0o600)
+          fs.renameSync(file, path.join(root, 'preview.docx'))
+          fs.writeFileSync(file, 'replacement')
+        }
+        if (scenario === 'launch error') throw new Error('viewer failed')
+      }
+    }))
+    try {
+      if (scenario === 'launch error') await expect(manager.openAttachmentPreview(attachment.id)).rejects.toThrow('viewer failed')
+      else await manager.openAttachmentPreview(attachment.id)
+      manager.close()
+      const folder = path.dirname(preview)
+      if (scenario === 'replacement') expect(fs.readFileSync(preview, 'utf8')).toBe('replacement')
+      else expect(fs.existsSync(preview)).toBe(false)
+      expect(fs.readFileSync(path.join(folder, '另存稿.docx'), 'utf8')).toBe('edits')
+      expect(fs.statSync(path.join(folder, '另存稿.docx')).mode & 0o200).toBe(0)
+      expect(fs.readFileSync(path.join(folder, '签收', '确认稿.docx'), 'utf8')).toBe('signed')
+    } finally {
+      manager.close()
+      if (preview) {
+        const folder = path.dirname(preview)
+        if (fs.existsSync(path.join(folder, '签收'))) fs.chmodSync(path.join(folder, '签收'), 0o700)
+        fs.rmSync(folder, { recursive: true, force: true })
+      }
+    }
+  })
+
   it('opens registered outputs via an isolated read-only preview copy without mutating registered version bytes', async () => {
     const fixture = makeFixture()
     const openedPaths: string[] = []

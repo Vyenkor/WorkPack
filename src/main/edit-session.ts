@@ -178,15 +178,20 @@ async function pruneEmptyDirectoriesUpTo(startDir: string, stopDir: string) {
   }
 }
 
-function removePreviewDirectory(directory: string) {
-  if (!fs.existsSync(directory)) return
+// A viewer can save other documents beside the read-only copy, or replace its path.
+function removePreview(file: string, original?: fs.BigIntStats) {
+  const directory = path.dirname(file)
   try {
-    for (const entry of fs.readdirSync(directory)) {
-      const target = path.join(directory, entry)
-      try { fs.chmodSync(target, 0o666) } catch { /* ignore */ }
+    if (!fs.lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) return
+    const current = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false })
+    if (current) {
+      if (!current.isFile() || (original && (current.dev !== original.dev || current.ino !== original.ino ||
+        current.birthtimeNs !== original.birthtimeNs))) return
+      if (process.platform === 'win32' && current.nlink === 1n) fs.chmodSync(file, 0o600)
+      fs.unlinkSync(file)
     }
-  } catch { /* ignore */ }
-  try { fs.rmSync(directory, { recursive: true, force: true }) } catch { /* ignore */ }
+    fs.rmdirSync(directory)
+  } catch { /* A viewer can still hold the copy or leave the directory non-empty. */ }
 }
 
 interface WatchEntry {
@@ -198,7 +203,7 @@ export class EditSessionManager {
   private readonly watchers = new Map<string, WatchEntry>()
   private readonly lockedState = new Map<string, boolean>()
   private readonly extraFilesState = new Map<string, string[]>()
-  private readonly previewDirs = new Set<string>()
+  private readonly previews = new Map<string, fs.BigIntStats>()
   private rebindFailed = false
   private readonly debounceMs: number
   private readonly git: ManagedGit
@@ -460,20 +465,24 @@ export class EditSessionManager {
   }
 
   private async openReadOnlyPreview(sourceFile: string, outputTarget?: OutputFileTarget): Promise<string> {
+    const name = safeFileName(path.basename(sourceFile))
     const previewDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'workpack-output-preview-'))
-    const previewFile = path.join(previewDir, safeFileName(path.basename(sourceFile)))
+    const previewFile = path.join(previewDir, name)
+    let original: fs.BigIntStats | undefined
     try {
       if (outputTarget) await this.history.copy(outputTarget, previewFile)
       else await fs.promises.copyFile(sourceFile, previewFile, fs.constants.COPYFILE_EXCL)
+      original = fs.lstatSync(previewFile, { bigint: true })
       if (outputTarget?.expectedSha256) this.service.verifyOutputCopy(outputTarget, await fileDigest(previewFile))
       await fs.promises.chmod(previewFile, 0o444).catch(() => { /* Best-effort read-only flag. */ })
-      this.previewDirs.add(previewDir)
+      this.previews.set(previewFile, original)
       const systemEditor = await this.detector.resolve('system')
       await this.detector.launch(systemEditor, previewFile)
       return previewFile
     } catch (error) {
-      this.previewDirs.delete(previewDir)
-      removePreviewDirectory(previewDir)
+      this.previews.delete(previewFile)
+      // A failed exclusive copy never owned a destination that already existed.
+      if (original || (error as NodeJS.ErrnoException)?.code !== 'EEXIST') removePreview(previewFile, original)
       throw error
     }
   }
@@ -683,9 +692,7 @@ export class EditSessionManager {
 
   close() {
     this.resetWatchers()
-    for (const dir of [...this.previewDirs]) {
-      removePreviewDirectory(dir)
-      this.previewDirs.delete(dir)
-    }
+    for (const [file, original] of this.previews) removePreview(file, original)
+    this.previews.clear()
   }
 }

@@ -119,6 +119,7 @@ type PageLocation = {
   pendingShortcut?: PendingShortcut | null
   pendingView?: PendingViewState
   pendingFocusDate?: string
+  projectScope?: ProjectScope
   scrollTop?: number
   calendar?: CalendarView
   agendaScrollTop?: number
@@ -358,7 +359,8 @@ function setProjectCards(cards: boolean) {
   try { localStorage.setItem(projectLayoutKey, cards ? 'cards' : 'list') } catch { /* Keep the in-session preference. */ }
 }
 const projectScopes = [{ id: 'current', label: '当前' }, { id: 'archived', label: '已归档' }] as const
-const projectScope = ref<typeof projectScopes[number]['id']>('current')
+type ProjectScope = typeof projectScopes[number]['id']
+const projectScope = ref<ProjectScope>('current')
 const scopedProjects = computed(() => projectScope.value === 'current' ? currentProjects.value :
   snapshot.value.projects.filter(project => project.archivedAt).sort((a, b) => b.archivedAt!.localeCompare(a.archivedAt!)))
 const defaultProjectFilter = () => ({ keyword: '', customer: '', owner: '', status: 'all' as CompletionFilter, targetDate: 'all' as PendingDeadlineFilter })
@@ -504,6 +506,7 @@ function capturePageScroll(location: PageLocation) {
     if (focus) location.customerFocus = focus
   }
   if (location.view === 'pending') location.pendingView = currentPendingView()
+  if (location.view === 'projects') location.projectScope = projectScope.value
   if (location.view === 'calendar') {
     location.calendar = { ...calendarView.value }
     location.agendaScrollTop = document.querySelector<HTMLElement>('.calendar-agenda-list')?.scrollTop ?? 0
@@ -603,6 +606,7 @@ async function travelPage(direction: -1 | 1) {
     restoringPage = true
     pageLocationIndex.value = index
     const location = pageLocations.value[index]
+    if (location.projectScope) projectScope.value = location.projectScope
     if (location.view === 'pending' && location.pendingView) {
       applyingPendingView = true
       Object.assign(pendingFilter, restorePendingFilter(location.pendingView.filter))

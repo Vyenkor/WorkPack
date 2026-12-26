@@ -9,6 +9,7 @@ import { maxIndexBytes, validateBackupPaths } from './workspace-backup-paths'
 import { physicalOutputChecks, verifyPhysicalOutputs } from './workspace-output-check'
 import { fileFingerprint, inside, isSameOrInside, matchesProjectMarker, type WorkPackService } from './service'
 import type { WorkspaceBackupResult, WorkspaceBackupProgress } from '../shared/model'
+import { createWorkspaceStage } from './workspace-stage'
 
 const files = fs.promises
 const projectId = z.string().uuid()
@@ -195,22 +196,26 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
   const createdAt = new Date().toISOString()
   const name = 'WorkPack-' + createdAt.slice(0, 19).replace(/[-:]/g, '') + 'Z-' + randomUUID().slice(0, 8)
   const folder = path.join(destination, name)
-  const stage = await files.mkdtemp(path.join(destination, '.workpack-backup-'))
+  const staging = createWorkspaceStage(destination, 'backup')
+  const stage = staging.root
   try {
     const schema = snapshotDatabase(service, path.join(stage, backupDatabaseName))
     const contents = [await describeFile(stage, backupDatabaseName)]
     let done = 0
     for (const [name, source] of sources) {
       report({ phase: 'copy', done: done++, total: sources.size })
+      staging.verify()
       contents.push(await copySource(stage, name, source))
     }
     verifyPhysicalOutputs(outputChecks, contents)
     const histories = projects.filter(project => project.repository)
     for (const [index, project] of histories.entries()) {
       report({ phase: 'history', done: index, total: histories.length })
+      staging.verify()
       await copyHistory(stage, git, project, contents)
     }
     report({ phase: 'check', done: 0, total: 0 })
+    staging.verify()
     const index = {
       format: 'workpack-backup', version: 1, createdAt, schema,
       projects: projects.map(({ id, name, head }) => ({ id, name, head })),
@@ -238,11 +243,10 @@ export async function createWorkspaceBackup(service: WorkPackService, git: Manag
     for (const source of sources.values()) sourcePath(source)
     checks.verify()
     if (fs.existsSync(folder)) throw new Error('备份目录已存在，请重试。')
+    staging.verify()
     fs.renameSync(stage, folder)
     return { folder, projects: projects.length, files: contents.length, bytes: contents.reduce((sum, file) => sum + file.bytes, 0), createdAt }
   } catch (error) {
-    try { await files.rm(stage, { recursive: true, force: true }) }
-    catch { throw new Error(`备份未完成，临时目录未能清理。请检查存储设备。\n${stage}`, { cause: error }) }
-    throw error
+    return staging.rollback(error)
   }
 }

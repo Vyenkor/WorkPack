@@ -568,10 +568,53 @@ describe('#44 template move interrupted before the pointer is written', () => {
   }
   async function interruptMove(w: ReturnType<typeof workspace>, target: string, message = '进程中断') {
     const write = vi.spyOn(w.manager as unknown as { write: () => void }, 'write').mockImplementation(() => { throw new Error('进程中断') })
-    const remove = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw new Error('进程中断') })
+    const remove = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => { throw new Error('进程中断') })
     try { await expect(w.manager.change('template', target)).rejects.toThrow(message) }
     finally { write.mockRestore(); remove.mockRestore() }
   }
+  it.each(['commit', 'rollback', 'retry'])('cleans read-only template links in a Chinese directory: %s', async scenario => {
+    const w = workspace()
+    try {
+      const templates = seedTemplates(w), target = path.join(w.root, '迁移后的模板')
+      fs.mkdirSync(target)
+      const source = w.manager.locations.template
+      const relative = templates[0].assets[0].path
+      const original = path.join(source, relative)
+      fs.chmodSync(original, 0o444)
+      if (scenario === 'retry') await interruptMove(w, target)
+
+      // Windows rmSync can terminate the process while formatting an error
+      // for a read-only file on a path outside the active ANSI code page.
+      const remove = fs.rmSync
+      const guard = vi.spyOn(fs, 'rmSync').mockImplementation((file, options) => {
+        const stat = fs.statSync(file, { throwIfNoEntry: false })
+        if (stat?.isFile() && !(stat.mode & 0o200)) throw new Error('只读文件无法删除')
+        return remove(file, options)
+      })
+      const link = fs.promises.link
+      const publish = vi.spyOn(fs.promises, 'link')
+      if (scenario === 'rollback') publish.mockImplementationOnce(link).mockRejectedValueOnce(new Error('无法发布第二份模板'))
+      try {
+        if (scenario === 'rollback') {
+          await expect(w.manager.change('template', target)).rejects.toThrow('无法发布第二份模板')
+          expect(w.manager.locations.template).toBe(source)
+          expect(fs.readdirSync(target)).toEqual([])
+        } else {
+          await w.manager.change('template', target)
+          const final = path.join(target, relative)
+          expect(fs.readFileSync(final, 'utf8')).toBe('甲内容')
+          expect(fs.statSync(final).mode & 0o200).toBe(0)
+          expect(fs.statSync(final).nlink).toBe(1)
+          expect(fs.existsSync(path.join(target, '.workpack-templates.migrating'))).toBe(false)
+        }
+        expect(fs.readFileSync(original, 'utf8')).toBe('甲内容')
+        expect(fs.statSync(original).mode & 0o200).toBe(0)
+      } finally { publish.mockRestore(); guard.mockRestore() }
+    } finally {
+      w.manager.close()
+      await fs.promises.rm(w.root, { recursive: true, force: true, maxRetries: 3 })
+    }
+  })
   it('retries the same destination by removing only its own copies', async () => {
     const w = workspace()
     try {
@@ -637,7 +680,7 @@ describe('#44 template move interrupted before the pointer is written', () => {
         fs.writeFileSync(destination, '半')
         throw new Error('进程中断')
       })
-      const remove = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw new Error('进程中断') })
+      const remove = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => { throw new Error('进程中断') })
       try { await expect(w.manager.change('template', target)).rejects.toThrow('进程中断') }
       finally { copy.mockRestore(); remove.mockRestore() }
       for (const name of finalNames) expect(fs.existsSync(name)).toBe(false)
@@ -708,7 +751,7 @@ describe('#44 template move interrupted before the pointer is written', () => {
         fs.writeFileSync(userFile, '甲内容', { flag: 'wx' })
         throw new Error('interrupted')
       })
-      const remove = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw new Error('interrupted') })
+      const remove = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => { throw new Error('interrupted') })
       try { await expect(w.manager.change('template', target)).rejects.toThrow('interrupted') }
       finally { publish.mockRestore(); remove.mockRestore() }
       const identity = fs.statSync(userFile, { bigint: true }).ino
@@ -723,10 +766,10 @@ describe('#44 template move interrupted before the pointer is written', () => {
     try {
       const templates = seedTemplates(w), target = path.join(w.root, 'destination')
       fs.mkdirSync(target)
-      const remove = fs.rmSync
-      const failure = vi.spyOn(fs, 'rmSync').mockImplementation((file, options) => {
+      const remove = fs.unlinkSync
+      const failure = vi.spyOn(fs, 'unlinkSync').mockImplementation(file => {
         if (String(file).endsWith('.tmp')) throw new Error('temporarily locked')
-        return remove(file, options)
+        return remove(file)
       })
       try { await w.manager.change('template', target) } finally { failure.mockRestore() }
       expect(fs.existsSync(path.join(target, '.workpack-templates.migrating'))).toBe(true)
@@ -745,7 +788,7 @@ describe('#44 template move interrupted before the pointer is written', () => {
     seedTemplates(w)
     for (const name of ['甲.docx', '乙.docx']) fs.rmSync(path.join(w.root, name))
     const publish = vi.spyOn(fs.promises, 'link').mockRejectedValue(new Error('interrupted before publication'))
-    const remove = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw new Error('interrupted') })
+    const remove = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => { throw new Error('interrupted') })
     try { await expect(w.manager.change('template', target)).rejects.toThrow('interrupted') }
     finally { publish.mockRestore(); remove.mockRestore() }
     const manifest = path.join(target, '.workpack-templates.migrating')
@@ -792,7 +835,7 @@ describe('#44 template move interrupted before the pointer is written', () => {
       const copyFile = fs.promises.copyFile
       const copy = vi.spyOn(fs.promises, 'copyFile').mockImplementationOnce(copyFile)
         .mockRejectedValueOnce(new Error('interrupted before the second copy'))
-      const remove = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw new Error('interrupted') })
+      const remove = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => { throw new Error('interrupted') })
       try { await expect(w.manager.change('template', target)).rejects.toThrow('interrupted') }
       finally { copy.mockRestore(); remove.mockRestore() }
       const manifest = path.join(target, '.workpack-templates.migrating'), recorded = fs.readFileSync(manifest, 'utf8')

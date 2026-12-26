@@ -423,10 +423,14 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     const backup = await createWorkspaceBackup(live, git, root)
     let target = ''
     let before: Buffer | undefined
-    const restore = restoreWorkspaceBackup(live, git, backup.folder, destination, progress => {
+    // Windows TEMP may contain an 8.3 alias. Exercise the same distinction on
+    // other systems and require the error to identify the canonical location.
+    const alias = path.join(root, '恢复入口')
+    fs.symlinkSync(destination, alias, 'junction')
+    const restore = restoreWorkspaceBackup(live, git, backup.folder, alias, progress => {
       if (progress.phase !== 'copy' || target) return
       const stage = fs.readdirSync(destination).find(name => name.startsWith('.workpack-restore-'))!
-      const database = path.join(destination, stage, libraryDatabaseFile)
+      const database = path.join(alias, stage, libraryDatabaseFile)
       if (scenario === 'database') {
         const other = new WorkPackService(path.join(root, 'other'))
         try { other.saveLibraryCategory({ name: '外来分类' }) } finally { other.close() }
@@ -441,7 +445,7 @@ describe('isolated workspace recovery', { timeout: 60_000 }, () => {
     })
     await expect(restore).rejects.toThrow(scenario === 'cancel' ? '取消恢复' : '恢复数据库')
     expect(target).not.toBe('')
-    await expect(restore).rejects.toThrow(path.dirname(target))
+    await expect(restore).rejects.toThrow(await fs.promises.realpath(path.dirname(target)))
     expect(fs.readdirSync(destination)).toEqual([path.basename(path.dirname(target))])
     expect(fs.readFileSync(target)).toEqual(before)
     if (scenario.startsWith('-')) expect(fs.existsSync(path.join(path.dirname(target), libraryDatabaseFile))).toBe(false)

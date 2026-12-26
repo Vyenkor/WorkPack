@@ -15,6 +15,11 @@ export interface WorkspaceBackupResult {
 export interface Template { id: string; name: string; purpose: string; categoryId: string | null; assets: Asset[] }
 export interface LibraryCategory { id: string; name: string }
 export interface DocumentTask { completedAt?: string; id: string; itemId: string; name: string; done: boolean; position: number }
+export interface DocumentTaskDoneResult {
+  id: string; itemId: string; eventId: string; projectId: string; position: number
+  done: boolean; completedAt?: string; folder: string; folderExists: boolean
+  attachments: Array<{ id: string; path: string; exists: boolean }>
+}
 export interface Attachment extends Asset { itemId: string; createdAt: string }
 export interface Item { id: string; eventId: string; name: string; note: string; attachments: Attachment[]; tasks: DocumentTask[]; templateId: string | null }
 export interface BusinessEvent { linear?: import('./linear-issues').LinearIssueLink; urgency?: EventUrgency; deadline?: string; createdAt?: string; id: string; projectId: string; templateId: string; templateIds: string[]; name: string; date: string; owner: string; items: Item[] }
@@ -193,7 +198,7 @@ export interface WorkPackAPI {
   saveLibraryFile(input: { id?: string; name: string; purpose: string; categoryId?: string | null }): Promise<void>
   createLibraryEvent(input: EventInput): Promise<string>
   saveDocumentTask(input: { id?: string; itemId: string; name: string }): Promise<void>
-  setDocumentTaskDone(input: { id: string; done: boolean }): Promise<void>
+  setDocumentTaskDone(input: { id: string; done: boolean }): Promise<DocumentTaskDoneResult>
   deleteDocumentTask(id: string): Promise<void>
   createWorkspaceBackup(): Promise<WorkspaceBackupResult | null>
   restoreWorkspaceBackup(): Promise<boolean>

@@ -1527,7 +1527,32 @@ async function saveTask() {
   if (saved) modal.value = null
 }
 async function toggleTask(id:string,done:boolean,control:HTMLElement) {
-  const saved = await keepFocus(() => run(() => window.workpack.setDocumentTaskDone({id,done})),control)
+  if (busy.value) return
+  const baseSnapshot = snapshot.value
+  const saved = await keepFocus(() => withBusyFocus(async () => {
+    try {
+      const update = await window.workpack.setDocumentTaskDone({ id, done })
+      const project = snapshot.value.projects.find(row => row.id === update.projectId)
+      const event = project?.events.find(row => row.id === update.eventId)
+      const item = event?.items.find(row => row.id === update.itemId)
+      const task = item?.tasks.find(row => row.id === update.id)
+      const sameAttachments = item !== undefined && item.attachments.length === update.attachments.length &&
+        item.attachments.every((file, index) => {
+          const current = update.attachments[index]
+          return file.id === current?.id && file.path === current.path && file.exists === current.exists
+        })
+      if (update.position !== 0 && update.id === id && update.done === done && snapshot.value === baseSnapshot &&
+        project && event && item && task && task.position === update.position && project.folder === update.folder &&
+        project.folderExists === update.folderExists && sameAttachments) {
+        task.done = update.done
+        task.completedAt = update.completedAt
+      } else await refresh(false)
+      return true
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '操作失败', 'error')
+      return false
+    }
+  }), control)
   // A rejected "准备文件" usually means the attachment went missing on disk.
   if (saved === false) await refresh(false)
 }

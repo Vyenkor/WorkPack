@@ -122,6 +122,8 @@ it('keeps order, visibility and version metadata across full pages and the last 
     expect(list.map(row => row.id)).toEqual(active.map(row => row.id))
     expect(list[127].finalVersionId).toBe(output.ids[1])
     expect(list[127].versions[1]).not.toHaveProperty('stages')
+    expect(list[128].versions.map(version => version.outputId)).toEqual(Array(3).fill(active[128].id))
+    expect(list[128].versions.every(version => version.attachmentId === null && version.details === undefined)).toBe(true)
     expect(list[256].pendingVersions).toEqual([2])
     expect(list[257].versions.map(version => version.id)).toEqual(rows.at(-1)!.ids)
     expect(service.listOutputs(eventId)).toEqual(list)

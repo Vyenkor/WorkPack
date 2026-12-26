@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { clearCommittedMarker, prepareWorkspaceMove, watchDatabase } from './workspace-move'
 import type { StorageChangeResult } from '../shared/model'
 import { fileDigest } from './file-digest'
 import { inside, isSameOrInside, libraryDatabaseFile, WorkPackService } from './service'
@@ -12,7 +13,6 @@ export { fileDigest } from './file-digest'
 export type StorageKind = 'project' | 'template' | 'workspace'
 export interface StorageLocations { project: string; template: string; workspace: string }
 const locationsSchema = z.object({ project: z.string(), template: z.string(), workspace: z.string() })
-const keptDatabaseMessage = '目标目录仍保留着 workpack-v3.sqlite。更换工作空间时原数据库不会删除，迁回前请先把 workpack-v3.sqlite 以及旁边的 -wal、-shm 文件移走或删除。'
 const unixSystemRoots = new Set(['bin', 'sbin', 'usr', 'lib', 'lib64', 'etc', 'var', 'dev', 'proc', 'sys', 'boot', 'run', 'lost+found', 'root', 'System', 'Library', 'private', 'Applications', 'cores'])
 const windowsSystemRoots = new Set(['windows', 'program files', 'program files (x86)', 'programdata', '$recycle.bin', 'system volume information'])
 
@@ -120,7 +120,7 @@ export class StorageManager {
     if (recovery && 'locate' in recovery) stored.workspace = recovery.locate
     const mustExist = (configured || initialized) && !(recovery && 'create' in recovery)
     this.locations = this.canonicalize(stored, mustExist)
-    this.clearCommittedMarker(this.locations.workspace)
+    clearCommittedMarker(this.databasePath(this.locations.workspace))
     // An older offline relocation may point at an unfinished move; only clean proven published aliases.
     this.clearCommittedTemplateManifest(this.locations.template)
     this.service = this.open(this.locations, mustExist)
@@ -185,91 +185,44 @@ export class StorageManager {
     return warning ? { locations, unavailable, warning } : { locations, unavailable }
   }
   private databasePath(workspace: string) { return path.join(workspace, libraryDatabaseFile) }
-  private markerPath(destination: string) { return path.join(path.dirname(destination), `.${path.basename(destination)}.migrating`) }
-  private readMarker(destination: string): { source: string } | null {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(this.markerPath(destination), 'utf8')) as { source?: unknown }
-      if (!parsed || typeof parsed.source !== 'string' || !path.isAbsolute(parsed.source)) return null
-      return { source: parsed.source }
-    } catch { return null }
-  }
-  private writeMarker(destination: string) {
-    const marker = this.markerPath(destination)
-    const temp = `${marker}.${randomUUID()}.tmp`
-    fs.writeFileSync(temp, JSON.stringify({ source: this.locations.workspace }), { flag: 'wx' })
-    try { fs.renameSync(temp, marker) }
-    catch (error) { fs.rmSync(temp, { force: true }); throw error }
-  }
-  /** A marker left in the directory config already points at was committed; drop the marker only. */
-  private clearCommittedMarker(workspace: string) {
-    const destination = this.databasePath(workspace)
-    if (!this.readMarker(destination)) return
-    try { fs.rmSync(this.markerPath(destination), { force: true }) } catch { /* A leftover marker must not block launch. */ }
-  }
-  private workspaceFilesPresent(destination: string) {
-    return [destination, `${destination}-wal`, `${destination}-shm`].some(file => fs.existsSync(file))
-  }
-  private removeIncompleteDatabase(destination: string) {
-    const live = path.resolve(this.service.db.name)
-    if ([destination, `${destination}-wal`, `${destination}-shm`].some(file => path.resolve(file) === live)) throw new Error('不能清理正在使用的数据库')
-    for (const file of [destination, `${destination}-wal`, `${destination}-shm`]) fs.rmSync(file, { force: true })
-    const dir = path.dirname(destination)
-    const prefix = `.${path.basename(destination)}.`
-    if (!fs.existsSync(dir)) return
-    for (const entry of fs.readdirSync(dir)) {
-      if (entry.startsWith(prefix) && entry.endsWith('.tmp')) fs.rmSync(path.join(dir, entry), { force: true })
-    }
-  }
-  /** An unfinished copy keeps its marker. A database without that marker is the one we intentionally left behind. */
-  private prepareWorkspaceDestination(destination: string) {
-    const marker = this.readMarker(destination)
-    const ours = marker?.source === this.locations.workspace
-    if (this.workspaceFilesPresent(destination)) {
-      if (!ours) throw new Error(keptDatabaseMessage)
-      this.removeIncompleteDatabase(destination)
-    }
-    if (ours) fs.rmSync(this.markerPath(destination), { force: true })
-    this.writeMarker(destination)
-  }
-  private abandonWorkspaceCopy(reopened: WorkPackService | undefined, destination: string) {
-    if (reopened) try { reopened.close() } catch { /* The unfinished copy is still removed below. */ }
-    try { this.removeIncompleteDatabase(destination) }
-    catch { return /* Keep the marker so the next attempt can remove this residue. */ }
-    try { fs.rmSync(this.markerPath(destination), { force: true }) } catch { /* Keep the marker so the next attempt can remove this residue. */ }
-  }
   private restoreClosedService(previous: WorkPackService) {
     if (previous.db.open) { this.service = previous; return }
     this.service = this.open(this.locations)
   }
-  /**
-   * Close the old connection before the pointer moves. A crash after the copy and before
-   * the pointer is written leaves a marker, so the next attempt can replace that residue.
-   */
   private changeWorkspace(directory: string, next: StorageLocations, warning?: string): StorageChangeResult {
     const destination = this.databasePath(directory)
-    this.prepareWorkspaceDestination(destination)
     const previous = this.service
+    if (this.sameFile(destination, previous.db.name)) return this.result(warning)
+    const sourceUnchanged = watchDatabase(previous.db)
+    const move = prepareWorkspaceMove(this.locations.workspace, destination)
     let reopened: WorkPackService | undefined
+    let targetUnchanged: (() => boolean) | undefined
     try {
-      previous.backupDatabase(destination)
-      reopened = this.open(next)
+      move.write(previous.db.serialize())
+      reopened = this.open(next, true)
+      targetUnchanged = watchDatabase(reopened.db)
       reopened.snapshot()
+      if (!sourceUnchanged()) throw new Error('迁移期间原数据库已变化，请等待保存完成后重试。')
+      move.verify()
       previous.close()
+      move.verify()
+      if (!targetUnchanged()) throw new Error(`迁移期间目标数据库已变化，已保留该副本，请核对。\n${destination}`)
+      this.write(next)
     } catch (error) {
-      this.abandonWorkspaceCopy(reopened, destination)
+      try {
+        let unchanged = false
+        try { unchanged = !reopened || Boolean(targetUnchanged?.()) }
+        finally { reopened?.close() }
+        move.rollback(unchanged)
+      } catch { /* Keep an unconfirmed copy for inspection. */ }
       try { this.restoreClosedService(previous) } catch { /* Config still names the original database. */ }
-      throw error
-    }
-    try { this.write(next) }
-    catch (error) {
-      this.abandonWorkspaceCopy(reopened, destination)
-      try { this.restoreClosedService(previous) } catch { /* Config still names the original database. */ }
+      if (move.warning) throw new Error(`${error instanceof Error ? error.message : String(error)}\n${move.warning}`, { cause: error })
       throw error
     }
     this.service = reopened
     this.locations = next
-    try { fs.rmSync(this.markerPath(destination), { force: true }) } catch { /* The next launch removes a marker in the committed directory. */ }
-    return this.result(warning)
+    move.finish()
+    return this.result(move.warning ?? warning)
   }
   /** Lists the copies a template move is about to create, so an interrupted move can recognise its own files. */
   private templateManifestPath(directory: string) { return path.join(directory, '.workpack-templates.migrating') }

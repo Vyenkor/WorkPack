@@ -49,6 +49,13 @@ describe('Linear project previews', () => {
     }
   })
 
+  it('rejects lone UTF-16 surrogates before a Linear project can be imported', () => {
+    expect(() => projectPage({ projects: pageOf([{ ...project, name: '客户\uD800' }]) }, null)).toThrow('不完整')
+    expect(projectPage({ projects: pageOf([{ ...project, name: '客户😀' }]) }, null).items[0].name).toBe('客户😀')
+    expect(() => projectPage({ projects: pageOf([{ ...project, name: '客户\u202e名称' }]) }, null)).toThrow('不完整')
+    expect(() => customerPage({ customerNeeds: pageOf([{ project: { id: project.id }, customer: { id: 'c1', name: '客户\uDC00', archivedAt: null } }]) }, customers)).toThrow('不完整')
+  })
+
   it('only includes customers explicitly related to the selected project, once per source ID', () => {
     const request = { project: { id: project.id }, customer: { id: 'customer1', name: '同名客户', archivedAt: null } }
     const items = [request, request, { ...request, customer: { ...request.customer, id: 'customer2' } },

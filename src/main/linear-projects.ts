@@ -2,7 +2,21 @@ import { z } from 'zod'
 import type { LinearCustomer, LinearPage, LinearProject } from '../shared/linear'
 
 export const linearId = z.string().min(1).max(128).regex(/^[\w-]+$/)
-export const linearLabel = z.string().trim().min(1).max(512).regex(/^[^\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/)
+function safeLabelCharacters(value: string, requireUnicodeScalars: boolean) {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index)
+    if (code <= 0x1f || code === 0x7f || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)) return false
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1)
+      if (!(next >= 0xdc00 && next <= 0xdfff)) {
+        if (requireUnicodeScalars) return false
+      } else index++
+    } else if (requireUnicodeScalars && code >= 0xdc00 && code <= 0xdfff) return false
+  }
+  return true
+}
+export const linearLabel = z.string().trim().min(1).max(512).refine(value => safeLabelCharacters(value, false))
+export const linearResponseLabel = linearLabel.refine(value => safeLabelCharacters(value, true))
 const cursor = z.string().min(1).max(4096).nullable()
 const resolution = z.enum(['month', 'quarter', 'halfYear', 'year']).nullable()
 const pageInfo = z.object({ hasNextPage: z.boolean(), endCursor: cursor })
@@ -24,9 +38,14 @@ export const linearProjectSchema = z.object({
   targetDate: z.iso.date().nullable(), targetDateResolution: resolution,
   updatedAt: z.iso.datetime({ offset: true })
 })
+const linearProjectResponseSchema = linearProjectSchema.extend({
+  name: linearResponseLabel,
+  lead: z.object({ id: linearId, displayName: linearResponseLabel }).nullable(),
+  status: z.object({ id: linearId, name: linearResponseLabel, type: linearResponseLabel })
+})
 const customerNeed = z.object({
   project: z.object({ id: linearId }).nullable(),
-  customer: z.object({ id: linearId, name: linearLabel, archivedAt: z.string().nullable() }).nullable()
+  customer: z.object({ id: linearId, name: linearResponseLabel, archivedAt: z.string().nullable() }).nullable()
 })
 
 export const projectsInput = z.object({ search: z.string().trim().max(200), after: cursor }).strict()
@@ -82,7 +101,7 @@ function nextPage(page: z.infer<typeof pageInfo>, after: string | null) {
   return page.endCursor
 }
 
-const projectsResponse = z.object({ projects: z.object({ nodes: z.array(linearProjectSchema).max(20), pageInfo }) })
+const projectsResponse = z.object({ projects: z.object({ nodes: z.array(linearProjectResponseSchema).max(20), pageInfo }) })
 const needsResponse = z.object({ customerNeeds: z.object({ nodes: z.array(customerNeed).max(50), pageInfo }) })
 
 export function projectPage(payload: unknown, after: string | null): LinearPage<LinearProject> {
@@ -106,7 +125,7 @@ export function customerPage(payload: unknown, input: z.infer<typeof customersIn
 }
 
 const updateResponse = z.object({
-  projects: z.object({ nodes: z.array(linearProjectSchema.extend({
+  projects: z.object({ nodes: z.array(linearProjectResponseSchema.extend({
     archivedAt: z.iso.datetime({ offset: true }).nullable(), trashed: z.boolean().nullable()
   })).max(1) })
 })

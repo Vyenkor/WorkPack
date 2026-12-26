@@ -25,6 +25,10 @@ const issues = issuePage({ issues: pageOf([exampleIssue, { ...exampleIssue, id: 
 const row = (issue: LinearIssue) => ({ issue, values: linearIssueFields(issue) })
 const selected = (issue: LinearIssue) => ({ externalId: issue.id, updatedAt: issue.updatedAt, values: linearIssueFields(issue) })
 
+it('rejects a Linear issue title with a lone surrogate before import', () => {
+  expect(() => issuePage({ issues: pageOf([{ ...exampleIssue, title: '事项\uD800' }]) }, project.id, null)).toThrow('不完整')
+})
+
 let root: string, projects: string, data: string, projectId: string, service: WorkPackService
 function addProject(externalId: string, name: string, workspace = workspaceId) {
   return service.importLinearProject({

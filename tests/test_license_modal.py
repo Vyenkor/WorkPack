@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LICENSE_TEXT = (ROOT / "LICENSE").read_text(encoding="utf-8")
 NOTICE_TEXT = (ROOT / "NOTICE").read_text(encoding="utf-8")
 APP = (ROOT / "src" / "renderer" / "src" / "App.vue").read_text(encoding="utf-8")
+DETAILS = (ROOT / "src" / "renderer" / "src" / "components" / "LicenseDetails.vue").read_text(encoding="utf-8")
 LICENSE_TS = (ROOT / "src" / "renderer" / "src" / "license.ts").read_text(encoding="utf-8")
 
 
@@ -37,11 +38,13 @@ class LicenseModalTest(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertNotIn(label, LICENSE_TS)
                 self.assertNotIn(label, license_modal)
+                self.assertNotIn(label, DETAILS)
 
     def test_license_modal_renders_polyform_brand_logo(self):
         self.assertTrue((ROOT / "src" / "renderer" / "src" / "assets" / "polyform-logo.png").is_file())
-        self.assertIn("polyform-logo.png", APP)
-        self.assertIn('class="license-brand-logo"', APP)
+        self.assertIn("<LicenseDetails ", APP)
+        self.assertIn("polyform-logo.png", DETAILS)
+        self.assertIn('class="license-brand-logo"', DETAILS)
 
 
 if __name__ == "__main__":

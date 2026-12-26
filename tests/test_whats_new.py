@@ -18,6 +18,7 @@ class WhatsNewTest(unittest.TestCase):
         self.assertIn(f"v{version} · ", current)
         history = APP.split('const releaseHistory = [', 1)[1].split('] as const', 1)[0]
         self.assertNotIn(f"version: 'v{version}'", history)
+        self.assertEqual(history.count("version: 'v0.7.5'"), 1)
         self.assertEqual(history.count("version: 'v0.7.4'"), 1)
         self.assertEqual(history.count("version: 'v0.7.3'"), 1)
         self.assertEqual(history.count("version: 'v0.7.2'"), 1)

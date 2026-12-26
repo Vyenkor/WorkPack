@@ -125,6 +125,169 @@ function pendingOperations(manager: StorageManager) {
   return (manager.service.db.prepare('SELECT kind FROM pending_operations').all() as Array<{ kind: string }>).map(row => row.kind)
 }
 
+describe('interrupted attachment deletion after a project move', () => {
+  function interrupt(w: ReturnType<typeof workspace>, committed: boolean) {
+    const { projectId, project } = seedEvent(w.manager, w.root)
+    const attachment = project.events[0].items[0].attachments[0]
+    const original = path.join(project.folder, attachment.path)
+    const service = w.manager.service
+    const rename = fs.renameSync, unlink = fs.unlinkSync
+    if (!committed) service.db.exec("CREATE TEMP TRIGGER stop_delete BEFORE DELETE ON attachments BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    const restore = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to) === original) throw new Error('文件被占用')
+      rename(from, to)
+    })
+    const remove = vi.spyOn(fs, 'unlinkSync').mockImplementation(target => {
+      if (path.basename(String(target)).startsWith('.workpack-delete-')) throw new Error('文件被占用')
+      unlink(target)
+    })
+    try {
+      if (committed) service.removeAttachment(attachment.id)
+      else expect(() => service.removeAttachment(attachment.id)).toThrow('disk full')
+    } finally { restore.mockRestore(); remove.mockRestore() }
+    expect(pendingOperations(w.manager)).toEqual([committed ? 'cleanup-deleted-file' : 'restore-deleted-file'])
+    const parent = path.dirname(original)
+    const staged = fs.readdirSync(parent).find(name => name.startsWith('.workpack-delete-'))
+    if (!staged) throw new Error('未找到暂存文件')
+    return { projectId, project, attachment, staged: path.join(path.dirname(attachment.path), staged) }
+  }
+
+  it('retires an unowned legacy cleanup without deleting the file', () => {
+    const w = workspace()
+    try {
+      const token = randomUUID()
+      const staged = file(w.root, '.workpack-delete-' + token, '外来文件')
+      const payload = { root: w.root, token, relative: '旧文件.docx' }
+      w.manager.service.db.prepare("INSERT INTO pending_operations VALUES (?, 'cleanup-deleted-file', ?)").run(randomUUID(), JSON.stringify(payload))
+      reopen(w)
+      expect(fs.readFileSync(staged, 'utf8')).toBe('外来文件')
+      expect(pendingOperations(w.manager)).toEqual([])
+    } finally { w.cleanup() }
+  })
+
+  it('retires a deleted project journal without modifying its former folder', async () => {
+    const w = workspace()
+    try {
+      const { projectId, project, staged } = interrupt(w, true)
+      w.manager.service.deleteProject(projectId)
+      const service = reopen(w)
+      expect(pendingOperations(w.manager)).toEqual([])
+      expect(fs.readFileSync(path.join(project.folder, staged), 'utf8')).toBe('content')
+      await createWorkspaceBackup(service, developmentGit(), w.root)
+    } finally { w.cleanup() }
+  })
+
+  it('recovers a removed project before restoring visibility', () => {
+    const w = workspace()
+    try {
+      const { projectId, project, attachment } = interrupt(w, false)
+      const source = file(w.root, '签收.pdf', '签收')
+      w.manager.service.recordOutput(source, { projectId, itemId: project.events[0].items[0].id, outputId: randomUUID(),
+        version: 1, imported: true, sha256: createHash('sha256').update('签收').digest('hex') })
+      w.manager.service.removeRecord({ kind: 'project', targetId: projectId })
+      const service = reopen(w)
+      expect(service.snapshot().projects).toHaveLength(0)
+      expect(pendingOperations(w.manager)).toEqual([])
+      const removal = service.snapshot().removed?.find(row => row.targetId === projectId)
+      if (!removal) throw new Error('缺少项目移除记录')
+      service.restoreRecord(removal.id)
+      expect(fs.readFileSync(service.attachmentPath(attachment.id), 'utf8')).toBe('content')
+    } finally { w.cleanup() }
+  })
+
+  it('waits for the original marker when the registered project is unavailable', () => {
+    const w = workspace()
+    try {
+      const { project, staged } = interrupt(w, true)
+      const marker = path.join(project.folder, '.workpack-project.json')
+      fs.renameSync(marker, marker + '.old')
+      reopen(w)
+      expect(pendingOperations(w.manager)).toEqual(['cleanup-deleted-file'])
+      expect(fs.readFileSync(path.join(project.folder, staged), 'utf8')).toBe('content')
+      fs.renameSync(marker + '.old', marker)
+      reopen(w)
+      expect(pendingOperations(w.manager)).toEqual([])
+      expect(fs.existsSync(path.join(project.folder, staged))).toBe(false)
+    } finally { w.cleanup() }
+  })
+
+  it.each([true, false])('settles after an in-app project rename (committed: %s)', async committed => {
+    const w = workspace()
+    try {
+      const { projectId, attachment, staged } = interrupt(w, committed)
+      w.manager.service.saveProject({ id: projectId, name: '项目乙', customer: '客户', contact: '', owner: '张三', note: '' })
+      const service = reopen(w)
+      const root = service.projectPath(projectId)
+      expect(pendingOperations(w.manager)).toEqual([])
+      expect(fs.existsSync(path.join(root, staged))).toBe(false)
+      expect(fs.existsSync(path.join(root, attachment.path))).toBe(!committed)
+      const backup = await createWorkspaceBackup(service, developmentGit(), w.root)
+      if (!committed) expect(fs.readFileSync(path.join(backup.folder, 'projects', projectId, attachment.path), 'utf8')).toBe('content')
+    } finally { w.cleanup() }
+  })
+
+  it.each([[true, false], [false, false], [true, true], [false, true]])('never touches unrelated files at the old address (committed: %s, legacy: %s)', (committed, legacy) => {
+    const w = workspace()
+    try {
+      const { projectId, project, attachment, staged } = interrupt(w, committed)
+      if (legacy) w.manager.service.db.exec(`UPDATE pending_operations SET payload=json_object(
+        'root',json_extract(payload,'$.root'), 'token',json_extract(payload,'$.token'), 'relative',json_extract(payload,'$.relative'))`)
+      const relocated = path.join(w.root, '搬迁')
+      fs.renameSync(project.folder, relocated)
+      const foreign = path.join(project.folder, staged)
+      fs.mkdirSync(path.dirname(foreign), { recursive: true })
+      fs.writeFileSync(foreign, '另一份文件')
+      const service = reopen(w)
+      expect(fs.readFileSync(foreign, 'utf8')).toBe('另一份文件')
+      expect(pendingOperations(w.manager)).toHaveLength(1)
+      service.relocateProject(projectId, relocated)
+      expect(pendingOperations(w.manager)).toEqual([])
+      reopen(w)
+      expect(pendingOperations(w.manager)).toEqual([])
+      expect(fs.existsSync(path.join(relocated, staged))).toBe(false)
+      expect(fs.existsSync(path.join(relocated, attachment.path))).toBe(!committed)
+      expect(fs.readFileSync(foreign, 'utf8')).toBe('另一份文件')
+    } finally { w.cleanup() }
+  })
+  it.each([true, false])('keeps a replacement at the staged path until the original returns (committed: %s)', committed => {
+    const w = workspace()
+    try {
+      const { project, attachment, staged } = interrupt(w, committed)
+      const target = path.join(project.folder, staged)
+      const old = target + '-保留'
+      fs.renameSync(target, old)
+      fs.writeFileSync(target, '替换后的文件')
+      reopen(w)
+      expect(fs.readFileSync(target, 'utf8')).toBe('替换后的文件')
+      expect(pendingOperations(w.manager)).toHaveLength(1)
+      fs.unlinkSync(target)
+      fs.renameSync(old, target)
+      reopen(w)
+      expect(pendingOperations(w.manager)).toEqual([])
+      expect(fs.existsSync(path.join(project.folder, attachment.path))).toBe(!committed)
+    } finally { w.cleanup() }
+  })
+  it('does not overwrite another file at the original path after relocation', () => {
+    const w = workspace()
+    try {
+      const { projectId, project, attachment, staged } = interrupt(w, false)
+      const relocated = path.join(w.root, '新目录')
+      fs.renameSync(project.folder, relocated)
+      const target = path.join(relocated, attachment.path)
+      fs.writeFileSync(target, '新文件')
+      w.manager.service.relocateProject(projectId, relocated)
+      reopen(w)
+      expect(fs.readFileSync(target, 'utf8')).toBe('新文件')
+      expect(fs.readFileSync(path.join(relocated, staged), 'utf8')).toBe('content')
+      expect(pendingOperations(w.manager)).toEqual(['restore-deleted-file'])
+      fs.unlinkSync(target)
+      reopen(w)
+      expect(fs.readFileSync(target, 'utf8')).toBe('content')
+      expect(pendingOperations(w.manager)).toEqual([])
+    } finally { w.cleanup() }
+  })
+})
+
 describe('#39 deleting a matter across a crash', () => {
   it('preserves unregistered files in a matter folder', () => {
     const w = workspace()

@@ -274,8 +274,8 @@ export function matchesPendingDeadline(deadline: string | undefined, unfinished:
 }
 
 /** Project targets use the same local-day windows as pending deadlines. */
-export function matchesProjectTargetDate(project: Project, filter: PendingDeadlineFilter, today = localDateInput()) {
-  if (filter === 'overdue') return projectOverdue(project, today)
+export function matchesProjectTargetDate(project: Project, filter: PendingDeadlineFilter, today = localDateInput(), hasGaps?: boolean) {
+  if (filter === 'overdue') return projectOverdue(project, today, hasGaps)
   return matchesPendingDeadline(project.targetDate, false, filter, today)
 }
 
@@ -429,8 +429,9 @@ export function compareDates(a?: string, b?: string) {
   return a && b ? a.localeCompare(b) : a ? -1 : b ? 1 : 0
 }
 
-export function projectOverdue(project: Project, today = localDateInput()) {
-  return Boolean(project.targetDate && project.targetDate < today && project.events.some(event => event.items.some(item => gaps(item).length > 0)))
+export function projectOverdue(project: Project, today = localDateInput(), hasGaps?: boolean) {
+  if (!project.targetDate || project.targetDate >= today) return false
+  return hasGaps ?? project.events.some(event => event.items.some(item => gaps(item).length > 0))
 }
 
 export const urgencyLevels = ['none', 'low', 'normal', 'high', 'urgent'] as const

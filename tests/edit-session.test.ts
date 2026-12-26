@@ -1475,6 +1475,9 @@ describe('EditSessionManager', { timeout: 30_000 }, () => {
       manager.close()
       if (preview) {
         const folder = path.dirname(preview)
+        // Windows requires the test's read-only Save As file to be writable before removal.
+        const saved = path.join(folder, '另存稿.docx')
+        if (fs.existsSync(saved)) fs.chmodSync(saved, 0o600)
         if (fs.existsSync(path.join(folder, '签收'))) fs.chmodSync(path.join(folder, '签收'), 0o700)
         fs.rmSync(folder, { recursive: true, force: true })
       }

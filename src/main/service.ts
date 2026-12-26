@@ -19,6 +19,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { ProjectMoves } from './project-moves'
+import { descendant, folderPresent, inside, isSameOrInside, matchesProjectMarker, projectMarkerId, sameEntry } from './project-paths'
 import { hasInvalidWindowsCharacter } from './windows-characters'
 import {
   formatOutputVersion,
@@ -53,6 +55,8 @@ import { fileFingerprint, fingerprintOf } from './file-fingerprint'
 
 export { fileFingerprint }
 
+export { inside, isSameOrInside, matchesProjectMarker }
+
 const name = z.string().trim().min(1, '名称不能为空').max(100)
 export const outputDisplayName = name.refine(value => !/[\r\n\0]/.test(value), '名称不能包含换行或无效字符')
 const text = z.string().max(4000)
@@ -84,7 +88,6 @@ const itemSchema = z.object({ id: id.optional(), eventId: id, name, note: text }
 type Row = { id: string } & Record<string, unknown>
 type DeletionProof = { sha256: string; files: ReadonlyMap<string, string> }
 const changedOutput = '本地文件与产出版本内容不一致。请先另存修改，再重新定位原件。'
-type PendingEventMove = { id: string; kind: string; payload: string; date: string }
 type PathExclusions = {
   versionId?: string
   entireOutputId?: string
@@ -143,37 +146,7 @@ function directory(value: string) {
   if (!path.isAbsolute(value) || !fs.statSync(value).isDirectory()) throw new Error('目录不存在，请重新选择')
   return fs.realpathSync(value)
 }
-function leavesRoot(rel: string) {
-  return rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)
-}
-function descendant(root: string, relative: string, area: string) {
-  const target = path.resolve(root, relative)
-  const rel = path.relative(root, target)
-  if (path.isAbsolute(relative) || !rel || leavesRoot(rel)) throw new Error(`文件路径超出${area}目录`)
-  return target
-}
-export function inside(root: string, relative: string, area = '项目'): string {
-  const target = descendant(root, relative, area)
-  // Walk down from the root so trailing separators cannot send us past it.
-  let check = root
-  for (const part of path.relative(root, target).split(path.sep)) {
-    check = path.join(check, part)
-    const stat = fs.lstatSync(check, { throwIfNoEntry: false })
-    if (!stat) break
-    if (stat.isSymbolicLink()) throw new Error(`${area}内包含符号链接，请使用普通文件夹`)
-  }
-  return target
-}
-export function isSameOrInside(child: string, parent: string) {
-  return !leavesRoot(path.relative(parent, child))
-}
 function real(value: string) { try { return fs.realpathSync(value) } catch { return path.resolve(value) } }
-function sameEntry(a: string, b: string) {
-  try {
-    const left = fs.statSync(a, { bigint: true }), right = fs.statSync(b, { bigint: true })
-    return left.dev === right.dev && left.ino === right.ino
-  } catch { return false }
-}
 /** Keep the active output cursor open while reading one page of its history. */
 function* outputPages<T extends Row>(rows: Iterable<T>) {
   let page: T[] = []
@@ -208,16 +181,6 @@ function* unresolvedVersions(current: number, rows: readonly Pick<VersionRow, 'v
   }
 }
 function present(file: string) { try { return fs.statSync(file).isFile() } catch { return false } }
-function folderPresent(file: string) { try { return fs.statSync(file).isDirectory() } catch { return false } }
-function projectMarkerId(marker: string, maxSize = Infinity): unknown {
-  try {
-    const stat = fs.lstatSync(marker)
-    if (stat.isFile() && stat.size <= maxSize) return JSON.parse(fs.readFileSync(marker, 'utf8'))?.id
-  } catch { /* Missing, unreadable or invalid marker. */ }
-}
-export function matchesProjectMarker(folder: string, projectId: string) {
-  return projectMarkerId(inside(folder, '.workpack-project.json')) === projectId
-}
 function pathKey(filePath: string): string {
   const resolved = path.resolve(filePath)
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
@@ -301,6 +264,7 @@ export type OutputCopy = { attachmentId: string; path: string; fingerprint: stri
 
 /** All disk access is in the main process. Rollbacks only remove paths created by this operation. */
 export class WorkPackService {
+  private readonly moves: ProjectMoves
   db: Database.Database
   templateRoot: string
   projectRoot?: string
@@ -315,6 +279,17 @@ export class WorkPackService {
     if (!locations.templateRoot) fs.mkdirSync(this.templateRoot, { recursive: true })
     this.db = new Database(path.join(dataDirectory, libraryDatabaseFile), { fileMustExist: Boolean(locations.databaseMustExist) })
     try {
+      this.moves = new ProjectMoves(this.db, {
+        validDate: value => dateSchema.safeParse(value).success,
+        assertAvailable: (folder, projectId) => this.assertProjectFolderAvailable(folder, projectId),
+        inspectEvent: (eventId, root, directory, recorded, destination) => {
+          this.assertNothingManagedInside(directory, root)
+          this.eventDirectoryManifest(eventId, root, directory, recorded, destination)
+        },
+        beginOperation: (kind, payload) => this.beginOperation(kind, payload),
+        endOperation: operation => this.endOperation(operation),
+        atomic: write => this.atomic(write)
+      })
       const version = this.db.pragma('user_version', { simple: true }) as number
       if (version > currentSchemaVersion) throw new Error('数据来自更新版本，请使用新版 WorkPack 打开')
       this.db.pragma('foreign_keys = ON')
@@ -587,11 +562,6 @@ export class WorkPackService {
     return operation
   }
   private endOperation(operation: string) { this.db.prepare('DELETE FROM pending_operations WHERE id=?').run(operation) }
-  /** Ends every record of a move to `to`, including one left by an earlier attempt whose folder could not be put back. */
-  private endMoves(kind: 'rename-project' | 'move-event', id: string, to: string) {
-    const key = kind === 'rename-project' ? '$.projectId' : '$.eventId'
-    this.db.prepare(`DELETE FROM pending_operations WHERE kind=? AND json_extract(payload, ?)=? AND json_extract(payload, '$.to')=?`).run(kind, key, id, to)
-  }
   /** Settles folder moves interrupted by a crash. Each step can be repeated; an unreachable folder keeps its record for the next launch. */
   private recoverOperations(operations = this.all('pending_operations')) {
     for (const operation of operations) {
@@ -662,6 +632,7 @@ export class WorkPackService {
       return true
     }
     if (kind === 'cleanup-edit-draft') return this.recoverDraftCleanup(p)
+    if (kind === 'rename-project') return this.moves.recoverRename(p)
     if (kind === 'delete-event') {
       const kept = this.db.prepare('SELECT 1 FROM events WHERE id=?').get(p.eventId)
       if (!p.eventId || pathKey(path.dirname(p.eventDir)) !== pathKey(path.join(p.root, '事项')) ||
@@ -674,14 +645,6 @@ export class WorkPackService {
       if (!kept && p.manifest && this.cleanEventDirectory(p.trash, p.manifest)) return true
       if (fs.existsSync(p.eventDir)) return false
       fs.renameSync(p.trash, p.eventDir)
-      return true
-    }
-    if (kind === 'rename-project') {
-      const row = this.db.prepare<[string], { folder: string }>('SELECT folder FROM projects WHERE id=?').get(p.projectId)
-      if (!row || row.folder === p.to) return true
-      if (!fs.existsSync(p.to)) return true
-      if (fs.existsSync(p.from) && !sameEntry(p.from, p.to)) return false
-      fs.renameSync(p.to, p.from)
       return true
     }
     return false
@@ -1191,32 +1154,13 @@ export class WorkPackService {
       if (start && target && start > target) throw new Error('目标完成日期不能早于计划开始日期')
       // A relocated folder can carry an external name. Only an explicit project rename should move it.
       const newRoot = projectName === previous.name ? oldRoot : path.join(path.dirname(oldRoot), projectName)
-      let renamed = false, operation: string | null = null
-      try {
-        if (newRoot !== oldRoot) {
-          this.assertProjectFolderAvailable(newRoot, previous.id)
-          // A case-only change on a case-insensitive disk resolves to the project's own folder.
-          if (fs.existsSync(newRoot) && !sameEntry(newRoot, oldRoot)) throw new Error('目标目录已存在，请使用其他项目名称')
-          this.settleEventMoves(previous.id, oldRoot)
-          operation = this.beginOperation('rename-project', { projectId: data.id, root: path.dirname(oldRoot), from: oldRoot, to: newRoot })
-          fs.renameSync(oldRoot, newRoot); renamed = true
-        }
-        this.atomic(() => {
-          this.db.prepare('UPDATE projects SET name=?, customer=?, contact=?, owner=?, note=?, folder=?, planned_start=COALESCE(?,planned_start), target_date=COALESCE(?,target_date), urgency=COALESCE(?,urgency) WHERE id=?').run(projectName, data.customer, data.contact, data.owner, data.note, newRoot, data.plannedStart ?? null, data.targetDate ?? null, data.urgency ?? null, data.id)
-          markEditedProjectFields(this.db, previous.id, {
-            name: previous.name, customer: previous.customer, owner: previous.owner,
-            plannedStart: previous.planned_start, targetDate: previous.target_date, urgency: previous.urgency
-          })
-          this.endMoves('rename-project', previous.id, newRoot)
+      this.moves.renameProject(previous.id, oldRoot, newRoot, () => {
+        this.db.prepare('UPDATE projects SET name=?, customer=?, contact=?, owner=?, note=?, folder=?, planned_start=COALESCE(?,planned_start), target_date=COALESCE(?,target_date), urgency=COALESCE(?,urgency) WHERE id=?').run(projectName, data.customer, data.contact, data.owner, data.note, newRoot, data.plannedStart ?? null, data.targetDate ?? null, data.urgency ?? null, data.id)
+        markEditedProjectFields(this.db, previous.id, {
+          name: previous.name, customer: previous.customer, owner: previous.owner,
+          plannedStart: previous.planned_start, targetDate: previous.target_date, urgency: previous.urgency
         })
-      } catch (error) {
-        if (renamed) {
-          try { fs.renameSync(newRoot, oldRoot) }
-          catch { throw new Error(`保存失败且目录名称未能还原，下次启动时会自动还原：${newRoot}`) }
-        }
-        if (operation) this.endOperation(operation)
-        throw error
-      }
+      })
       return data.id
     }
   }
@@ -1311,76 +1255,14 @@ export class WorkPackService {
     })()
     this.reconcilePendingView()
   }
-  private validEventMove(p: Record<string, string>, folder: string, date: string) {
-    if (p.root !== folder || p.from === p.to || !id.safeParse(p.eventId).success) return false
-    const suffix = `_${p.eventId}`
-    const committed = path.join(folder, '事项', date + suffix)
-    return [p.from, p.to].includes(committed) && [p.from, p.to].every(dir => {
-      if (typeof dir !== 'string' || !dir.endsWith(suffix)) return false
-      const value = path.basename(dir).slice(0, -suffix.length)
-      return (value === '' || dateSchema.safeParse(value).success) && dir === path.join(folder, '事项', value + suffix)
-    })
-  }
-  private recoverEventMove(p: Record<string, string>) {
-    if (!id.safeParse(p.eventId).success) return false
-    const event = this.db.prepare<[string], { folder: string; projectId: string; date: string }>(`
-      SELECT p.folder, p.id AS projectId, e.date FROM events e JOIN projects p ON p.id=e.project_id WHERE e.id=?
-    `).get(p.eventId)
-    if (!event) return true
-    if (!this.validEventMove(p, event.folder, event.date) || !matchesProjectMarker(p.root, event.projectId)) return false
-    if (p.to === path.join(p.root, '事项', `${event.date}_${p.eventId}`)) return true
-    const from = inside(p.root, path.relative(p.root, p.from))
-    const to = inside(p.root, path.relative(p.root, p.to))
-    const moved = fs.lstatSync(to, { throwIfNoEntry: false })
-    if (!moved) return folderPresent(from)
-    if (!moved.isDirectory() || fs.lstatSync(from, { throwIfNoEntry: false })) return false
-    this.assertNothingManagedInside(to, p.root)
-    this.eventDirectoryManifest(p.eventId, p.root, to, from)
-    fs.renameSync(to, from)
-    return true
-  }
-  private pendingEventMoves(projectId: string, eventId?: string) {
-    return this.db.prepare<[string, string | null], PendingEventMove>(`
-      SELECT op.*, e.date FROM pending_operations op JOIN events e ON e.id=json_extract(op.payload, '$.eventId')
-      WHERE op.kind='move-event' AND json_valid(op.payload) AND e.project_id=? AND e.id=coalesce(?, e.id)
-    `).all(projectId, eventId ?? null)
-  }
-  /** Resolve the old paths while the current project folder and event date can still identify them. */
-  private settleEventMoves(projectId: string, folder: string, retry?: { eventId: string; to: string }) {
-    for (const move of this.pendingEventMoves(projectId, retry?.eventId)) {
-      const p = JSON.parse(move.payload)
-      // Retrying the same date can commit the existing folder without moving a locked directory twice.
-      if (retry && p.to === retry.to && this.validEventMove(p, folder, move.date) &&
-        !fs.lstatSync(p.from, { throwIfNoEntry: false }) && folderPresent(p.to)) continue
-      if (!this.recoverEventMove(p)) throw new Error('事项改期尚未恢复，请先核对原日期和新日期的文件夹。')
-      this.endOperation(move.id)
-    }
-  }
-  private relocateEventMoves(projectId: string, previous: string, folder: string) {
-    const moves = this.pendingEventMoves(projectId)
-    const update = this.db.prepare('UPDATE pending_operations SET payload=? WHERE id=?')
-    const relocated = []
-    for (const move of moves) {
-      const p = JSON.parse(move.payload)
-      if (!this.validEventMove(p, previous, move.date)) continue
-      const payload = JSON.stringify({ ...p, root: folder, from: path.join(folder, '事项', path.basename(p.from)),
-        to: path.join(folder, '事项', path.basename(p.to)) })
-      update.run(payload, move.id)
-      relocated.push({ ...move, payload })
-    }
-    return relocated
+  // A deleted event can retire its journal even while the former project folder is offline.
+  private recoverEventMove(payload: Record<string, string>) {
+    return this.moves.recoverEventMove(payload)
   }
   relocateProject(value: string, destination: string) {
     const project = this.get('projects', value), folder = directory(destination)
     if (folder === path.parse(folder).root || !matchesProjectMarker(folder, project.id)) throw new Error('请选择原项目文件夹，所选目录的项目标记不匹配')
-    let moves: PendingEventMove[] = []
-    this.db.transaction(() => {
-      this.assertProjectFolderAvailable(folder, project.id)
-      this.db.prepare('UPDATE projects SET folder=? WHERE id=?').run(folder, project.id)
-      // The user has identified the project. A stale rename must not move another folder on recovery.
-      this.db.prepare("DELETE FROM pending_operations WHERE kind='rename-project' AND json_extract(payload, '$.projectId')=?").run(project.id)
-      moves = this.relocateEventMoves(project.id, project.folder, folder)
-    })()
+    const moves = this.moves.relocateProject(project, folder)
     // A crash before the folder repair leaves the new paths ready for startup recovery.
     this.recoverOperations(moves)
   }
@@ -1398,62 +1280,14 @@ export class WorkPackService {
     const templates = (data.addTemplateIds ?? [])
       .filter(templateId => !linked.get(event.id, templateId))
       .map(templateId => this.get('templates', templateId))
-    const oldDir = inside(root, path.join('事项', `${event.date}_${event.id}`))
-    const newDir = inside(root, path.join('事项', `${data.date}_${event.id}`))
-    if (oldDir !== newDir) this.settleEventMoves(project.id, root, { eventId: event.id, to: newDir })
-    // The folder can already carry the new date when an earlier save stopped before its records were written.
-    const movedEarlier = oldDir !== newDir && !fs.existsSync(oldDir) && folderPresent(newDir)
-    let renamed = false, operation: string | null = null
-    try {
-      if (oldDir !== newDir && fs.existsSync(oldDir)) {
-        if (fs.existsSync(newDir)) throw new Error('新的事项日期目录已存在，请使用其他日期')
-        this.assertNothingManagedInside(oldDir, root)
-        this.eventDirectoryManifest(event.id, root, oldDir, oldDir, newDir)
-        operation = this.beginOperation('move-event', { eventId: event.id, root, from: oldDir, to: newDir })
-        fs.renameSync(oldDir, newDir)
-        renamed = true
+    this.moves.reschedule(root, event, data.date, () => {
+      this.db.prepare('UPDATE events SET name=?, date=?, owner=?, deadline=COALESCE(?,deadline), urgency=COALESCE(?,urgency) WHERE id=?').run(data.name, data.date, data.owner, data.deadline ?? null, data.urgency ?? null, data.id)
+      markEditedIssueFields(this.db, data.id, { name: event.name, owner: event.owner, deadline: event.deadline, urgency: event.urgency })
+      if (templates.length) {
+        this.addEventTemplateItems(data.id, templates)
+        this.db.prepare("UPDATE events SET template_id=? WHERE id=? AND template_id=''").run(templates[0].id, data.id)
       }
-      if (movedEarlier) {
-        this.assertNothingManagedInside(newDir, root)
-        this.eventDirectoryManifest(event.id, root, newDir, oldDir)
-      }
-      this.atomic(() => {
-        if (renamed || movedEarlier) {
-          const attachments = this.db.prepare('SELECT a.* FROM attachments a JOIN items i ON i.id=a.item_id WHERE i.event_id=?').all(data.id) as WorkspaceTables['attachments'][]
-          for (const attachment of attachments) {
-            const current = path.resolve(root, attachment.path)
-            if (!isSameOrInside(current, oldDir)) continue
-            this.db.prepare('UPDATE attachments SET path=? WHERE id=?').run(path.relative(root, inside(newDir, path.relative(oldDir, current))), attachment.id)
-          }
-          const outputs = this.db.prepare('SELECT id, path FROM outputs WHERE event_id=?').all(data.id) as { id: string; path: string }[]
-          for (const output of outputs) {
-            const current = path.resolve(root, output.path)
-            if (!isSameOrInside(current, oldDir)) continue
-            this.db.prepare('UPDATE outputs SET path=? WHERE id=?').run(path.relative(root, inside(newDir, path.relative(oldDir, current))), output.id)
-          }
-          const versions = this.db.prepare('SELECT v.id, v.path FROM output_versions v JOIN outputs o ON o.id=v.output_id WHERE o.event_id=?').all(data.id) as { id: string; path: string }[]
-          for (const version of versions) {
-            const current = path.resolve(root, version.path)
-            if (!isSameOrInside(current, oldDir)) continue
-            this.db.prepare('UPDATE output_versions SET path=? WHERE id=?').run(path.relative(root, inside(newDir, path.relative(oldDir, current))), version.id)
-          }
-        }
-        this.db.prepare('UPDATE events SET name=?, date=?, owner=?, deadline=COALESCE(?,deadline), urgency=COALESCE(?,urgency) WHERE id=?').run(data.name, data.date, data.owner, data.deadline ?? null, data.urgency ?? null, data.id)
-        markEditedIssueFields(this.db, data.id, { name: event.name, owner: event.owner, deadline: event.deadline, urgency: event.urgency })
-        if (templates.length) {
-          this.addEventTemplateItems(data.id, templates)
-          this.db.prepare("UPDATE events SET template_id=? WHERE id=? AND template_id=''").run(templates[0].id, data.id)
-        }
-        this.endMoves('move-event', data.id, newDir)
-      })
-    } catch (error) {
-      if (renamed) {
-        try { fs.renameSync(newDir, oldDir) }
-        catch { throw new Error(`事项保存失败且附件目录未能还原，下次启动时会自动还原：${newDir}`) }
-      }
-      if (operation) this.endOperation(operation)
-      throw error
-    }
+    })
   }
   deleteEvent(value: string) {
     this.assertDeletable('event_id', value)

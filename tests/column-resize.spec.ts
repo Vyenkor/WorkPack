@@ -45,6 +45,20 @@ test('调整列宽时移开键盘焦点再按 Esc 能取消，切换分组不会
     await expect(reset).toHaveCount(0)
     await group.selectOption('project')
     await expect.poll(width).toBe(saved)
+
+    // The browser can retarget the release before the grip ever gets pointer capture.
+    await grip.evaluate(el => {
+      const cell = el.parentElement!
+      cell.addEventListener('pointerdown', event => cell.setPointerCapture(event.pointerId), { once: true })
+    })
+    await drag()
+    await expect(grip).toHaveAttribute('data-dragging', '')
+    await expect.poll(width).toBe(saved + 48)
+    await page.mouse.up()
+    await expect(grip).not.toHaveAttribute('data-dragging')
+    await expect.poll(width).toBe(saved + 48)
+    await grip.press('ArrowLeft')
+    await expect.poll(width).toBe(saved + 40)
   } finally {
     await app.close()
     fs.rmSync(root, { recursive: true, force: true })

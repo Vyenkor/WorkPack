@@ -47,6 +47,9 @@ test('工作台日期和改期日期跨年保持选中，今天按钮仍跟随�
     await expect(selected).toHaveAttribute('data-date', '2029-01-02')
     await nextDay(new Date(2029, 0, 3, 9))
     await expect(selected).toHaveAttribute('data-date', '2029-01-03')
+    await page.clock.fastForward(3 * 24 * 60 * 60 * 1000)
+    await expect(current).toHaveAttribute('data-date', '2029-01-06')
+    await expect(selected).toHaveAttribute('data-date', '2029-01-06')
   } finally {
     await app.close()
     fs.rmSync(root, { recursive: true, force: true })

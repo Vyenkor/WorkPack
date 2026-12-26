@@ -21,6 +21,8 @@ describe('日历', () => {
     expect(january[0]).toEqual(['2024-12-30', '2024-12-31', '2025-01-01', '2025-01-02', '2025-01-03', '2025-01-04', '2025-01-05'])
     expect(offsetDay('2024-12-31', 1)).toBe('2025-01-01')
     expect(offsetDay('2028-03-01', -1)).toBe('2028-02-29')
+    expect(offsetDay('2028-03-12', 1)).toBe('2028-03-13')
+    expect(offsetDay('2028-11-05', -1)).toBe('2028-11-04')
     expect(offsetMonth('2028-01-31', 1)).toBe('2028-02-29')
     expect(offsetMonth('2028-02-29', -12)).toBe('2027-02-28')
     expect(offsetMonth('0001-01-05', -1)).toBe('')

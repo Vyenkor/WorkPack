@@ -37,8 +37,10 @@ test('上传空间不足时显示存储位置并保留原文件', async () => {
     await app.evaluate((_, folder) => {
       const fs = process.getBuiltinModule('fs') as typeof import('node:fs')
       const original = fs.promises.statfs.bind(fs.promises)
-      Object.defineProperty(fs.promises, 'statfs', { configurable: true, value: async (location: string, options: any) => {
-        if (String(location).startsWith(folder)) return { bsize: 1n, bavail: 0n }
+      Object.defineProperty(fs.promises, 'statfs', { configurable: true, value: async (location: fs.PathLike, options?: { bigint?: boolean }) => {
+        if (String(location).startsWith(folder)) return options?.bigint
+          ? { type: 'mock', bsize: 1n, blocks: 0n, bfree: 0n, bavail: 0n, files: 0n, ffree: 0n }
+          : { type: 'mock', bsize: 1, blocks: 0, bfree: 0, bavail: 0, files: 0, ffree: 0 }
         return original(location, options)
       } })
     }, projectFolder)

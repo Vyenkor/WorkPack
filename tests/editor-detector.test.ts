@@ -50,6 +50,44 @@ HKEY_CURRENT_USER\\Software\\Kingsoft\\Office\\6.0\\Common
     expect(editors.find(item => item.id === 'wps')?.executablePath).toBe('C:\\Users\\alice\\AppData\\Local\\Kingsoft\\WPS Office\\12.1.0\\office6\\wps.exe')
   })
 
+  it.each([
+    ['D:\\办公.exe 安装目录\\Writer.exe', 'D:\\办公.exe'],
+    ['D:\\%Edition%\\Writer.exe', 'D:\\Beta\\Writer.exe']
+  ])('opens only the exact custom editor selected in the file picker: %s', async (selected, other) => {
+    const draft = 'D:\\交付稿.docx'
+    const existing = new Set([selected, other, draft])
+    const existsFile = vi.fn((file: string) => existing.has(file))
+    const spawnEditor = vi.fn(async () => {})
+    const detector = new EditorDetector({
+      platform: 'win32', env: { Edition: 'Beta' }, existsFile, spawnEditor, queryRegistry: async () => null
+    })
+    const preference = { preferredEditorId: 'custom', customEditorPath: selected }
+    const editor = await detector.resolve('custom', preference)
+    await expect(detector.resolveExecutablePath('custom', preference)).resolves.toBe(selected)
+    await detector.launch(editor, draft)
+    expect(spawnEditor).toHaveBeenCalledWith(selected, [draft])
+    existing.delete(selected)
+    await expect(detector.launch(editor, draft)).rejects.toThrow('找不到编辑器程序')
+    await expect(detector.resolve('custom', preference)).rejects.toThrow('不可用')
+    expect((await detector.resolve(undefined, preference)).kind).toBe('system')
+    expect(spawnEditor).toHaveBeenCalledTimes(1)
+    expect(existsFile).not.toHaveBeenCalledWith(other)
+  })
+
+  it('still interprets registry command lines and expandable install roots during detection', async () => {
+    const word = 'C:\\Program Files\\Office\\WINWORD.EXE'
+    const wps = 'C:\\Program Files\\WPS\\office6\\wps.exe'
+    const detector = new EditorDetector({
+      platform: 'win32', env: { Apps: 'C:\\Program Files' },
+      existsFile: file => file === word || file === wps,
+      queryRegistry: async (key, value) => key.endsWith('WINWORD.EXE')
+        ? parseRegQueryValue('    (Default)    REG_EXPAND_SZ    "%APPS%\\Office\\WINWORD.EXE" "%1"')
+        : value === 'InstallRoot' ? '%Apps%\\WPS' : null
+    })
+    expect((await detector.resolve('word')).executablePath).toBe(word)
+    expect((await detector.resolve('wps')).executablePath).toBe(wps)
+  })
+
   it('builds editor-specific launch args and launches safely without shell', async () => {
     expect(editorLaunchArgs({ kind: 'wps', executablePath: 'C:\\WPS\\ksolaunch.exe' }, 'D:\\proj\\a.docx')).toEqual(['/wps', 'D:\\proj\\a.docx'])
     expect(editorLaunchArgs({ kind: 'wps', executablePath: 'C:\\WPS\\wps.exe' }, 'D:\\proj\\a.docx')).toEqual(['D:\\proj\\a.docx'])

@@ -215,11 +215,10 @@ export class EditorDetector {
     return this.platform === 'win32' ? path.win32.isAbsolute(value) : path.posix.isAbsolute(value)
   }
 
-  private validExecutable(raw: string | null): string | null {
-    if (!raw || raw.includes('\0')) return null
-    const expanded = this.platform === 'win32' ? expandWindowsEnvVars(raw, this.env) : raw
-    const candidate = normalizeExecutableValue(expanded)
-    if (!candidate || !this.isAbsoluteForPlatform(candidate)) return null
+  // File picker results and resolved paths are literal, including %...% and
+  // directory names containing ".exe ". Only the registry supplies commands.
+  private validExecutable(candidate: string): string | null {
+    if (!candidate || candidate.includes('\0') || !this.isAbsoluteForPlatform(candidate)) return null
     if (this.platform === 'win32' && !/\.exe$/i.test(candidate)) return null
     return this.existsFile(candidate) ? candidate : null
   }
@@ -227,13 +226,15 @@ export class EditorDetector {
   private async detectCandidate(candidate: EditorCandidate): Promise<DetectedEditor> {
     if (this.platform === 'win32') {
       for (const key of candidate.registryAppPaths) {
-        const found = this.validExecutable(await this.queryRegistry(key))
+        const value = await this.queryRegistry(key)
+        if (!value) continue
+        const found = this.validExecutable(expandWindowsEnvVars(value, this.env))
         if (found) return { id: candidate.id, kind: candidate.id, name: candidate.name, executablePath: found, available: true, source: 'registry' }
       }
       for (const rootEntry of candidate.registryInstallRoots ?? []) {
         const root = await this.queryRegistry(rootEntry.key, rootEntry.valueName)
         if (!root) continue
-        const found = this.validExecutable(path.win32.join(root, rootEntry.relativeBinary))
+        const found = this.validExecutable(path.win32.join(expandWindowsEnvVars(root, this.env), rootEntry.relativeBinary))
         if (found) return { id: candidate.id, kind: candidate.id, name: candidate.name, executablePath: found, available: true, source: 'registry' }
       }
       const seen = new Set<string>()

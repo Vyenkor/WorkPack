@@ -1,8 +1,9 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import Database from 'better-sqlite3'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { WorkPackService, safeName, currentSchemaVersion } from '../src/main/service'
 
 function fixture() {
@@ -23,6 +24,46 @@ describe('current service and disk boundaries', () => {
       expect(fs.readFileSync(old, 'utf8')).toBe('old workspace')
       expect(fs.existsSync(path.join(f.root, 'data', 'workpack-v3.sqlite'))).toBe(true)
       expect(f.service.db.pragma('user_version', { simple: true })).toBe(currentSchemaVersion)
+    } finally { f.close() }
+  })
+  it('validates draft folders only for projects with drafts and refreshes their state on each read', () => {
+    const f = fixture()
+    try {
+      f.service.saveLibraryFile({ name: '草稿来源', purpose: '', categoryId: null })
+      const templateId = f.service.snapshot().templates[0].id
+      const projectIds = Array.from({ length: 12 }, (_, index) => f.service.saveProject({
+        name: `项目${index}`, customer: '客户', owner: '负责人', contact: '', note: ''
+      }))
+      const eventId = f.service.createLibraryEvent({ projectId: projectIds[0], name: '事项' })
+      f.service.saveItem({ eventId, name: '文件项', note: '' })
+      const itemId = f.service.snapshot().projects[0].events[0].items[0].id
+      const sessionId = randomUUID()
+      const projectFolder = f.service.projectPath(projectIds[0])
+      const draftPath = path.join('.workpack', 'editing', sessionId, '草稿.docx')
+      const draftFile = path.join(projectFolder, draftPath)
+      fs.mkdirSync(path.dirname(draftFile), { recursive: true })
+      fs.writeFileSync(draftFile, 'draft')
+      f.service.createEditSession({ id: sessionId, projectId: projectIds[0], eventId, itemId,
+        sourceKind: 'template', sourceId: templateId, fileName: '草稿.docx', draftPath,
+        editorId: 'system', initialSha256: '' })
+
+      const projectFolders = new Set(projectIds.map(id => f.service.projectPath(id)))
+      const stat = vi.spyOn(fs, 'statSync')
+      let sessions: ReturnType<typeof f.service.listEditSessions>
+      let validatedProjects = 0
+      try {
+        sessions = f.service.listEditSessions()
+        validatedProjects = stat.mock.calls.filter(([location]) => projectFolders.has(String(location))).length
+      }
+      finally { stat.mockRestore() }
+      expect(validatedProjects).toBe(2) // One availability check and one canonical-directory check.
+      expect(sessions).toMatchObject([{ id: sessionId, fileExists: true, draftFullPath: draftFile }])
+
+      fs.unlinkSync(draftFile)
+      expect(f.service.listEditSessions()).toMatchObject([{ id: sessionId, fileExists: false }])
+      const moved = path.join(f.root, '项目已离线')
+      fs.renameSync(projectFolder, moved)
+      expect(f.service.listEditSessions()).toMatchObject([{ id: sessionId, fileExists: false }])
     } finally { f.close() }
   })
   it('rejects reserved names and cannot mark preparation done without a file', () => {

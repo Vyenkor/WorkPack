@@ -1971,13 +1971,13 @@ export class WorkPackService {
     this.writePreference(EDITOR_PREFERENCE_KEY, serializeEditorPreference(normalized))
     return normalized
   }
-  private mapEditSession(row: Row, projectFolder?: string): EditSession {
+  private mapEditSession(row: Row, projectFolder?: string | null): EditSession {
     let fileExists = false
     let draftFullPath = row.draft_path
     let extraFiles: string[] = []
-    const folder = projectFolder ?? (() => {
+    const folder = projectFolder === undefined ? (() => {
       try { return this.root(this.get('projects', row.project_id)) } catch { return null }
-    })()
+    })() : projectFolder
     if (folder) {
       try {
         draftFullPath = inside(folder, row.draft_path)
@@ -2047,11 +2047,18 @@ export class WorkPackService {
     this.beginOperation('cleanup-edit-draft', payload)
   }
   listEditSessions(): EditSession[] {
-    const projectFolders = new Map<string, string>()
-    for (const project of this.all('projects')) {
-      try { projectFolders.set(project.id, this.root(project)) } catch { /* Offline project folder. */ }
+    const rows = this.db.prepare(`SELECT s.*, p.folder AS project_folder FROM edit_sessions s
+      LEFT JOIN projects p ON p.id=s.project_id ORDER BY s.rowid`).all() as Row[]
+    const projectFolders = new Map<string, string | null>()
+    for (const row of rows) {
+      if (projectFolders.has(row.project_id)) continue
+      try {
+        const projectFolder = row.project_folder
+        projectFolders.set(row.project_id, typeof projectFolder === 'string'
+          ? this.root({ id: row.project_id, folder: projectFolder }) : null)
+      } catch { projectFolders.set(row.project_id, null) }
     }
-    return this.all('edit_sessions').map(row => this.mapEditSession(row, projectFolders.get(row.project_id)))
+    return rows.map(row => this.mapEditSession(row, projectFolders.get(row.project_id) ?? null))
   }
   getEditSession(sessionId: string): EditSession {
     return this.mapEditSession(this.get('edit_sessions', sessionId))

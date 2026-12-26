@@ -393,21 +393,23 @@ describe('current service and disk boundaries', () => {
   it('recovers interrupted file moves according to the committed deletion state', () => {
     const f = fixture()
     try {
+      const project = f.service.saveProject({ name: '收件', customer: '客户', contact: '', owner: '张三', note: '' })
+      const root = f.service.projectPath(project)
       const queue = (kind: string, relative: string, digit: string) => {
         const token = `${digit.repeat(8)}-1111-4111-8111-111111111111`
-        const payload = { root: f.projects, relative, token }
+        const payload = { root, relative, token }
         f.service.db.prepare('INSERT INTO pending_operations VALUES (?, ?, ?)').run(token, kind, JSON.stringify(payload))
-        const staged = path.join(f.projects, '.workpack-delete-' + token)
+        const staged = path.join(root, '.workpack-delete-' + token)
         fs.writeFileSync(staged, 'original')
         return staged
       }
       const restore = queue('restore-deleted-file', 'restore.docx', '1')
       const cleanup = queue('cleanup-deleted-file', 'current.docx', '2')
-      const current = path.join(f.projects, 'current.docx')
+      const current = path.join(root, 'current.docx')
       fs.writeFileSync(current, 'promoted')
       const reopened = new WorkPackService(path.join(f.root, 'data'), undefined, { projectRoot: f.projects })
       try {
-        expect(fs.readFileSync(path.join(f.projects, 'restore.docx'), 'utf8')).toBe('original')
+        expect(fs.readFileSync(path.join(root, 'restore.docx'), 'utf8')).toBe('original')
         expect(fs.readFileSync(current, 'utf8')).toBe('promoted')
         expect(fs.existsSync(restore)).toBe(false)
         expect(fs.existsSync(cleanup)).toBe(false)

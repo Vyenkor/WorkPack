@@ -13,6 +13,7 @@ import type { LinearIssue, LinearIssueFields } from '../shared/linear-issues'
 import { importHistory, installImportHistory } from './linear-import-history'
 import { importLinearIssues, installLinearIssueLinks, linearIssueDetails, linearIssueLinks, markEditedIssueFields } from './linear-issue-links'
 import type { PreparedOutput } from './git-output-store'
+import { AttachmentDeletion, type DeletionProof } from './attachment-deletion'
 import type { ExportReservations } from './export-reservations'
 import Database from 'better-sqlite3'
 import fs from 'node:fs'
@@ -86,7 +87,6 @@ const eventCreateSchema = eventFields.partial({ date: true, owner: true }).exten
 const eventUpdateSchema = eventFields.extend({ id, addTemplateIds: distinctTemplateIds.optional() })
 const itemSchema = z.object({ id: id.optional(), eventId: id, name, note: text })
 type Row = { id: string } & Record<string, unknown>
-type DeletionProof = { sha256: string; files: ReadonlyMap<string, string> }
 const changedOutput = '本地文件与产出版本内容不一致。请先另存修改，再重新定位原件。'
 type PathExclusions = {
   versionId?: string
@@ -271,6 +271,7 @@ export class WorkPackService {
   templateMoveInProgress = false
   private readonly draftStaging: DraftStaging
   private readonly outputDigests = new Map<string, { fingerprint: string; sha256: string }>()
+  private readonly attachmentDeletion: AttachmentDeletion
   private outputCheck: AbortController | null = null
   constructor(readonly dataDirectory: string, readonly copyFile = fs.copyFileSync, locations: { templateRoot?: string; projectRoot?: string; databaseMustExist?: boolean } = {}) {
     if (!locations.databaseMustExist) fs.mkdirSync(dataDirectory, { recursive: true })
@@ -292,6 +293,13 @@ export class WorkPackService {
       })
       const version = this.db.pragma('user_version', { simple: true }) as number
       if (version > currentSchemaVersion) throw new Error('数据来自更新版本，请使用新版 WorkPack 打开')
+      this.attachmentDeletion = new AttachmentDeletion(this.db, {
+        root: project => this.root(project),
+        inside, pathKey, fileFingerprint, fingerprintOf, isBusyFileError, unlinkProjectFile, unlinkUnchangedCopy,
+        digest: (root, relative) => this.diskDigestForRelativePath(root, relative),
+        beginOperation: (kind, payload) => this.beginOperation(kind, payload),
+        endOperation: operation => this.endOperation(operation)
+      })
       this.db.pragma('foreign_keys = ON')
       // WAL keeps recent commits in workpack-v3.sqlite-wal. Copying only the main file while this connection is open can miss them.
       this.db.pragma('journal_mode = WAL')
@@ -603,34 +611,8 @@ export class WorkPackService {
     if (kind === 'retire-output-copy') return this.recoverRetiredCopy(p)
     if (kind === stagedDraftKind) return this.draftStaging.recover(p)
     if (kind === 'move-event') return this.recoverEventMove(p)
+    if (kind === 'restore-deleted-file' || kind === 'cleanup-deleted-file') return this.attachmentDeletion.recover(kind, p)
     if (!folderPresent(p.root)) return false
-    if (kind === 'restore-deleted-file' || kind === 'cleanup-deleted-file') {
-      const { file, staged } = this.deletionPaths(p.root, p.relative, p.token)
-      const stat = fs.lstatSync(staged, { throwIfNoEntry: false })
-      if (!stat) return true
-      if (!stat.isFile()) return false
-      if (kind === 'cleanup-deleted-file') {
-        // Cleanup can resume after a restart. A staged file may have been edited or replaced in the meantime.
-        if (p.deletedSha256 && fileFingerprint(staged) !== p.stagedFingerprint) {
-          const before = fileFingerprint(staged)
-          if (!before || this.diskDigestForRelativePath(p.root, path.relative(p.root, staged)) !== p.deletedSha256 ||
-            fileFingerprint(staged) !== before) return false
-        }
-        unlinkProjectFile(staged)
-      } else {
-        const replacement = fs.lstatSync(file, { throwIfNoEntry: false })
-        if (replacement) {
-          // A crash can leave the verified predecessor at the original path before SQLite commits.
-          // Keep foreign files and older journal entries without proof of the replacement.
-          if (!replacement.isFile() || !p.replacementSha256) return false
-          const before = fileFingerprint(file)
-          if (!before || this.diskDigestForRelativePath(p.root, p.relative) !== p.replacementSha256 ||
-            !unlinkUnchangedCopy(file, before)) return false
-        }
-        fs.renameSync(staged, file)
-      }
-      return true
-    }
     if (kind === 'cleanup-edit-draft') return this.recoverDraftCleanup(p)
     if (kind === 'rename-project') return this.moves.recoverRename(p)
     if (kind === 'delete-event') {
@@ -1265,6 +1247,7 @@ export class WorkPackService {
     const moves = this.moves.relocateProject(project, folder)
     // A crash before the folder repair leaves the new paths ready for startup recovery.
     this.recoverOperations(moves)
+    this.recoverOperations(this.attachmentDeletion.pendingFor(project.id))
   }
   activeEditSessionIds(projectId: string): Set<string> {
     this.get('projects', projectId)
@@ -1615,12 +1598,6 @@ export class WorkPackService {
       throw new Error('还有未提交的草稿，请先保存到项目或放弃草稿。')
     }
   }
-  private deletionPaths(root: string, relative: string, token: string) {
-    const file = inside(root, relative)
-    const staged = inside(root, path.join(path.dirname(relative), `.workpack-delete-${id.parse(token)}`))
-    return { file, staged }
-  }
-  // The transaction changes crash recovery from restoring the originals to removing the staged copies.
   private withStagedDeletion(
     projectId: string, root: string | null, paths: unknown[],
     exclude: PathExclusions,
@@ -1629,61 +1606,13 @@ export class WorkPackService {
   ) {
     if (!root) return this.atomic(action)
     const reserved = this.reservedProjectPaths(projectId, root, exclude)
-    const moves: Array<{ operation: string; payload: Record<string, string> }> = []
-    const settle = (kind: string) => {
-      for (const { operation, payload } of moves) {
-        try {
-          if (this.recover(kind, payload)) this.endOperation(operation)
-        } catch { /* Retry on the next launch. */ }
-      }
-    }
-    try {
-      for (const relative of paths) {
-        if (typeof relative !== 'string' || !relative) continue
-        const payload: Record<string, string> = { root, relative, token: randomUUID() }
-        if (replacementSha256) payload.replacementSha256 = replacementSha256
-        const { file, staged } = this.deletionPaths(root, relative, payload.token)
-        const key = pathKey(file)
-        if (reserved.has(key)) continue
-        reserved.add(key)
-        const stat = fs.lstatSync(file, { throwIfNoEntry: false })
-        if (!stat) continue
-        if (!stat.isFile()) throw new Error('只能删除普通文件。')
-        const expected = proof?.files.get(key)
-        if (proof && (!expected || expected !== fileFingerprint(file))) throw new Error(changedOutput)
-        const operation = this.beginOperation('restore-deleted-file', payload)
-        moves.push({ operation, payload })
-        try { fs.renameSync(file, staged) }
-        catch (error) {
-          if (isBusyFileError(error)) throw new Error('文件正在使用中，请关闭相关程序后重试', { cause: error })
-          throw error
-        }
-        if (proof && expected) {
-          // A rename may change ctime. The device, inode, length and modification time must still match.
-          const after = fileFingerprint(staged)
-          if (!after || after.slice(0, after.lastIndexOf(':')) !== expected.slice(0, expected.lastIndexOf(':'))) {
-            throw new Error(changedOutput)
-          }
-          payload.stagedFingerprint = after
-          payload.deletedSha256 = proof.sha256
-        }
-      }
+    const changedMessage = proof ? changedOutput : '附件已变化，请核对后再删除。'
+    this.attachmentDeletion.run({ projectId, root, paths, reserved, proof, replacementSha256, changedMessage }, commit => {
       this.atomic((files, dirs) => {
         action(files, dirs)
-        const commit = this.db.prepare("UPDATE pending_operations SET kind='cleanup-deleted-file', payload=? WHERE id=?")
-        for (const { operation, payload } of moves) {
-          if (payload.stagedFingerprint &&
-            fileFingerprint(this.deletionPaths(root, payload.relative, payload.token).staged) !== payload.stagedFingerprint) {
-            throw new Error(changedOutput)
-          }
-          commit.run(JSON.stringify(payload), operation)
-        }
+        commit()
       })
-    } catch (error) {
-      settle('restore-deleted-file')
-      throw error
-    }
-    settle('cleanup-deleted-file')
+    })
   }
   private resolveOutputDeletionPlan(input: { outputId: string; versionId?: string }) {
     const data = z.object({ outputId: id, versionId: id.optional() }).parse(input)

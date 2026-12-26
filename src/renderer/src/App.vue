@@ -973,6 +973,31 @@ function modalUnsavedDetails() {
 function confirmDiscardUnsaved(details: string[]) {
   return confirmUnsaved(details, message => showToast(message, 'error'))
 }
+const unsavedOnClose = computed(() => [
+  ...modalUnsavedDetails(), ...drawerUnsavedDetails(), ...projectUnsavedDetails(null)
+])
+let approvedClose: string[] | undefined
+function guardWindowClose(event: BeforeUnloadEvent) {
+  const details = unsavedOnClose.value
+  const approved = approvedClose === details
+  approvedClose = undefined
+  if (!busy.value && !checklist.value?.editingVersionId && (approved || !details.length)) return
+  // Electron requires a synchronous veto. Ask via the same native prompt as Esc
+  // and close only once the user explicitly gives up the edits.
+  event.preventDefault()
+  event.returnValue = false
+  if (busy.value) { showToast('操作进行中，请完成后再退出。', 'error'); return }
+  if (checklist.value?.editingVersionId) {
+    showToast('请先保存或取消正在编辑的版本标签。', 'error')
+    return
+  }
+  void confirmDiscardUnsaved(details).then(discard => {
+    // A response for an earlier form cannot authorize discarding a newer edit.
+    if (!discard || busy.value || details !== unsavedOnClose.value) return
+    approvedClose = details
+    window.close()
+  })
+}
 async function requestCloseModal() {
   if (busy.value) { nudge(modalCard.value); return }
   if (!await confirmDiscardUnsaved(modalUnsavedDetails())) return
@@ -2157,8 +2182,10 @@ onMounted(() => {
   document.addEventListener('click', handleModalClick, true)
   document.addEventListener('click', handleWorkspaceOutside)
   document.addEventListener('keydown', searchShortcut)
+  window.addEventListener('beforeunload', guardWindowClose)
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', guardWindowClose)
   offUpdate?.()
   offUpdateQuit?.()
   unsubscribeEditSession?.()

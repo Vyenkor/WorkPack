@@ -508,13 +508,15 @@ if (!hasInstanceLock) {
       }
     })
     await editSessions.history.recover()
+    // Electron 45 crashes in the Linux headless backend when asked to create native title bar controls.
+    const headlessLinux = process.platform === 'linux' && app.commandLine.getSwitchValue('ozone-platform') === 'headless'
     window = new BrowserWindow({
       title: 'WorkPack', width: 1440, height: 960, minWidth: MIN_WINDOW_WIDTH, minHeight: MIN_WINDOW_HEIGHT,
       icon: path.join(__dirname, '../renderer/icon.png'),
       backgroundColor: '#ededee', show: false,
       roundedCorners: true,
       titleBarStyle: 'hidden',
-      ...(process.platform !== 'darwin' ? {
+      ...(process.platform !== 'darwin' && !headlessLinux ? {
         titleBarOverlay: {
           color: '#ededee',
           symbolColor: '#222225',

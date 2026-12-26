@@ -30,6 +30,13 @@ const grid = ref<HTMLElement>()
 const agenda = ref<HTMLElement>()
 const monthPicker = ref<HTMLInputElement>()
 const selected = computed(() => view.value.day || props.today)
+// An empty day follows today, including when restored from navigation history.
+// Prefill only after a deliberate selection, never on the initial view.
+const schedulingDate = computed(() => {
+  const { day, selectedForScheduling } = view.value
+  if (!day) return selectedForScheduling ? props.today : ''
+  return selectedForScheduling === day ? day : ''
+})
 const month = computed(() => selected.value.slice(0, 7))
 const yearMonth = computed(() => `${Number(month.value.slice(0, 4))}年${Number(month.value.slice(5))}月`)
 const weeks = computed(() => calendarWeeks(month.value))
@@ -454,7 +461,7 @@ function shortDate(day: string) {
             </div>
             <small v-for="detail in calendarSearchDetails(entry, view.query)" :key="detail" class="calendar-match-detail">{{ detail }}</small>
             <button v-if="view.undated && entry.event" type="button" class="button secondary small calendar-schedule"
-              :aria-label="`安排日期：${entry.name}`" @click="emit('schedule', entry.project, entry.event, view.selectedForScheduling === selected ? selected : '')">
+              :aria-label="`安排日期：${entry.name}`" @click="emit('schedule', entry.project, entry.event, schedulingDate)">
               <UiIcon name="event" /><span>安排日期
             </span></button>
             <CalendarSchedule v-if="entry.event && !view.undated" :event="entry.event"

@@ -1037,6 +1037,19 @@ export class WorkPackService {
   }
   removeTemplateAsset(value: string) { this.get('assets', value); this.db.prepare('DELETE FROM assets WHERE id=?').run(value) }
   private reservedTemplateExportPaths(destination: string) {
+    if (destination.split(path.sep).some(part => part.toLowerCase() === '.workpack')) {
+      throw new Error('请选择项目内部数据目录以外的文件夹。')
+    }
+    const reserved = new Set<string>()
+    // Exporting into another template's folder must not replace a missing
+    // source with a different template that happens to share its file name.
+    const library = fs.realpathSync.native(this.templateRoot)
+    if (isSameOrInside(destination, library)) {
+      const assets = this.db.prepare<[], { path: string }>('SELECT path FROM assets')
+      for (const asset of assets.iterate()) {
+        try { reserved.add(pathKey(descendant(library, asset.path, '模板'))) } catch { /* Invalid legacy path. */ }
+      }
+    }
     // A stored root can be an alias (e.g. a Windows short path). Look for
     // markers along this path instead of probing every potentially offline disk.
     const ancestors = new Map<string, string>()
@@ -1045,7 +1058,6 @@ export class WorkPackService {
       if (typeof id === 'string') ancestors.set(id, folder)
       if (path.dirname(folder) === folder) break
     }
-    const reserved = new Set<string>()
     const projects = this.db.prepare<[], { id: string; folder: string }>('SELECT id, folder FROM projects')
     for (const project of projects.iterate()) {
       const alias = ancestors.get(project.id)

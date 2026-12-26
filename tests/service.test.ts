@@ -136,6 +136,58 @@ describe('current service and disk boundaries', () => {
       expect(fs.readFileSync(path.join(external, '发货单.docx'), 'utf8')).toBe('空白模板')
     } finally { f.close() }
   })
+  it('leaves a missing draft and the internal project directory untouched when exporting templates', () => {
+    const f = fixture(), { service } = f
+    try {
+      const source = path.join(f.root, '发货单.docx')
+      service.saveLibraryFile({ name: '发货单', purpose: '' })
+      const template = service.listTemplates()[0]
+      fs.writeFileSync(source, '空白模板')
+      service.importLibraryFile(template.id, [source])
+      const asset = service.listTemplates()[0].assets[0]
+      const projectId = service.saveProject({ name: '签收项目', customer: '甲', contact: '', owner: '张', note: '' })
+      const eventId = service.createLibraryEvent({ projectId, templateIds: [template.id], name: '交付' })
+      const project = service.snapshot().projects[0]
+      const draftId = '22222222-2222-4222-8222-222222222222'
+      const draftPath = path.join('.workpack', 'editing', draftId, asset.name)
+      const folder = path.dirname(path.join(project.folder, draftPath))
+      fs.mkdirSync(folder, { recursive: true })
+      service.createEditSession({
+        id: draftId, projectId, eventId, itemId: project.events[0].items[0].id, sourceKind: 'template',
+        sourceId: template.id, fileName: asset.name, draftPath, editorId: 'system', initialSha256: 'missing'
+      })
+      const alias = path.join(f.root, '导出位置')
+      fs.symlinkSync(folder, alias, 'junction')
+      expect(() => service.exportTemplates([asset.id], alias)).toThrow(/内部数据目录/)
+      expect(fs.readdirSync(folder)).toEqual([])
+      expect(service.getEditSession(draftId).fileExists).toBe(false)
+      const publicFolder = path.join(project.folder, '.workpack-exports')
+      fs.mkdirSync(publicFolder)
+      expect(service.exportTemplates([asset.id], publicFolder)).toBe(1)
+    } finally { f.close() }
+  })
+  it('does not turn a missing template into another template through an export alias', () => {
+    const f = fixture(), { service } = f
+    try {
+      const source = path.join(f.root, '确认单.docx')
+      const add = (name: string) => {
+        service.saveLibraryFile({ name, purpose: '' })
+        const template = service.listTemplates().find(t => t.name === name)!
+        fs.writeFileSync(source, name)
+        service.importLibraryFile(template.id, [source])
+        return service.listTemplates().find(t => t.id === template.id)!.assets[0]
+      }
+      const missing = add('原模板'), other = add('其他模板')
+      const original = path.join(service.templateRoot, missing.path)
+      fs.unlinkSync(original)
+      const alias = path.join(f.root, '导出位置')
+      fs.symlinkSync(path.dirname(original), alias, 'junction')
+      expect(service.exportTemplates([other.id], alias)).toBe(1)
+      expect(fs.existsSync(original)).toBe(false)
+      expect(fs.readFileSync(path.join(alias, '确认单 (1).docx'), 'utf8')).toBe('其他模板')
+      expect(service.listTemplates().find(t => t.name === '原模板')!.assets[0].exists).toBe(false)
+    } finally { f.close() }
+  })
   it('never exports an asset path that escapes the template directory', () => {
     const f = fixture()
     try {

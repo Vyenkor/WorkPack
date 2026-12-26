@@ -87,8 +87,27 @@ type PathExclusions = {
 
 /** Windows limits one path component to 255 UTF-16 code units. */
 export const maxFileName = 255
+const legacyDeviceName = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+const additionalDeviceName = /^(?:conin\$|conout\$|com[¹²³]|lpt[¹²³])(?:\.|$)/i
+
+export function reservedBackupName(value: string) {
+  return /^\.git$/i.test(value) || additionalDeviceName.test(value)
+}
+
+// Keep legacy names readable. Apply the stricter checks only to new paths.
+function checkNewWindowsName(value: string) {
+  const stem = value.split('.', 1)[0].replace(/ +$/, '')
+  if (legacyDeviceName.test(stem) || additionalDeviceName.test(stem)) {
+    throw new Error(`「${value}」使用了 Windows 保留名称，请更换名称后重试。`)
+  }
+}
+export function managedFileName(value: string) {
+  checkNewWindowsName(value)
+  if (reservedBackupName(value)) throw new Error(`「${value}」是备份保留名称，请更换文件名后重试。`)
+  return safeFileName(value)
+}
 function windowsSafe(result: string) {
-  if (/[<>:"/\\|?*\x00-\x1f]/.test(result) || /[. ]$/.test(result) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(result) || result === '.' || result === '..') throw new Error('名称不能包含 Windows 保留名称、特殊字符或末尾句点')
+  if (/[<>:"/\\|?*\x00-\x1f]/.test(result) || /[. ]$/.test(result) || legacyDeviceName.test(result) || result === '.' || result === '..') throw new Error('名称不能包含 Windows 保留名称、特殊字符或末尾句点')
   return result
 }
 export function safeName(value: string): string { return windowsSafe(name.parse(value)) }
@@ -652,6 +671,7 @@ export class WorkPackService {
   }
 
   beginStagedDraft(projectId: string, name: string) {
+    managedFileName(name)
     const token = randomUUID()
     const paths = this.stagedDraftPaths(projectId, token, name)
     const payload: Record<string, string> = { projectId, token, name }
@@ -1039,7 +1059,7 @@ export class WorkPackService {
     this.atomic((files, dirs) => {
       const target = this.mkdir(this.templateRoot, value, dirs)
       for (const source of sources) {
-        const copied = this.copy(source, target, files)
+        const copied = this.copy(source, target, files, managedFileName(path.basename(source)))
         this.db.prepare('INSERT INTO assets VALUES (?, ?, ?, ?)').run(randomUUID(), value, path.basename(source), path.relative(this.templateRoot, copied))
       }
     })
@@ -1151,6 +1171,7 @@ export class WorkPackService {
   saveProject(input: unknown, source?: LinearProjectSource): string {
     const data = projectSchema.parse(input), projectName = safeName(data.name)
     if (!data.id) {
+      checkNewWindowsName(projectName)
       const projectParent = this.projectRoot
       if (!projectParent) throw new Error('请先选择项目上级文件夹')
       if (!folderPresent(projectParent)) throw new Error('项目存储位置当前不可用，请连接所在磁盘或在设置中重新选择')
@@ -1171,6 +1192,7 @@ export class WorkPackService {
       return projectId
     } else {
       const previous = this.get('projects', data.id), oldRoot = this.root(previous)
+      if (projectName !== previous.name) checkNewWindowsName(projectName)
       const start = data.plannedStart ?? previous.planned_start, target = data.targetDate ?? previous.target_date
       if (start && target && start > target) throw new Error('目标完成日期不能早于计划开始日期')
       // A relocated folder can carry an external name. Only an explicit project rename should move it.
@@ -1532,7 +1554,7 @@ export class WorkPackService {
       const reserved = this.reservedProjectPaths(project.id, root)
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
       for (const source of sources) {
-        const copied = this.copy(source, target, files, path.basename(source), reserved)
+        const copied = this.copy(source, target, files, managedFileName(path.basename(source)), reserved)
         reserved.add(pathKey(copied))
         this.db.prepare('INSERT INTO attachments VALUES (?, ?, ?, ?, ?)').run(randomUUID(), value, path.basename(source), path.relative(root, copied), new Date().toISOString())
       }
@@ -1584,7 +1606,7 @@ export class WorkPackService {
     this.atomic((files, dirs) => {
       const reserved = this.reservedProjectPaths(projectId, root, exclude)
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
-      const copied = this.copy(source, target, files, targetName, reserved)
+      const copied = this.copy(source, target, files, managedFileName(targetName), reserved)
       const copiedDigest = createHash('sha256').update(fs.readFileSync(copied)).digest('hex')
       if (copiedDigest !== expectedSha256) throw new Error(originalRequired)
       onCopied(path.basename(copied), path.relative(root, copied))
@@ -1626,7 +1648,7 @@ export class WorkPackService {
     this.atomic((files, dirs) => {
       const reserved = this.reservedProjectPaths(project.id, root, { attachmentId: value })
       const target = this.mkdir(root, path.join('事项', `${event.date}_${event.id}`, item.id), dirs)
-      const copied = this.copy(source, target, files, path.basename(source), reserved)
+      const copied = this.copy(source, target, files, managedFileName(path.basename(source)), reserved)
       this.db.prepare('UPDATE attachments SET name=?, path=? WHERE id=?').run(path.basename(source), path.relative(root, copied), value)
     })
   }
@@ -3075,7 +3097,7 @@ export class WorkPackService {
   }
   outputImportTarget(itemId: string, outputId: string | null, source: string) {
     const { project } = this.projectForItem(itemId)
-    this.checkOutputType(safeFileName(path.basename(source)))
+    this.checkOutputType(managedFileName(path.basename(source)))
     if (outputId) {
       const output = this.get('outputs', outputId)
       if (output.item_id !== itemId || output.project_id !== project.id) throw new Error('请选择当前文件项下的产出。')

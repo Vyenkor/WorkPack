@@ -28,7 +28,6 @@ import {
   serializePendingViewState,
   type BackupReconcileResult,
   type BusinessEvent,
-  type DocumentTaskDoneResult,
   type EditSession,
   type EditorPreference,
   type Item,
@@ -1943,21 +1942,32 @@ export class WorkPackService {
       this.db.prepare('INSERT INTO document_tasks VALUES (?, ?, ?, 0, ?)').run(randomUUID(), data.itemId, data.name, next)
     }
   }
-  setDocumentTaskDone(input: unknown): DocumentTaskDoneResult {
-    const data = z.object({ id, done: z.boolean() }).parse(input), task = this.get('document_tasks', data.id)
-    if (data.done && task.position === 0) {
-      const { project } = this.projectForItem(task.item_id)
-      if (!this.hasFile(task.item_id, this.root(project))) throw new Error('请先添加文件，再勾选准备文件')
-    }
-    this.db.prepare('UPDATE document_tasks SET done=? WHERE id=?').run(data.done ? 1 : 0, data.id)
-    const { item, event, project } = this.projectForItem(task.item_id)
-    const updated = this.get('document_tasks', data.id)
-    const completedAt = this.db.prepare('SELECT recorded_at FROM activity_times WHERE task_id=?').get(data.id) as { recorded_at: string } | undefined
-    const attachmentIds = (this.db.prepare('SELECT id FROM active_attachments WHERE item_id=? ORDER BY rowid').all(item.id) as Array<{ id: string }>).map(row => row.id)
-    return {
-      id: updated.id, itemId: item.id, eventId: event.id, projectId: project.id,
-      position: updated.position, done: Boolean(updated.done), completedAt: completedAt?.recorded_at, attachmentIds
-    }
+  setDocumentTaskDone(input: unknown) {
+    const data = z.object({ id, done: z.boolean() }).parse(input)
+    return this.db.transaction(() => {
+      const task = this.get('document_tasks', data.id)
+      const { item, event, project } = this.projectForItem(task.item_id)
+      let root: string | undefined
+      if (data.done && task.position === 0) {
+        root = this.root(project)
+        if (!this.hasFile(task.item_id, root)) throw new Error('请先添加文件，再勾选准备文件')
+      } else {
+        try { root = this.root(project) } catch { /* Offline or replaced roots are returned as unavailable. */ }
+      }
+      this.db.prepare('UPDATE document_tasks SET done=? WHERE id=?').run(data.done ? 1 : 0, data.id)
+      const updated = this.get('document_tasks', data.id)
+      const completedAt = this.db.prepare('SELECT recorded_at FROM activity_times WHERE task_id=?').get(data.id) as { recorded_at: string } | undefined
+      const attachments = (this.db.prepare('SELECT id, path FROM active_attachments WHERE item_id=? ORDER BY rowid').all(item.id) as Array<{ id: string; path: string }>).map(attachment => {
+        let exists = false
+        if (root) try { exists = present(inside(root, attachment.path)) } catch { /* Invalid paths are unavailable. */ }
+        return { ...attachment, exists }
+      })
+      return {
+        id: updated.id, itemId: item.id, eventId: event.id, projectId: project.id,
+        position: updated.position, done: Boolean(updated.done), completedAt: completedAt?.recorded_at,
+        folder: project.folder, folderExists: Boolean(root), attachments
+      }
+    })()
   }
   deleteDocumentTask(value: string) {
     const task = this.get('document_tasks', value)

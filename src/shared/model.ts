@@ -17,7 +17,8 @@ export interface LibraryCategory { id: string; name: string }
 export interface DocumentTask { completedAt?: string; id: string; itemId: string; name: string; done: boolean; position: number }
 export interface DocumentTaskDoneResult {
   id: string; itemId: string; eventId: string; projectId: string; position: number
-  done: boolean; completedAt?: string; attachmentIds: string[]
+  done: boolean; completedAt?: string; folder: string; folderExists: boolean
+  attachments: Array<{ id: string; path: string; exists: boolean }>
 }
 export interface Attachment extends Asset { itemId: string; createdAt: string }
 export interface Item { id: string; eventId: string; name: string; note: string; attachments: Attachment[]; tasks: DocumentTask[]; templateId: string | null }

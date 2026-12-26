@@ -27,8 +27,10 @@ test('ordinary task toggles patch the current snapshot and refresh on unsafe pat
       const item = (await api.snapshot()).projects[0].events[0].items[0]
       await api.importAttachments(item.id)
       await api.saveDocumentTask({ itemId: item.id, name: '签字核对' })
-      const custom = (await api.snapshot()).projects[0].events[0].items[0].tasks.find(task => task.name === '签字核对')!
-      return { itemId: item.id, prepId: item.tasks[0].id, customId: custom.id }
+      const project = (await api.snapshot()).projects[0]
+      const savedItem = project.events[0].items[0]
+      const custom = savedItem.tasks.find(task => task.name === '签字核对')!
+      return { itemId: item.id, prepId: item.tasks[0].id, customId: custom.id, projectFolder: project.folder, attachmentPath: savedItem.attachments[0].path }
     })
 
     await page.reload()
@@ -80,9 +82,33 @@ test('ordinary task toggles patch the current snapshot and refresh on unsafe pat
     await expect(page.getByRole('img', { name: '待办进度 0%，已完成 0/2' })).toBeVisible()
     await calendar.click()
     const prep = agenda.getByRole('checkbox', { name: '验收清单 · 准备文件' })
+    const savedAttachment = path.join(ids.projectFolder, ids.attachmentPath)
+    fs.unlinkSync(savedAttachment)
+    const beforeMissingAttachment = await snapshotCalls()
+    await task.check()
+    await expect(task).toBeChecked()
+    await expect(prep).not.toBeChecked()
+    expect(await snapshotCalls()).toBe(beforeMissingAttachment + 1)
+    fs.writeFileSync(savedAttachment, 'restored attachment')
+    await task.uncheck()
+    await expect(task).not.toBeChecked()
+    expect(await snapshotCalls()).toBe(beforeMissingAttachment + 2)
     await prep.check()
     await expect(prep).toBeChecked()
-    expect(await snapshotCalls()).toBe(1)
+    expect(await snapshotCalls()).toBe(beforeMissingAttachment + 3)
+    const beforeOfflineToggle = await snapshotCalls()
+    await task.check()
+    await expect(task).toBeChecked()
+    expect(await snapshotCalls()).toBe(beforeOfflineToggle)
+
+    const offlineFolder = `${ids.projectFolder}.offline`
+    fs.renameSync(ids.projectFolder, offlineFolder)
+    const beforeOffline = await snapshotCalls()
+    await task.uncheck()
+    await expect.poll(snapshotCalls).toBe(beforeOffline + 1)
+    await expect(task).not.toBeChecked()
+    await expect(prep).not.toBeChecked()
+    fs.renameSync(offlineFolder, ids.projectFolder)
 
     await app.evaluate(({ ipcMain }) => {
       ipcMain.removeHandler('workpack:setDocumentTaskDone')

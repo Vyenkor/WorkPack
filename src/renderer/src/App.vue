@@ -1555,9 +1555,14 @@ async function toggleTask(id:string,done:boolean,control:HTMLElement) {
       const event = project?.events.find(row => row.id === update.eventId)
       const item = event?.items.find(row => row.id === update.itemId)
       const task = item?.tasks.find(row => row.id === update.id)
-      const sameAttachments = item?.attachments.map(file => file.id).join('\0') === update.attachmentIds.join('\0')
+      const sameAttachments = item !== undefined && item.attachments.length === update.attachments.length &&
+        item.attachments.every((file, index) => {
+          const current = update.attachments[index]
+          return file.id === current?.id && file.path === current.path && file.exists === current.exists
+        })
       if (update.position !== 0 && update.id === id && update.done === done && snapshot.value === baseSnapshot &&
-        project && event && item && task && task.position === update.position && sameAttachments) {
+        project && event && item && task && task.position === update.position && project.folder === update.folder &&
+        project.folderExists === update.folderExists && sameAttachments) {
         task.done = update.done
         task.completedAt = update.completedAt
       } else await refresh(false)

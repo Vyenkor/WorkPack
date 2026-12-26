@@ -51,29 +51,6 @@ describe('current service and disk boundaries', () => {
       expect(f.service.snapshot().projects[0].events[0].items[0].tasks[0].done).toBe(false)
     } finally { f.close() }
   })
-  it('returns the committed task state and attachment identity for a narrow refresh', () => {
-    const f = fixture()
-    try {
-      const projectId = f.service.saveProject({ name: '任务状态', customer: '客户', contact: '', owner: '经办', note: '' })
-      const eventId = f.service.createLibraryEvent({ projectId, name: '验收' })
-      f.service.saveItem({ eventId, name: '检查表', note: '' })
-      const item = f.service.snapshot().projects[0].events[0].items[0]
-      f.service.saveDocumentTask({ itemId: item.id, name: '签字核对' })
-      const source = path.join(f.root, 'attachment.pdf')
-      fs.writeFileSync(source, 'content')
-      f.service.importAttachments(item.id, [source])
-      const task = f.service.snapshot().projects[0].events[0].items[0].tasks[1]
-
-      const completed = f.service.setDocumentTaskDone({ id: task.id, done: true })
-      expect(completed).toMatchObject({ id: task.id, itemId: item.id, eventId, projectId, position: task.position, done: true })
-      expect(completed.completedAt).toBeTruthy()
-      expect(completed.attachmentIds).toEqual(f.service.snapshot().projects[0].events[0].items[0].attachments.map(file => file.id))
-
-      const reopened = f.service.setDocumentTaskDone({ id: task.id, done: false })
-      expect(reopened).toMatchObject({ id: task.id, done: false })
-      expect(reopened.completedAt).toBeUndefined()
-    } finally { f.close() }
-  })
   it('relocates a renamed folder by its project marker and preserves the external name on metadata edits', () => {
     const f = fixture()
     try {

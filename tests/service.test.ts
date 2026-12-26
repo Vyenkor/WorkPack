@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { describe, expect, it } from 'vitest'
 import { WorkPackService, safeName, currentSchemaVersion } from '../src/main/service'
@@ -14,6 +15,36 @@ function fixture() {
 }
 
 describe('current service and disk boundaries', () => {
+  it('keeps output draft protection when deleting an attachment sets both foreign keys to null', () => {
+    const f = fixture(), { service } = f
+    try {
+      const projectId = service.saveProject({ name: '验收', customer: '客户', contact: '', owner: '经办人', note: '' })
+      const eventId = service.createLibraryEvent({ projectId, name: '定稿' })
+      service.saveItem({ eventId, name: '确认单', note: '' })
+      const itemId = service.snapshot().projects[0].events[0].items[0].id
+      const file = path.join(f.root, '确认单.docx')
+      fs.writeFileSync(file, 'v1')
+      const sha256 = createHash('sha256').update('v1').digest('hex')
+      const outputId = randomUUID()
+      service.recordOutput(file, { projectId, itemId, outputId, version: 1, sha256, imported: true })
+      const first = service.listOutputs()[0]
+      expect(first.attachmentId).toBeTruthy()
+      service.db.prepare('DELETE FROM attachments WHERE id=?').run(first.attachmentId)
+      const [output] = service.listOutputs()
+      expect(output.attachmentId).toBeNull()
+      expect(output.versions[0]).toMatchObject({ attachmentId: null, details: undefined })
+      expect(service.outputImportTarget(itemId, outputId, file)).toBe(projectId)
+      const draftId = randomUUID()
+      service.createEditSession({
+        id: draftId, projectId, eventId, itemId, sourceId: outputId, sourceKind: 'output',
+        fileName: path.basename(file), draftPath: path.join('.workpack', 'editing', draftId, path.basename(file)),
+        editorId: 'system', initialSha256: sha256
+      })
+      expect(service.editSessionBase(draftId)).toEqual({ outputId: null, currentVersionId: null })
+      expect(() => service.outputImportTarget(itemId, outputId, file)).toThrow(/草稿/)
+    } finally { f.close() }
+  })
+
   it('starts with an empty library and preserves the retired database file', () => {
     const f = fixture()
     try {

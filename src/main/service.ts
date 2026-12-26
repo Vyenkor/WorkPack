@@ -2090,6 +2090,24 @@ export class WorkPackService {
   async checkLibraryOutputContents(scope: LibraryContentScope): Promise<ProjectOutput[]> {
     return this.checkOutputContents(scope)
   }
+  private async checkOutputFile(folder: string, relative: string, signal: AbortSignal) {
+    const file = descendant(folder, relative, '项目')
+    const key = pathKey(file)
+    let fingerprint = listedFileFingerprint(folder, file)
+    // A save can finish while a large file is being read. Retry its new
+    // contents once, but never pin the rest of the list behind a busy file.
+    for (let attempt = 0; attempt < 2 && !signal.aborted; attempt++) {
+      if (!fingerprint || this.outputDigests.get(key)?.fingerprint === fingerprint) return
+      const sha256 = await fileDigest(file, signal)
+      if (signal.aborted) return
+      const after = listedFileFingerprint(folder, file)
+      if (after === fingerprint) {
+        this.outputDigests.set(key, { fingerprint, sha256 })
+        return
+      }
+      fingerprint = after
+    }
+  }
   private async checkOutputContents(scope: string | LibraryContentScope): Promise<ProjectOutput[]> {
     this.outputCheck?.abort()
     // The drawer needs all versions of one matter. The library needs displayed files
@@ -2116,16 +2134,8 @@ export class WorkPackService {
         }
         const folder = folders.get(record.project_id)
         if (!folder) continue
-        try {
-          const file = inside(folder, record.path)
-          const key = pathKey(file)
-          const fingerprint = fileFingerprint(file)
-          if (!fingerprint || this.outputDigests.get(key)?.fingerprint === fingerprint) continue
-          const sha256 = await fileDigest(file, controller.signal)
-          if (!controller.signal.aborted && fileFingerprint(file) === fingerprint) {
-            this.outputDigests.set(key, { fingerprint, sha256 })
-          }
-        } catch { /* An unavailable or changing file can be checked on the next request. */ }
+        try { await this.checkOutputFile(folder, record.path, controller.signal) }
+        catch { /* An unavailable file can be checked on the next request. */ }
       }
       if (controller.signal.aborted) return []
       return library ? this.loadOutputs(undefined, scope.outputIds) : this.listOutputs(scope)

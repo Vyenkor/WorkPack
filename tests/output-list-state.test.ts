@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { WorkPackService } from '../src/main/service'
+import * as digests from '../src/main/file-digest'
 
 it('reads each listed file once and refreshes changed, missing and linked paths', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-output-list-state-'))
@@ -102,6 +103,70 @@ it('checks displayed current files and only the expanded local history, then can
       expect((await service.checkEventOutputContents(eventId)).map(row => row.id)).toEqual([a, b])
     } finally { streams.mockRestore() }
   } finally {
+    service.close()
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+  }
+})
+
+it.each(['library', 'drawer', 'busy', 'cancel', 'removed', 'junction'])('rechecks a file saved during its background read: %s', async mode => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-live-output-'))
+  const projectRoot = path.join(root, 'projects')
+  fs.mkdirSync(projectRoot)
+  const service = new WorkPackService(path.join(root, 'data'), undefined, { projectRoot })
+  try {
+    const projectId = service.saveProject({ name: '项目', customer: '客户', owner: '负责人', contact: '', note: '' })
+    const eventId = service.createLibraryEvent({ projectId, name: '验收' })
+    service.saveItem({ eventId, name: '清单', note: '' })
+    const itemId = service.snapshot().projects[0].events[0].items[0].id
+    const file = path.join(root, '原件.docx'), id = randomUUID()
+    fs.writeFileSync(file, '项目原件')
+    const sha256 = await digests.fileDigest(file)
+    const copy = service.recordOutput(file, { projectId, itemId, outputId: id, version: 1, sha256, imported: true })
+    const target = path.join(service.projectPath(projectId), copy.path)
+    const check = () => mode === 'drawer' ? service.checkEventOutputContents(eventId)
+      : service.checkLibraryOutputContents({ outputIds: [id], historyId: null })
+    const read = digests.fileDigest
+    let writes = 0
+    const digest = vi.spyOn(digests, 'fileDigest').mockImplementation(async (name, signal) => {
+      const result = await read(name, signal)
+      if (!writes || (mode === 'busy' && writes < 3)) {
+        if (mode === 'removed') fs.unlinkSync(target)
+        else if (mode === 'junction') {
+          const folder = path.dirname(target), external = path.join(root, '移走的目录')
+          fs.renameSync(folder, external)
+          fs.appendFileSync(path.join(external, path.basename(target)), '新增')
+          fs.symlinkSync(external, folder, 'junction')
+        } else fs.appendFileSync(target, '新增')
+        writes++
+        if (mode === 'cancel') await service.checkEventOutputContents(null)
+      }
+      return result
+    })
+    const outputs = await check()
+    if (mode === 'cancel') {
+      expect(outputs).toEqual([])
+      expect(digest).toHaveBeenCalledTimes(1)
+      return
+    }
+    if (mode === 'removed' || mode === 'junction') {
+      expect(outputs[0]).toMatchObject({ exists: false, contentMismatch: false })
+      expect(digest).toHaveBeenCalledTimes(1)
+      return
+    }
+    if (mode === 'busy') {
+      expect(digest).toHaveBeenCalledTimes(2)
+      expect(outputs[0].contentMismatch).toBe(false)
+      digest.mockRestore()
+      expect((await check())[0].contentMismatch).toBe(true)
+      return
+    }
+    expect(outputs[0]).toMatchObject({ contentMismatch: true, versions: [{ contentMismatch: true }] })
+    const exists = vi.spyOn(fs, 'existsSync')
+    expect((await check())[0].contentMismatch).toBe(true)
+    expect(digest).toHaveBeenCalledTimes(2)
+    expect(exists.mock.calls.some(([name]) => name === target)).toBe(false)
+  } finally {
+    vi.restoreAllMocks()
     service.close()
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 })
   }

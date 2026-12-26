@@ -1,5 +1,5 @@
 import type { UpdatePreferences, UpdateState } from './software-update'
-import { matchesSearchTerms, normalizeSearchText, searchTerms } from './search-text'
+import { normalizeSearchText, searchTerms } from './search-text'
 import { globalSearchResults } from './global-search'
 import type { ApplyProjectUpdate, LinearProjectField, LinearProjectPreview, LinearCustomer, LinearCustomersInput, LinearPage, LinearProject, LinearProjectDetails, LinearProjectImport, LinearProjectLink, LinearProjectsInput, LinearStatus } from './linear'
 
@@ -304,7 +304,7 @@ export function pendingKeywordTarget(row: PendingSearchRow, keyword: string): { 
   if (file) return { kind: 'attachment', id: file.id }
 }
 
-export function matchesPendingQuery(row: { project: Project; event: BusinessEvent; item: Item }, query: PendingFilterQuery, today = localDateInput()) {
+export function matchesPendingFilters(row: PendingSearchRow, query: Omit<PendingFilterQuery, 'keyword'>, today = localDateInput()) {
   if (query.projectId && row.project.id !== query.projectId) return false
   if (query.eventId && row.event.id !== query.eventId) return false
   if (query.customer.trim() && row.project.customer.trim() !== query.customer.trim()) return false
@@ -316,15 +316,35 @@ export function matchesPendingQuery(row: { project: Project; event: BusinessEven
   const unfinished = query.status !== 'all' || query.deadline === 'overdue' ? gaps(row.item).length > 0 : false
   if (!matchesPendingDeadline(row.event.deadline, unfinished, query.deadline, today)) return false
   if (query.status !== 'all' && (query.status === 'done' ? unfinished || !row.item.tasks.length : !unfinished)) return false
-  const terms = searchTerms(query.keyword)
-  if (!terms.length) return true
-  const fields = [
+  return true
+}
+
+function pendingSearchText(row: PendingSearchRow) {
+  return normalizeSearchText([
     ...pendingContext(row),
     ...row.item.tasks.flatMap(task => pendingTaskNames(row.item, task)),
     ...row.item.attachments.map(file => file.name),
     ...(row.item.attachments.some(file => !file.exists) ? ['附件失效'] : [])
-  ]
-  return matchesSearchTerms(fields, terms)
+  ].join(' '))
+}
+
+function matchesPendingTerms(text: string, terms: readonly string[]) {
+  return terms.every(term => text.includes(term))
+}
+
+/** Reuse one normalized string per candidate while the user types. Keep the original rows for navigation. */
+export function createPendingSearchIndex<T extends PendingSearchRow>(rows: readonly T[]) {
+  const text = rows.map(pendingSearchText)
+  return (keyword: string) => {
+    const terms = searchTerms(keyword)
+    return rows.filter((_, i) => matchesPendingTerms(text[i], terms))
+  }
+}
+
+export function matchesPendingQuery(row: PendingSearchRow, query: PendingFilterQuery, today = localDateInput()) {
+  if (!matchesPendingFilters(row, query, today)) return false
+  const terms = searchTerms(query.keyword)
+  return !terms.length || matchesPendingTerms(pendingSearchText(row), terms)
 }
 export type SearchTarget = { project: Project; event?: BusinessEvent }
 /** Compatibility for callers which only need the first destination. */

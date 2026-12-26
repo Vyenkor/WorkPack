@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { defaultPendingFilter, matchesPendingQuery, pendingKeywordTarget, type Item, type Project } from '../src/shared/model'
+import { computed, reactive } from 'vue'
+import { createPendingSearchIndex, defaultPendingFilter, matchesPendingFilters, matchesPendingQuery, pendingKeywordTarget, type Item, type Project } from '../src/shared/model'
 
 const item = (id: string, task: string, file: string, done = false): Item => ({
   id, eventId: 'e', name: '文件项' + id, note: '', templateId: null,
@@ -15,6 +16,42 @@ const rows = event.items.map(item => ({ project, event, item }))
 const query = (keyword: string) => ({ ...defaultPendingFilter(), status: 'all' as const, keyword })
 
 describe('pending task and attachment search', () => {
+  it('reuses row text for successive queries and keeps the original matches in display order', () => {
+    const state = structuredClone(rows)
+    let reads = 0
+    const file = state[0].item.attachments[0]
+    const filename = file.name
+    Object.defineProperty(file, 'name', { get() { reads++; return filename } })
+    const search = createPendingSearchIndex(state)
+    for (const input of ['签字', '项目甲　ＲＥＰＯＲＴ ＰＤＦ', '盖章 合同', '待签字', '签字 盖章', '   ', '交付']) {
+      const expected = rows.filter(row => matchesPendingQuery(row, query(input)))
+      const found = search(input)
+      expect(found.map(row => row.item.id)).toEqual(expected.map(row => row.item.id))
+      found.forEach((row, i) => expect(row).toBe(state[rows.indexOf(expected[i])]))
+    }
+    expect(reads).toBe(1)
+  })
+
+  it('rebuilds the index when an attachment, task or selected scope changes', () => {
+    const state = reactive(structuredClone(rows))
+    const filters = reactive(defaultPendingFilter())
+    const candidates = computed(() => state.filter(row => matchesPendingFilters(row, filters, '2026-12-20')))
+    const search = computed(() => createPendingSearchIndex(candidates.value))
+    const initial = search.value
+    filters.keyword = '待签字'
+    expect(search.value).toBe(initial)
+    expect(search.value(filters.keyword)).toHaveLength(1)
+    state[0].item.tasks[1].done = true
+    expect(search.value(filters.keyword)).toHaveLength(0)
+    state[0].item.attachments[0].exists = false
+    expect(search.value('待准备文件 附件失效')).toHaveLength(1)
+    state[0].item.attachments[0].name = '新名称.pdf'
+    expect(search.value('report')).toHaveLength(0)
+    expect(search.value('新名称')).toHaveLength(1)
+    filters.projectId = 'another'
+    expect(search.value('新名称')).toHaveLength(0)
+  })
+
   it('combines terms within the same file row and ignores case and whitespace', () => {
     expect(matchesPendingQuery(rows[0], query(' 项目甲  交付 签字 REPORT '))).toBe(true)
     expect(matchesPendingQuery(rows[1], query('项目甲 交付 签字 REPORT'))).toBe(false)

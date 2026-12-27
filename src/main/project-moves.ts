@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type Database from 'better-sqlite3'
 import { z } from 'zod'
-import { folderPresent, inside, isSameOrInside, matchesProjectMarker, sameEntry } from './project-paths'
+import { directoryIdentity, folderPresent, inside, isSameOrInside, matchesProjectMarker, sameEntry } from './project-paths'
 import type { ProjectFolder, WorkspaceTables } from './workspace-rows'
 
 const id = z.string().uuid()
@@ -35,6 +35,8 @@ export class ProjectMoves {
     const row = this.db.prepare<[string], { folder: string }>('SELECT folder FROM projects WHERE id=?').get(p.projectId)
     if (!row || row.folder === p.to) return true
     if (!fs.existsSync(p.to)) return true
+    if (!matchesProjectMarker(p.to, p.projectId)) return false
+    if (p.folderIdentity && directoryIdentity(p.to) !== p.folderIdentity) return false
     if (fs.existsSync(p.from) && !sameEntry(p.from, p.to)) return false
     fs.renameSync(p.to, p.from)
     return true
@@ -168,7 +170,8 @@ export class ProjectMoves {
     try {
       if (move.rename) {
         const key = kind === 'rename-project' ? 'projectId' : 'eventId'
-        operation = this.workspace.beginOperation(kind, { [key]: owner, root, from, to })
+        const folderIdentity = kind === 'rename-project' ? directoryIdentity(from) : null
+        operation = this.workspace.beginOperation(kind, { [key]: owner, root, from, to, ...(folderIdentity ? { folderIdentity } : {}) })
         fs.renameSync(from, to)
         renamed = true
       }

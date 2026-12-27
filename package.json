@@ -119,6 +119,10 @@
           "from": ".workpack-test/runtime/mingit",
           "to": "mingit"
         }
+      ],
+      "extraFiles": [
+        "LICENSE",
+        "NOTICE"
       ]
     }
   },

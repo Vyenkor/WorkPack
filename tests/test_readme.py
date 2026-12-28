@@ -71,10 +71,15 @@ class ReadmeTest(unittest.TestCase):
         self.assertEqual(len(blocks), 4)
         self.assertIn("docs/assets/social-preview.png", blocks[0])
         self.assertIn("src/renderer/src/assets/workpack-logo.png", blocks[1])
-        self.assertRegex(blocks[2], (
-            r'<a href="https://app\.codeac\.io/github/Vyenkor/WorkPack">\s*'
-            r'<img [^>]*src="https://static\.codeac\.io/badges/2-1384790561\.svg"[^>]*>\s*</a>'
-        ))
+        self.assertNotIn("codeac", blocks[2].lower())
+        self.assertEqual(len(re.findall(r"<img ", blocks[2])), 3)
+        self.assertEqual(re.findall(r'<a href="([^"]+)">', blocks[2]), [
+            "https://github.com/Vyenkor/WorkPack/actions/workflows/ci.yml",
+            "https://github.com/Vyenkor/WorkPack/releases/latest",
+            "LICENSE",
+        ])
+        for badge in ("ci.yml/badge.svg?branch=main", "github/v/release/Vyenkor/WorkPack", "PolyForm%20Noncommercial%201.0.0"):
+            self.assertIn(badge, blocks[2])
         self.assertEqual(re.findall(r'<a href="([^"]+)">', blocks[3]), [
             "https://github.com/Vyenkor/WorkPack/releases/latest",
             "https://github.com/Vyenkor/WorkPack/releases",

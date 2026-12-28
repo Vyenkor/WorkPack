@@ -10,7 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="https://app.codeac.io/github/Vyenkor/WorkPack"><img src="https://static.codeac.io/badges/2-1384790561.svg" alt="Codeac 代码质量报告" title="Codeac"></a>
+  <a href="https://github.com/Vyenkor/WorkPack/actions/workflows/ci.yml"><img src="https://github.com/Vyenkor/WorkPack/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI 状态" title="CI"></a>
+  <a href="https://github.com/Vyenkor/WorkPack/releases/latest"><img src="https://img.shields.io/github/v/release/Vyenkor/WorkPack?sort=semver" alt="最新版本" title="最新版本"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue" alt="许可证：PolyForm Noncommercial 1.0.0" title="许可证"></a>
 </p>
 
 <p align="center">

@@ -95,23 +95,30 @@ it('previews without writes, applies selected fields, and never renames project 
   expect(queries.every(query => query.startsWith('query WorkPack') && !query.includes('mutation'))).toBe(true)
 })
 
-it('keeps an explicit local override when the source catches up and after restart or restore', async () => {
+it.each(['urgency', 'customer'] as const)('keeps the local %s override when the source catches up and after restart or restore', async field => {
   const plan = await preview()
-  plan.confirm(plan.follow.filter(field => field !== 'urgency'))
+  expect(plan.follow).toContain(field)
+  plan.confirm(plan.follow.filter(key => key !== field))
+  const changedCustomers = customers
+  customers = [{ project: { id: project.id }, customer: { ...customer, archivedAt: null } }]
   rows = [{ ...changed, priority: 2 }]
   ;(await preview()).confirm()
-  expect(service.linearProjectSource(id).localFields).toContain('urgency')
+  expect(service.linearProjectSource(id).localFields).toContain(field)
   const git = developmentGit()
   const backup = await createWorkspaceBackup(service, git, root)
   service.close()
   service = new WorkPackService(data, undefined, { projectRoot: projects })
   rows = [changed]
-  expect((await preview()).follow).not.toContain('urgency')
+  customers = changedCustomers
+  expect((await preview()).follow).not.toContain(field)
   const destination = path.join(root, '副本')
   fs.mkdirSync(destination)
   const restored = await restoreWorkspaceBackup(service, git, backup.folder, destination)
   const copy = new WorkPackService(restored.workspace, undefined, { projectRoot: restored.project, templateRoot: restored.template })
-  try { expect(copy.linearProjectSource(id).localFields).toContain('urgency') }
+  try {
+    expect(copy.linearProjectSource(id).localFields).toContain(field)
+    if (field === 'customer') expect(copy.snapshot().projects[0].customer).toBe(customer.name)
+  }
   finally { copy.close() }
 })
 

@@ -207,7 +207,9 @@ class PageAndDataMotionTest(unittest.TestCase):
         self.assertIn("--motion-highlight: 1200ms;", ROOT)
         self.assertEqual(MOTION.count("--motion-highlight: 120ms;"), 2)
         self.assertNotRegex(MOTION, r"\.(?:project-card|event-card):hover\s*\{[^}]*transform")
-        self.assertIn(".project-card:hover, .event-card:hover, .home-project:hover { box-shadow: var(--workspace-card-shadow-hover); }", MOTION)
+        self.assertIn(".project-card:hover, .home-project:hover { box-shadow: var(--workspace-card-shadow-hover); }", MOTION)
+        self.assertIn(".event-card { transition: background-color", MOTION)
+        self.assertNotRegex(MOTION, r"\.event-card:hover\s*\{[^}]*box-shadow")
 
     def test_feedback_copy_news_and_blocked_close(self):
         checklist = (RENDERER / "components" / "ItemChecklist.vue").read_text(encoding="utf-8")

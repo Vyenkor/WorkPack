@@ -28,7 +28,7 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     await expect(page.locator('body')).toHaveCSS('font-size', '14px')
     await expect(page.locator('.home-page .empty')).toHaveText('暂无项目')
     const nav = page.getByRole('navigation', { name: '主导航' })
-    await expect(nav.getByRole('button')).toHaveText(['工作台', '项目', '待处理', '日历', '文件库', '客户档案', '已移除'])
+    await expect(nav.getByRole('button')).toHaveText(['工作台', '项目', '待处理', '日历', '文件库', '已移除'])
     await expect(nav.getByRole('button', { name: '工作台' })).toHaveAttribute('aria-current', 'page')
     const footer = (await page.locator('.app-footer').boundingBox())!
     const emblem = (await page.locator('.footer-emblem').boundingBox())!
@@ -82,7 +82,7 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     await expect(newsModal.locator('.whats-new time')).toContainText('v0.7.7')
     expect(deferredScripts.some(file => file.startsWith('ReleaseNotes-'))).toBe(true)
     expect(deferredScripts.some(file => file.startsWith('LicenseDetails-'))).toBe(false)
-    await expect(newsModal.locator('.whats-new li')).toContainText(['客户档案', '项目归档', '数据保护'])
+    await expect(newsModal.locator('.whats-new li')).toContainText(['项目归档', '文件库', '数据保护'])
     await expect(newsModal.getByText('v0.3.1', { exact: true })).toHaveCount(1)
     const backdropFilter = await newsBackdrop.evaluate(el => getComputedStyle(el).backdropFilter)
     expect(backdropFilter).toContain('blur(')
@@ -101,7 +101,7 @@ test('navigation, workspace menu, and storage settings follow the desktop layout
     await expect(history('v0.7.3').locator('li')).toContainText(['全局搜索', '日历列表'])
     await expect(history('v0.7.2').locator('li')).toContainText(['软件更新', '重启并更新', '签名'])
     await expect(history('v0.7.1').locator('li')).toContainText(['继续编辑', '标签', '编辑器'])
-    await expect(history('v0.7.0').locator('li')).toContainText(['日历', '草稿箱', '最终版', '备份', 'Linear'])
+    await expect(history('v0.7.0').locator('li')).toContainText(['日历', '草稿', '最终版', '备份', 'Linear'])
     await expect(history('v0.6.0').locator('li')).toContainText(['侧栏开关', '下划线', '短暂高亮', '界面动效'])
     await expect(history('v0.5.0')).toContainText('客户确认稿')
     await expect(history('v0.5.0')).toContainText('删除附件会一并删除项目中的文件')

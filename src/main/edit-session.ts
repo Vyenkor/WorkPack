@@ -439,7 +439,7 @@ export class EditSessionManager {
       if (insertedRecord) {
         try { this.service.deleteEditSessionRecord(sessionId) }
         catch (cleanupError) {
-          throw new AggregateError([error, cleanupError], '编辑器启动失败，未能清理草稿记录，请在草稿箱中核对。', { cause: cleanupError })
+          throw new AggregateError([error, cleanupError], '编辑器启动失败，未能清理草稿记录，请在文件库的「草稿」中核对。', { cause: cleanupError })
         }
       }
       const retained = created && !await undoDraftCreation(created, params.sourceFile, params.outputTarget?.expectedSha256)

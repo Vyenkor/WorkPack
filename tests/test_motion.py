@@ -133,7 +133,7 @@ class NavIconMotionTest(unittest.TestCase):
         self.assertIn('v-for="(page, index) in order" :key="page"', nav)
         self.assertIn('''<NavIcon class="nav-icon" :name="page === 'templates' ? 'library' : page" />''', nav)
         # Drafts keep their icon for the library empty state.
-        names = ("home", "projects", "pending", "calendar", "library", "customers", "removed", "drafts")
+        names = ("home", "projects", "pending", "calendar", "library", "removed", "drafts")
         for name in names:
             with self.subTest(icon=name):
                 self.assertIn(f"'{name}'", self.NAV_ICON)

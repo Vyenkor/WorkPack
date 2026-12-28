@@ -120,7 +120,7 @@ class TechnicalPlanTest(unittest.TestCase):
             "SQLite 作为业务提交点",
             "只读个人 API Key",
             "OAuth 属于后续评估项",
-            "客户档案尚未独立建表",
+            "客户名称保存在本地项目字段",
             "无系统 Git",
             "大文件产品限额",
             "Windows 开发、测试和安装包均由 `scripts/mingit.cjs` 准备固定版本的项目内 MinGit",
@@ -172,7 +172,7 @@ class TechnicalPlanTest(unittest.TestCase):
             "output_git_heads",
             "safeStorage",
             "OAuth 属于后续评估项",
-            "`customers` 表保存手动维护的档案",
+            "客户名称和联系方式由项目保存",
             "连接输入框会临时读取用户填写的 API Key",
             "之后的请求认证和本机保存均由主进程负责",
         ]:

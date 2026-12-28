@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-test('草稿箱快捷操作按会话定位并保留搜索与焦点', async ({}, info) => {
+test('草稿快捷操作按会话定位并保留搜索与焦点', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-draft-actions-'))
   const projects = path.join(root, 'projects'), source = path.join(root, '交付方案.docx')
   const calls = path.join(root, 'opened.txt'), fail = path.join(root, 'fail')
@@ -47,7 +47,7 @@ test('草稿箱快捷操作按会话定位并保留搜索与焦点', async ({}, 
     })
     fs.writeFileSync(calls, '')
     await page.reload()
-    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /^草稿箱，/ }).click()
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /^草稿，/ }).click()
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(1050)
     const search = page.getByRole('searchbox', { name: '搜索草稿' })

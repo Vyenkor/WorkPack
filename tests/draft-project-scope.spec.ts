@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-test('草稿箱项目筛选组合搜索并在定位后恢复焦点', async ({}, info) => {
+test('草稿项目筛选组合搜索并在定位后恢复焦点', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-draft-scope-'))
   const projects = path.join(root, 'projects'), source = path.join(root, '签收.docx')
   fs.mkdirSync(projects)
@@ -41,7 +41,7 @@ test('草稿箱项目筛选组合搜索并在定位后恢复焦点', async ({}, 
       return result
     })
     await page.reload()
-    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /^草稿箱，/ }).click()
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /^草稿，/ }).click()
     const project = page.getByRole('combobox', { name: '草稿项目' })
     const search = page.getByRole('searchbox', { name: '搜索草稿' })
     const rows = page.locator('.draft-row')
@@ -65,7 +65,7 @@ test('草稿箱项目筛选组合搜索并在定位后恢复焦点', async ({}, 
     await project.selectOption(sessions[0].projectId)
     await expect(rows).toHaveCount(1)
     await page.getByRole('tab', { name: '模板文件' }).click()
-    await page.getByRole('tab', { name: '草稿箱' }).click()
+    await page.getByRole('tab', { name: '草稿' }).click()
     await expect(project).toHaveValue(sessions[0].projectId)
     await expect(rows).toHaveCount(1)
     for (const width of [1050, 1280, 1600]) {

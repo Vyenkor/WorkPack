@@ -178,7 +178,7 @@ onBeforeUnmount(() => { pause(); cancel() })
         <span v-if="page === 'pending' && counts.pending" class="nav-count"><MotionNumber :value="counts.pending" mode="roll" /></span>
       </button>
       <button v-if="page === 'templates' && counts.drafts" type="button" class="nav-count draft-shortcut"
-        :aria-label="'草稿箱，' + counts.drafts + ' 份草稿'" title="打开草稿箱" data-tip="打开草稿箱" @click="emit('drafts')">
+        :aria-label="'草稿，' + counts.drafts + ' 份'" title="打开草稿" data-tip="打开草稿" @click="emit('drafts')">
         <MotionNumber :value="counts.drafts" mode="roll" />
       </button>
     </div>

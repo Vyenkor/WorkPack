@@ -44,6 +44,7 @@ import FilterSelect from './components/FilterSelect.vue'
 import UiIcon from './components/UiIcon.vue'
 import Workbench from './components/Workbench.vue'
 import ViewTabs from './components/ViewTabs.vue'
+import { columnCounts } from './column-counts'
 import EventDates from './components/EventDates.vue'
 import ProjectUrgency from './components/ProjectUrgency.vue'
 import workpackLogo from './assets/workpack-logo.png'
@@ -363,6 +364,7 @@ const projectColumns = computed(() => (['customer', 'owner'] as const).map(key =
   return {
     label, value, activeLabel: value,
     options: [{ value: '', label: '全部' + label }, ...names.map(name => ({ value: name, label: name }))],
+    counts: () => columnCounts(matchingProjects({ ...projectFilter.value, [key]: '' }), project => project[key].trim()),
     onSelect: (next: string) => { projectFilter.value[key] = next },
     onClear: () => { projectFilter.value[key] = '' }
   }
@@ -616,8 +618,8 @@ const projectRows = computed(() => sortedProjects.value.map(project => {
   const summary = projectSummary(project)
   return { project, summary, complete: summary.complete, overdue: projectOverdue(project, today.value, summary.hasGaps) }
 }))
-const filteredProjects = computed(() => {
-  const { keyword, customer, owner, status, targetDate } = projectFilter.value
+const filteredProjects = computed(() => matchingProjects(projectFilter.value))
+function matchingProjects({ keyword, customer, owner, status, targetDate }: ReturnType<typeof defaultProjectFilter>) {
   const terms = searchTerms(keyword)
   return scopedProjects.value.filter(project => {
     if (customer && project.customer.trim() !== customer) return false
@@ -627,7 +629,7 @@ const filteredProjects = computed(() => {
     return matchesProjectTargetDate(project, targetDate, today.value,
       targetDate === 'overdue' ? projectSummary(project).hasGaps : undefined)
   })
-})
+}
 function sortedUnique(values: string[]) {
   return [...new Set(values.map(value => value.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
 }

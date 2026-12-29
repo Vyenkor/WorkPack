@@ -32,6 +32,12 @@ export function sameEntry(a: string, b: string) {
   } catch { return false }
 }
 export function folderPresent(file: string) { try { return fs.statSync(file).isDirectory() } catch { return false } }
+export function directoryIdentity(file: string) {
+  try {
+    const stat = fs.lstatSync(file, { bigint: true })
+    return stat.isDirectory() && stat.ino ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : null
+  } catch { return null }
+}
 export function projectMarkerId(marker: string, maxSize = Infinity): unknown {
   try {
     const stat = fs.lstatSync(marker)

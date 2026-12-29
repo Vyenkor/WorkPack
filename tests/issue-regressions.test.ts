@@ -481,6 +481,50 @@ describe('#47 renames interrupted before the records are saved', () => {
       expect(pendingOperations(w.manager)).toEqual([])
     } finally { w.cleanup() }
   })
+  it('does not move a replacement folder without the project marker during recovery', () => {
+    const w = workspace()
+    try {
+      const { projectId, project } = seedEvent(w.manager, w.root)
+      const parent = path.dirname(project.folder)
+      const renamed = path.join(parent, '项目乙')
+      fs.renameSync(project.folder, renamed)
+      w.manager.service.db.prepare('INSERT INTO pending_operations VALUES (?, ?, ?)')
+        .run(randomUUID(), 'rename-project', JSON.stringify({ projectId, root: parent, from: project.folder, to: renamed }))
+      const actual = path.join(parent, '实际项目存档')
+      fs.renameSync(renamed, actual)
+      fs.mkdirSync(renamed)
+      fs.writeFileSync(path.join(renamed, '外来文件.txt'), 'keep')
+
+      const service = reopen(w)
+      expect(pendingOperations(w.manager)).toEqual(['rename-project'])
+      expect(fs.readFileSync(path.join(renamed, '外来文件.txt'), 'utf8')).toBe('keep')
+      expect(fs.existsSync(project.folder)).toBe(false)
+      expect(fs.existsSync(path.join(actual, '.workpack-project.json'))).toBe(true)
+      expect(service.snapshot().projects[0].folderExists).toBe(false)
+    } finally { w.cleanup() }
+  })
+  it('does not move a copied project folder with a copied marker during recovery', () => {
+    const w = workspace()
+    try {
+      const { projectId, project } = seedEvent(w.manager, w.root)
+      const input = { customer: '客户', contact: '', owner: '张三', note: '' }
+      crashDuring(() => w.manager.service.saveProject({ id: projectId, name: '项目乙', ...input }), project.folder, {
+        mock: () => vi.spyOn(w.manager.service as unknown as { atomic: () => never }, 'atomic').mockImplementation(() => { throw new Error('进程中断') })
+      })
+      const parent = path.dirname(project.folder), renamed = path.join(parent, '项目乙')
+      const actual = path.join(parent, '实际项目存档')
+      fs.renameSync(renamed, actual)
+      fs.mkdirSync(renamed)
+      fs.copyFileSync(path.join(actual, '.workpack-project.json'), path.join(renamed, '.workpack-project.json'))
+
+      const service = reopen(w)
+      expect(pendingOperations(w.manager)).toEqual(['rename-project'])
+      expect(fs.existsSync(project.folder)).toBe(false)
+      expect(fs.existsSync(path.join(renamed, '.workpack-project.json'))).toBe(true)
+      expect(fs.existsSync(path.join(actual, '事项'))).toBe(true)
+      expect(service.snapshot().projects[0].folderExists).toBe(false)
+    } finally { w.cleanup() }
+  })
   it('restores the matter folder date on the next launch', () => {
     const w = workspace()
     try {

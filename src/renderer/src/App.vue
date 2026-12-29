@@ -2348,17 +2348,52 @@ onBeforeUnmount(() => {
               <p v-if="activeProject.note" class="project-note">{{ activeProject.note }}</p>
               <LinearProjectSource ref="projectSource" v-if="activeProject.linear" :key="activeProject.id" :project="activeProject"
                 :busy="busy" :run="withBusyFocus" :refresh="() => refresh(false)" />
+              <div v-if="activeProject.events.length > 1" class="project-summary">
+                <span>待办进度</span>
+                <div class="progress-track"><i :style="{ width: `${projectSummary(activeProject).percent}%` }"></i></div>
+                <strong><MotionNumber :value="projectSummary(activeProject).percent" />%</strong>
+                <AttachmentHealth :count="projectSummary(activeProject).missingAttachments" />
+                <span class="project-file-count">{{ projectSummary(activeProject).itemCount }} 个文件</span>
+              </div>
             </div>
             <div v-if="!activeProject.folderExists" class="warning-banner"><UiIcon name="warning" /><span>项目目录不可用</span><button class="button secondary small" @click="relocateProject(activeProject)"><span>重新定位</span></button></div>
-            <div class="project-overview-grid"><article><span>待办进度</span><strong><MotionNumber :value="projectSummary(activeProject).percent" />%</strong><div class="progress-track"><i :style="{ width: `${projectSummary(activeProject).percent}%` }"></i></div><AttachmentHealth :count="projectSummary(activeProject).missingAttachments" /></article><article><span>文件清单</span><strong>{{ projectSummary(activeProject).itemCount }} 个</strong></article></div>
-            <div class="event-list-section" tabindex="-1"><div class="section-heading"><h2>事项</h2><label v-if="activeProject.events.length > 1 && activeProject.events.some(e => e.deadline || effectiveUrgency(e, activeProject!) !== 'none')" class="date-sort"><select v-model="eventDateSort" aria-label="事项排序"><option value="default">默认排序</option><option value="date">按截止日期排序</option><option value="urgency">按紧急程度排序</option></select></label><div class="inline-actions"><button v-if="activeProject.linear" type="button" class="button secondary" :disabled="busy" @click="openLinearIssues"><span>Linear 事项</span></button><button class="button primary" @click="openEventModal(activeProject)"><UiIcon name="plus" /><span>新建事项</span></button></div></div>
-              <div v-if="activeProject.events.length || matterSearch" class="filter-bar matter-filters">
-                <FilterSearch ref="matterSearchField" v-model="matterSearch" label="搜索项目事项" placeholder="搜索事项、编号、经办人、文件项或待办" />
+            <div class="event-list-section" tabindex="-1">
+              <div class="filter-bar matter-filters">
+                <h2>事项</h2>
+                <FilterSearch v-if="activeProject.events.length || matterSearch" ref="matterSearchField" v-model="matterSearch"
+                  class="filter-bar" label="搜索项目事项" placeholder="搜索事项、经办人或文件" title="搜索事项、编号、经办人、文件项或待办" />
+                <label v-if="activeProject.events.length > 1 && activeProject.events.some(e => e.deadline || effectiveUrgency(e, activeProject!) !== 'none')" class="date-sort">
+                  <select v-model="eventDateSort" aria-label="事项排序">
+                    <option value="default">默认排序</option>
+                    <option value="date">按截止日期排序</option>
+                    <option value="urgency">按紧急程度排序</option>
+                  </select>
+                </label>
                 <span v-if="matterSearch.trim()" class="matter-result-count" aria-live="polite">找到 {{ visibleProjectEvents.length }} 项</span>
+                <div class="inline-actions">
+                  <button v-if="activeProject.linear" type="button" class="button secondary" :disabled="busy" @click="openLinearIssues"><span>Linear 事项</span></button>
+                  <button class="button primary" @click="openEventModal(activeProject)"><UiIcon name="plus" /><span>新建事项</span></button>
+                </div>
               </div>
-              <div v-if="!activeProject.events.length" class="empty"><UiIcon name="event" class="empty-icon" /><h3>从第一件事项开始</h3></div>
-              <div v-else-if="!visibleProjectEvents.length" class="empty"><UiIcon name="search" class="empty-icon" /><h3>没有符合条件的事项</h3><button type="button" class="button secondary" @click="clearMatterSearch"><span>清除搜索</span></button></div>
-              <div v-else class="event-cards"><article v-for="event in visibleProjectEvents" :key="event.id" :data-flip-key="event.id" class="event-card" tabindex="0" role="button" @click="openEvent(activeProject, event)" @keydown.enter.prevent="openEvent(activeProject, event)" @keydown.space.prevent="openEvent(activeProject, event)"><div class="event-card-head"><UiIcon name="event" /><h3>{{ event.name }}</h3><span class="tag" :class="eventPending(event) || !event.items.length ? 'orange' : 'green'"><DoneCheck :done="!eventPending(event) && event.items.length > 0" />{{ eventPending(event) || !event.items.length ? '未完成' : '已完成' }}</span></div><div class="event-card-meta"><span v-if="event.linear">{{ event.linear.identifier }}</span><span v-if="event.urgency && event.urgency !== 'inherit'" class="urgency-label" title="事项紧急程度">{{ urgencyText(event.urgency) }}</span><EventDates :event="event" :today="today" /><span v-if="event.owner">{{ event.owner }}</span><span>{{ event.items.length }} 个文件</span></div><div class="progress-meta"><div class="progress-track"><i :style="{ width: `${eventProgress(event).percent}%` }"></i></div><strong><MotionNumber :value="eventProgress(event).percent" />%</strong></div><AttachmentHealth :count="eventMissingAttachments(event)" /></article></div></div>
+              <div v-if="!activeProject.events.length" class="empty compact"><UiIcon name="event" class="empty-icon" /><h3>从第一件事项开始</h3></div>
+              <div v-else-if="!visibleProjectEvents.length" class="empty compact"><UiIcon name="search" class="empty-icon" /><h3>没有符合条件的事项</h3><button type="button" class="button secondary" @click="clearMatterSearch"><span>清除搜索</span></button></div>
+              <div v-else class="event-cards">
+                <article v-for="event in visibleProjectEvents" :key="event.id" :data-flip-key="event.id" class="event-card" tabindex="0" role="button"
+                  @click="openEvent(activeProject, event)" @keydown.enter.prevent="openEvent(activeProject, event)" @keydown.space.prevent="openEvent(activeProject, event)">
+                  <UiIcon name="event" />
+                  <h3>{{ event.name }}</h3>
+                  <div class="event-card-meta">
+                    <span v-if="event.linear">{{ event.linear.identifier }}</span>
+                    <span v-if="event.urgency && event.urgency !== 'inherit'" class="urgency-label" title="事项紧急程度">{{ urgencyText(event.urgency) }}</span>
+                    <EventDates :event="event" :today="today" />
+                    <span v-if="event.owner">{{ event.owner }}</span>
+                    <span>{{ event.items.length }} 个文件</span>
+                    <AttachmentHealth :count="eventMissingAttachments(event)" />
+                  </div>
+                  <FileProgress :event="event" />
+                </article>
+              </div>
+            </div>
           </section>
 
         </template>

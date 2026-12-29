@@ -230,8 +230,9 @@ select:open::picker(select) {
 .motion-number { display: inline-block; }
 .motion-number.is-rolled { animation: wp-number-roll var(--motion-duration-moderate-1) var(--motion-ease-enter); }
 .tag, .availability, .availability i { transition: color var(--motion-duration-moderate-1) var(--motion-ease-standard), background-color var(--motion-duration-moderate-1) var(--motion-ease-standard); }
-.project-card, .event-card, .home-project { transition: background-color var(--motion-duration-moderate-1) var(--motion-ease-hover), box-shadow var(--motion-duration-moderate-1) var(--motion-ease-hover); }
-.project-card:hover, .event-card:hover, .home-project:hover { box-shadow: var(--workspace-card-shadow-hover); }
+.project-card, .home-project { transition: background-color var(--motion-duration-moderate-1) var(--motion-ease-hover), box-shadow var(--motion-duration-moderate-1) var(--motion-ease-hover); }
+.project-card:hover, .home-project:hover { box-shadow: var(--workspace-card-shadow-hover); }
+.event-card { transition: background-color var(--motion-duration-moderate-1) var(--motion-ease-hover); }
 
 /* Lists: on page entry the first rows arrive one after another. */
 @keyframes wp-row-in { from { opacity: 0; transform: translateY(var(--motion-shift-sm)); } }

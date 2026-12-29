@@ -146,9 +146,11 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
   await page.getByRole('textbox', { name: '客户名称' }).fill('测试客户')
   await page.getByRole('textbox', { name: '负责人' }).fill('测试负责人')
   await page.locator('.modal-card button[type="submit"]').click()
-  await expect(page.locator('.project-overview-grid')).toBeVisible()
-  expect(await page.locator('.project-overview-grid').evaluate(grid => grid.getBoundingClientRect().height)).toBeLessThanOrEqual(80)
-  await clip('.project-overview-grid', 'project-overview.png', info)
+  await expect(page.locator('.project-detail .project-summary')).toHaveCount(0)
+  await expect(page.locator('.event-list-section .empty')).toContainText('从第一件事项开始')
+  await expect(page.getByRole('searchbox', { name: '搜索项目事项' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '新建事项' })).toBeVisible()
+  await clip('.project-detail', 'project-overview.png', info)
 
   await nav('工作台').click()
   const card = page.locator('.home-project')
@@ -217,7 +219,7 @@ test('search focus, aligned lists and dropdowns follow the compact desktop layou
         expect(moreBox.height).toBeCloseTo(box.height, 3)
         expect(moreBox.y).toBeCloseTo(box.y, 3)
         await expect(more).toHaveCSS('border-radius', '8px')
-        await expect(page.locator('.project-overview-grid')).toHaveCSS('border-top-width', '0px')
+        await expect(page.locator('.project-detail .progress-track')).toHaveCount(0)
         await expect(page.locator('.project-folder')).toHaveCSS('border-left-width', '0px')
         if (width === 1600) await page.screenshot({ path: info.outputPath('stable-project-header.png'), scale: 'css' })
       }

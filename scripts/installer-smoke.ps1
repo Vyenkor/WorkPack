@@ -51,6 +51,12 @@ Write-Host '== 默认安装：创建桌面快捷方式 =='
 Install-WorkPack ''
 Assert-True (Test-Path $exe) "程序安装到自定义目录 $installDir"
 Assert-True (Test-Path $uninstaller) '安装目录中有卸载程序'
+$licensePath = Join-Path $installDir 'LICENSE'
+$noticePath = Join-Path $installDir 'NOTICE'
+Assert-True (Test-Path $licensePath) '安装目录中包含 LICENSE'
+Assert-True (Test-Path $noticePath) '安装目录中包含 NOTICE'
+Assert-True ((Get-Content $licensePath -Raw -Encoding UTF8).Contains('PolyForm Noncommercial License 1.0.0')) 'LICENSE 为 WorkPack 的 PolyForm 许可证'
+Assert-True ((Get-Content $noticePath -Raw -Encoding UTF8).Contains('Required Notice:')) 'NOTICE 包含 Required Notice'
 $sqliteRoot = Join-Path $installDir 'resources\app.asar.unpacked\node_modules\better-sqlite3'
 $nativeModules = @(Get-ChildItem $sqliteRoot -Recurse -File -Filter '*.node')
 Assert-True ($nativeModules.Count -eq 1 -and $nativeModules[0].FullName -eq (Join-Path $sqliteRoot 'prebuilds\win32-x64.node')) '安装目录中仅保留 Windows x64 的 SQLite 模块'

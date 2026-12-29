@@ -7,16 +7,22 @@ import { parseImportBatch } from './linear-import-history'
 import { parseIssueLink, verifyIssueProjects } from './linear-issue-links'
 import type { WorkPackService } from './service'
 import { portablePath } from './workspace-backup-paths'
-import { customerProfile } from './customers'
 import { outputVersionDetails } from './output-version-details'
 
 type Column = { name: string; type: string }
 type Row = Record<string, string | number | null>
 const uuid = z.string().uuid()
 
-function normalizeCustomer(row: Row) {
-  const profile = customerProfile.safeParse(row)
-  if (!profile.success || profile.data.name !== row.name) throw new Error('备份中的客户档案无效。')
+// Validate legacy v17 rows during restore without exposing them to the application.
+const legacyText = z.string().trim().max(4000).refine(value => !value.includes('\0'))
+const legacyRow = z.object({
+  name: z.string().trim().min(1).max(100).refine(value => !/[\r\n\0]/.test(value)),
+  contact: legacyText, note: legacyText
+}).strict()
+
+function normalizeLegacyRow(row: Row) {
+  const profile = legacyRow.safeParse(row)
+  if (!profile.success || profile.data.name !== row.name) throw new Error('备份中的旧版记录无效。')
   row.contact = profile.data.contact
   row.note = profile.data.note
 }
@@ -32,7 +38,7 @@ function normalizeRow(table: string, row: Row, projectFolders: Map<string, strin
     row.note = parsed.data.note
     row.operator_name = parsed.data.operator
   }
-  if (table === 'customers') normalizeCustomer(row)
+  if (table === 'customers') normalizeLegacyRow(row)
   if (table === 'project_archives' && !z.iso.datetime().safeParse(row.archived_at).success) {
     throw new Error('备份中的项目归档时间无效。')
   }

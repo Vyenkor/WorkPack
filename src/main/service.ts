@@ -20,7 +20,6 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { installCustomers, savedCustomers, saveCustomer, deleteCustomer } from './customers'
 import { ProjectMoves } from './project-moves'
 import { descendant, folderPresent, inside, isSameOrInside, matchesProjectMarker, projectMarkerId, sameEntry } from './project-paths'
 import { hasInvalidWindowsCharacter } from './windows-characters'
@@ -513,7 +512,12 @@ export class WorkPackService {
       this.db.pragma('user_version = 16')
     }
     if (version < 17) {
-      installCustomers(this.db)
+      // Keep the v17 database layout for existing workspaces and backup round trips.
+      this.db.exec(`CREATE TABLE IF NOT EXISTS customers (
+        name TEXT PRIMARY KEY NOT NULL CHECK(length(name) BETWEEN 1 AND 100),
+        contact TEXT NOT NULL CHECK(length(contact) <= 4000),
+        note TEXT NOT NULL CHECK(length(note) <= 4000)
+      )`)
       this.db.pragma('user_version = 17')
     }
     // A reconciled legacy row can keep its ID while its bytes change.
@@ -940,7 +944,7 @@ export class WorkPackService {
       if (project && source) record.linear = { workspaceId: project.workspaceId, externalId: source.externalId }
       return record
     })
-    return { projects, customers: savedCustomers(this.db), removed, templates: this.listTemplates(), categories: this.all('library_categories'), pendingView: this.reconcilePendingView(options.persistPendingView), editSessions: this.listEditSessions(), outputs }
+    return { projects, removed, templates: this.listTemplates(), categories: this.all('library_categories'), pendingView: this.reconcilePendingView(options.persistPendingView), editSessions: this.listEditSessions(), outputs }
   }
   savePendingView(input: unknown): PendingViewState {
     const normalized = this.normalizePendingView(input)
@@ -1164,8 +1168,6 @@ export class WorkPackService {
       return data.id
     }
   }
-  saveCustomer(input: unknown) { return saveCustomer(this.db, input) }
-  deleteCustomer(name: unknown) { deleteCustomer(this.db, name) }
   // Archiving only changes daily visibility. Keep the project tree, its drafts and its Linear link intact.
   setProjectArchived(input: unknown) {
     const { projectId, archived } = z.object({ projectId: id, archived: z.boolean() }).strict().parse(input)

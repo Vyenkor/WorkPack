@@ -87,7 +87,7 @@ it('does not remove a draft still listed after a failed database cleanup', async
   } })
   manager = new EditSessionManager(service, detector)
   vi.spyOn(service, 'deleteEditSessionRecord').mockImplementationOnce(() => { throw new Error('数据库繁忙') })
-  await expect(manager.startTemplateEdit({ itemId })).rejects.toThrow('草稿箱')
+  await expect(manager.startTemplateEdit({ itemId })).rejects.toThrow('请在文件库的「草稿」中核对')
   expect(service.listEditSessions()).toHaveLength(1)
   expect(fs.readFileSync(opened, 'utf8')).toBe('模板')
 })

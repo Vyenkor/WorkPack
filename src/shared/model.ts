@@ -112,9 +112,7 @@ export function removalContextText(record: RemovedRecord) {
   ].filter(Boolean).join(' · ')
 }
 export type OutputRecoveryProject = Pick<Project, 'id' | 'name' | 'folder'>
-export interface CustomerProfile { name: string; contact: string; note: string }
-export interface CustomerInput extends CustomerProfile { previousName?: string; projectIds?: string[] }
-export interface Snapshot { customers?: CustomerProfile[]; outputRecovery?: OutputRecoveryProject[]; removed?: RemovedRecord[]; projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState; editSessions: EditSession[]; outputs: ProjectOutput[] }
+export interface Snapshot { outputRecovery?: OutputRecoveryProject[]; removed?: RemovedRecord[]; projects: Project[]; templates: Template[]; categories: LibraryCategory[]; pendingView: PendingViewState; editSessions: EditSession[]; outputs: ProjectOutput[] }
 export interface StorageLocations { project: string; template: string; workspace: string }
 export interface StorageChangeResult { locations: StorageLocations; unavailable: (keyof StorageLocations)[]; warning?: string }
 export interface ProjectInput { urgency?: Urgency; plannedStart?: string; targetDate?: string; id?: string; name: string; customer: string; contact: string; owner: string; note: string }
@@ -166,8 +164,6 @@ export interface WorkPackAPI {
   openExternalLink(kind: ExternalLinkKind): Promise<void>
   confirmUnsavedChanges(input: UnsavedChangesPrompt): Promise<boolean>
   savePendingView(input: PendingViewState): Promise<PendingViewState>
-  saveCustomer(input: CustomerInput): Promise<string>
-  deleteCustomer(name: string): Promise<void>
   saveProject(input: ProjectInput): Promise<string>
   setProjectArchived(input: { projectId: string; archived: boolean }): Promise<void>
   removeRecord(input: RemovalTarget): Promise<void>

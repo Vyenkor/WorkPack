@@ -49,24 +49,22 @@ function fixture() {
 }
 
 describe('isolated workspace recovery', { timeout: 60_000 }, () => {
-  it('preserves explicit customer details independently of project contacts and rejects malformed backups', async () => {
+  it('preserves legacy v17 rows without exposing them in snapshots and rejects malformed backups', async () => {
     const { projectId } = fixture()
     live.setProjectArchived({ projectId, archived: true })
     const profile = { name: '培训中心', contact: '李老师', note: '上午联系' }
-    live.saveCustomer({ ...profile, previousName: profile.name })
-    live.saveCustomer({ name: '新客户', contact: '', note: '' })
+    live.db.prepare('INSERT INTO customers(name, contact, note) VALUES (@name, @contact, @note)').run(profile)
     const backup = await createWorkspaceBackup(live, git, root)
     const paths = await restoreWorkspaceBackup(live, git, backup.folder, destination)
     const copy = new WorkPackService(paths.workspace, undefined, { projectRoot: paths.project, templateRoot: paths.template })
     try {
-      expect(copy.snapshot().customers).toEqual([profile, { name: '新客户', contact: '', note: '' }])
+      expect(copy.snapshot()).not.toHaveProperty('customers')
+      expect(copy.db.prepare('SELECT * FROM customers').all()).toEqual([profile])
       expect(copy.snapshot().projects[0]).toMatchObject({ customer: profile.name, contact: '', archivedAt: expect.any(String) })
-      copy.deleteCustomer('新客户')
-      expect(live.snapshot().customers).toHaveLength(2)
     } finally { copy.close() }
     live.db.prepare('UPDATE customers SET name=? WHERE name=?').run(' 坏名称', profile.name)
     const malformed = await createWorkspaceBackup(live, git, root)
-    await expect(restoreWorkspaceBackup(live, git, malformed.folder, destination)).rejects.toThrow('客户档案无效')
+    await expect(restoreWorkspaceBackup(live, git, malformed.folder, destination)).rejects.toThrow('旧版记录无效')
   })
 
   it('keeps archived projects and their files available after restart and backup restore', async () => {

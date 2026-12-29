@@ -102,9 +102,9 @@ test('项目与文件按拼音和数字排序，长项目筛选保持单行', as
   await expect(files).toHaveText([...sorted, ...sorted].reverse())
   await chooseColumn(page, '文件', '恢复默认排序')
   await expect(files).toHaveText(unsorted)
-  for (const [view, label] of [['日历', '日历项目'], ['草稿箱', '草稿项目']]) {
-    await nav(view === '草稿箱' ? '文件库' : view).click()
-    if (view === '草稿箱') await page.getByRole('tab', { name: view }).click()
+  for (const [view, label] of [['日历', '日历项目'], ['草稿', '草稿项目']]) {
+    await nav(view === '草稿' ? '文件库' : view).click()
+    if (view === '草稿') await page.getByRole('tab', { name: view }).click()
     const select = page.getByRole('combobox', { name: label })
     await select.selectOption(id)
     await expect(select).toHaveAttribute('title', longName)
@@ -204,7 +204,7 @@ test('Linear light empty pages, six dialogs and minimum desktop window', async (
   await page.keyboard.press('Escape')
   await expect(page.locator('.settings-modal')).toHaveCount(0)
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1050, 700))
-  for (const name of ['工作台', '项目', '待处理', '日历', '文件库', '客户档案', '已移除']) {
+  for (const name of ['工作台', '项目', '待处理', '日历', '文件库', '已移除']) {
     await nav(name).click()
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)
     expect(overflow, name).toBe(false)
@@ -397,7 +397,9 @@ test('file library switches views and keeps independent filters for the session'
   await chooseColumn(page, '事项', '第一批交付')
 
   await outputTab.focus(); await outputTab.press('Home')
-  const drafts = page.getByRole('tab', { name: '草稿箱' })
+  await expect(templateTab).toBeFocused()
+  await templateTab.press('End')
+  const drafts = page.getByRole('tab', { name: '草稿' })
   await expect(drafts).toBeFocused()
   await drafts.press('ArrowLeft')
   await expect(outputTab).toBeFocused()
@@ -407,7 +409,7 @@ test('file library switches views and keeps independent filters for the session'
   await expect(templateTab).toBeFocused()
   await expect(templateSearch).toHaveValue('签收')
   await expect(page.getByRole('button', { name: '添加文件模板' })).toBeVisible()
-  await templateTab.press('End')
+  await templateTab.press('ArrowRight')
   await expect(outputTab).toBeFocused()
   await expect(project).toHaveText('山职陶瓷展会')
   await expect(matter).toHaveText('第一批交付')
@@ -459,7 +461,7 @@ test('all pages and dialogs fit supported window sizes with real content', async
   }
   for (const [width, height] of [[1600, 1000], [1280, 800], [1050, 700]]) {
     await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size as [number, number]), [width, height])
-    for (const name of ['工作台', '项目', '待处理', '日历', '文件库', '客户档案', '已移除']) {
+    for (const name of ['工作台', '项目', '待处理', '日历', '文件库', '已移除']) {
       await nav(name).click(); await fits('.view'); await shot(`${width}-${name}`)
     }
     await nav('文件库').click()

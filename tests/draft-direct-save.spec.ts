@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-test('草稿箱保存单份草稿并恢复焦点，失败与另存件保留', async ({}, info) => {
+test('从文件库保存单份草稿并恢复焦点，失败与另存件保留', async ({}, info) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workpack-draft-direct-'))
   const source = path.join(root, '模板.docx')
   fs.writeFileSync(source, '模板原稿')
@@ -35,7 +35,7 @@ test('草稿箱保存单份草稿并恢复焦点，失败与另存件保留', as
     fs.writeFileSync(path.join(path.dirname(sessions[2].draftFullPath), '另存.docx'), '另存内容')
     await page.evaluate(async ids => { for (const id of ids) await window.workpack.refreshEditSession(id) }, sessions.map(s => s.id))
     await page.reload()
-    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /^草稿箱，/ }).click()
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /^草稿，/ }).click()
     const search = page.getByRole('searchbox', { name: '搜索草稿' })
     await search.fill('交付项目')
     await page.getByRole('combobox', { name: '草稿项目' }).selectOption(projectId)
